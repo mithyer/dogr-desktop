@@ -5,6 +5,8 @@
 //! `-- --type "<command>"` types a command once the first prompt shows, so a check needs no keyboard;
 //! `--dump <file>` writes the painted screen's text to the file when it shows `dogr-42` and closes the window
 //! (proof that the painting path ran, for a check where nobody can look at the screen).
+//! `--exec <program> [arguments...]` (it takes the rest of the command line) runs that program instead of a shell, so a
+//! measurement can run a fixed workload (the comparison with herdr-app does).
 //! With `DOGR_STATS=1` in the environment it prints, once a second, the frames painted and the kilobytes read.
 //!
 //! Safety: it only ever uses an isolated herdr-core session (`dogr_hc::scratch::IsolatedSession`: its own session
@@ -130,6 +132,7 @@ impl Render for Live {
 /// # Parameters
 /// - `session`: the isolated session whose core runs the shell.
 /// - `typed`: a command to type after the first output.
+/// - `exec`: the program and arguments to run instead of the shell (`--exec`), or `None` for `/bin/zsh -f`.
 /// - `dump`: where to write the painted screen's text (`--dump`).
 /// - `window`, `cx`: the window and view context, to build the terminal view and spawn the reader.
 ///
@@ -138,6 +141,7 @@ impl Render for Live {
 fn start(
     session: &IsolatedSession,
     typed: Option<String>,
+    exec: Option<Vec<String>>,
     dump: Option<std::path::PathBuf>,
     window: &mut Window,
     cx: &mut Context<Live>,
@@ -146,7 +150,7 @@ fn start(
         return Err("the scratch core did not start (is `hc` on PATH?)".into());
     }
     let core = Core::connect(&session.launch()).map_err(|e| format!("connect: {e}"))?;
-    let argv = vec!["/bin/zsh".to_owned(), "-f".to_owned()];
+    let argv = exec.unwrap_or_else(|| vec!["/bin/zsh".to_owned(), "-f".to_owned()]);
     let address = core
         .run(argv, None, json!({}), None, Some((80, 24)), json!({}))
         .map_err(|e| format!("run: {e}"))?;
@@ -223,10 +227,15 @@ fn start(
 }
 fn main() {
     let mut args = std::env::args().skip(1);
-    let (mut typed, mut dump) = (None, None);
+    let (mut typed, mut dump, mut exec) = (None, None, None);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--type" => typed = args.next(),
+            // Everything after `--exec` is the program and its arguments.
+            "--exec" => {
+                exec = Some(args.by_ref().collect::<Vec<_>>());
+                break;
+            }
             "--dump" => dump = args.next().map(std::path::PathBuf::from),
             other => eprintln!("unknown argument {other}"),
         }
@@ -264,7 +273,14 @@ fn main() {
         gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
             cx.new(|cx| {
                 let guard = session.borrow();
-                let live = start(guard.as_ref().expect("session"), typed, dump, window, cx);
+                let live = start(
+                    guard.as_ref().expect("session"),
+                    typed,
+                    exec,
+                    dump,
+                    window,
+                    cx,
+                );
                 live.unwrap_or_else(|why| panic!("cannot start the live terminal: {why}"))
             })
         })
