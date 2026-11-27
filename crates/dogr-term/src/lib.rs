@@ -9,3 +9,21 @@ pub mod cell_positions;
 // Copied from herdr-app (not rustfmt-formatted there); kept as it is so a later diff against upstream stays small.
 #[rustfmt::skip]
 pub mod sprites;
+
+// Copied from herdr-app (not rustfmt-formatted there); kept as it is so a later diff against upstream stays small.
+// The clippy lints below fire only in copied code; they are allowed here instead of editing the copy.
+#[rustfmt::skip]
+pub mod links;
+#[rustfmt::skip]
+#[allow(clippy::missing_transmute_annotations, clippy::type_complexity, clippy::too_many_arguments)]
+pub mod vt;
+#[rustfmt::skip]
+#[allow(clippy::precedence)]
+pub mod win32_keys;
+
+/// The folder tests put their scratch data in: `DOGR_TEST_TMPDIR` if set, else the system temp folder.
+/// DOGR: replaces herdr-app's `test_tmp` (`HERDR_TEST_TMPDIR`, else /var/tmp), which the copied link tests call.
+#[cfg(test)]
+pub(crate) fn test_tmp() -> std::path::PathBuf {
+    std::env::var_os("DOGR_TEST_TMPDIR").map_or_else(std::env::temp_dir, Into::into)
+}
