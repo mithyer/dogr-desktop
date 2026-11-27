@@ -5,6 +5,7 @@
 //! `-- --type "<command>"` types a command once the first prompt shows, so a check needs no keyboard;
 //! `--dump <file>` writes the painted screen's text to the file when it shows `dogr-42` and closes the window
 //! (proof that the painting path ran, for a check where nobody can look at the screen).
+//! With `DOGR_STATS=1` in the environment it prints, once a second, the frames painted and the kilobytes read.
 //!
 //! Safety: it only ever uses an isolated herdr-core session (`dogr_hc::scratch::IsolatedSession`: its own session
 //! name, `XDG_*`, `HOME` and `ZDOTDIR` under /tmp). It never connects to the owner's `default` session, and the
@@ -49,12 +50,16 @@ struct Live {
     window: AnyWindowHandle,
     /// Frames painted so far (the `--dump` file says how many).
     painted: u64,
+    /// Bytes read from the terminal so far (`DOGR_STATS`).
+    bytes: u64,
     /// `--dump`: where to write the screen's text, once.
     dump: Option<std::path::PathBuf>,
     /// What the window should say about the connection ("" while fine).
     status: String,
     /// Keeps the reader alive; dropped with the view.
     _reader: gpui_kit::Task<()>,
+    /// The once-a-second printer of `DOGR_STATS`; dropped with the view.
+    _stats: Option<gpui_kit::Task<()>>,
 }
 
 impl Live {
@@ -74,6 +79,7 @@ impl Live {
             self.core
                 .input(self.channel, format!("{text}\r").as_bytes());
         }
+        self.bytes += bytes.len() as u64;
         self.dump_if_done(cx);
         cx.notify();
     }
@@ -260,6 +266,26 @@ fn start(
             }
         }
     });
+    // `DOGR_STATS=1`: measuring aid; prints what happened in the last second. Nothing runs without it.
+    let stats = std::env::var_os("DOGR_STATS").is_some().then(|| {
+        cx.spawn(async move |this, cx| {
+            let mut last = (0u64, 0u64);
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                let Ok(now) = this.update(cx, |t, _| (t.painted, t.bytes)) else {
+                    break;
+                };
+                eprintln!(
+                    "stats: {} frames, {} KB read in the last second",
+                    now.0 - last.0,
+                    (now.1 - last.1) / 1024
+                );
+                last = now;
+            }
+        })
+    });
     let focus = cx.focus_handle();
     window.focus(&focus, cx);
     Ok(Live {
@@ -272,9 +298,11 @@ fn start(
         pending_type: typed,
         dump,
         painted: 0,
+        bytes: 0,
         window: window.window_handle(),
         status: String::new(),
         _reader: reader,
+        _stats: stats,
     })
 }
 
@@ -304,6 +332,16 @@ fn main() {
                 // Dropping the session stops its core and removes its folder.
                 for_close.borrow_mut().take();
                 cx.quit();
+            }
+        })
+        .detach();
+        // Cmd+Q or an OS quit does not close the window first, so the session is also dropped here
+        // (a killed process still leaves its folder; `IsolatedSession::new` sweeps those at the next start).
+        let for_quit = session.clone();
+        cx.on_app_quit(move |_| {
+            let for_quit = for_quit.clone();
+            async move {
+                for_quit.borrow_mut().take();
             }
         })
         .detach();
