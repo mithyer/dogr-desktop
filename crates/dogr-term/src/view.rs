@@ -154,6 +154,23 @@ impl TerminalView {
         self.vt.set_theme(theme);
         cx.notify();
     }
+
+    /// Changes the text size. The cell size is measured again at the next paint, which also works out the new number
+    /// of columns and rows and tells the program (`TerminalIo::resize`).
+    ///
+    /// # Parameters
+    /// - `size`: the font size in logical pixels; the same size as now does nothing.
+    /// - `cx`: the view context (asks for a redraw).
+    pub fn set_font_size(&mut self, size: f32, cx: &mut Context<Self>) {
+        if (self.font.size - size).abs() < f32::EPSILON {
+            return;
+        }
+        self.font.size = size;
+        // `None` makes `paint` measure the font again.
+        self.metrics = None;
+        cx.notify();
+    }
+
     /// Takes output of the program: feeds the screen, gives the sender its credit back and answers the program's
     /// queries.
     ///
