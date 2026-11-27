@@ -1,4 +1,11 @@
-//! Dogr Desktop's app layer: what ties the terminal view (`dogr-term`) to a herdr-core connection (`dogr-hc`).
+//! Dogr Desktop's app layer: the main window (three columns) and what ties the terminal view (`dogr-term`) to a
+//! herdr-core connection (`dogr-hc`).
 //!
-//! The binary (`main.rs`) is still a placeholder; the examples in `examples/` use this library.
+//! The binary is `main.rs`; the examples in `examples/` use the same library.
 pub mod core_io;
+pub mod i18n;
+pub mod layout;
+pub mod local;
+pub mod model;
+pub mod palette;
+pub mod ui;
