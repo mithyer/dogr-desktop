@@ -68,8 +68,12 @@ themes) are built in the parent repository and read from there at build time; th
 7. **Copied code:** a file copied from herdr-app, herdr-core or another project keeps its license header and gets an
    entry in `NOTICE` (source path and upstream commit). Do not copy from a project whose license is not Apache-2.0 or
    similar without asking.
-8. **Build with `blaze`, not `cargo`** (`blaze check`, `blaze run`, `blaze test`). The toolchain is pinned in
-   `rust-toolchain.toml`.
+8. **Prefer `blaze`; fall back to `cargo` only where `blaze` cannot do the job.** Use `blaze check` for type checks
+   (verified on blaze 0.20261027.0, the last non-prerelease). `blaze build`, `blaze run` and `blaze test` do not work
+   for this project yet (about 63 functions in gpui, objc2 and serde_json are unsupported by its code generator), so
+   build, run and test with `cargo` until that changes; recheck after each blaze release. If `blaze check` fails with
+   `a scoped thread panicked`, run `blaze stop` and move `~/.cache/ra-jit` aside (a stale cache fixed it once). The
+   toolchain for `cargo` is pinned in `rust-toolchain.toml`; `blaze` ignores it and uses its own nightly.
 9. **The chat view is reserved.** Do not add a WebView, Collie code or any web dependency until the owner starts the
    chat view. Keep the places it will plug into (a per-pane "terminal or chat" choice, a per-machine "has Collie"
    flag) as plain data that can be added later.
