@@ -50,7 +50,12 @@ themes) are built in the parent repository and read from there at build time; th
 ## Rules
 
 1. **Everything in this repository is English**: code, comments, commit messages, docs. Wiki pages about this
-   project are written in Chinese, but they live in the parent repository, not here.
+   project are written in Chinese, but they live in the parent repository, not here. Only string literals that are
+   test data (real CJK or emoji text for wide-character tests) may contain other scripts.
+   **Enforcement:** run `tools/install-hooks.sh` once per clone; the `pre-commit` and `commit-msg` hooks call
+   `tools/check-english.py`, which rejects CJK text in added comments, in added document lines and in commit
+   messages (`--worktree` checks before committing, `--all` audits every tracked file; tests:
+   `python3 tools/test-check-english.py`). Never bypass the hooks with `--no-verify`.
 2. **Commit format:** `<type>(<scope>): <English summary>`, for example `feat(term): draw the cursor`. Types: `feat`,
    `fix`, `refactor`, `test`, `docs`, `chore`, `build`. Scopes: `app`, `term`, `hc`, `remote`, `platform`, `kit`,
    `repo`. Commit at sensible points when a unit of work is finished and verified; do not push unless asked.

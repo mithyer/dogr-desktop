@@ -1,0 +1,3 @@
+#!/bin/sh
+# Block a commit message that contains CJK text (AGENTS.md rule 1).
+exec python3 "$(git rev-parse --show-toplevel)/tools/check-english.py" --msg "$1"

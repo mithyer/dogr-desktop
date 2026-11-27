@@ -1,0 +1,4 @@
+#!/bin/sh
+# Block a commit that adds CJK text to a comment or a document (AGENTS.md rule 1).
+root="$(git rev-parse --show-toplevel)"
+python3 "$root/tools/check-english.py" --staged
