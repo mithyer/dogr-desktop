@@ -116,8 +116,15 @@ themes) are built in the parent repository and read from there at build time; th
 - Never stop, restart or send keys to a herdr-core session or an app of the owner that is already running (the
   `default` session, Herdr.app). Use an isolated core session with scratch `XDG_*` directories and an isolated app
   home (`HC_SESSION`, `HERDR_APP_HOME`), and stop what you started.
-- Never run a bare herdr-app or Dogr Desktop binary (no arguments) with the real home: it opens a second window on
-  the owner's real setup.
+- Never run a bare herdr-app binary (no arguments) with the real home: it opens a second window on the owner's real
+  setup. Dogr Desktop (`cargo run -p dogr-app`) is safe by default: it starts its own scratch core session
+  (`IsolatedSession`) and removes it on exit. `DOGR_SESSION=default` connects to the owner's real core instead; it
+  attaches to and resizes real terminals, so use it only with the owner's go-ahead.
+- `ssh` ignores `$HOME` (it reads the account's real `~/.ssh` through the password database), so a scratch core still
+  uses the owner's `known_hosts` and keys. A test that adds an ssh machine must use a scratch `sshd` on a spare port
+  (own host key, `AuthorizedKeysFile` in a scratch folder, `SetEnv` for `PATH`, `HOME` and `XDG_*`, and a scratch
+  `--session`), back up `~/.ssh/known_hosts` and `known_hosts.old` first and restore them after, and stop the remote
+  session (`hc server stop` with the same scratch variables).
 - Never type into a shell that runs with the real `HOME`: the keys recall and run commands from the real history.
   Give test shells a scratch `HOME` with an empty `.zshrc`.
 - Do not start or pair with a real coding agent without the owner's permission. Use scripted fixtures or pi in an
