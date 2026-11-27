@@ -1,6 +1,7 @@
 """Run our live example (release build) with one fixed workload and measure it, the twin of herdr_run.py.
 
-usage: ours_run.py idle|flood [seconds]
+usage: ours_run.py screen|idle|flood [seconds]
+"screen" runs screen.py and saves the window screenshot as $DOGR_COMPARE_DIR/ours.png (the twin of `herdr_run.py screen`).
 The window is resized to 980x720 so that the grid is 120x37, the same as herdr-app's pane (hc get t1 says cols 120, rows 37).
 """
 import json, os, subprocess, sys, time
@@ -31,7 +32,12 @@ def main():
     mode = sys.argv[1]
     seconds = int(sys.argv[2]) if len(sys.argv) > 2 else 10
     subprocess.run(["rm", "-rf", RUN]); os.makedirs(RUN)
-    argv = [BIN, "--exec", "/bin/sh", "-c", f"sleep 3; stty size > {RUN}/size; sleep 100000"] if mode == "idle" else [BIN, "--exec", f"{SRC}/flood.sh", RUN]
+    if mode == "screen":
+        argv = [BIN, "--exec", "python3", "-u", f"{SRC}/screen.py"]
+    elif mode == "idle":
+        argv = [BIN, "--exec", "/bin/sh", "-c", f"sleep 3; stty size > {RUN}/size; sleep 100000"]
+    else:
+        argv = [BIN, "--exec", f"{SRC}/flood.sh", RUN]
     log = open(f"{WORK}/ours.log", "w")
     env = dict(os.environ, DOGR_STATS="1")
     app = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
@@ -50,7 +56,12 @@ def main():
         subprocess.run(["agent-desktop", "resize-window", "--window-id", wid, "--width", "980", "--height", "720"], capture_output=True)
         front(app.pid)
         time.sleep(4)
-        if mode == "idle":
+        if mode == "screen":
+            front(app.pid)
+            time.sleep(1)
+            subprocess.run(["agent-desktop", "screenshot", "--window-id", wid, f"{WORK}/ours.png"], capture_output=True)
+            result["window"] = wid
+        elif mode == "idle":
             c0, _ = cpu_rss(app.pid); t0 = time.monotonic()
             time.sleep(seconds)
             c1, rss = cpu_rss(app.pid)
@@ -67,7 +78,8 @@ def main():
             result["flood seconds until the program finished"] = round(t1 - t0, 2)
             result["app cpu seconds (flood + 2 s drain)"] = round(c1 - c0, 2)
             result["rss MB"] = round(rss)
-        result["grid (rows cols)"] = open(f"{RUN}/size").read().strip() if os.path.exists(f"{RUN}/size") else "unknown"
+        if mode != "screen":
+            result["grid (rows cols)"] = open(f"{RUN}/size").read().strip() if os.path.exists(f"{RUN}/size") else "unknown"
     finally:
         subprocess.run(["agent-desktop", "close-app", "live"], capture_output=True)
         time.sleep(1)

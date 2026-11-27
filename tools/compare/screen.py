@@ -14,7 +14,14 @@ w("cjk: \u7ec8\u7aef\u683c\u5b50\u5bf9\u9f50\u6d4b\u8bd5 \u65e5\u672c\u8a9e \ud5
 w("emoji: \U0001f436 dog \U0001f9b4 bone \u2764 heart\r\n")
 w("braille: \u280b\u2819\u2839\u2838\u283c\u2834\u2826\u2827\u2807\u280f\r\n")
 w("ops: -> => == != <= >= === !== www :: ||| /* */ // <!-- -->\r\n")
-for i in range(13, 20):
+for i in range(13, 15):
     w(f"{i:2} " + "".join(chr(0x41 + (i * 7 + j) % 26) for j in range(60)) + "\r\n")
+# Rows 14 to 18: every underline style, coloured and faint ones, combined with a strike-through, on blanks,
+# on wide characters and on box characters, and on a coloured background.
+w("".join(f"\033[4:{n}m{name}\033[0m " for n, name in ((1, "single"), (2, "double"), (3, "curly"), (4, "dotted"), (5, "dashed"))) + "\r\n")
+w("\033[4;58;2;255;0;0mred\033[0m \033[2;4;58;2;255;0;0mfaint red\033[0m \033[4;9mboth\033[0m \033[1;3;4mbold italic\033[0m\r\n")
+w("blank: \033[4m     \033[0m|\033[9m     \033[0m|\033[4:3m     \033[0m|\033[4:4m     \033[0m|\033[4:5m     \033[0m|\r\n")
+w("wide: \033[4;9m\u7ec8\u7aef\u683c\u5b50\033[0m \033[4m\u250c\u2500\u2510\u2588\u2584\033[0m \033[4:2m\u65e5\u672c\u8a9e\033[0m\r\n")
+w("bg: \033[44;4mblue bg underline\033[0m \033[41;9mred bg strike\033[0m\r\n")
 sys.stdout.flush()
 time.sleep(100000)
