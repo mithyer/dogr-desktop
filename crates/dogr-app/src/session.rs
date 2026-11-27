@@ -1,0 +1,133 @@
+//! Where the window gets its machines, spaces and panes from: one herdr-core connection and a watch of it.
+//!
+//! Two ways to reach a core:
+//!
+//! - **Scratch** (the default): an [`IsolatedSession`], a core of its own (its own session name, `XDG_*` and `HOME`
+//!   folders under /tmp) that is stopped and removed when the app ends. It never touches the owner's real terminals.
+//! - **The owner's own core** (`DOGR_SESSION=default`): the core `hc` starts for the person, with the terminals and
+//!   machines they already have. Everything done in the window then happens for real.
+//!
+//! This module has no GPUI code, so the rules that do not need a window (labels of a new space, the shell to start) are
+//! unit tested here.
+// TEST:session::tests (this file)
+use dogr_hc::scratch::IsolatedSession;
+use dogr_hc::watch::{Watch, watch};
+use dogr_hc::world::{SPACE_LABEL, TAB_LABEL, World};
+use dogr_hc::{Core, Launch};
+use serde_json::{Value, json};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// The size a terminal starts with, in cells; the view resizes it to the real size on its first paint.
+pub const START_SIZE: (u16, u16) = (80, 24);
+
+/// A connection to a core, with what the window needs to follow it.
+pub struct Backend {
+    /// The connection; terminals, machines and layouts are asked through it.
+    pub core: Arc<Core>,
+    /// The running watch; dropping it stops the follow-up.
+    pub watch: Watch,
+    /// The first world, so the window can choose a pane before its first frame.
+    pub first: World,
+    /// Whether this is a scratch session (the person's own terminals are not involved).
+    pub scratch: bool,
+}
+
+/// Starts the scratch core and follows it.
+///
+/// # Parameters
+/// - `session`: the isolated session (the caller owns it and drops it when the app ends).
+///
+/// # Returns
+/// The backend, or the text of what failed (for example `hc` is not installed).
+pub fn start_scratch(session: &IsolatedSession) -> Result<Backend, String> {
+    if !session.hc(&["server", "start"]) {
+        return Err("the scratch core did not start (is `hc` on PATH?)".into());
+    }
+    connect(&session.launch(), true)
+}
+
+/// Connects to the owner's own core (`hc` starts it when it is not running).
+///
+/// # Returns
+/// The backend, or the text of what failed.
+pub fn start_user() -> Result<Backend, String> {
+    connect(&Launch::user_core(), false)
+}
+
+/// Connects and starts the watch.
+///
+/// # Parameters
+/// - `launch`: how to start `hc connect`.
+/// - `scratch`: whether the core is a scratch one.
+fn connect(launch: &Launch, scratch: bool) -> Result<Backend, String> {
+    let core = Core::connect(launch).map_err(|e| format!("connect: {e}"))?;
+    let watch = watch(core.clone()).map_err(|e| format!("watch: {e}"))?;
+    let first = watch.updates.try_recv().unwrap_or_default();
+    Ok(Backend {
+        core,
+        watch,
+        first,
+        scratch,
+    })
+}
+
+/// The program that a new terminal starts.
+///
+/// # Parameters
+/// - `scratch`: the core is a scratch one (it runs with an empty `HOME`, so the shell must not read start-up files).
+/// - `remote`: the terminal is for another machine, which knows its own shell (zsh may not be there).
+///
+/// # Returns
+/// The program and its arguments; empty means "the machine's own shell".
+pub fn shell_argv(scratch: bool, remote: bool) -> Vec<String> {
+    if remote || !scratch {
+        Vec::new()
+    } else {
+        vec!["/bin/zsh".to_owned(), "-f".to_owned()]
+    }
+}
+
+/// A new id for a space or a tab. Ids are local to a machine and only have to differ from each other: the time in
+/// milliseconds plus a running count.
+///
+/// # Parameters
+/// - `prefix`: `sp` for a space, `tb` for a tab.
+pub fn fresh_id(prefix: &str) -> String {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let n = COUNT.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}-{millis:x}-{n}")
+}
+
+/// The labels of a terminal that opens a new space with one tab; herdr-app and Collie read the same labels, so such a
+/// space looks the same everywhere.
+pub fn new_space_labels() -> Value {
+    json!({ SPACE_LABEL: fresh_id("sp"), TAB_LABEL: fresh_id("tb") })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_space_gets_its_own_space_and_tab_ids() {
+        let a = new_space_labels();
+        let b = new_space_labels();
+        assert_ne!(a[SPACE_LABEL], b[SPACE_LABEL]);
+        assert_ne!(a[TAB_LABEL], b[TAB_LABEL]);
+        assert!(a[SPACE_LABEL].as_str().unwrap().starts_with("sp-"));
+        assert!(a[TAB_LABEL].as_str().unwrap().starts_with("tb-"));
+    }
+
+    #[test]
+    fn only_a_local_scratch_shell_skips_the_start_up_files() {
+        assert_eq!(shell_argv(true, false), ["/bin/zsh", "-f"]);
+        assert!(shell_argv(true, true).is_empty());
+        assert!(shell_argv(false, false).is_empty());
+        assert!(shell_argv(false, true).is_empty());
+    }
+}

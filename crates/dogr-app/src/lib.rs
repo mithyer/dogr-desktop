@@ -2,10 +2,11 @@
 //! herdr-core connection (`dogr-hc`).
 //!
 //! The binary is `main.rs`; the examples in `examples/` use the same library.
+pub mod add_panel;
 pub mod core_io;
 pub mod i18n;
 pub mod layout;
-pub mod local;
 pub mod model;
 pub mod palette;
+pub mod session;
 pub mod ui;

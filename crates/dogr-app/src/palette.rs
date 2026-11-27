@@ -149,6 +149,11 @@ pub fn apply_to_toolkit(tokens: &Tokens, cx: &mut App) {
         theme.popover_foreground = c("foreground");
         theme.primary = c("accent");
         theme.primary_foreground = c("accent_foreground");
+        // The toolkit's primary Button reads its own four colours, not `primary`: without them it keeps the stock dark fill.
+        theme.button_primary = c("accent");
+        theme.button_primary_foreground = c("accent_foreground");
+        theme.button_primary_hover = c("accent").opacity(0.9);
+        theme.button_primary_active = c("accent").opacity(0.8);
         theme.secondary = c("raised");
         theme.secondary_foreground = c("foreground");
         theme.muted = c("raised");

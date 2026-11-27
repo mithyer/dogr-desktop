@@ -4,12 +4,12 @@
 //! `moss`, `paper`) or the path of a herdr-app theme file; `DOGR_LANG` is a language (`en`, `de`, `zh`, ...), else the
 //! system's is used.
 //!
-//! Safety: the terminal in the window runs in an isolated scratch herdr-core session (`IsolatedSession`: its own
+//! Safety: by default the window runs against an isolated scratch herdr-core session (`IsolatedSession`: its own
 //! session name, `XDG_*` and `HOME` folders under /tmp). It never connects to the owner's `default` session, and the
-//! session is stopped and its folder removed when the app ends.
-use dogr_app::local;
-use dogr_app::model;
+//! session is stopped and its folder removed when the app ends. `DOGR_SESSION=default` connects to the owner's own core
+//! instead (their terminals and machines; everything done in the window is then real).
 use dogr_app::palette::{self, Palette};
+use dogr_app::session;
 use dogr_app::ui::DogrApp;
 use dogr_hc::scratch::IsolatedSession;
 use dogr_term::fonts;
@@ -29,10 +29,16 @@ fn chosen_theme() -> dogr_theme::Theme {
     }
 }
 
+/// Whether the owner asked for their own core (`DOGR_SESSION=default`) instead of a scratch one.
+fn wants_own_core() -> bool {
+    std::env::var("DOGR_SESSION").is_ok_and(|v| v == "default")
+}
+
 fn main() {
     let tokens = chosen_theme();
+    let own = wants_own_core();
     // Held outside the view so the window-closed hook can stop the core before the process exits.
-    let session = Rc::new(RefCell::new(Some(IsolatedSession::new())));
+    let session = Rc::new(RefCell::new((!own).then(IsolatedSession::new)));
     let for_close = session.clone();
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
@@ -61,17 +67,18 @@ fn main() {
         })
         .detach();
         let session = session.clone();
-        gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, move |_, cx| {
             cx.new(|cx| {
-                let local = {
-                    let guard = session.borrow();
-                    local::start(
-                        guard.as_ref().expect("session"),
-                        palette::terminal_theme(&tokens),
-                        cx,
-                    )
+                let backend = match session.borrow().as_ref() {
+                    Some(scratch) => session::start_scratch(scratch),
+                    None => session::start_user(),
                 };
-                DogrApp::new(model::sample(), Palette::new(&tokens), local, window, cx)
+                DogrApp::new(
+                    backend,
+                    Palette::new(&tokens),
+                    palette::terminal_theme(&tokens),
+                    cx,
+                )
             })
         })
         .expect("window");
