@@ -4,91 +4,17 @@
 //! Run by hand (it starts a core, so it is ignored by default):
 //! `cargo test -p dogr-hc --test live -- --ignored --nocapture`
 //!
-//! Isolation (AGENTS.md "Safety"): the core is its own session `test-<pid>` with the four `XDG_*` folders,
-//! `HOME` and `ZDOTDIR` under `/tmp/dogr-hc-test-<pid>`, so the owner's `default` session and Herdr.app are never
-//! touched and the shell never reads or writes the real history. The folder is under `/tmp` and not the system
-//! temp folder because a Unix socket path must stay short (104 bytes on macOS).
+//! Isolation (AGENTS.md "Safety"): `dogr_hc::scratch::IsolatedSession` gives the core its own session
+//! `test-<pid>`, the four `XDG_*` folders, `HOME` and `ZDOTDIR` under `/tmp/dogr-hc-test-<pid>`; the owner's
+//! `default` session and Herdr.app are never touched, and the folder is removed when the test ends.
 
-use dogr_hc::{Core, Launch, Stream};
+use dogr_hc::scratch::IsolatedSession;
+use dogr_hc::{Core, Stream};
 use dogr_term::vt::Vt;
 use serde_json::json;
-use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
-
-/// A scratch session of its own: the folders and the environment that point `hc` at them.
-/// Dropping it stops that session's core and deletes the folder, also when a test fails.
-struct Scratch {
-    /// The scratch folder, `/tmp/dogr-hc-test-<pid>`.
-    root: PathBuf,
-    /// The session name, `test-<pid>`.
-    session: String,
-    /// The environment every `hc` of this test gets.
-    env: Vec<(OsString, OsString)>,
-}
-
-impl Scratch {
-    /// Creates the folders, an empty `.zshrc` (no history is kept) and the environment.
-    ///
-    /// # Returns
-    /// The scratch session; the core is not started yet.
-    fn new() -> Scratch {
-        let pid = std::process::id();
-        let root = PathBuf::from(format!("/tmp/dogr-hc-test-{pid}"));
-        let session = format!("test-{pid}");
-        for dir in ["home", "zdot", "state", "config", "data", "cache"] {
-            std::fs::create_dir_all(root.join(dir)).unwrap();
-        }
-        std::fs::write(root.join("zdot/.zshrc"), "PROMPT='%% '\nSAVEHIST=0\n").unwrap();
-        let path = |d: &str| OsString::from(root.join(d));
-        let env = vec![
-            ("HC_SESSION".into(), OsString::from(&session)),
-            ("XDG_STATE_HOME".into(), path("state")),
-            ("XDG_CONFIG_HOME".into(), path("config")),
-            ("XDG_DATA_HOME".into(), path("data")),
-            ("XDG_CACHE_HOME".into(), path("cache")),
-            ("HOME".into(), path("home")),
-            ("ZDOTDIR".into(), path("zdot")),
-        ];
-        Scratch { root, session, env }
-    }
-
-    /// Runs `hc <args>` in the scratch environment and returns whether it succeeded.
-    fn hc(&self, args: &[&str]) -> bool {
-        Command::new("hc")
-            .args(args)
-            .envs(self.env.iter().map(|(k, v)| (k, v)))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    }
-
-    /// How the client launches `hc connect` for this session.
-    fn launch(&self) -> Launch {
-        Launch {
-            program: "hc".into(),
-            env: self.env.clone(),
-        }
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        // Stop only the scratch session; a path outside /tmp/dogr-hc-test-* is never removed.
-        self.hc(&["server", "stop"]);
-        // A string prefix on purpose: `Path::starts_with` compares whole path components, so it would never match here.
-        if self
-            .root
-            .to_string_lossy()
-            .starts_with("/tmp/dogr-hc-test-")
-        {
-            let _ = std::fs::remove_dir_all(&self.root);
-        }
-    }
-}
 
 /// The text of every row of the screen, trailing blanks cut.
 fn screen_lines(vt: &mut Vt) -> Vec<String> {
@@ -168,7 +94,7 @@ fn a_typed_command_shows_its_output_on_the_screen() {
     {
         panic!("`hc` is not on PATH; install herdr-core to run this check");
     }
-    let scratch = Scratch::new();
+    let scratch = IsolatedSession::new();
     assert!(
         scratch.hc(&["server", "start"]),
         "the scratch core did not start"

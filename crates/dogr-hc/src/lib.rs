@@ -7,3 +7,5 @@
 #[rustfmt::skip]
 pub mod hc;
 pub use hc::*;
+
+pub mod scratch;
