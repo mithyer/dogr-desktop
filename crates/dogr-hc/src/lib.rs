@@ -9,3 +9,8 @@ pub mod hc;
 pub use hc::*;
 
 pub mod scratch;
+
+/// Machines, spaces and panes as plain data (the grouping Collie uses).
+pub mod machines;
+pub mod watch;
+pub mod world;

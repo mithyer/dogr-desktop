@@ -8,7 +8,10 @@
 //! `test-<pid>`, the four `XDG_*` folders, `HOME` and `ZDOTDIR` under `/tmp/dogr-hc-test-<pid>`; the owner's
 //! `default` session and Herdr.app are never touched, and the folder is removed when the test ends.
 
+use dogr_hc::machines::{AddRequest, add_machine, remove_machine};
 use dogr_hc::scratch::IsolatedSession;
+use dogr_hc::watch::{Watch, watch};
+use dogr_hc::world::{AgentStatus, Connection, World};
 use dogr_hc::{Core, Stream};
 use dogr_term::vt::Vt;
 use serde_json::json;
@@ -164,4 +167,237 @@ fn a_typed_command_shows_its_output_on_the_screen() {
 
     core.call("terminal.kill", json!({ "terminal": address }))
         .expect("terminal.kill");
+}
+
+/// Fails the test unless `hc` runs.
+fn need_hc() {
+    if !Command::new("hc")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        panic!("`hc` is not on PATH; install herdr-core to run this check");
+    }
+}
+
+/// Reads the watch until `done` is true of a world, or fails after 20 seconds.
+///
+/// # Parameters
+/// - `watch`: the watch to read.
+/// - `done`: whether this world is the one waited for.
+/// - `what`: what is waited for, for the failure message.
+///
+/// # Returns
+/// The world that satisfied `done`.
+fn world_until(watch: &Watch, done: impl Fn(&World) -> bool, what: &str) -> World {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut last = None;
+    while Instant::now() < deadline {
+        while let Ok(world) = watch.updates.try_recv() {
+            if done(&world) {
+                return world;
+            }
+            last = Some(world);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("timed out waiting for {what}; the last world was {last:#?}");
+}
+
+/// The watch shows a terminal as a pane of a space, takes the name and order of the space from the layout document
+/// (the one herdr-app and Collie write), follows a new terminal and a removed one, and calls the shell of a terminal
+/// without an agent a shell.
+#[test]
+#[ignore = "starts an isolated herdr-core session and needs `hc` on PATH"]
+fn the_watch_follows_terminals_and_documents() {
+    need_hc();
+    let scratch = IsolatedSession::new();
+    assert!(
+        scratch.hc(&["server", "start"]),
+        "the scratch core did not start"
+    );
+    let core = Core::connect(&scratch.launch()).expect("connect to the scratch core");
+    let sleeper = || vec!["/bin/sleep".to_owned(), "600".to_owned()];
+    let labels = |space: &str, tab: &str| json!({"herdr.space": space, "herdr.tab": tab});
+    let first = core
+        .run(sleeper(), None, labels("sp1", "tb1"), None, None, json!({}))
+        .expect("terminal.run");
+
+    let watch = watch(core.clone()).expect("start the watch");
+    // Without a document the space is named after the folder of the terminal (or its id) and is not "named".
+    let world = world_until(&watch, |w| w.pane(&first).is_some(), "the first terminal");
+    assert_eq!(world.machines.len(), 1, "only this machine is known");
+    let space = &world.machines[0].spaces[0];
+    assert_eq!(space.id, "sp1");
+    assert!(!space.named);
+    assert_eq!(space.pane_count(), 1);
+    let pane = world.pane(&first).expect("the pane");
+    assert_eq!(pane.agent, "shell");
+    // Like Collie: a program that reports no status is `unknown`, not `idle`.
+    assert_eq!(pane.status, AgentStatus::Unknown);
+
+    // A second space and a document that names and orders both.
+    let second = core
+        .run(sleeper(), None, labels("sp2", "tb2"), None, None, json!({}))
+        .expect("terminal.run");
+    let version = core
+        .call("doc.get", json!({"name": "herdr-app"}))
+        .expect("doc.get")["version"]
+        .as_u64()
+        .unwrap_or(0);
+    core.call(
+        "doc.set",
+        json!({"name": "herdr-app", "version": version, "value": {"spaces": [
+            {"id": "sp2", "name": "second", "folder": "/tmp", "tabs": [{"id": "tb2", "name": "work"}]},
+            {"id": "sp1", "name": "first", "folder": "/tmp", "tabs": [{"id": "tb1", "name": ""}]},
+        ]}}),
+    )
+    .expect("doc.set");
+    let world = world_until(
+        &watch,
+        |w| {
+            let spaces = &w.machines[0].spaces;
+            spaces.len() == 2 && spaces[0].id == "sp2" && spaces[0].named
+        },
+        "the document to name and order the spaces",
+    );
+    let spaces = &world.machines[0].spaces;
+    assert_eq!(
+        (spaces[0].label.as_str(), spaces[1].label.as_str()),
+        ("second", "first")
+    );
+    assert_eq!(spaces[0].tabs[0].label, "work");
+    assert!(world.pane(&second).is_some());
+
+    // A killed terminal leaves its space; an empty space is dropped.
+    core.call("terminal.kill", json!({"terminal": second}))
+        .expect("terminal.kill");
+    let world = world_until(
+        &watch,
+        |w| w.pane(&second).is_none(),
+        "the removal of the second terminal",
+    );
+    assert_eq!(world.machines[0].spaces.len(), 1);
+    core.call("terminal.kill", json!({"terminal": first}))
+        .expect("terminal.kill");
+    world_until(
+        &watch,
+        |w| w.machines[0].spaces.is_empty(),
+        "no spaces left",
+    );
+    // Dropping the watch ends its threads; the scratch session goes with `scratch`.
+    drop(watch);
+}
+
+/// Runs `hc` in the scratch environment but in another session, and reports whether it succeeded.
+fn hc_in_session(scratch: &IsolatedSession, session: &str, args: &[&str]) -> bool {
+    Command::new("hc")
+        .args(args)
+        .envs(scratch.launch().env.iter().map(|(k, v)| (k, v)))
+        .env("HC_SESSION", session)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// A machine is added through the core's own call, listed with its connection, gets a terminal that the watch shows
+/// under that machine, answers a wrong target with a word we can act on, and is forgotten again. The "other machine"
+/// is a second scratch session reached through `sh -c` (`--via`), so no network and no real computer are touched.
+#[test]
+#[ignore = "starts isolated herdr-core sessions and needs `hc` on PATH"]
+fn a_machine_is_added_listed_used_and_removed() {
+    need_hc();
+    let scratch = IsolatedSession::new();
+    assert!(
+        scratch.hc(&["server", "start"]),
+        "the scratch core did not start"
+    );
+    let core = Core::connect(&scratch.launch()).expect("connect to the scratch core");
+    let other = format!("other-{}", std::process::id());
+    let watch = watch(core.clone()).expect("start the watch");
+
+    let request = AddRequest {
+        name: "loop".into(),
+        session: other.clone(),
+        via: "sh -c".into(),
+        ..Default::default()
+    };
+    let info = add_machine(&core, &request).expect("machine.add through sh -c");
+    assert_eq!(info.name, "loop");
+    watch.refresh();
+    let world = world_until(
+        &watch,
+        |w| {
+            w.machines.len() == 2
+                && w.machines[1]
+                    .info
+                    .as_ref()
+                    .is_some_and(|i| i.connection == Connection::Connected)
+        },
+        "the machine to show as connected",
+    );
+    assert_eq!(world.machines[1].name.as_deref(), Some("loop"));
+
+    // A terminal started on that machine appears under it, in a space of its own.
+    let address = core
+        .run(
+            vec!["/bin/sleep".into(), "600".into()],
+            None,
+            json!({"herdr.space": "spr", "herdr.tab": "tbr"}),
+            Some("loop"),
+            None,
+            json!({}),
+        )
+        .expect("terminal.run on the machine");
+    assert!(
+        address.starts_with("loop/"),
+        "a remote terminal is addressed `machine/tN`: {address}"
+    );
+    let world = world_until(
+        &watch,
+        |w| w.machines.get(1).is_some_and(|m| m.pane_count() == 1),
+        "the remote terminal under its machine",
+    );
+    assert_eq!(
+        world.machines[0].pane_count(),
+        0,
+        "it does not appear on this machine"
+    );
+    assert!(world.pane(&address).is_some());
+
+    // The same name again, and a target that cannot be reached, answer with words the screen can act on.
+    let again = add_machine(&core, &request).expect_err("the name is taken");
+    assert!(
+        matches!(
+            again,
+            dogr_hc::machines::AddError::NameTaken | dogr_hc::machines::AddError::AlreadyAdded
+        ),
+        "{again:?}"
+    );
+    let nowhere = AddRequest {
+        target: "dogr@127.0.0.1:1".into(),
+        name: "nowhere".into(),
+        ..Default::default()
+    };
+    let refused = add_machine(&core, &nowhere).expect_err("nothing listens on port 1");
+    eprintln!("a refused target answers: {refused:?}");
+
+    core.call("terminal.kill", json!({"terminal": address}))
+        .expect("terminal.kill");
+    remove_machine(&core, "loop").expect("machine.rm");
+    watch.refresh();
+    world_until(
+        &watch,
+        |w| w.machines.len() == 1,
+        "the machine to be forgotten",
+    );
+    drop(watch);
+    // The other session was started by the add; stop it too (the scratch folder holds both).
+    assert!(
+        hc_in_session(&scratch, &other, &["server", "stop"]),
+        "stop the other scratch session"
+    );
 }
