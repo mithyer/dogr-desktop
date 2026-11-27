@@ -1,0 +1,15 @@
+Dogr Desktop
+
+This product includes or is derived from the following software. Each copied file keeps its
+original license header; add an entry here when a file is copied (source path, upstream commit).
+
+herdr-app (https://github.com/herdrdev/herdr-app), Apache License 2.0
+  Used as the reference for the terminal, the herdr-core client and the SSH machine flow.
+  Copied files: none yet.
+
+herdr-core (https://github.com/herdrdev/herdr-core), Apache License 2.0
+  Run as a separate program (`hc`); its protocol is described in its schema folder.
+
+gpui-kit and GPUI Fast (https://github.com/longbridge/gpui-kit, https://github.com/longbridge/gpui-fast),
+Apache License 2.0
+  Used as dependencies for the user interface.

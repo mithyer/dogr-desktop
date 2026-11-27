@@ -1,0 +1,8 @@
+# Dogr Desktop workspace. Crates are added as each part is built; the roles are in AGENTS.md.
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+publish = false

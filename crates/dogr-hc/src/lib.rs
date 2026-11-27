@@ -1,0 +1,4 @@
+//! The client of herdr-core (`hc`): one framed connection through `hc connect`,
+//! JSON-RPC on channel 0 and terminal byte streams on their own channels.
+//!
+//! Planned source: herdr-app `src/hc.rs` and `src/core_bin.rs` (Apache-2.0, listed in NOTICE).

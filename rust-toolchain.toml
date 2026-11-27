@@ -1,0 +1,3 @@
+# The version herdr-app builds with; gpui-kit and the vendored GPUI code are tested against it.
+[toolchain]
+channel = "1.95.0"

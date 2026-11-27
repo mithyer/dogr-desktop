@@ -1,0 +1,92 @@
+# AGENTS.md
+
+## Project summary
+
+Dogr Desktop is the desktop sibling of the Dogr iOS app. It is a native GPUI app, macOS first, with Linux and
+Windows to follow, for terminals and coding agents that run on this computer or on machines reached over SSH.
+The repository is a submodule of `herdogr-v2` (path `dogr-desktop/`); the iOS app, Collie (the web UI and bridge for
+terminal agents) and the design notes (Chinese wiki pages) live there. Read `home.md` and `dogr-desktop.md` in the
+parent repository for the design, the decisions and the verification records.
+
+The app does not run terminals itself. A local [herdr-core](https://github.com/herdrdev/herdr-core) (`hc`) runs them
+and keeps the connections to other machines (the system `ssh` binary, as in
+[herdr-app](https://github.com/herdrdev/herdr-app)). The app talks to the core through `hc connect`.
+
+## Scope
+
+Decisions of 2026-11-27 (owner):
+
+| Area | Version 1 | Later |
+|---|---|---|
+| Platform | macOS (Apple Silicon first) | Linux, Windows; keep code portable from the start |
+| Machines | this computer and SSH machines (hc over system `ssh`, hc installed there on request) | machines reached only through Collie: Tailscale, own domain, LAN, tailcat, iroh |
+| Terminal | native: libghostty screen state, drawn on GPUI | none |
+| Chat view | **reserved, not built**: no WebView, no Collie code, no web dependency | Collie pages in a WebView (the iOS `pane-web` bundle), checked lazily when the user opens the chat view; a machine without Collie stays a plain terminal machine |
+| Layout | the iPad layout: machines, spaces, terminal in three resizable columns (landscape iPad ratios 16%, 22%, 62%), columns collapse when the window is narrow | herdr-app style tabs and splits |
+| Notifications | local system notifications while the app runs | relay push (`push.dogr.dev`) when the window is closed |
+| Left out on purpose | in-app purchases, rating requests, TestFlight and install-channel logic, notification extension, app icon and launch page logic, QR camera (paste a link instead) | |
+
+Every other feature of the iOS app is wanted on the desktop; when one is not clear, ask the owner before dropping it.
+
+## Layout (planned)
+
+```text
+Cargo.toml, rust-toolchain.toml   # one workspace; Rust 1.95.0; Zig 0.16.0 is needed once ghostty-sys is added
+crates/dogr-app/                  # the binary: window, three-column screen, settings
+crates/dogr-term/                 # terminal screen state and its drawing (from herdr-app, see NOTICE)
+crates/dogr-hc/                   # the herdr-core client (framed JSON-RPC over `hc connect`, terminal streams)
+crates/dogr-remote/               # adding machines, installing hc, the SSH flow (system `ssh`)
+crates/dogr-platform/             # one small module per OS difference (secrets, notifications, keep awake, links)
+crates/dogr-kit/                  # RESERVED for the chat view (Collie data layer in QuickJS); nothing may depend on it yet
+NOTICE                            # attribution for code copied from herdr-app and others
+```
+
+Generated inputs (the bundled Collie JS core, the pane page, the shared string table `strings.csv`, the colour
+themes) are built in the parent repository and read from there at build time; they are never committed here.
+
+## Rules
+
+1. **Everything in this repository is English**: code, comments, commit messages, docs. Wiki pages about this
+   project are written in Chinese, but they live in the parent repository, not here.
+2. **Commit format:** `<type>(<scope>): <English summary>`, for example `feat(term): draw the cursor`. Types: `feat`,
+   `fix`, `refactor`, `test`, `docs`, `chore`, `build`. Scopes: `app`, `term`, `hc`, `remote`, `platform`, `kit`,
+   `repo`. Commit at sensible points when a unit of work is finished and verified; do not push unless asked.
+3. **Comment what matters.** Every type, field and function gets a comment; public API uses the standard
+   documentation style with every parameter and the return value described. Comment key logic that is hard to
+   understand or risky to change. When something has tests, add one line such as `// TEST:hc_frames[split_header]`
+   so a later change knows which tests to revisit.
+4. **Never write secrets** (tokens, pairing codes, passwords, keys, SSH output with credentials) into code, docs,
+   logs or commit messages. Use placeholders.
+5. **UI:** GPUI through `gpui-kit` with its `gpui-fast` feature. Write against the re-exports of `gpui-kit`, never against
+   the engine crate by name, so the engine can still be switched. Every colour comes from the theme (herdr-app theme
+   files, the same as the iOS app), never from a literal; every user-visible text is a localisation key, never a literal.
+6. **Platform differences:** gate per OS only where the OS really behaves differently. A one-line `cfg!` next to the
+   quirk, with a comment saying why, is fine; anything bigger goes behind one small module per concern in
+   `dogr-platform`, never `#[cfg]` spread through shared code. Give a quirk a test on its own platform and keep the
+   other platforms' behaviour unchanged. Windows and Linux changes are checked on those systems, not only by
+   cross-compiling.
+7. **Copied code:** a file copied from herdr-app, herdr-core or another project keeps its license header and gets an
+   entry in `NOTICE` (source path and upstream commit). Do not copy from a project whose license is not Apache-2.0 or
+   similar without asking.
+8. **Build with `blaze`, not `cargo`** (`blaze check`, `blaze run`, `blaze test`). The toolchain is pinned in
+   `rust-toolchain.toml`.
+9. **The chat view is reserved.** Do not add a WebView, Collie code or any web dependency until the owner starts the
+   chat view. Keep the places it will plug into (a per-pane "terminal or chat" choice, a per-machine "has Collie"
+   flag) as plain data that can be added later.
+
+## Safety when testing
+
+- Never stop, restart or send keys to a herdr-core session or an app of the owner that is already running (the
+  `default` session, Herdr.app). Use an isolated core session with scratch `XDG_*` directories and an isolated app
+  home (`HC_SESSION`, `HERDR_APP_HOME`), and stop what you started.
+- Never run a bare herdr-app or Dogr Desktop binary (no arguments) with the real home: it opens a second window on
+  the owner's real setup.
+- Never type into a shell that runs with the real `HOME`: the keys recall and run commands from the real history.
+  Give test shells a scratch `HOME` with an empty `.zshrc`.
+- Do not start or pair with a real coding agent without the owner's permission. Use scripted fixtures or pi in an
+  isolated session, as the parent repository describes.
+
+## Reference projects (local clones, read only)
+
+`~/Documents/projects/herdr-app`, `~/Documents/projects/herdr-core`, `~/Documents/projects/gpui-kit`. They are the
+owner's clones and may be behind upstream; do not change them from here.
