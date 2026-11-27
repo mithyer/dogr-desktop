@@ -31,7 +31,7 @@ Every other feature of the iOS app is wanted on the desktop; when one is not cle
 ## Layout (planned)
 
 ```text
-Cargo.toml, rust-toolchain.toml   # one workspace; Rust 1.95.0; Zig 0.16.0 is needed once ghostty-sys is added
+Cargo.toml, rust-toolchain.toml   # one workspace; Rust 1.98.1; Zig 0.16.0 is needed once ghostty-sys is added
 crates/dogr-app/                  # the binary: window, three-column screen, settings
 crates/dogr-term/                 # terminal screen state and its drawing (from herdr-app, see NOTICE)
 crates/dogr-hc/                   # the herdr-core client (framed JSON-RPC over `hc connect`, terminal streams)

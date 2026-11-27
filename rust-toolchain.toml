@@ -1,3 +1,5 @@
-# The version herdr-app builds with; gpui-kit and the vendored GPUI code are tested against it.
+# Verified on 2026-11-27: gpui-kit 0.11 on gpui-fast 0.1.19 builds and runs with this version
+# (gpui-fast's own rust-toolchain.toml pins the same one).
 [toolchain]
-channel = "1.95.0"
+channel = "1.98.1"
+components = ["rustfmt", "clippy"]

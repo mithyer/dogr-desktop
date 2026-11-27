@@ -6,3 +6,9 @@ members = ["crates/*"]
 [workspace.package]
 edition = "2024"
 publish = false
+
+[workspace.dependencies]
+# UI toolkit on the gpui-fast engine only (the default engine, upstream gpui-pre, is switched off).
+gpui-kit = { version = "0.11", default-features = false, features = ["gpui-fast", "component", "assets"] }
+# Reads the font file's own tables (ascent, descent, line gap) for the terminal cell size.
+ttf-parser = "0.25"
