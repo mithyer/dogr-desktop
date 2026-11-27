@@ -57,3 +57,9 @@ Apache License 2.0
 JetBrains Mono (https://www.jetbrains.com/lp/mono/), SIL Open Font License 1.1
   crates/dogr-term/assets/fonts/JetBrainsMono-Variable.ttf and JetBrainsMono-Italic-Variable.ttf, copied from
   herdr-app `assets/fonts/`; the license text is next to them (OFL-JetBrainsMono.txt).
+
+iTerm2-Color-Schemes through Ghostty's themes (https://github.com/mbadolato/iTerm2-Color-Schemes), MIT License
+  crates/dogr-theme/build.rs embeds every theme file of the herdogr-v2 repository's
+  app-ios/CollieKit/Sources/CollieKit/Resources/Themes folder into the binary (never committed here): 858 themes
+  generated from Ghostty's list by that repository's tools/ghostty-themes.py, plus a few hand-made ones. The license
+  text is in that folder (LICENSE-iTerm2-Color-Schemes.txt). A credits page that shows it must exist before a release.

@@ -7,6 +7,8 @@
 //!   from a path, and reading a colour token as bytes.
 //!
 //! The bytes of a token are for the app to turn into its toolkit's colour type; the mapping lives in `dogr-app`.
+/// The list of themes to choose from (shipped ones and the person's own folder).
+pub mod catalog;
 // Copied from herdr-app (not rustfmt-formatted there); kept as it is so a later diff against upstream stays small.
 #[rustfmt::skip]
 #[allow(clippy::type_complexity, clippy::empty_line_after_doc_comments)]
@@ -49,8 +51,13 @@ pub fn by_name(name: &str) -> Option<Theme> {
     if let Some(palette) = preset(name) {
         return Some(resolve(palette, &Default::default()));
     }
-    (name == DEFAULT_NAME)
-        .then(|| from_json(DEFAULT_NAME, DOGR_FILE).expect("the shipped dogr theme file is valid"))
+    if name == DEFAULT_NAME {
+        return Some(
+            from_json(DEFAULT_NAME, DOGR_FILE).expect("the shipped dogr theme file is valid"),
+        );
+    }
+    // The themes that ship with the iOS app (embedded by `build.rs`), so `DOGR_THEME=<name>` can name any of them.
+    catalog::shipped_text(name).and_then(|text| from_json(name, text).ok())
 }
 
 /// The theme Dogr starts with.

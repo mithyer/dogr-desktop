@@ -1342,10 +1342,12 @@ version = "0.0.0"
 dependencies = [
  "csv",
  "dogr-hc",
+ "dogr-platform",
  "dogr-term",
  "dogr-theme",
  "gpui-kit",
  "regex",
+ "serde",
  "serde_json",
  "sys-locale",
 ]
