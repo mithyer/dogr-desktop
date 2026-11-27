@@ -29,6 +29,12 @@ herdr-app (https://github.com/herdrdev/herdr-app), Apache License 2.0
     crates/dogr-term/src/links.rs  <-  src/links.rs  (same; `mirror::qualify` inlined, test folder helper replaced)
     crates/dogr-term/src/win32_keys.rs  <-  src/win32_keys.rs  (unchanged)
     crates/dogr-term/assets/themes/atom-one-dark.json  <-  defaults/themes/atom-one-dark.json  (unchanged)
+    crates/dogr-theme/src/herdr.rs  <-  the colour code of src/settings.rs: `Palette`, the four presets, `ThemeFile`,
+      `parse_theme_file`, `is_light`, `hex`, `mix`, `Theme`, `resolve` (same clone and commit; only `pub` added, marked
+      `DOGR:`, and `parse_hex` replaced by a copy that needs no GPUI; byte for byte the same code as the theme oracle of
+      the herdogr-v2 repository, whose results the tests in crates/dogr-theme/tests/parity.rs compare against)
+    crates/dogr-app/src/palette.rs `apply_to_toolkit`  <-  the token mapping of `apply_theme` in src/mods.rs (same
+      meaning of each token; written for the toolkit's own theme type, not copied)
     crates/dogr-hc/src/hc.rs  <-  src/hc.rs  (same; `Core::connect` takes a `Launch` instead of calling herdr-app's
       core installer, the live test uses it; changes marked `DOGR:`)
     crates/dogr-hc/distribution/core-version  <-  distribution/core-version  (the oldest core the client works with)

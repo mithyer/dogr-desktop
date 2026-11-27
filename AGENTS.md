@@ -34,8 +34,9 @@ Every other feature of the iOS app is wanted on the desktop; when one is not cle
 Cargo.toml, rust-toolchain.toml   # one workspace; Rust 1.98.1; Zig 0.16.0 builds libghostty (ghostty-sys)
 vendor/ghostty/                   # git submodule (ghostty-org/ghostty, shallow, same commit as herdr-app); clone with --recursive
 tools/                            # clean-target.sh (+ test): cleanup of build output, run by the post-commit hook, see rule 10
-crates/dogr-app/                  # the binary: window, three-column screen, settings
+crates/dogr-app/                  # the binary: window, three-column screen (machines, spaces, terminal), settings; texts from strings.csv
 crates/ghostty-sys/               # generated bindings to libghostty-vt (build.rs runs Zig on vendor/ghostty; from herdr-app)
+crates/dogr-theme/                # themes: herdr-app's colour code (from herdr-app) and the named colours (no GPUI)
 crates/dogr-term/                 # terminal screen state (vt.rs, links.rs) and its drawing (from herdr-app, see NOTICE)
 crates/dogr-hc/                   # the herdr-core client (framed JSON-RPC over `hc connect`, terminal streams)
 crates/dogr-remote/               # adding machines, installing hc, the SSH flow (system `ssh`)
@@ -57,7 +58,7 @@ themes) are built in the parent repository and read from there at build time; th
    messages (`--worktree` checks before committing, `--all` audits every tracked file; tests:
    `python3 tools/test-check-english.py`). Never bypass the hooks with `--no-verify`.
 2. **Commit format:** `<type>(<scope>): <English summary>`, for example `feat(term): draw the cursor`. Types: `feat`,
-   `fix`, `refactor`, `test`, `docs`, `chore`, `build`. Scopes: `app`, `term`, `hc`, `remote`, `platform`, `kit`,
+   `fix`, `refactor`, `test`, `docs`, `chore`, `build`. Scopes: `app`, `term`, `theme`, `hc`, `remote`, `platform`, `kit`,
    `repo`. Commit at sensible points when a unit of work is finished and verified; do not push unless asked.
 3. **Comment what matters.** Every type, field and function gets a comment; public API uses the standard
    documentation style with every parameter and the return value described. Comment key logic that is hard to

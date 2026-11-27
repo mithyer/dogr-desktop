@@ -24,3 +24,6 @@ libc = "0.2"
 regex = "1"
 tracing = "0.1"
 base64 = "0.22"
+# Reads the shared texts table (the iOS app's strings.csv) and tells the system language.
+csv = "1"
+sys-locale = "0.3"
