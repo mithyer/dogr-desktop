@@ -1318,6 +1318,12 @@ dependencies = [
 [[package]]
 name = "dogr-app"
 version = "0.0.0"
+dependencies = [
+ "dogr-hc",
+ "dogr-term",
+ "gpui-kit",
+ "serde_json",
+]
 
 [[package]]
 name = "dogr-hc"
