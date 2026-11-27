@@ -34,13 +34,13 @@ Every other feature of the iOS app is wanted on the desktop; when one is not cle
 Cargo.toml, rust-toolchain.toml   # one workspace; Rust 1.98.1; Zig 0.16.0 builds libghostty (ghostty-sys)
 vendor/ghostty/                   # git submodule (ghostty-org/ghostty, shallow, same commit as herdr-app); clone with --recursive
 tools/                            # clean-target.sh (+ test): cleanup of build output, run by the post-commit hook, see rule 10
-crates/dogr-app/                  # the binary: window, three-column screen (machines, spaces, terminal), settings; texts from strings.csv
+crates/dogr-app/                  # the binary: window, three-column screen (machines, spaces, terminal), settings page (settings.rs, settings_panel.rs); texts from strings.csv
 crates/ghostty-sys/               # generated bindings to libghostty-vt (build.rs runs Zig on vendor/ghostty; from herdr-app)
-crates/dogr-theme/                # themes: herdr-app's colour code (from herdr-app) and the named colours (no GPUI)
+crates/dogr-theme/                # themes: herdr-app's colour code (from herdr-app), the named colours, and the catalog of the shipped themes (embedded by build.rs, no GPUI)
 crates/dogr-term/                 # terminal screen state (vt.rs, links.rs) and its drawing (from herdr-app, see NOTICE)
 crates/dogr-hc/                   # the herdr-core client (framed JSON-RPC over `hc connect`, terminal streams)
 crates/dogr-remote/               # adding machines, installing hc, the SSH flow (system `ssh`)
-crates/dogr-platform/             # one small module per OS difference (secrets, notifications, keep awake, links)
+crates/dogr-platform/             # one small module per OS difference (settings folder, process start; later secrets, notifications, keep awake, links)
 crates/dogr-kit/                  # RESERVED for the chat view (Collie data layer in QuickJS); nothing may depend on it yet
 NOTICE                            # attribution for code copied from herdr-app and others
 ```
@@ -120,6 +120,11 @@ themes) are built in the parent repository and read from there at build time; th
   setup. Dogr Desktop (`cargo run -p dogr-app`) is safe by default: it starts its own scratch core session
   (`IsolatedSession`) and removes it on exit. `DOGR_SESSION=default` connects to the owner's real core instead; it
   attaches to and resizes real terminals, so use it only with the owner's go-ahead.
+- The settings page saves to `settings.json` in the settings folder (`DOGR_CONFIG_DIR`, else the OS's own place:
+  `~/Library/Application Support/dev.dogr.desktop` on macOS). A test must set `DOGR_CONFIG_DIR` to a scratch folder so
+  the owner's real settings are never read or written, and must never choose "My herdr-core" and press "Restart now"
+  without `DOGR_SESSION=scratch` set: the restart would open the owner's real core. The restart passes the environment
+  on, so with that variable it stays on a scratch session.
 - `ssh` ignores `$HOME` (it reads the account's real `~/.ssh` through the password database), so a scratch core still
   uses the owner's `known_hosts` and keys. A test that adds an ssh machine must use a scratch `sshd` on a spare port
   (own host key, `AuthorizedKeysFile` in a scratch folder, `SetEnv` for `PATH`, `HOME` and `XDG_*`, and a scratch
