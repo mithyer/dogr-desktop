@@ -8,8 +8,23 @@ herdr-app (https://github.com/herdrdev/herdr-app), Apache License 2.0
   Copied files:
     crates/dogr-term/src/sprites.rs  <-  src/sprites.rs  (clone of github.com/mithyer/herdr-app at 2d1464e,
       2026-11-24; import line changed, tests left out; the file has no license header upstream)
+    crates/dogr-term/src/vt.rs  <-  src/vt.rs  (same clone and commit; changes marked `DOGR:`: the theme comes from an
+      embedded theme file, `Vt::option_as_alt` replaces a patched-GPUI call, link and clipboard code unchanged;
+      the file has no license header upstream)
+    crates/dogr-term/src/links.rs  <-  src/links.rs  (same; `mirror::qualify` inlined, test folder helper replaced)
+    crates/dogr-term/src/win32_keys.rs  <-  src/win32_keys.rs  (unchanged)
+    crates/dogr-term/assets/themes/atom-one-dark.json  <-  defaults/themes/atom-one-dark.json  (unchanged)
+    crates/dogr-hc/src/hc.rs  <-  src/hc.rs  (same; `Core::connect` takes a `Launch` instead of calling herdr-app's
+      core installer, the live test uses it; changes marked `DOGR:`)
+    crates/dogr-hc/distribution/core-version  <-  distribution/core-version  (the oldest core the client works with)
+    crates/dogr-platform/src/spawn.rs  <-  src/spawn.rs  (same; comments added)
+    crates/ghostty-sys/build.rs and src/lib.rs  <-  crates/ghostty-sys/  (same; build.rs only reformatted by rustfmt)
     crates/dogr-term/src/cell_positions.rs and cell_metrics.rs are rewrites of the HERDR patches of its GPUI copy
       (`ShapedLine::with_cell_positions`, the font table reads) on the public API of gpui-fast, not copies.
+
+Ghostty (https://github.com/ghostty-org/ghostty), MIT License
+  vendor/ghostty is a git submodule (the same commit as herdr-app's); `libghostty-vt` is built from it by
+  crates/ghostty-sys/build.rs and linked statically. Its license file is in the submodule.
 
 herdr-core (https://github.com/herdrdev/herdr-core), Apache License 2.0
   Run as a separate program (`hc`); its protocol is described in its schema folder.

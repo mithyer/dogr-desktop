@@ -31,10 +31,12 @@ Every other feature of the iOS app is wanted on the desktop; when one is not cle
 ## Layout (planned)
 
 ```text
-Cargo.toml, rust-toolchain.toml   # one workspace; Rust 1.98.1; Zig 0.16.0 is needed once ghostty-sys is added
+Cargo.toml, rust-toolchain.toml   # one workspace; Rust 1.98.1; Zig 0.16.0 builds libghostty (ghostty-sys)
+vendor/ghostty/                   # git submodule (ghostty-org/ghostty, shallow, same commit as herdr-app); clone with --recursive
 tools/                            # clean-target.sh (+ test, + launchd job): scheduled cleanup of build output, see rule 10
 crates/dogr-app/                  # the binary: window, three-column screen, settings
-crates/dogr-term/                 # terminal screen state and its drawing (from herdr-app, see NOTICE)
+crates/ghostty-sys/               # generated bindings to libghostty-vt (build.rs runs Zig on vendor/ghostty; from herdr-app)
+crates/dogr-term/                 # terminal screen state (vt.rs, links.rs) and its drawing (from herdr-app, see NOTICE)
 crates/dogr-hc/                   # the herdr-core client (framed JSON-RPC over `hc connect`, terminal streams)
 crates/dogr-remote/               # adding machines, installing hc, the SSH flow (system `ssh`)
 crates/dogr-platform/             # one small module per OS difference (secrets, notifications, keep awake, links)
@@ -68,7 +70,10 @@ themes) are built in the parent repository and read from there at build time; th
    cross-compiling.
 7. **Copied code:** a file copied from herdr-app, herdr-core or another project keeps its license header and gets an
    entry in `NOTICE` (source path and upstream commit). Do not copy from a project whose license is not Apache-2.0 or
-   similar without asking.
+   similar without asking. A copied file keeps upstream's own comment density (rule 3 applies to what we write or
+   change): mark every change with a `DOGR:` comment, keep the rest as it is so a later diff against upstream stays
+   small, and add `#[rustfmt::skip]` to the module when upstream does not use rustfmt (clippy lints that fire only in
+   copied code are allowed on the module in `lib.rs`, with a comment).
 8. **Build with `cargo` only; `blaze` is not used in this project** (owner's decision of 2026-11-27: its newest
    release cannot find its own toolchain, and the last stable one only type-checks). The toolchain is pinned in
    `rust-toolchain.toml`. Before a commit run `cargo fmt --check`, `cargo clippy --workspace --all-targets` and
@@ -107,6 +112,10 @@ themes) are built in the parent repository and read from there at build time; th
 - Do not start or pair with a real coding agent without the owner's permission. Use scripted fixtures or pi in an
   isolated session, as the parent repository describes.
 
+- Live checks that start a core are `#[ignore]` tests that build their own isolated session
+  (`crates/dogr-hc/tests/live.rs`: `HC_SESSION=test-<pid>`, scratch `XDG_*`, `HOME` and `ZDOTDIR` under
+  `/tmp/dogr-hc-test-<pid>`, removed on exit). Run them with `cargo test -p dogr-hc --test live -- --ignored`, and
+  compare `ps` before and after: the owner's processes must be the same.
 ## Reference projects (local clones, read only)
 
 `~/Documents/projects/herdr-app`, `~/Documents/projects/herdr-core`, `~/Documents/projects/gpui-kit`. They are the

@@ -3,3 +3,12 @@ name = "dogr-hc"
 version = "0.0.0"
 edition.workspace = true
 publish.workspace = true
+
+[dependencies]
+dogr-platform = { path = "../dogr-platform" }
+anyhow.workspace = true
+async-channel.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+dogr-term = { path = "../dogr-term" }

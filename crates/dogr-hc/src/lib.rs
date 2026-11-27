@@ -2,3 +2,8 @@
 //! JSON-RPC on channel 0 and terminal byte streams on their own channels.
 //!
 //! Planned source: herdr-app `src/hc.rs` and `src/core_bin.rs` (Apache-2.0, listed in NOTICE).
+
+// Copied from herdr-app (not rustfmt-formatted there); kept as it is so a later diff against upstream stays small.
+#[rustfmt::skip]
+pub mod hc;
+pub use hc::*;
