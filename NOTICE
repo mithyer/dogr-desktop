@@ -11,6 +11,8 @@ herdr-app (https://github.com/herdrdev/herdr-app), Apache License 2.0
     crates/dogr-term/src/vt.rs  <-  src/vt.rs  (same clone and commit; changes marked `DOGR:`: the theme comes from an
       embedded theme file, `Vt::option_as_alt` replaces a patched-GPUI call, link and clipboard code unchanged;
       the file has no license header upstream)
+    crates/dogr-term/src/keys.rs  <-  `key_bytes`, `control_alias_bytes`, `map_key` of src/terminal.rs  (same; the Windows native
+      character input check and the Option side are left out, `Vt::option_as_alt` is used; changes marked `DOGR:`)
     crates/dogr-term/src/links.rs  <-  src/links.rs  (same; `mirror::qualify` inlined, test folder helper replaced)
     crates/dogr-term/src/win32_keys.rs  <-  src/win32_keys.rs  (unchanged)
     crates/dogr-term/assets/themes/atom-one-dark.json  <-  defaults/themes/atom-one-dark.json  (unchanged)

@@ -13,6 +13,8 @@ pub mod sprites;
 // Copied from herdr-app (not rustfmt-formatted there); kept as it is so a later diff against upstream stays small.
 // The clippy lints below fire only in copied code; they are allowed here instead of editing the copy.
 #[rustfmt::skip]
+pub mod keys;
+#[rustfmt::skip]
 pub mod links;
 #[rustfmt::skip]
 #[allow(clippy::missing_transmute_annotations, clippy::type_complexity, clippy::too_many_arguments)]
@@ -26,4 +28,17 @@ pub mod win32_keys;
 #[cfg(test)]
 pub(crate) fn test_tmp() -> std::path::PathBuf {
     std::env::var_os("DOGR_TEST_TMPDIR").map_or_else(std::env::temp_dir, Into::into)
+}
+
+// Our own code (not copied): drawing a `vt::Frame` on gpui-fast.
+pub mod paint;
+
+/// The bundled terminal font (JetBrains Mono, SIL Open Font License, see `assets/fonts`).
+pub mod fonts {
+    /// The regular face (a variable font: bold is a weight of the same file).
+    pub const REGULAR: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Variable.ttf");
+    /// The italic face.
+    pub const ITALIC: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Italic-Variable.ttf");
+    /// The family name both files register under.
+    pub const FAMILY: &str = "JetBrains Mono";
 }
