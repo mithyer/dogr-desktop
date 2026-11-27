@@ -17,6 +17,94 @@ pub struct CellMetrics {
     pub glyph_x: Pixels,
     /// Distance from the cell's top to the text baseline.
     pub baseline: Pixels,
+    /// Distance from the cell's top to the top edge of the underline.
+    pub underline: Pixels,
+    /// Thickness of the underline (at least one device pixel).
+    pub underline_thickness: Pixels,
+    /// Distance from the cell's top to the top edge of the strike-through.
+    pub strike: Pixels,
+    /// Thickness of the strike-through (at least one device pixel).
+    pub strike_thickness: Pixels,
+}
+/// Where the underline and the strike-through sit in one cell, in device pixels (see [`decoration_lines`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DecorationLines {
+    /// Distance from the cell's top to the top edge of the underline, rounded to a whole pixel.
+    pub underline: f32,
+    /// Underline thickness, a whole number of at least 1.
+    pub underline_thickness: f32,
+    /// Distance from the cell's top to the top edge of the strike-through, rounded to a whole pixel.
+    pub strike: f32,
+    /// Strike-through thickness, a whole number of at least 1.
+    pub strike_thickness: f32,
+}
+/// Places the underline and the strike-through of a cell the way herdr-app does (`font_cell_metrics`).
+///
+/// The font's own numbers (`post` underline, `OS/2` strike-through) win when present; a missing table or a zero
+/// thickness falls back to values derived from the x-height. Positions are measured up from the baseline in font
+/// units, so a positive position is above the baseline.
+///
+/// # Arguments
+/// * `underline` - the font's underline position and thickness (`post` table), if it has one.
+/// * `strike` - the font's strike-through position and thickness (`OS/2` table), if it has one.
+/// * `x_height` - the x-height in font units, for the fallbacks.
+/// * `unit` - device pixels per font unit.
+/// * `baseline` - distance from the cell's top to the baseline, in device pixels.
+///
+/// # Returns
+/// Both lines in device pixels: tops rounded to whole pixels, thicknesses rounded up to whole pixels.
+// TEST:cell_metrics::tests[font_numbers_win, missing_numbers_fall_back_to_the_x_height, zero_thickness_keeps_the_position]
+pub fn decoration_lines(
+    underline: Option<ttf_parser::LineMetrics>,
+    strike: Option<ttf_parser::LineMetrics>,
+    x_height: f32,
+    unit: f32,
+    baseline: f32,
+) -> DecorationLines {
+    let ul_thick = underline
+        .filter(|m| m.thickness > 0)
+        .map_or(x_height * unit * 0.15, |m| m.thickness as f32 * unit);
+    let st_thick = strike
+        .filter(|m| m.thickness > 0)
+        .map_or(ul_thick, |m| m.thickness as f32 * unit);
+    let ul_pos = underline
+        .filter(|m| m.thickness != 0 || m.position != 0)
+        .map_or(-ul_thick, |m| m.position as f32 * unit);
+    let st_pos = strike
+        .filter(|m| m.thickness != 0 || m.position != 0)
+        .map_or((x_height * unit + st_thick) * 0.5, |m| {
+            m.position as f32 * unit
+        });
+    DecorationLines {
+        underline: (baseline - ul_pos).round(),
+        underline_thickness: ul_thick.ceil().max(1.0),
+        strike: (baseline - st_pos).round(),
+        strike_thickness: st_thick.ceil().max(1.0),
+    }
+}
+/// The x-height of a face in font units: the `OS/2` value, else the height of the glyph `x`, else three quarters of
+/// the capital height (itself taken from `OS/2`, the glyph `H`, or three quarters of the ascent).
+fn x_height_units(face: &ttf_parser::Face, ascent: f32) -> f32 {
+    // The height of a glyph's outline box, in font units.
+    let measured = |ch: char| {
+        face.glyph_index(ch)
+            .and_then(|id| face.glyph_bounding_box(id))
+            .map(|b| (b.y_max - b.y_min) as f32)
+            .filter(|h| *h > 0.0)
+    };
+    face.x_height()
+        .filter(|h| *h > 0)
+        .map(f32::from)
+        .or_else(|| measured('x'))
+        .unwrap_or_else(|| {
+            let cap = face
+                .capital_height()
+                .filter(|h| *h > 0)
+                .map(f32::from)
+                .or_else(|| measured('H'))
+                .unwrap_or(ascent * 0.75);
+            cap * 0.75
+        })
 }
 
 /// The font a terminal cell is drawn in: ligatures off, so a cell keeps one character.
@@ -104,9 +192,82 @@ pub fn measure(
     } else {
         0.0
     };
+    let lines = decoration_lines(
+        face.underline_metrics(),
+        face.strikeout_metrics(),
+        x_height_units(&face, ascent),
+        unit,
+        baseline,
+    );
     Some(CellMetrics {
         size: size(px(width / scale), px(height / scale)),
         glyph_x: px(glyph_x / scale),
         baseline: px(baseline / scale),
+        underline: px(lines.underline / scale),
+        underline_thickness: px(lines.underline_thickness / scale),
+        strike: px(lines.strike / scale),
+        strike_thickness: px(lines.strike_thickness / scale),
     })
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ttf_parser::LineMetrics;
+    /// A font line with the given position (up from the baseline) and thickness, in font units.
+    fn line(position: i16, thickness: i16) -> Option<LineMetrics> {
+        Some(LineMetrics {
+            position,
+            thickness,
+        })
+    }
+    /// With both numbers in the font, they are used: the underline hangs below the baseline, the strike-through
+    /// crosses the x-height, both at least one pixel thick.
+    #[test]
+    fn font_numbers_win() {
+        // 14 px for 1000 units: 0.014 px per unit; baseline 14 px below the cell's top.
+        let l = decoration_lines(line(-100, 50), line(300, 50), 500.0, 0.014, 14.0);
+        assert_eq!(l.underline, 15.0); // 14 + 1.4 = 15.4 -> 15
+        assert_eq!(l.underline_thickness, 1.0); // 0.7 -> 1
+        assert_eq!(l.strike, 10.0); // 14 - 4.2 = 9.8 -> 10
+        assert_eq!(l.strike_thickness, 1.0);
+    }
+    /// With no tables, the thickness comes from the x-height, the underline sits just below the baseline and the
+    /// strike-through halfway up the x-height.
+    #[test]
+    fn missing_numbers_fall_back_to_the_x_height() {
+        let l = decoration_lines(None, None, 500.0, 0.014, 14.0);
+        // Thickness 500 * 0.014 * 0.15 = 1.05 px, rounded up to 2 (the same rule as herdr-app).
+        assert_eq!(l.underline_thickness, 2.0);
+        assert_eq!(l.strike_thickness, 2.0);
+        assert_eq!(l.underline, 15.0); // 14 + 1.05 = 15.05 -> 15
+        assert_eq!(l.strike, 10.0); // 14 - (7 + 1.05) / 2 = 9.975 -> 10
+    }
+    /// A zero thickness falls back for the thickness only; a position that is not zero is kept.
+    #[test]
+    fn zero_thickness_keeps_the_position() {
+        let l = decoration_lines(line(-200, 0), line(400, 0), 500.0, 0.014, 14.0);
+        assert_eq!(l.underline_thickness, 2.0);
+        assert_eq!(l.underline, 17.0); // 14 + 2.8 = 16.8 -> 17
+        assert_eq!(l.strike, 8.0); // 14 - 5.6 = 8.4 -> 8
+    }
+    /// The bundled font gives sensible lines at 14 px: below the baseline for the underline, above it for the
+    /// strike-through, whole pixel values.
+    #[test]
+    fn bundled_font_lines_are_sane() {
+        let face = ttf_parser::Face::parse(crate::fonts::REGULAR, 0).unwrap();
+        let unit = 14.0 / face.units_per_em() as f32;
+        let ascent = face.ascender() as f32;
+        let l = decoration_lines(
+            face.underline_metrics(),
+            face.strikeout_metrics(),
+            x_height_units(&face, ascent),
+            unit,
+            14.0,
+        );
+        assert!(l.underline > 14.0, "underline {l:?}");
+        assert!(l.strike < 14.0 && l.strike > 0.0, "strike {l:?}");
+        assert!(l.underline_thickness >= 1.0 && l.strike_thickness >= 1.0);
+        assert_eq!(l.underline, l.underline.round());
+        assert_eq!(l.strike, l.strike.round());
+    }
 }

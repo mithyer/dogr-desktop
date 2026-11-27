@@ -21,6 +21,11 @@ herdr-app (https://github.com/herdrdev/herdr-app), Apache License 2.0
       is a port of the behaviour, not a line by line copy; links, scrollbar, context menu, middle click and drops
       are left out for now)
     crates/dogr-term/src/paint.rs `paint_marked`  <-  the marked text drawing of src/terminal.rs (same; rewritten)
+    crates/dogr-term/src/paint.rs `row_decorations`, `paint_decorations`  <-  `row_decorations` and `RowOp::Decoration` painting of
+      src/terminal.rs (same; the five underline styles and the strike-through, same shapes; split into two functions, comments
+      and tests added)
+    crates/dogr-term/src/cell_metrics.rs `decoration_lines`  <-  the underline and strike-through part of `font_cell_metrics`
+      of src/terminal.rs (same; takes the numbers from `ttf-parser`'s `Face` instead of a patched-GPUI table read; tests added)
     crates/dogr-term/src/links.rs  <-  src/links.rs  (same; `mirror::qualify` inlined, test folder helper replaced)
     crates/dogr-term/src/win32_keys.rs  <-  src/win32_keys.rs  (unchanged)
     crates/dogr-term/assets/themes/atom-one-dark.json  <-  defaults/themes/atom-one-dark.json  (unchanged)

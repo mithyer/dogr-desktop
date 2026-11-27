@@ -3,7 +3,9 @@
 //!
 //! This is the first, simple version of what herdr-app's `terminal.rs` (`paint_grid`) does with its patched GPUI:
 //! it has no kitty images, no search highlights, no icon-glyph fitting and no per-row caching yet. The pieces that
-//! need engine support are in [`crate::cell_positions`] and [`crate::cell_metrics`].
+//! need engine support are in [`crate::cell_positions`] and [`crate::cell_metrics`]. Underlines and
+//! strike-throughs are drawn as shapes after the text (`paint_decorations`, from herdr-app's `RowOp::Decoration`),
+//! not by the text engine, so their position and style match Ghostty's.
 
 use crate::cell_metrics::{CellMetrics, cell_font};
 use crate::cell_positions::CellPositions;
@@ -87,6 +89,9 @@ pub fn paint_frame(
             }
         }
         paint_row_text(row, row_y, origin.x, metrics, font, window, cx);
+        // DOGR: herdr-app draws these after the text of the row too; blanks, box characters and the tail of a wide
+        // character get them as well because they are found from the cells alone.
+        paint_decorations(&row_decorations(row), row_y, origin.x, metrics, window);
     }
     if let Some(cursor) = &frame.cursor {
         let at = point(
@@ -214,16 +219,9 @@ fn paint_row_text(
             font: cell_font(font.family, first.bold, first.italic),
             color,
             background_color: None,
-            underline: first.underline.map(|style| UnderlineStyle {
-                thickness: px(1.),
-                color: Some(first.underline_color.map_or(color, hsla_of)),
-                // Only the curly style is told apart for now; double, dotted and dashed draw as a single line.
-                wavy: style == Underline::Curly,
-            }),
-            strikethrough: first.strike.then(|| StrikethroughStyle {
-                thickness: px(1.),
-                color: Some(color),
-            }),
+            // DOGR: underlines and strike-throughs are drawn by `paint_decorations`, not by the text engine.
+            underline: None,
+            strikethrough: None,
         };
         let line = window
             .text_system()
@@ -238,6 +236,164 @@ fn paint_row_text(
     }
 }
 
+/// One underline and/or strike-through over a stretch of neighbouring cells that look the same.
+#[derive(Clone, Debug, PartialEq)]
+struct Decoration {
+    /// First cell of the stretch (column).
+    from: usize,
+    /// One past the last cell of the stretch.
+    to: usize,
+    /// The underline style and colour, if any.
+    underline: Option<(Underline, Hsla)>,
+    /// The strike-through colour (the text's), if any.
+    strike: Option<Hsla>,
+}
+/// A row's underlines and strike-throughs, found from its cells alone, so blanks, sprites and the tail of a wide
+/// character get them too. Neighbours that look the same share one.
+///
+/// # Parameters
+/// - `row`: the cells of one screen row.
+///
+/// # Returns
+/// The stretches to draw, left to right; empty when no cell has either.
+// TEST:paint::tests[neighbours_share_one_decoration, different_looks_split, wide_cell_takes_its_tail, faint_dims_the_underline]
+fn row_decorations(row: &[Cell]) -> Vec<Decoration> {
+    let mut out: Vec<Decoration> = Vec::new();
+    let mut x = 0;
+    while x < row.len() {
+        let c = &row[x];
+        let start = x;
+        // A wide character's tail cell is part of it.
+        x += if c.wide { 2 } else { 1 };
+        if c.underline.is_none() && !c.strike {
+            continue;
+        }
+        let color = text_color(c);
+        // A coloured underline is dimmed with the text when the text is faint.
+        let underline = c.underline.map(|s| {
+            (
+                s,
+                c.underline_color
+                    .map_or(color, |u| hsla_of(u).opacity(color.a)),
+            )
+        });
+        let strike = c.strike.then_some(color);
+        match out.last_mut() {
+            Some(d) if d.to == start && d.underline == underline && d.strike == strike => d.to = x,
+            _ => out.push(Decoration {
+                from: start,
+                to: x,
+                underline,
+                strike,
+            }),
+        }
+    }
+    out
+}
+/// Draws the underlines and strike-throughs of one row, snapped to whole device pixels.
+///
+/// The single, double, curly, dotted and dashed styles follow Ghostty's shapes as herdr-app reproduces them
+/// (`RowOp::Decoration` in its `terminal.rs`).
+///
+/// # Parameters
+/// - `decorations`: what `row_decorations` found for the row.
+/// - `row_y`: the top of the row.
+/// - `left`: the left edge of the first cell.
+/// - `m`: cell size and line positions of the font.
+/// - `window`: the paint context.
+// TEST:none yet; checked against herdr-app's pixels by tools/compare (rows with underline and strike-through)
+fn paint_decorations(
+    decorations: &[Decoration],
+    row_y: Pixels,
+    left: Pixels,
+    m: &CellMetrics,
+    window: &mut Window,
+) {
+    if decorations.is_empty() {
+        return;
+    }
+    let cell = m.size;
+    let scale = window.scale_factor();
+    // Edges round to device pixels, so lines of neighbouring cells meet without seams.
+    let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
+    let snap_box = |b: Bounds<Pixels>| {
+        let (x0, x1) = (snap(b.origin.x), snap(b.origin.x + b.size.width));
+        let (y0, y1) = (snap(b.origin.y), snap(b.origin.y + b.size.height));
+        Bounds::new(point(x0, y0), size(x1 - x0, y1 - y0))
+    };
+    let at = |x: usize| point(left + cell.width * x as f32, row_y);
+    for d in decorations {
+        let width = cell.width * (d.to - d.from) as f32;
+        // A horizontal line of the stretch's width, `offset` below the row's top.
+        let line = |offset: Pixels, thickness: Pixels| {
+            snap_box(Bounds::new(
+                at(d.from) + point(px(0.0), offset),
+                size(width, thickness),
+            ))
+        };
+        let (top, thick) = (m.underline, m.underline_thickness);
+        match d.underline {
+            None => {}
+            Some((Underline::Single, color)) => window.paint_quad(fill(line(top, thick), color)),
+            Some((Underline::Double, color)) => {
+                // A line above and a line below where the single one is, as Ghostty draws it.
+                let top = top.min(cell.height - thick * 2.0);
+                window.paint_quad(fill(line(top - thick, thick), color));
+                window.paint_quad(fill(line(top + thick, thick), color));
+            }
+            Some((Underline::Curly, color)) => {
+                // GPUI's wave is three thicknesses tall, around its middle.
+                let offset = (top - thick).min(cell.height - thick * 3.0);
+                let style = UnderlineStyle {
+                    thickness: thick,
+                    color: Some(color),
+                    wavy: true,
+                };
+                window.paint_underline(at(d.from) + point(px(0.0), offset), width, &style);
+            }
+            Some((Underline::Dotted, color)) => {
+                // Dots wider than the line and about a dot apart, at least one a cell, as Ghostty draws them.
+                let (w, radius) = (
+                    f32::from(cell.width) * scale,
+                    std::f32::consts::FRAC_1_SQRT_2 * f32::from(thick) * scale,
+                );
+                let count = (w / (4.0 * radius))
+                    .ceil()
+                    .min((w / (3.0 * radius)).floor())
+                    .min((w / (2.0 * radius + 1.0)).floor())
+                    .max(1.0);
+                let (step, dot) = (cell.width / count, px(2.0 * radius / scale));
+                let offset = (top + (thick - dot) / 2.0).min(cell.height - dot);
+                for i in 0..(d.to - d.from) * count as usize {
+                    let b = Bounds::new(
+                        at(d.from) + point(step * (i as f32 + 0.5) - dot / 2.0, offset),
+                        size(dot, dot),
+                    );
+                    window.paint_quad(fill(b, color).corner_radii(dot / 2.0));
+                }
+            }
+            Some((Underline::Dashed, color)) => {
+                // In every cell a dash, a gap, and the start of the next dash, as Ghostty draws it.
+                let w = f32::from(cell.width) * scale;
+                let dash = (w / 3.0).floor() + 1.0;
+                for x in d.from..d.to {
+                    for (start, len) in
+                        [(0.0, dash.min(w)), (2.0 * dash, (w - 2.0 * dash).max(0.0))]
+                    {
+                        let b = Bounds::new(
+                            at(x) + point(px(start / scale), top),
+                            size(px(len / scale), thick),
+                        );
+                        window.paint_quad(fill(snap_box(b), color));
+                    }
+                }
+            }
+        }
+        if let Some(color) = d.strike {
+            window.paint_quad(fill(line(m.strike, m.strike_thickness), color));
+        }
+    }
+}
 /// Draws the cursor over its cell. A block is translucent so the character under it stays readable.
 fn paint_cursor(shape: CursorShape, color: Hsla, cell: Bounds<Pixels>, window: &mut Window) {
     let line = px(2.);
@@ -281,5 +437,99 @@ fn paint_cursor(shape: CursorShape, color: Hsla, cell: Bounds<Pixels>, window: &
                 window.paint_quad(fill(b, color));
             }
         }
+    }
+}
+#[cfg(test)]
+mod tests {
+    // Named imports, not `super::*`: that would bring in GPUI's own `test` macro, which hides the built-in `#[test]`.
+    use super::{Cell, Rgb, Underline, hsla_of, row_decorations};
+    /// A cell with a character and nothing else set.
+    fn cell(text: &str) -> Cell {
+        Cell {
+            text: text.to_owned(),
+            ..Cell::default()
+        }
+    }
+    /// A cell with a character and an underline of the given style.
+    fn underlined(text: &str, style: Underline) -> Cell {
+        Cell {
+            underline: Some(style),
+            ..cell(text)
+        }
+    }
+    /// Neighbours with the same underline share one stretch; a row without any gives nothing.
+    #[test]
+    fn neighbours_share_one_decoration() {
+        let row = [
+            cell("a"),
+            underlined("b", Underline::Single),
+            underlined("c", Underline::Single),
+            underlined("d", Underline::Single),
+            cell("e"),
+        ];
+        let found = row_decorations(&row);
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].from, found[0].to), (1, 4));
+        assert!(row_decorations(&[cell("a"), cell("b")]).is_empty());
+    }
+    /// A different style, or a different text colour, starts a new stretch; a gap does too.
+    #[test]
+    fn different_looks_split() {
+        let red = Cell {
+            fg: Rgb(255, 0, 0),
+            ..underlined("c", Underline::Single)
+        };
+        let row = [
+            underlined("a", Underline::Single),
+            underlined("b", Underline::Double),
+            red,
+            cell(" "),
+            underlined("e", Underline::Single),
+        ];
+        let spans: Vec<_> = row_decorations(&row)
+            .iter()
+            .map(|d| (d.from, d.to))
+            .collect();
+        assert_eq!(spans, vec![(0, 1), (1, 2), (2, 3), (4, 5)]);
+    }
+    /// A wide character covers its tail cell, and the stretch goes on across it.
+    #[test]
+    fn wide_cell_takes_its_tail() {
+        let wide = Cell {
+            wide: true,
+            ..underlined("\u{4f60}", Underline::Single)
+        };
+        // The tail cell carries nothing itself; the next cell looks like the wide one.
+        let row = [wide, cell(""), underlined("x", Underline::Single)];
+        let found = row_decorations(&row);
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].from, found[0].to), (0, 3));
+    }
+    /// Blank cells are underlined and struck through too, and a strike-through alone has no underline.
+    #[test]
+    fn blanks_get_decorations() {
+        let struck = Cell {
+            strike: true,
+            ..cell("")
+        };
+        let found = row_decorations(&[struck, underlined("", Underline::Dashed)]);
+        assert_eq!(found.len(), 2);
+        assert!(found[0].underline.is_none() && found[0].strike.is_some());
+        assert!(matches!(found[1].underline, Some((Underline::Dashed, _))));
+    }
+    /// Faint text dims its underline, a coloured one included; an undimmed cell keeps both opaque.
+    #[test]
+    fn faint_dims_the_underline() {
+        let faint = Cell {
+            faint: true,
+            underline_color: Some(Rgb(255, 0, 0)),
+            ..underlined("a", Underline::Single)
+        };
+        let found = row_decorations(&[faint]);
+        let (_, colour) = found[0].underline.unwrap();
+        assert_eq!(colour.a, 0.6);
+        assert_eq!(colour, hsla_of(Rgb(255, 0, 0)).opacity(0.6));
+        let plain = row_decorations(&[underlined("a", Underline::Single)]);
+        assert_eq!(plain[0].underline.unwrap().1.a, 1.0);
     }
 }
