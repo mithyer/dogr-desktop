@@ -32,6 +32,7 @@ Every other feature of the iOS app is wanted on the desktop; when one is not cle
 
 ```text
 Cargo.toml, rust-toolchain.toml   # one workspace; Rust 1.98.1; Zig 0.16.0 is needed once ghostty-sys is added
+tools/                            # clean-target.sh (+ test, + launchd job): scheduled cleanup of build output, see rule 10
 crates/dogr-app/                  # the binary: window, three-column screen, settings
 crates/dogr-term/                 # terminal screen state and its drawing (from herdr-app, see NOTICE)
 crates/dogr-hc/                   # the herdr-core client (framed JSON-RPC over `hc connect`, terminal streams)
@@ -68,15 +69,31 @@ themes) are built in the parent repository and read from there at build time; th
 7. **Copied code:** a file copied from herdr-app, herdr-core or another project keeps its license header and gets an
    entry in `NOTICE` (source path and upstream commit). Do not copy from a project whose license is not Apache-2.0 or
    similar without asking.
-8. **Prefer `blaze`; fall back to `cargo` only where `blaze` cannot do the job.** Use `blaze check` for type checks
-   (verified on blaze 0.20261027.0, the last non-prerelease). `blaze build`, `blaze run` and `blaze test` do not work
-   for this project yet (about 63 functions in gpui, objc2 and serde_json are unsupported by its code generator), so
-   build, run and test with `cargo` until that changes; recheck after each blaze release. If `blaze check` fails with
-   `a scoped thread panicked`, run `blaze stop` and move `~/.cache/ra-jit` aside (a stale cache fixed it once). The
-   toolchain for `cargo` is pinned in `rust-toolchain.toml`; `blaze` ignores it and uses its own nightly.
+8. **Build with `cargo` only; `blaze` is not used in this project** (owner's decision of 2026-11-27: its newest
+   release cannot find its own toolchain, and the last stable one only type-checks). The toolchain is pinned in
+   `rust-toolchain.toml`. Before a commit run `cargo fmt --check`, `cargo clippy --workspace --all-targets` and
+   `cargo test --workspace`.
 9. **The chat view is reserved.** Do not add a WebView, Collie code or any web dependency until the owner starts the
    chat view. Keep the places it will plug into (a per-pane "terminal or chat" choice, a per-machine "has Collie"
    flag) as plain data that can be added later.
+10. **Build output is disposable and is cleaned by a schedule** (a GPUI workspace builds to many GB and the disk is
+    tight). Rules:
+    - `target/` stays inside the workspace and is git-ignored. Never commit it, never move it elsewhere by
+      `CARGO_TARGET_DIR`, never point a second project at this one's `target/`.
+    - Throw-away experiments (spikes, reproductions, comparisons) live in `/tmp/dogr-<name>/`, never inside the
+      repository and never in the reference clones; the cleanup finds them by that name.
+    - Do not install extra toolchains "for a try" and leave them: this project uses the one in
+      `rust-toolchain.toml`; remove any other with `rustup toolchain uninstall <name>` when the try is over.
+    - `tools/clean-target.sh` is the one way to clean: a dry run by default, `--apply` to delete. It removes a
+      target idle for 14 days (scratch under `/tmp/dogr-*`: 3 days), and a target over 12 GB is trimmed in this
+      order until it fits: `incremental` folders, `rust-analyzer`, the whole target (only when it has not changed
+      for a day). It does nothing while cargo, rustc or clippy-driver runs, and refuses anything that is not a
+      cargo `target` (named `target`, not a symlink, with cargo's `CACHEDIR.TAG` and a `Cargo.toml` beside it).
+      Other projects' targets are only touched when named with `--root` or `--scan`.
+    - `tools/clean-target-job.sh install` makes it run every day at 10:30 on macOS (launchd). Linux (systemd timer
+      or cron) and Windows (Task Scheduler) follow when those platforms are built.
+    - Change the numbers in `tools/clean-target.sh`, its help text, this rule and `dogr-desktop.md` together, and run
+      `sh tools/test-clean-target.sh` and `shellcheck -s sh tools/*.sh`.
 
 ## Safety when testing
 
