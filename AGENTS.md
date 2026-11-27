@@ -102,7 +102,8 @@ themes) are built in the parent repository and read from there at build time; th
       Other projects' targets are only touched when named with `--root` or `--scan`.
     - It runs by itself: `tools/hooks/post-commit` (enabled by `tools/install-hooks.sh`, the same one that enables the
       English-only check) starts `clean-target.sh --apply` in the background after a commit, at most once every 12
-      hours, never delays or fails the commit, and logs to `.git/clean-target.log`. A run that found cargo busy does
+      hours, never delays or fails the commit, and logs to `clean-target.log` in the git directory (`git rev-parse
+      --git-dir`; in a submodule that is under the parent's `.git/modules`). A run that found cargo busy does
       not count. There is deliberately no timer: a macOS launchd job has no permission to read `~/Documents`
       (tested 2026-11-27, "Operation not permitted") and would need Full Disk Access for `/bin/sh`. A clone that has
       not run the hook installer, or that nobody commits to, is not cleaned: run the script by hand then.
