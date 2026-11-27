@@ -6,7 +6,7 @@
 use gpui_kit::SharedString;
 use std::collections::HashMap;
 use std::fmt::Display;
-use std::sync::OnceLock;
+use std::sync::{Arc, RwLock};
 
 /// The table text (`table,key,en,de,es,ko,ja,zh,zh-TW,ru,it,fr,pt,tr`), or empty when the build found no file.
 const EMBEDDED: &str = include_str!(concat!(env!("OUT_DIR"), "/strings.csv"));
@@ -143,20 +143,89 @@ pub fn column_for(tag: &str) -> &'static str {
         .unwrap_or("en")
 }
 
-/// The language to show: `DOGR_LANG` if set (for pictures and checks), else the system's, else English.
-pub fn detect() -> &'static str {
-    if let Ok(forced) = std::env::var("DOGR_LANG") {
-        return column_for(&forced);
+/// Picks the language to show from the three places it can come from.
+///
+/// # Parameters
+/// - `forced`: the `DOGR_LANG` environment variable (for pictures and checks); it wins when set.
+/// - `setting`: the person's choice: a language column, or `system` / empty / `None` for no choice.
+/// - `system`: the system's locale tag.
+///
+/// # Returns
+/// A column name of [`LANGUAGES`]; English when nothing is known.
+/// TEST:i18n::tests[the_environment_beats_the_setting_which_beats_the_system]
+pub fn choose(forced: Option<&str>, setting: Option<&str>, system: Option<&str>) -> &'static str {
+    if let Some(forced) = forced.filter(|f| !f.trim().is_empty()) {
+        return column_for(forced);
     }
-    sys_locale::get_locale().map_or("en", |tag| column_for(&tag))
+    if let Some(chosen) = setting.filter(|s| !s.trim().is_empty() && *s != "system") {
+        return column_for(chosen);
+    }
+    system.map_or("en", column_for)
 }
 
-/// The texts in use; set once, at the first use.
-static CURRENT: OnceLock<Strings> = OnceLock::new();
+/// The language to show at start: `DOGR_LANG` if set, else the stored choice, else the system's, else English.
+///
+/// # Parameters
+/// - `setting`: the stored language setting (`None` or `system` for no choice).
+pub fn detect_with(setting: Option<&str>) -> &'static str {
+    let forced = std::env::var("DOGR_LANG").ok();
+    choose(
+        forced.as_deref(),
+        setting,
+        sys_locale::get_locale().as_deref(),
+    )
+}
+
+/// The texts in use and their language. `None` until the first use. A lock, not a one-time cell, because the settings
+/// page switches the language while the app runs.
+static CURRENT: RwLock<Option<(&'static str, Arc<Strings>)>> = RwLock::new(None);
 
 /// The texts in use (the detected language, read from the embedded table at the first call).
-fn current() -> &'static Strings {
-    CURRENT.get_or_init(|| Strings::parse(EMBEDDED, detect()))
+fn current() -> Arc<Strings> {
+    if let Some((_, strings)) = CURRENT.read().expect("texts lock").as_ref() {
+        return strings.clone();
+    }
+    let mut guard = CURRENT.write().expect("texts lock");
+    let (_, strings) = guard.get_or_insert_with(|| {
+        let language = detect_with(None);
+        (language, Arc::new(Strings::parse(EMBEDDED, language)))
+    });
+    strings.clone()
+}
+
+/// Switches the language of every text asked for after this call.
+///
+/// # Parameters
+/// - `tag`: a column name or locale tag; an unknown one gives English.
+// TEST:i18n::tests[switching_the_language_changes_the_texts]
+pub fn set_language(tag: &str) {
+    let language = column_for(tag);
+    *CURRENT.write().expect("texts lock") =
+        Some((language, Arc::new(Strings::parse(EMBEDDED, language))));
+}
+
+/// Switches the language to a saved setting: a language column, or `system` for the system's language.
+///
+/// Unlike the start, the environment variable `DOGR_LANG` does not win here: the person has just chosen.
+///
+/// # Parameters
+/// - `setting`: the language setting.
+pub fn set_from_setting(setting: &str) {
+    set_language(choose(
+        None,
+        Some(setting),
+        sys_locale::get_locale().as_deref(),
+    ));
+}
+
+/// The column of the language in use.
+pub fn language() -> &'static str {
+    current();
+    CURRENT
+        .read()
+        .expect("texts lock")
+        .as_ref()
+        .map_or("en", |(language, _)| language)
 }
 
 /// The text of a key in the language in use.
@@ -210,6 +279,34 @@ mod tests {
         ] {
             assert_eq!(column_for(tag), want, "{tag}");
         }
+    }
+
+    #[test]
+    fn the_environment_beats_the_setting_which_beats_the_system() {
+        assert_eq!(choose(Some("de"), Some("zh"), Some("fr")), "de");
+        assert_eq!(choose(None, Some("zh-TW"), Some("fr")), "zh-TW");
+        assert_eq!(choose(None, Some("system"), Some("fr-FR")), "fr");
+        assert_eq!(choose(None, None, Some("pt-BR")), "pt");
+        // An empty value counts as not set; nothing known gives English.
+        assert_eq!(choose(Some(" "), Some(""), None), "en");
+    }
+
+    /// The language is process-wide, so this is the only test that changes it.
+    #[test]
+    fn switching_the_language_changes_the_texts() {
+        if EMBEDDED.is_empty() {
+            eprintln!("skipped: the texts table was not found at build time");
+            return;
+        }
+        set_language("en");
+        assert_eq!(language(), "en");
+        let english = t("settings.title");
+        set_language("zh");
+        assert_eq!(language(), "zh");
+        assert_ne!(t("settings.title"), english);
+        set_language("xx");
+        assert_eq!(language(), "en");
+        assert_eq!(t("settings.title"), english);
     }
 
     #[test]

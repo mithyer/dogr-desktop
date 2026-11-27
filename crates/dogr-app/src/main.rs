@@ -1,86 +1,129 @@
 //! Dogr Desktop: the window and the three-column screen (machines, spaces, terminal).
 //!
-//! Settings by environment (until a settings page exists): `DOGR_THEME` is a theme name (`dogr`, `graphite`, `ink`,
-//! `moss`, `paper`) or the path of a herdr-app theme file; `DOGR_LANG` is a language (`en`, `de`, `zh`, ...), else the
-//! system's is used.
+//! The person's choices (theme, language, text size, which herdr-core) are made in the settings page (the gear in the
+//! machines column, or Cmd+, / Ctrl+,) and kept in `settings.json` in the settings folder
+//! (`dogr_platform::dirs::config_dir`; `DOGR_CONFIG_DIR` names another folder, which is how checks avoid the real one).
+//! The person's own theme files go in `themes/` next to it.
 //!
-//! Safety: by default the window runs against an isolated scratch herdr-core session (`IsolatedSession`: its own
-//! session name, `XDG_*` and `HOME` folders under /tmp). It never connects to the owner's `default` session, and the
-//! session is stopped and its folder removed when the app ends. `DOGR_SESSION=default` connects to the owner's own core
-//! instead (their terminals and machines; everything done in the window is then real).
-use dogr_app::palette::{self, Palette};
+//! Environment variables win for a run and are never saved: `DOGR_THEME` is a theme name or the path of a herdr-app
+//! theme file; `DOGR_LANG` is a language (`en`, `de`, `zh`, ...); `DOGR_SESSION` is `default` (the owner's own core) or
+//! `scratch` (a throw-away one).
+//!
+//! Safety: unless the person chose their own core, the window runs against an isolated scratch herdr-core session
+//! (`IsolatedSession`: its own session name, `XDG_*` and `HOME` folders under /tmp). It never connects to the owner's
+//! `default` session, and the session is stopped and its folder removed when the app ends. The own core
+//! (`DOGR_SESSION=default`, or the setting) shows the owner's own terminals and machines; everything done in the
+//! window is then real.
+use dogr_app::i18n;
 use dogr_app::session;
-use dogr_app::ui::DogrApp;
+use dogr_app::settings::{SessionKind, Settings};
+use dogr_app::ui::{self, DogrApp, Startup};
 use dogr_hc::scratch::IsolatedSession;
 use dogr_term::fonts;
+use dogr_theme::catalog::Catalog;
 use gpui_kit::*;
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// The theme to use: `DOGR_THEME` when it names a theme or a readable theme file, else the default.
-fn chosen_theme() -> dogr_theme::Theme {
-    match std::env::var("DOGR_THEME") {
-        Ok(spec) => dogr_theme::load(&spec).unwrap_or_else(|why| {
-            eprintln!("{why}; using the default theme");
-            dogr_theme::default_theme()
-        }),
-        Err(_) => dogr_theme::default_theme(),
+/// The theme to start with: `DOGR_THEME` when it names a theme or a readable theme file, else the saved one, else the
+/// default.
+///
+/// # Parameters
+/// - `catalog`: the themes to choose from.
+/// - `settings`: the saved choices.
+fn chosen_theme(catalog: &Catalog, settings: &Settings) -> dogr_theme::Theme {
+    if let Ok(spec) = std::env::var("DOGR_THEME") {
+        return dogr_theme::load(&spec).unwrap_or_else(|why| {
+            eprintln!("{why}; using the saved theme");
+            catalog
+                .theme(&settings.theme)
+                .unwrap_or_else(dogr_theme::default_theme)
+        });
+    }
+    catalog
+        .theme(&settings.theme)
+        .unwrap_or_else(dogr_theme::default_theme)
+}
+
+/// Which core to talk to in this run: the environment (`DOGR_SESSION`) when it says so, else the saved choice.
+///
+/// # Parameters
+/// - `saved`: the saved choice.
+fn session_in_use(saved: SessionKind) -> SessionKind {
+    match std::env::var("DOGR_SESSION").as_deref() {
+        Ok("default") => SessionKind::Own,
+        Ok("scratch") => SessionKind::Temporary,
+        _ => saved,
     }
 }
 
-/// Whether the owner asked for their own core (`DOGR_SESSION=default`) instead of a scratch one.
-fn wants_own_core() -> bool {
-    std::env::var("DOGR_SESSION").is_ok_and(|v| v == "default")
-}
-
 fn main() {
-    let tokens = chosen_theme();
-    let own = wants_own_core();
+    let config_dir = dogr_platform::dirs::config_dir();
+    let loaded = config_dir.as_deref().map(Settings::load);
+    let settings_broken = loaded.as_ref().is_some_and(|l| l.problem.is_some());
+    if let Some(problem) = loaded.as_ref().and_then(|l| l.problem.as_ref()) {
+        eprintln!("the settings file could not be read ({problem}); using the defaults");
+    }
+    let settings = loaded.map(|l| l.settings).unwrap_or_default();
+    i18n::set_language(i18n::detect_with(Some(&settings.language)));
+    let catalog = Catalog::new(config_dir.as_ref().map(|d| d.join("themes")).as_deref());
+    let tokens = chosen_theme(&catalog, &settings);
+    let kind = session_in_use(settings.session);
+    let own = kind == SessionKind::Own;
     // Held outside the view so the window-closed hook can stop the core before the process exits.
     let session = Rc::new(RefCell::new((!own).then(IsolatedSession::new)));
     let for_close = session.clone();
-    gpui_kit::application().run(move |cx| {
-        gpui_kit::init(cx);
-        cx.text_system()
-            .add_fonts(vec![
-                Cow::Borrowed(fonts::REGULAR),
-                Cow::Borrowed(fonts::ITALIC),
-            ])
-            .expect("fonts");
-        palette::apply_to_toolkit(&tokens, cx);
-        cx.on_window_closed(move |cx, _| {
-            if cx.windows().is_empty() {
-                // Dropping the session stops its core and removes its folder.
-                for_close.borrow_mut().take();
-                cx.quit();
-            }
-        })
-        .detach();
-        // Cmd+Q does not close the window first, so the session is also dropped when the app quits.
-        let for_quit = session.clone();
-        cx.on_app_quit(move |_| {
-            let for_quit = for_quit.clone();
-            async move {
-                for_quit.borrow_mut().take();
-            }
-        })
-        .detach();
-        let session = session.clone();
-        gpui_kit::open_window(WindowOptions::default(), cx, move |_, cx| {
-            cx.new(|cx| {
-                let backend = match session.borrow().as_ref() {
-                    Some(scratch) => session::start_scratch(scratch),
-                    None => session::start_user(),
-                };
-                DogrApp::new(
-                    backend,
-                    Palette::new(&tokens),
-                    palette::terminal_theme(&tokens),
-                    cx,
-                )
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            cx.text_system()
+                .add_fonts(vec![
+                    Cow::Borrowed(fonts::REGULAR),
+                    Cow::Borrowed(fonts::ITALIC),
+                ])
+                .expect("fonts");
+            dogr_app::palette::apply_to_toolkit(&tokens, cx);
+            ui::bind_keys(cx);
+            cx.on_window_closed(move |cx, _| {
+                if cx.windows().is_empty() {
+                    // Dropping the session stops its core and removes its folder.
+                    for_close.borrow_mut().take();
+                    cx.quit();
+                }
             })
-        })
-        .expect("window");
-    });
+            .detach();
+            // Cmd+Q does not close the window first, so the session is also dropped when the app quits.
+            let for_quit = session.clone();
+            cx.on_app_quit(move |_| {
+                let for_quit = for_quit.clone();
+                async move {
+                    for_quit.borrow_mut().take();
+                }
+            })
+            .detach();
+            let session = session.clone();
+            gpui_kit::open_window(WindowOptions::default(), cx, move |_, cx| {
+                cx.new(|cx| {
+                    let backend = match session.borrow().as_ref() {
+                        Some(scratch) => session::start_scratch(scratch),
+                        None => session::start_user(),
+                    };
+                    DogrApp::new(
+                        backend,
+                        Startup {
+                            settings,
+                            config_dir,
+                            settings_broken,
+                            catalog,
+                            tokens,
+                            session_in_use: kind,
+                        },
+                        cx,
+                    )
+                })
+            })
+            .expect("window");
+        });
 }

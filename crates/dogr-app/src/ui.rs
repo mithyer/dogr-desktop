@@ -18,8 +18,10 @@ use crate::core_io::CoreIo;
 use crate::i18n::{t, tf};
 use crate::layout::{self, MACHINES_RANGE, SPACES_RANGE};
 use crate::model::{Model, machine_key};
-use crate::palette::Palette;
+use crate::palette::{self, Palette};
 use crate::session::{self, Backend};
+use crate::settings::{self, SessionKind, Settings};
+use crate::settings_panel::{PanelState, SettingsEvent, SettingsPanel};
 use dogr_hc::machines::remove_machine;
 use dogr_hc::watch::Watch;
 use dogr_hc::world::{AgentStatus, Connection, MachineWorld, Pane, Space, World};
@@ -28,8 +30,9 @@ use dogr_term::fonts;
 use dogr_term::paint::GridFont;
 use dogr_term::view::TerminalView;
 use dogr_term::vt::{OptionAsAlt, Theme as TerminalTheme, Vt};
+use dogr_theme::catalog::Catalog;
 use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel};
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::*;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
@@ -38,10 +41,79 @@ use std::sync::Arc;
 
 /// Height of the thin bar at the top of each column, in logical pixels.
 const BAR_HEIGHT: f32 = 36.0;
-/// Font size of the terminal in logical pixels.
-const FONT_SIZE: f32 = 14.0;
 /// Space around a terminal's screen, in logical pixels.
 const PADDING: f32 = 8.0;
+
+actions!(
+    dogr,
+    [
+        /// Opens the settings panel.
+        OpenSettings,
+        /// Makes the terminal text one point larger.
+        FontLarger,
+        /// Makes the terminal text one point smaller.
+        FontSmaller,
+        /// Puts the terminal text back to the default size.
+        FontReset
+    ]
+);
+
+/// Binds the keys of the window's commands. Called once at start.
+///
+/// The modifier is Cmd on macOS and Ctrl elsewhere. The plus key is bound twice because it needs Shift on most
+/// keyboards, and the plain `=` key is what people press.
+///
+/// # Parameters
+/// - `cx`: the application.
+pub fn bind_keys(cx: &mut App) {
+    // `KeyBinding::new` wants text that lives for the whole run, so the two spellings are written out.
+    let [settings, larger, larger_plus, smaller, reset] = if cfg!(target_os = "macos") {
+        ["cmd-,", "cmd-=", "cmd-+", "cmd--", "cmd-0"]
+    } else {
+        ["ctrl-,", "ctrl-=", "ctrl-+", "ctrl--", "ctrl-0"]
+    };
+    cx.bind_keys([
+        KeyBinding::new(settings, OpenSettings, None),
+        KeyBinding::new(larger, FontLarger, None),
+        KeyBinding::new(larger_plus, FontLarger, None),
+        KeyBinding::new(smaller, FontSmaller, None),
+        KeyBinding::new(reset, FontReset, None),
+    ]);
+}
+
+/// The key caps of the text size shortcuts (larger, smaller, reset), for the settings panel's hint.
+fn shortcut_caps() -> [String; 3] {
+    let m = if cfg!(target_os = "macos") {
+        "Cmd"
+    } else {
+        "Ctrl"
+    };
+    [format!("{m}+="), format!("{m}+-"), format!("{m}+0")]
+}
+
+/// What the window needs to know from the start of the app, besides the connection.
+pub struct Startup {
+    /// The saved choices, as read from the settings folder.
+    pub settings: Settings,
+    /// The settings folder (`None` when the system gives no place for it: then nothing is saved).
+    pub config_dir: Option<std::path::PathBuf>,
+    /// Set when the settings file could not be read (it was kept as `settings.json.broken`).
+    pub settings_broken: bool,
+    /// The themes to choose from.
+    pub catalog: Catalog,
+    /// The colours of the theme in use at the start (the environment can name another than the saved one).
+    pub tokens: dogr_theme::Theme,
+    /// The session this run uses.
+    pub session_in_use: SessionKind,
+}
+
+/// A sentence about the settings file that the panel shows in red.
+enum Notice {
+    /// The file could not be read; the defaults are used.
+    Broken,
+    /// Saving failed, with the system's reason.
+    SaveFailed(String),
+}
 
 /// A terminal of a pane that is attached to the window.
 struct PaneTerminal {
@@ -94,6 +166,18 @@ pub struct DogrApp {
     add: Option<Entity<AddPanel>>,
     /// A problem to show over the terminal column (a failed call or a lost connection); empty while fine.
     status: String,
+    /// The person's saved choices (the window is the one place that changes them).
+    settings: Settings,
+    /// Where the settings are kept; `None` means they cannot be saved.
+    config_dir: Option<std::path::PathBuf>,
+    /// The themes to choose from.
+    catalog: Catalog,
+    /// The session this run uses (the saved choice applies from the next start).
+    session_in_use: SessionKind,
+    /// A sentence about the settings file for the settings panel.
+    notice: Option<Notice>,
+    /// The settings panel while it is open.
+    settings_panel: Option<Entity<SettingsPanel>>,
 }
 
 impl DogrApp {
@@ -101,15 +185,11 @@ impl DogrApp {
     ///
     /// # Parameters
     /// - `backend`: the started connection, or the reason it did not start.
-    /// - `palette`: the colours.
-    /// - `terminal_theme`: the colours of the terminals.
+    /// - `startup`: the settings, the theme list and the theme in use.
     /// - `cx`: the view context.
-    pub fn new(
-        backend: Result<Backend, String>,
-        palette: Palette,
-        terminal_theme: TerminalTheme,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(backend: Result<Backend, String>, startup: Startup, cx: &mut Context<Self>) -> Self {
+        let palette = Palette::new(&startup.tokens);
+        let terminal_theme = palette::terminal_theme(&startup.tokens);
         let mut app = DogrApp {
             model: Model::default(),
             palette,
@@ -125,6 +205,12 @@ impl DogrApp {
             focus_pending: true,
             add: None,
             status: String::new(),
+            settings: startup.settings,
+            config_dir: startup.config_dir,
+            catalog: startup.catalog,
+            session_in_use: startup.session_in_use,
+            notice: startup.settings_broken.then_some(Notice::Broken),
+            settings_panel: None,
         };
         match backend {
             Ok(backend) => {
@@ -286,7 +372,7 @@ impl DogrApp {
         });
         let font = GridFont {
             family: fonts::FAMILY,
-            size: FONT_SIZE,
+            size: self.settings.font_size,
         };
         let theme = self.terminal_theme.clone();
         let view = cx.new(|cx| {
@@ -432,6 +518,194 @@ impl DogrApp {
         .detach();
     }
 
+    /// What the settings panel shows now.
+    fn panel_state(&self) -> PanelState {
+        let notice = self.notice.as_ref().map(|n| match n {
+            Notice::Broken => t("desktop.settings.broken").to_string(),
+            Notice::SaveFailed(why) => tf("desktop.settings.saveFailed", &[why]).to_string(),
+        });
+        PanelState {
+            settings: self.settings.clone(),
+            session_in_use: self.session_in_use,
+            themes: self
+                .catalog
+                .entries()
+                .iter()
+                .map(|e| e.id.clone())
+                .collect(),
+            problems: self.catalog.problems().to_vec(),
+            themes_dir: self.catalog.user_dir().map(|d| d.display().to_string()),
+            config_dir: self.config_dir.as_ref().map(|d| d.display().to_string()),
+            notice,
+            shortcuts: shortcut_caps(),
+        }
+    }
+
+    /// Opens the settings panel (also closes the "add a machine" panel: only one panel is open at a time).
+    ///
+    /// # Parameters
+    /// - `window`: the window (the panel's drop-downs need it).
+    /// - `cx`: the view context.
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_panel.is_some() {
+            return;
+        }
+        self.add = None;
+        let (state, palette) = (self.panel_state(), self.palette.clone());
+        let panel = cx.new(|cx| SettingsPanel::new(state, palette, window, cx));
+        cx.subscribe_in(
+            &panel,
+            window,
+            |this, _, event: &SettingsEvent, window, cx| {
+                this.on_settings_event(event, window, cx);
+            },
+        )
+        .detach();
+        self.settings_panel = Some(panel);
+        cx.notify();
+    }
+
+    /// Closes the settings panel and gives the keyboard back to the terminal.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    fn close_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings_panel = None;
+        self.focus_pending = true;
+        cx.notify();
+    }
+
+    /// Sends the current state to the open settings panel (after a choice was applied).
+    ///
+    /// # Parameters
+    /// - `window`: the window (the panel's drop-downs need it).
+    /// - `cx`: the view context.
+    fn refresh_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = self.settings_panel.clone() else {
+            return;
+        };
+        let (state, palette) = (self.panel_state(), self.palette.clone());
+        panel.update(cx, |panel, cx| panel.show(state, palette, window, cx));
+    }
+
+    /// Does what the person chose in the settings panel.
+    ///
+    /// # Parameters
+    /// - `event`: the choice.
+    /// - `window`: the window.
+    /// - `cx`: the view context.
+    fn on_settings_event(
+        &mut self,
+        event: &SettingsEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            SettingsEvent::Theme(name) => self.apply_theme(name, cx),
+            SettingsEvent::Language(code) => {
+                self.settings.language = code.clone();
+                crate::i18n::set_from_setting(code);
+                self.save_settings();
+            }
+            SettingsEvent::FontSize(size) => self.set_font_size(*size, cx),
+            SettingsEvent::Session(kind) => {
+                self.settings.session = *kind;
+                self.save_settings();
+            }
+            SettingsEvent::ReloadThemes => {
+                self.catalog.reload();
+                // A changed file of the theme in use shows at once.
+                let name = self.settings.theme.clone();
+                self.apply_theme(&name, cx);
+            }
+            SettingsEvent::Restart => self.restart(cx),
+            SettingsEvent::Close => {
+                self.close_settings(cx);
+                return;
+            }
+        }
+        self.refresh_settings(window, cx);
+        cx.notify();
+    }
+
+    /// Switches to another theme: the window, the toolkit's controls and every open terminal. Saves the choice.
+    ///
+    /// # Parameters
+    /// - `name`: the theme's name; an unknown name changes nothing.
+    /// - `cx`: the view context.
+    fn apply_theme(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(tokens) = self.catalog.theme(name) else {
+            return;
+        };
+        self.palette = Palette::new(&tokens);
+        self.terminal_theme = palette::terminal_theme(&tokens);
+        palette::apply_to_toolkit(&tokens, cx);
+        for pane in self.panes.values() {
+            let theme = self.terminal_theme.clone();
+            pane.view.update(cx, |view, cx| view.set_theme(theme, cx));
+        }
+        if self.settings.theme != name {
+            self.settings.theme = name.to_owned();
+            self.save_settings();
+        }
+        cx.notify();
+    }
+
+    /// Changes the terminal text size of every open terminal and of the ones opened later. Saves the choice.
+    ///
+    /// # Parameters
+    /// - `size`: points; it is brought into the allowed range.
+    /// - `cx`: the view context.
+    fn set_font_size(&mut self, size: f32, cx: &mut Context<Self>) {
+        let size = settings::clamp_font_size(size);
+        if (size - self.settings.font_size).abs() < f32::EPSILON {
+            return;
+        }
+        self.settings.font_size = size;
+        for pane in self.panes.values() {
+            pane.view
+                .update(cx, |view, cx| view.set_font_size(size, cx));
+        }
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// Writes the settings file; a failure is shown in the settings panel instead of being lost.
+    fn save_settings(&mut self) {
+        let Some(dir) = &self.config_dir else {
+            return;
+        };
+        match self.settings.save(dir) {
+            Ok(()) => {
+                if matches!(self.notice, Some(Notice::SaveFailed(_))) {
+                    self.notice = None;
+                }
+            }
+            Err(why) => self.notice = Some(Notice::SaveFailed(why.to_string())),
+        }
+    }
+
+    /// Starts the app again with the same arguments and environment, then quits this one. The new one reads the saved
+    /// settings, which is how a changed session takes effect. If it cannot start, this one stays and says why.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    fn restart(&mut self, cx: &mut Context<Self>) {
+        let started = std::env::current_exe().and_then(|exe| {
+            std::process::Command::new(exe)
+                .args(std::env::args_os().skip(1))
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+        });
+        match started {
+            // Quitting drops the scratch session of this run (see `main`).
+            Ok(_) => cx.quit(),
+            Err(why) => self.notice = Some(Notice::SaveFailed(why.to_string())),
+        }
+    }
+
     /// Opens the "add a machine" panel.
     ///
     /// # Parameters
@@ -444,6 +718,7 @@ impl DogrApp {
         if self.add.is_some() {
             return;
         }
+        self.settings_panel = None;
         let palette = self.palette.clone();
         let panel = cx.new(|cx| AddPanel::new(core, palette, window, cx));
         cx.subscribe(&panel, |this, _, event: &AddEvent, cx| match event {
@@ -571,6 +846,20 @@ impl DogrApp {
             |this, window, cx| this.open_add(window, cx),
             cx,
         );
+        // The gear opens the settings panel (also Cmd+, / Ctrl+,).
+        let gear = div()
+            .id("open-settings")
+            .size(px(22.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_sm()
+            .text_color(p.muted)
+            .hover(|s| s.bg(p.hover).text_color(p.foreground))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)))
+            .child(Icon::new(IconName::Settings).size_4());
         v_flex()
             .size_full()
             .bg(p.popover)
@@ -588,7 +877,7 @@ impl DogrApp {
                                 .text_color(p.muted)
                                 .child(self.model.world.machines.len().to_string()),
                         ),
-                    Some(add.into_any_element()),
+                    Some(h_flex().gap_1().child(gear).child(add).into_any_element()),
                 ),
             )
             .child(
@@ -956,6 +1245,7 @@ impl Render for DogrApp {
         // Give the chosen terminal the keyboard once it exists; while the add panel is open its inputs keep it.
         if self.focus_pending
             && self.add.is_none()
+            && self.settings_panel.is_none()
             && let Some(view) = self.chosen_view()
         {
             let focus = view.read(cx).focus_handle().clone();
@@ -967,6 +1257,22 @@ impl Render for DogrApp {
         div()
             .size_full()
             .relative()
+            .key_context("DogrApp")
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                this.open_settings(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FontLarger, window, cx| {
+                this.set_font_size(this.settings.font_size + 1.0, cx);
+                this.refresh_settings(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FontSmaller, window, cx| {
+                this.set_font_size(this.settings.font_size - 1.0, cx);
+                this.refresh_settings(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FontReset, window, cx| {
+                this.set_font_size(settings::DEFAULT_FONT_SIZE, cx);
+                this.refresh_settings(window, cx);
+            }))
             .bg(p.canvas)
             .text_color(p.foreground)
             .text_sm()
@@ -990,5 +1296,6 @@ impl Render for DogrApp {
                     .child(self.terminal_column(cx)),
             )
             .children(self.add.clone())
+            .children(self.settings_panel.clone())
     }
 }

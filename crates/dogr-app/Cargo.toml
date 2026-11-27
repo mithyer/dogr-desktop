@@ -9,7 +9,9 @@ build = "build.rs"
 dogr-term = { path = "../dogr-term" }
 dogr-hc = { path = "../dogr-hc" }
 dogr-theme = { path = "../dogr-theme" }
+dogr-platform = { path = "../dogr-platform" }
 gpui-kit.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 csv.workspace = true
 sys-locale.workspace = true
