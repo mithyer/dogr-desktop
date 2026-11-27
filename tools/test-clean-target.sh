@@ -160,16 +160,58 @@ check "a non-number for --max-mb is a usage error (exit 2)" "$([ $? -eq 2 ] && e
 sh "$SCRIPT" --no-default-roots --bogus >/dev/null 2>&1
 check "an unknown option is a usage error (exit 2)" "$([ $? -eq 2 ] && echo yes || echo no)"
 
-# --- 10. the launchd job file (tools/clean-target-job.sh) -------------------------------------------------------
-JOB="$HERE/clean-target-job.sh"
-sh "$JOB" print --max-mb 100 --root "/tmp/a&b" >"$WORK/job.plist" 2>&1
-check "the job file starts clean-target.sh with --apply" "$(grep -q '<string>--apply</string>' "$WORK/job.plist" && echo yes || echo no)"
-check "extra options are in the job file, XML-escaped" "$(grep -q '/tmp/a&amp;b' "$WORK/job.plist" && echo yes || echo no)"
-if command -v plutil >/dev/null 2>&1; then
-    check "plutil accepts the job file" "$(plutil -lint "$WORK/job.plist" >/dev/null 2>&1 && echo yes || echo no)"
+# --- 10. the post-commit hook (tools/hooks/post-commit) ---------------------------------------------------------
+HOOK="$HERE/hooks/post-commit"
+REPO="$WORK/hookrepo"
+mkdir -p "$REPO"
+git -C "$REPO" init -q 2>/dev/null
+# Parameters: the options of the hook run are in the environment of the caller. Runs the hook inside the fake repo.
+# CLEAN_TARGET_HOOK_ARGS keeps the cleanup away from the real workspace and the real /tmp/dogr-* projects.
+run_hook() {
+    (cd "$REPO" && CLEAN_TARGET_HOOK_FOREGROUND=1 CLEAN_TARGET_BUSY_PROCS=${BUSY_FOR_TEST:-dogr-no-such-process} \
+        CLEAN_TARGET_HOOK_ARGS="--no-default-roots --root $WORK/hook1 --root $WORK/hook2" sh "$HOOK")
+}
+make_ws "$WORK/hook1" 40 1 0 0
+make_ws "$WORK/hook2" 40 1 0 0
+run_hook
+check "the hook removes a stale target on its first run" "$([ -e "$WORK/hook1/target" ] && echo no || echo yes)"
+check "the hook leaves a log and a stamp in the git dir" "$([ -s "$REPO/.git/clean-target.log" ] && [ -f "$REPO/.git/clean-target.stamp" ] && echo yes || echo no)"
+# The first run removed both; build a new stale one so the second run has something it could remove.
+make_ws "$WORK/hook2" 40 1 0 0
+run_hook
+check "a second commit within the interval does nothing" "$(exists "$WORK/hook2/target")"
+touch -t "$(stamp_days_ago 1)" "$REPO/.git/clean-target.stamp"
+run_hook
+check "after the interval the hook cleans again" "$([ -e "$WORK/hook2/target" ] && echo no || echo yes)"
+# Cargo busy: the run must not use up the interval.
+make_ws "$WORK/hook1" 40 1 0 0
+rm -f "$REPO/.git/clean-target.stamp"
+BUSY_FOR_TEST="sleep"
+sleep 30 &
+SLEEPER=$!
+run_hook
+BUSY_FOR_TEST=""
+kill "$SLEEPER" 2>/dev/null
+SLEEPER=""
+check "a busy build leaves the target alone" "$(exists "$WORK/hook1/target")"
+check "a busy build does not use up the interval (no stamp)" "$([ -f "$REPO/.git/clean-target.stamp" ] && echo no || echo yes)"
+# A failing cleanup (bad option) must still let the commit through.
+rm -f "$REPO/.git/clean-target.stamp"
+if (cd "$REPO" && CLEAN_TARGET_HOOK_FOREGROUND=1 CLEAN_TARGET_HOOK_ARGS="--bogus" sh "$HOOK" >/dev/null 2>&1); then
+    check "a failing cleanup does not fail the hook (exit 0)" yes
+else
+    check "a failing cleanup does not fail the hook (exit 0)" no
 fi
-sh "$JOB" >/dev/null 2>&1
-check "the job script without a command is a usage error (exit 2)" "$([ $? -eq 2 ] && echo yes || echo no)"
+# Detached mode: the hook returns at once and the work finishes in the background.
+rm -f "$REPO/.git/clean-target.stamp"
+(cd "$REPO" && CLEAN_TARGET_BUSY_PROCS=dogr-no-such-process \
+    CLEAN_TARGET_HOOK_ARGS="--no-default-roots --root $WORK/hook1" sh "$HOOK" >/dev/null 2>&1)
+_n=0
+while [ -e "$WORK/hook1/target" ] && [ "$_n" -lt 50 ]; do
+    sleep 0.1
+    _n=$((_n + 1))
+done
+check "the detached run removes the stale target in the background" "$([ -e "$WORK/hook1/target" ] && echo no || echo yes)"
 
 echo "---"
 echo "passed $PASS, failed $FAIL"

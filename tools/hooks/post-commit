@@ -1,0 +1,65 @@
+#!/bin/sh
+# post-commit - trim stale or oversized cargo build output after a commit (AGENTS.md rule 10).
+#
+# Why a hook and not a timer: a launchd job runs without the "Documents" privacy permission of macOS and cannot read
+# this workspace (tested on 2026-11-27: "Operation not permitted"); a hook runs in the owner's own session, works the
+# same on macOS, Linux and Windows (Git for Windows ships `sh`), and needs no installation besides tools/install-hooks.sh.
+#
+# What it does: starts `tools/clean-target.sh --apply` in the background, at most once per CLEAN_TARGET_HOOK_HOURS
+# (default 12). The commit never waits for it and is never failed by it. A run that found cargo busy does not count,
+# so the next commit tries again. The result of every run is appended to `<git dir>/clean-target.log` (last 200
+# lines kept).
+#
+# Environment (the tests use all of them):
+#   CLEAN_TARGET_HOOK_HOURS       minimum hours between two runs (default 12)
+#   CLEAN_TARGET_HOOK_ARGS        extra options for clean-target.sh, split at spaces (default none)
+#   CLEAN_TARGET_HOOK_FOREGROUND  1 = run in the foreground (default 0 = detached)
+# TEST:tools/test-clean-target.sh
+
+# Never fail the commit, whatever happens below.
+trap 'exit 0' EXIT
+
+root=$(cd "$(dirname "$0")/.." 2>/dev/null && pwd -P) || exit 0
+script="$root/clean-target.sh"
+[ -f "$script" ] || exit 0
+gitdir=$(git rev-parse --git-dir 2>/dev/null) || exit 0
+stamp="$gitdir/clean-target.stamp"
+log="$gitdir/clean-target.log"
+hours=${CLEAN_TARGET_HOOK_HOURS:-12}
+case "$hours" in '' | *[!0-9]*) hours=12 ;; esac
+
+# Throttle: the stamp file is touched when a run starts; a fresh stamp means "cleaned recently".
+if [ -f "$stamp" ] && [ -n "$(find "$stamp" -mmin -"$((hours * 60))" 2>/dev/null)" ]; then
+    exit 0
+fi
+
+# Does one cleanup run and writes its report to the log. Takes no parameters.
+run_cleanup() {
+    # A closing terminal must not cut a deletion in half (harmless, but untidy).
+    trap '' HUP
+    touch "$stamp"
+    # The options are meant to be split at spaces here (paths with spaces are not supported in the variable).
+    # shellcheck disable=SC2086
+    out=$(CLEAN_TARGET_BUSY_PROCS=${CLEAN_TARGET_BUSY_PROCS:-"cargo rustc clippy-driver"} sh "$script" --apply ${CLEAN_TARGET_HOOK_ARGS:-} 2>&1)
+    {
+        echo "=== $(date '+%Y-%m-%d %H:%M:%S') post-commit cleanup"
+        echo "$out"
+    } >>"$log"
+    # Cargo was busy: nothing was removed, so do not use up the interval.
+    case "$out" in
+        *"is running, nothing was removed"*) rm -f "$stamp" ;;
+    esac
+    # Keep the log short.
+    if [ "$(wc -l <"$log")" -gt 200 ]; then
+        tail -n 200 "$log" >"$log.tmp" && mv "$log.tmp" "$log"
+    fi
+}
+
+if [ "${CLEAN_TARGET_HOOK_FOREGROUND:-0}" = 1 ]; then
+    run_cleanup
+else
+    # All three standard streams are closed on purpose: a caller that captures the output of `git commit` would
+    # otherwise wait until the background run ends.
+    run_cleanup </dev/null >/dev/null 2>&1 &
+fi
+exit 0

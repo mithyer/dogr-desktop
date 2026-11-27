@@ -33,7 +33,7 @@ Every other feature of the iOS app is wanted on the desktop; when one is not cle
 ```text
 Cargo.toml, rust-toolchain.toml   # one workspace; Rust 1.98.1; Zig 0.16.0 builds libghostty (ghostty-sys)
 vendor/ghostty/                   # git submodule (ghostty-org/ghostty, shallow, same commit as herdr-app); clone with --recursive
-tools/                            # clean-target.sh (+ test, + launchd job): scheduled cleanup of build output, see rule 10
+tools/                            # clean-target.sh (+ test): cleanup of build output, run by the post-commit hook, see rule 10
 crates/dogr-app/                  # the binary: window, three-column screen, settings
 crates/ghostty-sys/               # generated bindings to libghostty-vt (build.rs runs Zig on vendor/ghostty; from herdr-app)
 crates/dogr-term/                 # terminal screen state (vt.rs, links.rs) and its drawing (from herdr-app, see NOTICE)
@@ -86,7 +86,7 @@ themes) are built in the parent repository and read from there at build time; th
 9. **The chat view is reserved.** Do not add a WebView, Collie code or any web dependency until the owner starts the
    chat view. Keep the places it will plug into (a per-pane "terminal or chat" choice, a per-machine "has Collie"
    flag) as plain data that can be added later.
-10. **Build output is disposable and is cleaned by a schedule** (a GPUI workspace builds to many GB and the disk is
+10. **Build output is disposable and is cleaned after commits** (a GPUI workspace builds to many GB and the disk is
     tight). Rules:
     - `target/` stays inside the workspace and is git-ignored. Never commit it, never move it elsewhere by
       `CARGO_TARGET_DIR`, never point a second project at this one's `target/`.
@@ -100,10 +100,14 @@ themes) are built in the parent repository and read from there at build time; th
       for a day). It does nothing while cargo, rustc or clippy-driver runs, and refuses anything that is not a
       cargo `target` (named `target`, not a symlink, with cargo's `CACHEDIR.TAG` and a `Cargo.toml` beside it).
       Other projects' targets are only touched when named with `--root` or `--scan`.
-    - `tools/clean-target-job.sh install` makes it run every day at 10:30 on macOS (launchd). Linux (systemd timer
-      or cron) and Windows (Task Scheduler) follow when those platforms are built.
+    - It runs by itself: `tools/hooks/post-commit` (enabled by `tools/install-hooks.sh`, the same one that enables the
+      English-only check) starts `clean-target.sh --apply` in the background after a commit, at most once every 12
+      hours, never delays or fails the commit, and logs to `.git/clean-target.log`. A run that found cargo busy does
+      not count. There is deliberately no timer: a macOS launchd job has no permission to read `~/Documents`
+      (tested 2026-11-27, "Operation not permitted") and would need Full Disk Access for `/bin/sh`. A clone that has
+      not run the hook installer, or that nobody commits to, is not cleaned: run the script by hand then.
     - Change the numbers in `tools/clean-target.sh`, its help text, this rule and `dogr-desktop.md` together, and run
-      `sh tools/test-clean-target.sh` and `shellcheck -s sh tools/*.sh`.
+      `sh tools/test-clean-target.sh` and `shellcheck -s sh tools/*.sh tools/hooks/*`.
 
 ## Safety when testing
 
