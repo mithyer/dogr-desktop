@@ -19,7 +19,7 @@ use crate::input::{
 };
 use crate::keys::key_bytes;
 use crate::paint::{GridFont, hsla_of, paint_frame, paint_marked};
-use crate::vt::{Select, Vt, theme};
+use crate::vt::{Select, Theme, Vt, theme};
 use ghostty_sys::*;
 use gpui_kit::*;
 use std::rc::Rc;
@@ -141,6 +141,18 @@ impl TerminalView {
     /// Frames painted so far.
     pub fn painted(&self) -> u64 {
         self.painted
+    }
+    /// Switches the screen's colours (the app's theme, chosen at the start or changed later).
+    ///
+    /// The page colour behind the screen follows the theme's background, so the padding around the cells matches.
+    ///
+    /// # Parameters
+    /// - `theme`: the terminal colours (see `Vt::set_theme`).
+    /// - `cx`: the view context (asks for a redraw).
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.background = hsla_of(theme.bg);
+        self.vt.set_theme(theme);
+        cx.notify();
     }
     /// Takes output of the program: feeds the screen, gives the sender its credit back and answers the program's
     /// queries.
