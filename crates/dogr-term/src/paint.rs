@@ -105,6 +105,67 @@ pub fn paint_frame(
     }
 }
 
+/// Draws what an input method is composing, at the cursor: on the page colour so the cells under it do not show
+/// through, with an underline.
+///
+/// # Parameters
+/// - `text`: the preview text.
+/// - `at`: top-left corner of the cursor's cell.
+/// - `fg`: text and underline colour.
+/// - `bg`: the colour of the page behind the screen.
+/// - `metrics`: the cell size and glyph placement of the font.
+/// - `font`: the font family and size.
+/// - `window`, `cx`: the paint context.
+// TEST: none yet; the preview is checked by eye (IME) with crates/dogr-app/examples/live.rs
+#[allow(clippy::too_many_arguments)]
+pub fn paint_marked(
+    text: &str,
+    at: Point<Pixels>,
+    fg: Rgb,
+    bg: Rgb,
+    metrics: &CellMetrics,
+    font: &GridFont,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let color = hsla_of(fg);
+    let run = TextRun {
+        len: text.len(),
+        font: cell_font(font.family, false, false),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window
+        .text_system()
+        .shape_line(text.to_owned().into(), px(font.size), &[run], None);
+    let ch = metrics.size.height;
+    window.paint_quad(fill(
+        Bounds {
+            origin: at,
+            size: size(line.width, ch),
+        },
+        hsla_of(bg),
+    ));
+    // Same baseline rule as `paint_row_text`: move the text so its baseline lands on the cell's baseline.
+    let gpui_baseline = (ch - line.ascent - line.descent) / 2.0 + line.ascent;
+    let _ = line.paint(
+        at + point(metrics.glyph_x, metrics.baseline - gpui_baseline),
+        ch,
+        TextAlign::Left,
+        None,
+        window,
+        cx,
+    );
+    window.paint_quad(fill(
+        Bounds {
+            origin: point(at.x, at.y + metrics.baseline + px(2.)),
+            size: size(line.width, px(1.)),
+        },
+        color,
+    ));
+}
 /// Draws the text of one row in runs of one style; box and block characters are drawn alone and end a run.
 fn paint_row_text(
     row: &[Cell],

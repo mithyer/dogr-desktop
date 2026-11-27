@@ -30,8 +30,11 @@ pub(crate) fn test_tmp() -> std::path::PathBuf {
     std::env::var_os("DOGR_TEST_TMPDIR").map_or_else(std::env::temp_dir, Into::into)
 }
 
-// Our own code (not copied): drawing a `vt::Frame` on gpui-fast.
+// Our own code (not copied): drawing a `vt::Frame` on gpui-fast, the pure helpers of pointer and wheel input
+// (ported from herdr-app, see the module doc) and the GPUI view that wires them to events.
+pub mod input;
 pub mod paint;
+pub mod view;
 
 /// The bundled terminal font (JetBrains Mono, SIL Open Font License, see `assets/fonts`).
 pub mod fonts {

@@ -13,6 +13,14 @@ herdr-app (https://github.com/herdrdev/herdr-app), Apache License 2.0
       the file has no license header upstream)
     crates/dogr-term/src/keys.rs  <-  `key_bytes`, `control_alias_bytes`, `map_key` of src/terminal.rs  (same; the Windows native
       character input check and the Option side are left out, `Vt::option_as_alt` is used; changes marked `DOGR:`)
+    crates/dogr-term/src/input.rs  <-  the pure helpers of src/terminal.rs: `mouse_mods`, `macos_wheel_steps`,
+      `scroll_steps`, `scroll_delta_steps`, `scroll_mouse_bytes`, `track_mouse_button` and `selection_scroll_lines`
+      (same clone and commit; comments and tests added). `Composition` and `shortcut` are ours, not copies.
+    crates/dogr-term/src/view.rs  <-  the mouse, wheel, selection, copy, paste and input method handling of src/terminal.rs
+      (same; rewritten as one `TerminalView` with a `TerminalIo` trait instead of herdr-app's shared `Grid` state, so it
+      is a port of the behaviour, not a line by line copy; links, scrollbar, context menu, middle click and drops
+      are left out for now)
+    crates/dogr-term/src/paint.rs `paint_marked`  <-  the marked text drawing of src/terminal.rs (same; rewritten)
     crates/dogr-term/src/links.rs  <-  src/links.rs  (same; `mirror::qualify` inlined, test folder helper replaced)
     crates/dogr-term/src/win32_keys.rs  <-  src/win32_keys.rs  (unchanged)
     crates/dogr-term/assets/themes/atom-one-dark.json  <-  defaults/themes/atom-one-dark.json  (unchanged)

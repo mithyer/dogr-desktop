@@ -1,0 +1,666 @@
+//! One terminal on screen as a GPUI view: draws the screen of a program (`vt::Vt`), and turns keys, the mouse
+//! wheel, mouse buttons, selection drags, copy and paste and input-method composition into what the program
+//! or the screen should get.
+//!
+//! The view does not know how bytes travel: it talks to the program through [`TerminalIo`], which the app
+//! implements (for example over a herdr-core connection). That keeps this crate free of the network and lets
+//! a test use a recording stand-in.
+//!
+//! DOGR: the event logic follows herdr-app `src/terminal.rs` at 2d1464e (Apache-2.0, see NOTICE): wheel
+//! (`scroll`), mouse buttons (`mouse`), selection with edge auto-scroll (`start_selection`), input method
+//! (`impl EntityInputHandler`). Left out for now: Cmd-click links, the scroll bar, the context menu, middle-click
+//! paste, dropping files, pasting images, the find bar. Where the code differs, it is written for `gpui-fast`'s
+//! public API and for one view per `Entity` instead of herdr-app's shared `Rc<RefCell<Grid>>`.
+use crate::cell_metrics::{CellMetrics, measure};
+use crate::fonts;
+use crate::input::{
+    Composition, GridSize, Shortcut, mouse_mods, scroll_delta_steps, scroll_mouse_bytes,
+    selection_scroll_lines, shortcut, track_mouse_button,
+};
+use crate::keys::key_bytes;
+use crate::paint::{GridFont, hsla_of, paint_frame, paint_marked};
+use crate::vt::{Select, Vt, theme};
+use ghostty_sys::*;
+use gpui_kit::*;
+use std::rc::Rc;
+use std::time::Duration;
+/// How the view reaches its program: the app's side of the terminal channel.
+///
+/// Every method is cheap and non-blocking (the app queues the bytes), because the view calls them from event
+/// handlers.
+pub trait TerminalIo {
+    /// Bytes the user typed, pasted or sent by the mouse: they go to the program's input.
+    ///
+    /// # Parameters
+    /// - `bytes`: what to send.
+    fn input(&self, bytes: &[u8]);
+    /// The screen's own answers to the program's queries (cursor position, colours, ...): sent to the program
+    /// but not counted as user typing.
+    ///
+    /// # Parameters
+    /// - `bytes`: the reply bytes.
+    fn automatic_input(&self, bytes: &[u8]);
+    /// Tells the sender that `n` bytes of output were taken, so it may send more (flow control).
+    ///
+    /// # Parameters
+    /// - `n`: how many bytes were consumed.
+    fn credit(&self, n: usize);
+    /// The program's screen is now this many columns and rows.
+    ///
+    /// # Parameters
+    /// - `cols`, `rows`: the new size in cells.
+    fn resize(&self, cols: u16, rows: u16);
+}
+/// The GPUI view of one terminal. Put it in an `Entity` and give it output with [`TerminalView::feed`].
+pub struct TerminalView {
+    /// The screen state of the program. Public so an app can read the frame (tests, status line).
+    pub vt: Vt,
+    /// The way to the program.
+    io: Rc<dyn TerminalIo>,
+    /// Keyboard focus of the view.
+    focus: FocusHandle,
+    /// The font the screen is drawn with.
+    font: GridFont,
+    /// Space around the screen, in logical pixels.
+    padding: Pixels,
+    /// The page colour behind the screen.
+    background: Hsla,
+    /// Cell size of the font, measured on the first paint.
+    metrics: Option<CellMetrics>,
+    /// Columns and rows the program was told it has.
+    grid: (u16, u16),
+    /// Where the first cell's top-left corner is in the window (set at every paint).
+    origin: Point<Pixels>,
+    /// Device pixels per logical pixel (set at every paint).
+    scale: f32,
+    /// The user's scroll speed factor (1.0 = as Ghostty).
+    pub scroll_speed: f32,
+    /// Copy a mouse selection to the clipboard as soon as the button is released.
+    pub copy_on_select: bool,
+    /// The part of a scroll step left over between wheel and touchpad events.
+    scrolled: Point<f32>,
+    /// Mouse buttons that went down in this view and are still down.
+    buttons_down: Vec<MouseButton>,
+    /// A selection drag is running.
+    selecting: bool,
+    /// Where the pointer was last seen during a selection drag (the auto-scroll timer reads it).
+    selection_pointer: Point<Pixels>,
+    /// The timer that scrolls while a selection drag is outside the screen; dropped when the drag ends.
+    selection_scroll: Option<Task<()>>,
+    /// What an input method is composing.
+    composition: Composition,
+    /// The cursor's cell in the window (where an input method puts its candidate list).
+    cursor_at: Option<Bounds<Pixels>>,
+    /// Frames painted so far.
+    painted: u64,
+}
+impl TerminalView {
+    /// A view for a program whose screen is `vt`.
+    ///
+    /// # Parameters
+    /// - `vt`: the screen state (set its options, such as `option_as_alt`, before).
+    /// - `io`: how to reach the program.
+    /// - `font`: the family and size the screen is drawn with (the family must be registered with the text system).
+    /// - `padding`: space around the screen, in logical pixels.
+    /// - `cx`: the view context.
+    pub fn new(
+        vt: Vt,
+        io: Rc<dyn TerminalIo>,
+        font: GridFont,
+        padding: f32,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (cols, rows) = (vt.cols, vt.rows);
+        TerminalView {
+            vt,
+            io,
+            focus: cx.focus_handle(),
+            font,
+            padding: px(padding),
+            background: hsla_of(theme().bg),
+            metrics: None,
+            grid: (cols, rows),
+            origin: Point::default(),
+            scale: 1.0,
+            scroll_speed: 1.0,
+            copy_on_select: false,
+            scrolled: Point::default(),
+            buttons_down: Vec::new(),
+            selecting: false,
+            selection_pointer: Point::default(),
+            selection_scroll: None,
+            composition: Composition::default(),
+            cursor_at: None,
+            painted: 0,
+        }
+    }
+    /// The keyboard focus handle, to focus the view from outside.
+    pub fn focus_handle(&self) -> &FocusHandle {
+        &self.focus
+    }
+    /// Frames painted so far.
+    pub fn painted(&self) -> u64 {
+        self.painted
+    }
+    /// Takes output of the program: feeds the screen, gives the sender its credit back and answers the program's
+    /// queries.
+    ///
+    /// # Parameters
+    /// - `bytes`: what the program wrote.
+    /// - `cx`: the view context (asks for a redraw).
+    pub fn feed(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        self.vt.write(bytes);
+        self.io.credit(bytes.len());
+        let replies = self.vt.take_replies();
+        if !replies.is_empty() {
+            self.io.automatic_input(&replies);
+        }
+        cx.notify();
+    }
+    /// Sends typed or pasted bytes to the program. The screen jumps back to the newest output first, as
+    /// every terminal does when you type while scrolled back.
+    ///
+    /// # Parameters
+    /// - `bytes`: what to send (nothing happens for an empty slice).
+    pub fn send(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        self.vt.scroll_to_bottom();
+        self.io.input(bytes);
+    }
+    /// Pastes the clipboard text into the program (wrapped as the program asked: bracketed paste or not).
+    ///
+    /// # Parameters
+    /// - `cx`: the view context (for the clipboard and a redraw).
+    pub fn paste(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return;
+        };
+        let bytes = self.vt.paste_bytes(&text);
+        self.send(&bytes);
+        cx.notify();
+    }
+    /// Copies the selection to the clipboard.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context (for the clipboard).
+    ///
+    /// # Returns
+    /// `false` when nothing is selected (the clipboard is then left alone).
+    pub fn copy(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(text) = self.vt.selection_text() else {
+            return false;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        true
+    }
+    /// Selects the whole screen and its history.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context (asks for a redraw).
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.vt.select_all();
+        cx.notify();
+    }
+    /// Removes the selection.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context (asks for a redraw).
+    pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        self.vt.clear_selection();
+        cx.notify();
+    }
+    /// The pointer position inside the grid in logical pixels (never negative).
+    fn local(&self, p: Point<Pixels>) -> (f32, f32) {
+        (
+            f32::from(p.x - self.origin.x).max(0.0),
+            f32::from(p.y - self.origin.y).max(0.0),
+        )
+    }
+    /// A pointer position and the grid size for mouse reports, in device pixels (SGR-pixels mode reports pixels,
+    /// as in Ghostty), or `None` before the first paint has measured the cells.
+    fn mouse_at(&self, p: Point<Pixels>) -> Option<((f32, f32), GridSize)> {
+        let m = self.metrics?;
+        let ((x, y), s) = (self.local(p), self.scale);
+        Some((
+            (x * s, y * s),
+            (
+                self.vt.cols as u32,
+                self.vt.rows as u32,
+                f32::from(m.size.width) * s,
+                f32::from(m.size.height) * s,
+            ),
+        ))
+    }
+    /// Sends a mouse event to a program that tracks the mouse.
+    ///
+    /// # Parameters
+    /// - `action`: press, release or motion.
+    /// - `button`: the button (`None` for plain motion).
+    /// - `pos`: the pointer in window coordinates.
+    /// - `mods`: the modifier keys held.
+    ///
+    /// # Returns
+    /// Whether the program took the event. Shift keeps the mouse for the view (selecting), and an event of a
+    /// button that went down elsewhere is not ours.
+    // TEST:input::tests[only_buttons_pressed_here_are_followed]
+    fn mouse(
+        &mut self,
+        action: GhosttyMouseAction,
+        button: Option<MouseButton>,
+        pos: Point<Pixels>,
+        mods: Modifiers,
+    ) -> bool {
+        if !track_mouse_button(&mut self.buttons_down, action, button) {
+            return false;
+        }
+        if !self.vt.mouse_tracking() || mods.shift {
+            return false;
+        }
+        let Some(((x, y), size)) = self.mouse_at(pos) else {
+            return false;
+        };
+        let b = button.map(|b| match b {
+            MouseButton::Left => GHOSTTY_MOUSE_BUTTON_LEFT,
+            MouseButton::Right => GHOSTTY_MOUSE_BUTTON_RIGHT,
+            MouseButton::Middle => GHOSTTY_MOUSE_BUTTON_MIDDLE,
+            _ => GHOSTTY_MOUSE_BUTTON_UNKNOWN,
+        });
+        let any = !self.buttons_down.is_empty();
+        let bytes = self
+            .vt
+            .encode_mouse(action, b, mouse_mods(mods), x, y, size, any);
+        if !bytes.is_empty() {
+            self.io.input(&bytes);
+        }
+        true
+    }
+    /// A key press: a command (copy, paste, select all), or the bytes the program should get.
+    fn key_down(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let k = &ev.keystroke;
+        if let Some(command) = shortcut(k, cfg!(target_os = "macos")) {
+            match command {
+                Shortcut::Copy => {
+                    self.copy(cx);
+                }
+                Shortcut::Paste => self.paste(cx),
+                Shortcut::SelectAll => self.select_all(cx),
+            }
+            cx.stop_propagation();
+            return;
+        }
+        // Other Cmd chords (quit, window, menu) belong to the app, never to the program.
+        if k.modifiers.platform {
+            return;
+        }
+        // Typing clears a selection; pressing a modifier alone does not.
+        if !k.key.starts_with("shift") && !k.key.starts_with("control") && !k.key.starts_with("alt")
+        {
+            self.clear_selection(cx);
+        }
+        if let Some(bytes) = key_bytes(&mut self.vt, k) {
+            self.send(&bytes);
+            cx.stop_propagation();
+        }
+    }
+    /// A wheel or touchpad scroll: to a program that tracks the mouse as wheel buttons; on the alternate screen
+    /// (a pager, an editor) as arrow keys; otherwise it scrolls the history.
+    // TEST:input::tests[wheel_steps_become_mouse_button_presses, touchpad_moves_add_up_to_whole_lines]
+    fn scroll(&mut self, ev: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        let Some(m) = self.metrics else {
+            return;
+        };
+        let steps = scroll_delta_steps(
+            &mut self.scrolled,
+            ev.delta,
+            ev.touch_phase,
+            m.size,
+            self.vt.cols,
+            self.vt.rows,
+            self.scroll_speed,
+            cfg!(target_os = "macos"),
+        );
+        let n = steps.y.unsigned_abs() as usize;
+        if steps.x == 0 && n == 0 {
+            return;
+        }
+        let up = steps.y > 0;
+        if self.vt.mouse_tracking() {
+            if let Some(((x, y), size)) = self.mouse_at(ev.position) {
+                let out = scroll_mouse_bytes(&mut self.vt, steps, ev.modifiers, x, y, size);
+                if !out.is_empty() {
+                    self.io.input(&out);
+                }
+            }
+        } else if n == 0 {
+            return;
+        } else if self.vt.alt_screen() {
+            let key = if up {
+                GHOSTTY_KEY_ARROW_UP
+            } else {
+                GHOSTTY_KEY_ARROW_DOWN
+            };
+            let mut out = Vec::new();
+            for _ in 0..n {
+                out.extend(self.vt.encode_key(key, 0, 0, None, None));
+            }
+            self.io.input(&out);
+        } else {
+            self.vt
+                .scroll_viewport(if up { -(n as isize) } else { n as isize });
+        }
+        cx.notify();
+    }
+    /// A left button press: focus, then the program's (if it tracks the mouse) or a selection.
+    fn left_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        // A program shared with other windows takes the size of the one used last: say what this one has.
+        self.io.resize(self.vt.cols, self.vt.rows);
+        if self.mouse(
+            GHOSTTY_MOUSE_ACTION_PRESS,
+            Some(ev.button),
+            ev.position,
+            ev.modifiers,
+        ) {
+            // The program took the click: an old selection ends, so a copy cannot repeat it.
+            self.clear_selection(cx);
+        } else {
+            self.start_selection(ev.position, cx);
+        }
+    }
+    /// A right or middle button press: only a program that tracks the mouse gets it (a menu comes later).
+    fn other_down(&mut self, ev: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        self.mouse(
+            GHOSTTY_MOUSE_ACTION_PRESS,
+            Some(ev.button),
+            ev.position,
+            ev.modifiers,
+        );
+    }
+    /// The pointer moved over the view with no button down: a program that tracks all motion gets it.
+    fn hover(&mut self, ev: &MouseMoveEvent, _: &mut Window, _: &mut Context<Self>) {
+        if !self.selecting && ev.pressed_button.is_none() {
+            self.mouse(GHOSTTY_MOUSE_ACTION_MOTION, None, ev.position, ev.modifiers);
+        }
+    }
+    /// The pointer moved anywhere in the window (also outside the view, so a drag that leaves it goes on).
+    /// A button drag goes to the program, or extends the selection.
+    fn drag_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if !self.selecting && ev.pressed_button.is_some() && !self.buttons_down.is_empty() {
+            self.mouse(
+                GHOSTTY_MOUSE_ACTION_MOTION,
+                ev.pressed_button,
+                ev.position,
+                ev.modifiers,
+            );
+        }
+        if self.selecting {
+            self.selection_pointer = ev.position;
+            if ev.pressed_button == Some(MouseButton::Left) {
+                self.select(Select::Drag, ev.position, cx);
+            } else {
+                // The button came up where nobody saw it (outside the window): end the drag here.
+                self.finish_selection(Some(ev.position), cx);
+            }
+        }
+    }
+    /// A button came up anywhere in the window: the end of a drag, or the release the program waits for.
+    fn drag_up(&mut self, ev: &MouseUpEvent, cx: &mut Context<Self>) {
+        if (!self.selecting || ev.button != MouseButton::Left)
+            && self.buttons_down.contains(&ev.button)
+        {
+            self.mouse(
+                GHOSTTY_MOUSE_ACTION_RELEASE,
+                Some(ev.button),
+                ev.position,
+                ev.modifiers,
+            );
+        }
+        if self.selecting && ev.button == MouseButton::Left {
+            self.finish_selection(Some(ev.position), cx);
+            cx.stop_propagation();
+        }
+    }
+    /// Starts a selection drag at `pos` and a timer that scrolls the history while the pointer is above or below
+    /// the screen.
+    fn start_selection(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        self.selecting = true;
+        self.selection_pointer = pos;
+        self.select(Select::Press, pos, cx);
+        self.selection_scroll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+                let keep = this
+                    .update(cx, |this, cx| {
+                        if !this.selecting {
+                            return false;
+                        }
+                        let Some(m) = this.metrics else {
+                            return true;
+                        };
+                        let y = f32::from(this.selection_pointer.y - this.origin.y);
+                        let lines =
+                            selection_scroll_lines(y, f32::from(m.size.height), this.vt.rows);
+                        if lines != 0 {
+                            this.vt.scroll_viewport(lines);
+                            // The text under the pointer changed: extend the selection to it.
+                            this.select(Select::Drag, this.selection_pointer, cx);
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        }));
+    }
+    /// Ends a selection drag. With a position the selection is finished there; without one it is dropped.
+    fn finish_selection(&mut self, pos: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        self.selecting = false;
+        self.selection_scroll = None;
+        self.buttons_down.retain(|b| *b != MouseButton::Left);
+        if let Some(pos) = pos {
+            self.select(Select::Release, pos, cx);
+        } else {
+            self.vt.clear_selection();
+            cx.notify();
+        }
+    }
+    /// One step of a selection gesture at `pos` (press, drag or release); a release copies if asked to.
+    fn select(&mut self, step: Select, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(m) = self.metrics else {
+            return;
+        };
+        let (x, y) = self.local(pos);
+        let (cw, ch) = (f32::from(m.size.width), f32::from(m.size.height));
+        let (col, row) = ((x / cw) as u16, (y / ch) as u16);
+        let height = ch * self.vt.rows as f32;
+        self.vt.select(step, col, row, x, y, cw, height);
+        if matches!(step, Select::Release) && self.copy_on_select {
+            self.copy(cx);
+        }
+        cx.notify();
+    }
+    /// Draws the screen; when the area fits another number of cells, tells the program.
+    fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let metrics = *self.metrics.get_or_insert_with(|| {
+            measure(window, self.font.family, fonts::REGULAR, self.font.size)
+                .expect("the bundled font parses")
+        });
+        self.scale = window.scale_factor();
+        self.origin = bounds.origin + point(self.padding, self.padding);
+        let inner = bounds.size - size(self.padding * 2., self.padding * 2.);
+        let cols = ((inner.width / metrics.size.width).floor() as u16).max(2);
+        let rows = ((inner.height / metrics.size.height).floor() as u16).max(1);
+        if (cols, rows) != self.grid {
+            self.grid = (cols, rows);
+            self.io.resize(cols, rows);
+            self.vt.resize(
+                cols,
+                rows,
+                f32::from(metrics.size.width) as u32,
+                f32::from(metrics.size.height) as u32,
+            );
+        }
+        let frame = self.vt.frame();
+        self.painted += 1;
+        paint_frame(&frame, &metrics, &self.font, self.origin, window, cx);
+        // Where the cursor is, even when the program hides it: the input method's candidate list goes there.
+        self.cursor_at = frame.cursor_cell.map(|(x, y)| {
+            Bounds::new(
+                self.origin
+                    + point(
+                        metrics.size.width * x as f32,
+                        metrics.size.height * y as f32,
+                    ),
+                metrics.size,
+            )
+        });
+        if let (Some(at), Some(text)) = (self.cursor_at, self.composition.text()) {
+            paint_marked(
+                text,
+                at.origin,
+                theme().fg,
+                frame.bg,
+                &metrics,
+                &self.font,
+                window,
+                cx,
+            );
+        }
+        // A drag may leave the view, so the window-wide move and release are watched in the capture phase.
+        let me = cx.entity();
+        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+            if phase == DispatchPhase::Capture {
+                me.update(cx, |this, cx| this.drag_move(ev, cx));
+            }
+        });
+        let me = cx.entity();
+        window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+            if phase == DispatchPhase::Capture {
+                me.update(cx, |this, cx| this.drag_up(ev, cx));
+            }
+        });
+        // While focused, the system's input methods (Pinyin, Japanese, dead keys) type into this view.
+        window.handle_input(
+            &self.focus,
+            ElementInputHandler::new(bounds, cx.entity()),
+            cx,
+        );
+    }
+}
+impl EntityInputHandler for TerminalView {
+    fn text_for_range(
+        &mut self,
+        range: std::ops::Range<usize>,
+        adjusted: &mut Option<std::ops::Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let (text, range) = self.composition.slice(range);
+        *adjusted = Some(range);
+        Some(text)
+    }
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let len = self.composition.len_utf16();
+        Some(UTF16Selection {
+            range: len..len,
+            reversed: false,
+        })
+    }
+    fn marked_text_range(
+        &self,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<std::ops::Range<usize>> {
+        self.composition.text().map(|t| 0..t.encode_utf16().count())
+    }
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.composition.clear();
+        cx.notify();
+    }
+    /// The input method commits text: it goes to the program like typed text.
+    fn replace_text_in_range(
+        &mut self,
+        _: Option<std::ops::Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.composition.clear();
+        // Committed text is typing like any other key: it clears a selection (keys the input method
+        // takes never reach `key_down`, so this is the only place that sees them).
+        self.clear_selection(cx);
+        self.send(text.as_bytes());
+        cx.notify();
+    }
+    /// The input method shows a preview: it is drawn at the cursor and not sent yet.
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<std::ops::Range<usize>>,
+        text: &str,
+        _: Option<std::ops::Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.composition.set(text);
+        cx.notify();
+    }
+    fn bounds_for_range(
+        &mut self,
+        range: std::ops::Range<usize>,
+        _: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let at = self.cursor_at?;
+        let width = self.metrics.map_or(at.size.width, |m| m.size.width);
+        Some(Bounds::new(
+            at.origin + point(width * range.start as f32, px(0.0)),
+            at.size,
+        ))
+    }
+    fn character_index_for_point(
+        &mut self,
+        _: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+}
+impl Render for TerminalView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity();
+        div()
+            .size_full()
+            .bg(self.background)
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key_down))
+            .on_scroll(cx.listener(Self::scroll))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::left_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::other_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::other_down))
+            .on_mouse_move(cx.listener(Self::hover))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        view.update(cx, |this, cx| this.paint(bounds, window, cx))
+                    },
+                )
+                .size_full(),
+            )
+    }
+}
