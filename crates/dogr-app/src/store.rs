@@ -886,6 +886,7 @@ mod tests {
             name: String::new(),
             title: String::new(),
             command: String::new(),
+            since_ms: 0,
         }
     }
 

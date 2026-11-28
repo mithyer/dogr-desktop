@@ -66,6 +66,9 @@ pub struct Palette {
     pub done: Hsla,
     /// A pane where nothing happens.
     pub idle: Hsla,
+    /// The six colours a space can have (the same order as `workspaces::COLOUR_TOKENS`: cyan, yellow, blue, magenta, green,
+    /// red), read from the theme's ANSI colours so no literal colour is drawn.
+    pub space: [Hsla; 6],
 }
 
 impl Palette {
@@ -93,6 +96,7 @@ impl Palette {
             blocked: c("blocked"),
             done: c("done"),
             idle: c("idle"),
+            space: crate::workspaces::COLOUR_TOKENS.map(c),
         }
     }
 }

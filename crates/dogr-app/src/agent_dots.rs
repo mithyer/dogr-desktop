@@ -5,7 +5,9 @@
 //! (`app-ios/CollieKit/Sources/CollieKit/Models/AgentDotPlan.swift`), written as plain code without a window so it can
 //! be tested. The view maps a level to a theme colour; shells are not agents and never count.
 
-use dogr_hc::world::{AgentStatus, MachineWorld, SHELL_AGENT};
+use dogr_hc::world::MachineWorld;
+
+use crate::unseen::Unseen;
 
 /// The most dots in one row. Eight dots with their gaps are about as wide as a short label, so a row never pushes the
 /// rest of the card around.
@@ -28,22 +30,6 @@ pub enum Level {
 }
 
 impl Level {
-    /// The level of a program's status.
-    ///
-    /// # Parameters
-    /// - `status`: what the program says it is doing.
-    ///
-    /// # Returns
-    /// The level the dot of that program has.
-    pub fn of(status: AgentStatus) -> Level {
-        match status {
-            AgentStatus::Blocked => Level::Needs,
-            AgentStatus::Done => Level::Ready,
-            AgentStatus::Working => Level::Working,
-            AgentStatus::Idle | AgentStatus::Unknown => Level::Recent,
-        }
-    }
-
     /// Every level, most urgent first (the order of the counts).
     pub const ALL: [Level; 4] = [Level::Needs, Level::Ready, Level::Working, Level::Recent];
 }
@@ -61,18 +47,18 @@ pub enum DotPlan {
 ///
 /// # Parameters
 /// - `machine`: the machine.
+/// - `unseen`: which finished turns nobody has looked at (they are the "ready" level).
 ///
 /// # Returns
 /// One level per agent, in the order the panes are listed.
 ///
 /// TEST:agent_dots[shells_are_not_agents]
-pub fn levels(machine: &MachineWorld) -> Vec<Level> {
+pub fn levels(machine: &MachineWorld, unseen: &Unseen) -> Vec<Level> {
     machine
         .spaces
         .iter()
         .flat_map(|s| s.panes())
-        .filter(|p| p.agent != SHELL_AGENT)
-        .map(|p| Level::of(p.status))
+        .filter_map(|p| unseen.level(p))
         .collect()
 }
 
@@ -137,7 +123,7 @@ fn rows(sorted: &[Level], per_row: usize) -> Vec<Vec<Level>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DOTS_PER_ROW, DotPlan, Level, MAX_ROWS, levels, plan, tallies};
+    use super::{DOTS_PER_ROW, DotPlan, Level, MAX_ROWS, Unseen, levels, plan, tallies};
     use dogr_hc::world::{AgentStatus, MachineWorld, Pane, SHELL_AGENT, Space, Tab};
 
     /// A pane that runs `agent` with this status.
@@ -151,6 +137,7 @@ mod tests {
             name: String::new(),
             title: String::new(),
             command: String::new(),
+            since_ms: 0,
         }
     }
 
@@ -228,15 +215,6 @@ mod tests {
     }
 
     #[test]
-    fn every_status_has_a_level() {
-        assert_eq!(Level::of(AgentStatus::Blocked), Level::Needs);
-        assert_eq!(Level::of(AgentStatus::Done), Level::Ready);
-        assert_eq!(Level::of(AgentStatus::Working), Level::Working);
-        assert_eq!(Level::of(AgentStatus::Idle), Level::Recent);
-        assert_eq!(Level::of(AgentStatus::Unknown), Level::Recent);
-    }
-
-    #[test]
     fn shells_are_not_agents() {
         let machine = MachineWorld {
             name: None,
@@ -259,6 +237,9 @@ mod tests {
                 }],
             }],
         };
-        assert_eq!(levels(&machine), vec![Level::Needs, Level::Working]);
+        assert_eq!(
+            levels(&machine, &Unseen::new()),
+            vec![Level::Needs, Level::Working]
+        );
     }
 }

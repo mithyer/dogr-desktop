@@ -25,6 +25,9 @@ use crate::session::{self, Backend};
 use crate::settings::{self, SessionKind, Settings};
 use crate::settings_panel::{PanelState, SettingsEvent, SettingsPanel};
 use crate::store::{self, Store};
+use crate::unseen::Unseen;
+use crate::workspaces::{self, Card, Child, Inputs, PaneRow, UrgentRow};
+use dogr_hc::git::GitBook;
 use dogr_hc::machines::remove_machine;
 use dogr_hc::watch::Watch;
 use dogr_hc::world::{AgentStatus, Connection, MachineWorld, Pane, Space, World};
@@ -40,10 +43,13 @@ use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_pane
 use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::*;
 use serde_json::json;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
+
+mod spaces_area;
+use self::spaces_area::Page;
 
 /// Height of the thin bar at the top of each column, in logical pixels.
 const BAR_HEIGHT: f32 = 36.0;
@@ -205,6 +211,19 @@ pub struct DogrApp {
     gear_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Where the "add a machine" button was last drawn.
     add_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Which agent panes finished while nobody looked (the "ready" level of the dots and the urgency list).
+    unseen: Unseen,
+    /// The git facts of the folders on screen, by machine (refreshed by `_git_timer`).
+    git: GitBook,
+    /// Keeps the timer that refreshes the git facts alive.
+    _git_timer: Option<Task<()>>,
+    /// The workspaces list shows only what needs the person (the header's bell switch). In memory only.
+    only_needs: bool,
+    /// The order of the urgency list while the pointer rests over it (the list holds still so a row does not move under a
+    /// click); empty when no order is held.
+    held: RefCell<Vec<String>>,
+    /// Whether the pointer is over the urgency list (set while drawing, read by the next draw).
+    list_hover: Rc<Cell<bool>>,
 }
 
 /// The terminal program every machine of this build runs (the core). The capsule on a card and the details show it.
@@ -229,6 +248,22 @@ enum InfoPop {
     Rename {
         /// The machine's key (see [`machine_key`]).
         key: String,
+    },
+    /// The small window of a workspace card (details, rename, close), see [`spaces_area`].
+    Space {
+        /// The machine's key (see [`machine_key`]).
+        machine: String,
+        /// The space's id.
+        space: String,
+        /// The page that is shown.
+        page: Page,
+    },
+    /// The small window of a pane row (details, rename, close), see [`spaces_area`].
+    Pane {
+        /// The pane's address.
+        address: String,
+        /// The page that is shown.
+        page: Page,
     },
 }
 
@@ -271,6 +306,12 @@ impl DogrApp {
             pop_focus: cx.focus_handle(),
             gear_bounds: Rc::new(Cell::new(Bounds::default())),
             add_bounds: Rc::new(Cell::new(Bounds::default())),
+            unseen: Unseen::new(),
+            git: GitBook::new(),
+            _git_timer: None,
+            only_needs: false,
+            held: RefCell::new(Vec::new()),
+            list_hover: Rc::new(Cell::new(false)),
         };
         match backend {
             Ok(backend) => {
@@ -295,6 +336,7 @@ impl DogrApp {
                     });
                 }));
                 app.ensure_attached(cx);
+                app.start_git_timer(cx);
                 // A scratch core starts empty: give the window a first shell so it never opens blank. The owner's own
                 // core is never given a terminal unasked.
                 if app.scratch && app.model.world.machines.iter().all(|m| m.pane_count() == 0) {
@@ -330,6 +372,12 @@ impl DogrApp {
             self.store.sync(machine, now);
         }
         self.flush_store();
+        // Which agent panes finished while nobody looked (the chosen pane is looked at).
+        self.unseen.update(
+            &self.model.world.machines,
+            self.model.selection.pane.as_deref(),
+        );
+        self.refresh_git(cx);
         self.resolve_pending(cx);
         // With no pane chosen (the first world, or the chosen pane was closed) the window shows a terminal at once.
         self.model.select_first_pane();
@@ -678,6 +726,7 @@ impl DogrApp {
                     Ok(()) => {
                         // Its local names, order and splits go with it.
                         app.store.forget_machine(&forgotten);
+                        app.git.forget_machine(&forgotten);
                         app.flush_store();
                         if let Some(watch) = &app.watch {
                             watch.refresh();
@@ -1268,39 +1317,8 @@ impl DogrApp {
     ///
     /// TEST:agent_dots[nine_dots_are_five_and_four, a_full_plan_turns_into_counts]
     fn agent_dots(&self, machine: &MachineWorld) -> Option<AnyElement> {
-        let levels = agent_dots::levels(machine);
-        if levels.is_empty() {
-            return None;
-        }
-        let p = &self.palette;
-        Some(match agent_dots::plan(&levels, DOTS_PER_ROW, MAX_ROWS) {
-            DotPlan::Dots(rows) => v_flex()
-                .gap_1()
-                .items_end()
-                .children(rows.into_iter().map(|row| {
-                    h_flex()
-                        .gap_1()
-                        .children(row.into_iter().map(|l| Self::dot(self.level_colour(l))))
-                }))
-                .into_any_element(),
-            DotPlan::Counts(counts) => h_flex()
-                .gap_2()
-                .flex_wrap()
-                .justify_end()
-                .children(counts.into_iter().map(|(level, count)| {
-                    h_flex()
-                        .gap_1()
-                        .items_center()
-                        .child(Self::dot(self.level_colour(level)))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(p.muted)
-                                .child(format!("\u{d7}{count}")),
-                        )
-                }))
-                .into_any_element(),
-        })
+        let levels = agent_dots::levels(machine, &self.unseen);
+        self.levels_view(&levels, DOTS_PER_ROW, MAX_ROWS)
     }
 
     /// One machine's card: its name and route, how far it can be reached, and what runs on it.
@@ -1501,6 +1519,8 @@ impl DogrApp {
         let p = &self.palette;
         let key = match pop {
             InfoPop::Details { key, .. } | InfoPop::Why { key } | InfoPop::Rename { key } => key,
+            // The windows of workspaces and panes are drawn by the workspaces column's own module.
+            InfoPop::Space { .. } | InfoPop::Pane { .. } => return self.workspace_pop(pop, cx),
         };
         let Some(machine) = self.model.machine(key) else {
             return div().into_any_element();
@@ -1514,6 +1534,8 @@ impl DogrApp {
         };
         let panel = v_flex().gap_3().p_4();
         match pop {
+            // Handled above (their own module draws them).
+            InfoPop::Space { .. } | InfoPop::Pane { .. } => div().into_any_element(),
             InfoPop::Why { .. } => {
                 // The core's own words come first, as they are; then the usual causes.
                 let why = machine
@@ -1714,146 +1736,6 @@ impl DogrApp {
         }
     }
 
-    /// The spaces column: the chosen machine's spaces with their panes.
-    ///
-    /// # Parameters
-    /// - `cx`: the view context (the click handlers).
-    fn spaces_column(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = &self.palette;
-        let machine = self.model.selected_machine();
-        let count = machine.map_or(0, |m| m.spaces.len());
-        let body: AnyElement = match machine {
-            None => self.blank(t("blank.workspaces")),
-            Some(machine) if machine.spaces.is_empty() => self.blank(t("overview.empty.title")),
-            Some(machine) => {
-                let cards: Vec<_> = machine
-                    .spaces
-                    .iter()
-                    .enumerate()
-                    .map(|(index, space)| self.space_card(index, space, cx))
-                    .collect();
-                v_flex()
-                    .id("spaces-list")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .p_2()
-                    .gap_2()
-                    .children(cards)
-                    .into_any_element()
-            }
-        };
-        // A space can only be made on a machine that can be reached.
-        let can_make = machine.is_some_and(MachineWorld::connected);
-        let new_space = can_make.then(|| {
-            self.glyph_button("new-space", "+", |this, _, cx| this.new_space(cx), cx)
-                .into_any_element()
-        });
-        v_flex()
-            .size_full()
-            .bg(p.chrome)
-            .child(
-                self.bar(
-                    h_flex()
-                        .gap_2()
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(t("stage.workspaces")),
-                        )
-                        .child(div().text_color(p.muted).child(count.to_string())),
-                    new_space,
-                ),
-            )
-            .child(body)
-            .into_any_element()
-    }
-
-    /// One space's card: its name and one row for each pane.
-    ///
-    /// # Parameters
-    /// - `index`: the card's place in the column (for the element id).
-    /// - `space`: the space.
-    /// - `cx`: the view context (the click handlers).
-    fn space_card(&self, index: usize, space: &Space, cx: &mut Context<Self>) -> Stateful<Div> {
-        let p = &self.palette;
-        let chosen = self.model.selection.space.as_deref() == Some(space.id.as_str());
-        let id = space.id.clone();
-        let rows: Vec<_> = space.panes().map(|pane| self.pane_row(pane, cx)).collect();
-        v_flex()
-            .id(("space", index))
-            .gap_1()
-            .p_2()
-            .rounded_md()
-            .border_1()
-            .border_color(if chosen { p.accent } else { p.border })
-            .bg(p.popover)
-            .child(
-                div()
-                    .id(("space-name", index))
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.model.select_space(&id);
-                        cx.notify();
-                    }))
-                    .child(space.label.clone()),
-            )
-            .children(rows)
-            .children(space.pane_count().eq(&0).then(|| {
-                div()
-                    .text_xs()
-                    .text_color(p.muted)
-                    .child(t("workspaces.noPanes"))
-            }))
-    }
-
-    /// One pane's row inside a space card: a status dot, the program's name and a cross that closes it.
-    ///
-    /// # Parameters
-    /// - `pane`: the pane.
-    /// - `cx`: the view context (the click handlers).
-    fn pane_row(&self, pane: &Pane, cx: &mut Context<Self>) -> Stateful<Div> {
-        let p = &self.palette;
-        let chosen = self.model.selection.pane.as_deref() == Some(pane.address.as_str());
-        let address = pane.address.clone();
-        let close_address = pane.address.clone();
-        // The title the program printed says more than its name; a program that printed none shows its kind.
-        let label: String = if pane.title.is_empty() {
-            pane.agent.to_owned()
-        } else {
-            pane.title.clone()
-        };
-        h_flex()
-            .id(SharedString::from(format!("pane-{}", pane.address)))
-            .gap_2()
-            .items_center()
-            .px_2()
-            .py_1()
-            .rounded_sm()
-            .bg(if chosen { p.selected } else { p.popover })
-            .hover(|s| s.bg(p.hover))
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.model.select_pane(&address);
-                // A hidden terminal lost the keyboard focus when it left the window; give it back.
-                this.focus_pending = true;
-                this.ensure_attached(cx);
-                cx.notify();
-            }))
-            .child(Self::dot(self.status_colour(pane.status)))
-            .child(div().flex_1().truncate().child(label))
-            .children(chosen.then(|| {
-                self.glyph_button(
-                    SharedString::from(format!("close-{}", pane.address)),
-                    "\u{d7}",
-                    move |this, _, cx| this.close_pane(close_address.clone(), cx),
-                    cx,
-                )
-            }))
-    }
-
     /// The terminal column: a bar with the pane's place and the view switch, and the terminal below.
     ///
     /// # Parameters
@@ -1972,12 +1854,22 @@ impl Render for DogrApp {
             self.focus_pending = false;
         }
         // A pop window of a machine that was removed (here or elsewhere) has nothing left to show.
-        if let Some(InfoPop::Details { key, .. } | InfoPop::Why { key } | InfoPop::Rename { key }) =
-            &self.info_pop
-            && self.model.machine(key).is_none()
-        {
-            self.info_pop = None;
-            self.focus_pending = true;
+        if let Some(pop) = &self.info_pop {
+            let alive = match pop {
+                InfoPop::Details { key, .. } | InfoPop::Why { key } | InfoPop::Rename { key } => {
+                    self.model.machine(key).is_some()
+                }
+                other => self.pop_target_exists(other),
+            };
+            if !alive {
+                self.info_pop = None;
+                self.rename_input = None;
+                self.focus_pending = true;
+            }
+        }
+        // A pane that is chosen counts as seen: a finished turn there is no longer news.
+        if let Some(address) = self.model.selection.pane.clone() {
+            self.unseen.see(&address);
         }
         let columns = layout::columns(f32::from(window.viewport_size().width));
         // A folded machines column draws no buttons: forget where they were so a pop window does not point at the air.

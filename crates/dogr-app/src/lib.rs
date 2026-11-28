@@ -15,3 +15,5 @@ pub mod settings;
 pub mod settings_panel;
 pub mod store;
 pub mod ui;
+pub mod unseen;
+pub mod workspaces;

@@ -122,6 +122,9 @@ pub struct Pane {
     pub title: String,
     /// The foreground process name, or empty.
     pub command: String,
+    /// When the program last said what it does, else when the terminal started: milliseconds since the epoch, 0 when the
+    /// core gave neither. The age text of a pane row counts from it.
+    pub since_ms: u64,
 }
 
 /// One tab of a space: the panes that share a `herdr.tab` label.
@@ -365,6 +368,11 @@ fn to_pane(terminal: &Value) -> Pane {
         name: text(&terminal["name"]),
         title: text(&terminal["title"]),
         command: command.to_owned(),
+        // The core's own sort key (`hc ls` orders by it): the last status change, else the start.
+        since_ms: terminal["status_ms"]
+            .as_u64()
+            .or_else(|| terminal["created_ms"].as_u64())
+            .unwrap_or(0),
     }
 }
 
@@ -580,6 +588,20 @@ mod tests {
     /// A live terminal record with the labels of a space and a tab.
     fn term(address: &str, space: &str, tab: &str) -> Value {
         json!({"address": address, "state": "live", "cwd": "/work/app", "labels": {"herdr.space": space, "herdr.tab": tab}})
+    }
+
+    // TEST:world[since_is_the_last_status_change_else_the_start]
+    #[test]
+    fn since_is_the_last_status_change_else_the_start() {
+        let mut said = term("t1", "sp1", "tb1");
+        said["created_ms"] = json!(1000);
+        said["status_ms"] = json!(5000);
+        let mut silent = term("t2", "sp1", "tb1");
+        silent["created_ms"] = json!(2000);
+        let bare = term("t3", "sp1", "tb1");
+        assert_eq!(to_pane(&said).since_ms, 5000);
+        assert_eq!(to_pane(&silent).since_ms, 2000);
+        assert_eq!(to_pane(&bare).since_ms, 0);
     }
 
     #[test]

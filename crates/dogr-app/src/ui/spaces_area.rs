@@ -1,0 +1,1278 @@
+//! The workspaces column of the main window (step G5 of `docs/design.md`).
+//!
+//! It draws the header with its three switches, the tree of workspace cards (worktrees inside their main checkout,
+//! other cards folded to a row of dots when the fold switch is on), the flat urgency list, and the small windows of a
+//! workspace and of a pane (details, rename, close). It also keeps the git facts of the folders on screen fresh.
+//!
+//! What a card shows is decided by the pure module [`crate::workspaces`]; this file only draws it and wires clicks.
+//! It is a child module of `ui` so that it can reach the private fields of [`DogrApp`].
+use super::*;
+use crate::store::Mode;
+use dogr_hc::git;
+use dogr_hc::world::{SHELL_AGENT, Tab};
+use gpui_kit::component::tooltip::Tooltip;
+use std::time::{Duration, Instant};
+
+/// How often the git facts are looked at (a fact is only fetched again when it is older than [`git::LIFE`]).
+const GIT_TICK: Duration = Duration::from_secs(2);
+
+/// Dots on the folded card of a workspace: one row, this many.
+const FOLD_DOTS: usize = 16;
+
+/// The page a workspace or pane pop window shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Page {
+    /// The facts about the workspace or pane, with the buttons to rename and close it.
+    Details,
+    /// The page that renames it (a local alias, see [`crate::store`]); the field is [`DogrApp::rename_input`].
+    Rename,
+    /// The question "Close it?" before the panes end.
+    Remove,
+}
+
+impl InfoPop {
+    /// The same window on another page.
+    ///
+    /// # Parameters
+    /// - `page`: the page to show.
+    ///
+    /// # Returns
+    /// The window of a workspace or pane on that page; any other window is returned unchanged.
+    fn with_page(&self, page: Page) -> InfoPop {
+        match self {
+            InfoPop::Space { machine, space, .. } => InfoPop::Space {
+                machine: machine.clone(),
+                space: space.clone(),
+                page,
+            },
+            InfoPop::Pane { address, .. } => InfoPop::Pane {
+                address: address.clone(),
+                page,
+            },
+            other => other.clone(),
+        }
+    }
+}
+
+/// What every card of one draw has in common.
+struct CardContext {
+    /// The machine's key.
+    machine: String,
+    /// Whether the cards that are not chosen fold to a row of dots.
+    fold: bool,
+    /// The chosen space.
+    chosen: Option<String>,
+}
+
+/// The current time in milliseconds since the Unix epoch (the unit of the core's status times).
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// A quiet label above its value: one fact of a details page.
+///
+/// # Parameters
+/// - `palette`: the colours.
+/// - `label`: what the fact is.
+/// - `value`: the fact.
+fn info_row(palette: &Palette, label: SharedString, value: AnyElement) -> Div {
+    v_flex()
+        .gap_0p5()
+        .child(div().text_xs().text_color(palette.muted).child(label))
+        .child(div().min_w_0().child(value))
+}
+
+/// The key of the text that names a level of urgency ("Waiting for you", "Working", ...).
+///
+/// # Parameters
+/// - `level`: how urgent the agent is.
+fn level_text(level: Level) -> &'static str {
+    match level {
+        Level::Needs => "triage.needs",
+        Level::Ready => "triage.ready",
+        Level::Working => "triage.working",
+        Level::Recent => "triage.recent",
+    }
+}
+
+impl DogrApp {
+    /// Starts the timer that keeps the git facts of the folders on screen fresh.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    pub(super) fn start_git_timer(&mut self, cx: &mut Context<Self>) {
+        self._git_timer = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(GIT_TICK).await;
+                if this.update(cx, |app, cx| app.refresh_git(cx)).is_err() {
+                    return;
+                }
+            }
+        }));
+    }
+
+    /// Asks every connected machine for the git facts of the folders its cards show, when the last answer is old.
+    /// One question per machine runs at a time and its answer redraws the column.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    // TEST:workspaces[git_line_hides_what_the_title_says]
+    pub(super) fn refresh_git(&mut self, cx: &mut Context<Self>) {
+        let Some(core) = self.core.clone() else {
+            return;
+        };
+        let now = Instant::now();
+        for machine in &self.model.world.machines {
+            if !machine.connected() {
+                continue;
+            }
+            let key = machine_key(machine).to_owned();
+            let folders = workspaces::folders_on_screen(machine);
+            self.git.retain(&key, &folders);
+            let due = self.git.due(&key, &folders, now);
+            // One question at a time per machine: `begin` says no while the last one runs.
+            if due.is_empty() || !self.git.begin(&key) {
+                continue;
+            }
+            let core = core.clone();
+            cx.spawn(async move |this, cx| {
+                let asked = due.clone();
+                let on = key.clone();
+                let found = cx
+                    .background_executor()
+                    .spawn(async move { git::fetch(&core, &on, &due).ok() })
+                    .await;
+                let _ = this.update(cx, |app, cx| {
+                    app.git.finish(&key, &asked, found, Instant::now());
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
+    /// The workspaces column: the header and the list of the chosen machine.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context (the click handlers).
+    pub(super) fn spaces_column(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = &self.palette;
+        let machine = self.model.selected_machine();
+        let key = machine.map(machine_key).unwrap_or_default().to_owned();
+        let count = machine.map_or(0, |m| m.spaces.len());
+        let mode = self.store.mode(&key);
+        let fold = self.store.fold(&key);
+        let body: AnyElement = match machine {
+            None => self.blank(t("blank.workspaces")),
+            Some(m) if m.spaces.is_empty() => {
+                let connecting = m
+                    .info
+                    .as_ref()
+                    .is_some_and(|i| i.connection == Connection::Connecting);
+                self.blank(t(if connecting {
+                    "overview.connecting"
+                } else {
+                    "overview.empty.title"
+                }))
+            }
+            Some(m) => self.spaces_body(m, &key, mode, fold, cx),
+        };
+        // A space can only be made on a machine that can be reached.
+        let can_make = machine.is_some_and(MachineWorld::connected);
+        let mut right = h_flex().items_center();
+        if machine.is_some() {
+            let tint = p.blocked;
+            let filter_key = key.clone();
+            right = right
+                .child(self.header_switch(
+                    "needs-filter",
+                    IconName::Bell,
+                    self.only_needs,
+                    tint,
+                    t("overview.needsYou"),
+                    |this, _, cx| {
+                        this.only_needs = !this.only_needs;
+                        cx.notify();
+                    },
+                    cx,
+                ))
+                .child(self.header_switch(
+                    "list-mode",
+                    if mode == Mode::Tree {
+                        IconName::Menu
+                    } else {
+                        IconName::SortDescending
+                    },
+                    false,
+                    p.foreground,
+                    t(if mode == Mode::Tree {
+                        "workspaces.mode.tree"
+                    } else {
+                        "workspaces.mode.urgency"
+                    }),
+                    move |this, _, cx| {
+                        let next = if this.store.mode(&filter_key) == Mode::Tree {
+                            Mode::Urgency
+                        } else {
+                            Mode::Tree
+                        };
+                        this.store.set_mode(&filter_key, next);
+                        this.flush_store();
+                        cx.notify();
+                    },
+                    cx,
+                ));
+            // Only the tree has cards to fold.
+            if mode == Mode::Tree {
+                let fold_key = key.clone();
+                right = right.child(self.header_switch(
+                    "fold-cards",
+                    IconName::Minimize,
+                    fold,
+                    p.accent,
+                    t("workspaces.fold"),
+                    move |this, _, cx| {
+                        let next = !this.store.fold(&fold_key);
+                        this.store.set_fold(&fold_key, next);
+                        this.flush_store();
+                        cx.notify();
+                    },
+                    cx,
+                ));
+            }
+        }
+        if can_make {
+            right = right.child(self.glyph_button(
+                "new-space",
+                "+",
+                |this, _, cx| this.new_space(cx),
+                cx,
+            ));
+        }
+        v_flex()
+            .size_full()
+            .bg(p.chrome)
+            .child(
+                self.bar(
+                    // The title gives way (and is cut) before the buttons are pushed out of the narrow column.
+                    h_flex()
+                        .gap_2()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(t("stage.workspaces")),
+                        )
+                        .child(div().text_color(p.muted).child(count.to_string())),
+                    machine
+                        .is_some()
+                        .then(|| right.flex_none().into_any_element()),
+                ),
+            )
+            .child(body)
+            .into_any_element()
+    }
+
+    /// A small icon button of the header that is on or off, with a tooltip.
+    ///
+    /// # Parameters
+    /// - `id`: the element's id.
+    /// - `icon`: the picture.
+    /// - `on`: whether the switch is on (it is then drawn in `tint` on a lifted background).
+    /// - `tint`: the colour of the picture while it is on.
+    /// - `tip`: the tooltip text.
+    /// - `action`: what a click does.
+    /// - `cx`: the view context.
+    #[allow(clippy::too_many_arguments)]
+    fn header_switch(
+        &self,
+        id: &'static str,
+        icon: IconName,
+        on: bool,
+        tint: Hsla,
+        tip: SharedString,
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = &self.palette;
+        let base = div()
+            .id(id)
+            .size(px(20.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_sm()
+            .cursor_pointer();
+        let base = if on {
+            base.bg(p.hover).text_color(tint)
+        } else {
+            base.text_color(p.muted)
+        };
+        base.hover(|s| s.bg(p.hover))
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                action(this, window, cx);
+            }))
+            .child(Icon::new(icon).size_4())
+    }
+
+    /// The list under the header: the cards of the tree, or the flat urgency list.
+    ///
+    /// # Parameters
+    /// - `machine`: the chosen machine (it has spaces).
+    /// - `key`: its key.
+    /// - `mode`: the order the person chose.
+    /// - `fold`: whether cards that are not chosen fold.
+    /// - `cx`: the view context.
+    fn spaces_body(
+        &self,
+        machine: &MachineWorld,
+        key: &str,
+        mode: Mode,
+        fold: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let facts = |folder: &str| self.git.get(key, folder).cloned();
+        let cards = workspaces::build(&Inputs {
+            machine,
+            store: &self.store,
+            unseen: &self.unseen,
+            git: &facts,
+            now_ms: now_ms(),
+            only_needs: self.only_needs,
+        });
+        if cards.is_empty() {
+            return self.blank(t(if self.only_needs {
+                "overview.empty.needsYou"
+            } else {
+                "overview.empty.title"
+            }));
+        }
+        match mode {
+            Mode::Tree => {
+                let context = CardContext {
+                    machine: key.to_owned(),
+                    fold,
+                    chosen: self.model.selection.space.clone(),
+                };
+                let cards: Vec<AnyElement> = cards
+                    .iter()
+                    .map(|card| self.card_view(card, &context, cx))
+                    .collect();
+                v_flex()
+                    .id("spaces-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p_2()
+                    .gap_2()
+                    .children(cards)
+                    .into_any_element()
+            }
+            Mode::Urgency => {
+                // While the pointer rests over the list its order is held, so a row does not move away under a click;
+                // rows that appear meanwhile go to the end. Left alone, the list follows the live order.
+                let held = self.held.borrow().clone();
+                let hold = self.list_hover.get() && !held.is_empty();
+                let rows: Vec<UrgentRow> =
+                    workspaces::urgent(&cards, hold.then_some(held.as_slice()));
+                *self.held.borrow_mut() = workspaces::addresses(&rows);
+                let items: Vec<AnyElement> = rows
+                    .iter()
+                    .map(|r| {
+                        let second = format!("{} \u{b7} {}", r.space_title, r.row.branch);
+                        self.pane_row(&r.row, Some((r.slot, r.initial.as_str())), second, cx)
+                            .into_any_element()
+                    })
+                    .collect();
+                v_flex()
+                    .id("urgent-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p_2()
+                    .gap_1()
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        this.list_hover.set(*hovered);
+                        // Leaving the list lets the held order go: draw the live one.
+                        if !*hovered {
+                            cx.notify();
+                        }
+                    }))
+                    .children(items)
+                    .into_any_element()
+            }
+        }
+    }
+
+    /// The coloured square with a space's first letter.
+    ///
+    /// # Parameters
+    /// - `slot`: the colour slot (0 to 5), see [`Palette::space`].
+    /// - `initial`: the letter.
+    /// - `size`: the side of the square in pixels.
+    fn avatar(&self, slot: usize, initial: &str, size: f32) -> Div {
+        let p = &self.palette;
+        div()
+            .size(px(size))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(size * 0.28))
+            .bg(p.space[slot % p.space.len()])
+            // The page colour reads on every one of the six theme colours, light theme or dark.
+            .text_color(p.background)
+            .text_size(px(size * 0.58))
+            .font_weight(FontWeight::BOLD)
+            .child(initial.to_owned())
+    }
+
+    /// The dots of some agents: one per agent while they fit, else one count per level.
+    ///
+    /// # Parameters
+    /// - `levels`: the level of each agent.
+    /// - `per_row`: dots in a row.
+    /// - `max_rows`: rows before the dots turn into counts.
+    ///
+    /// # Returns
+    /// The element, or `None` when there is no agent.
+    // TEST:agent_dots[nine_dots_are_five_and_four, a_full_plan_turns_into_counts]
+    pub(super) fn levels_view(
+        &self,
+        levels: &[Level],
+        per_row: usize,
+        max_rows: usize,
+    ) -> Option<AnyElement> {
+        if levels.is_empty() {
+            return None;
+        }
+        let p = &self.palette;
+        Some(match agent_dots::plan(levels, per_row, max_rows) {
+            DotPlan::Dots(rows) => v_flex()
+                .gap_1()
+                .items_end()
+                .children(rows.into_iter().map(|row| {
+                    h_flex()
+                        .gap_1()
+                        .children(row.into_iter().map(|l| Self::dot(self.level_colour(l))))
+                }))
+                .into_any_element(),
+            DotPlan::Counts(counts) => h_flex()
+                .gap_2()
+                .flex_wrap()
+                .justify_end()
+                .children(counts.into_iter().map(|(level, count)| {
+                    h_flex()
+                        .gap_1()
+                        .items_center()
+                        .child(Self::dot(self.level_colour(level)))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(p.muted)
+                                .child(format!("\u{d7}{count}")),
+                        )
+                }))
+                .into_any_element(),
+        })
+    }
+
+    /// One workspace card: its mark and name, its git line, and its tab groups and worktrees (or, folded, one row of
+    /// dots).
+    ///
+    /// The name is a button: on a card that is not chosen it chooses the card's most urgent pane, on the chosen card it
+    /// opens the details; a right click opens the details too.
+    ///
+    /// # Parameters
+    /// - `card`: the card.
+    /// - `context`: what every card of this draw shares.
+    /// - `cx`: the view context.
+    fn card_view(&self, card: &Card, context: &CardContext, cx: &mut Context<Self>) -> AnyElement {
+        let p = &self.palette;
+        let chosen = context.chosen.as_deref() == Some(card.id.as_str());
+        let holds_chosen = chosen
+            || card.children.iter().any(|c| {
+                matches!(c, Child::Worktree(k) if context.chosen.as_deref() == Some(k.id.as_str()))
+            });
+        // A worktree is drawn inside an open card, so it is always open; a first-level card folds unless it holds the
+        // chosen space.
+        let open = !context.fold || holds_chosen || card.nested;
+        let space = card.id.clone();
+        let machine = context.machine.clone();
+        let target = card.most_urgent().map(|r| r.address.clone());
+        let menu = (machine.clone(), space.clone());
+        let header = h_flex()
+            .id(SharedString::from(format!("card-title-{}", card.id)))
+            .gap_2()
+            .items_center()
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if chosen {
+                    let pop = InfoPop::Space {
+                        machine: machine.clone(),
+                        space: space.clone(),
+                        page: Page::Details,
+                    };
+                    this.open_info(pop, event.position(), window, cx);
+                } else {
+                    match target.as_deref() {
+                        Some(address) => this.model.select_pane(address),
+                        None => this.model.select_space(&space),
+                    }
+                    // A hidden terminal lost the keyboard focus when it left the window; give it back.
+                    this.focus_pending = true;
+                    this.ensure_attached(cx);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    let pop = InfoPop::Space {
+                        machine: menu.0.clone(),
+                        space: menu.1.clone(),
+                        page: Page::Details,
+                    };
+                    this.open_info(pop, event.position, window, cx);
+                }),
+            )
+            .child(self.avatar(
+                card.slot,
+                &card.initial,
+                if card.nested { 14.0 } else { 18.0 },
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(card.title.clone()),
+            );
+        let mut column = v_flex().gap_1().child(header);
+        if let Some(line) = &card.git_line {
+            column = column.child(
+                div()
+                    .text_xs()
+                    .text_color(p.muted)
+                    .truncate()
+                    .child(line.clone()),
+            );
+        }
+        if open {
+            let mut after_tab = false;
+            for child in &card.children {
+                match child {
+                    Child::Tab(group) => {
+                        // A thin line tells one tab's panes from the next tab's.
+                        if after_tab {
+                            column = column.child(div().h(px(1.0)).mx_2().bg(p.border));
+                        }
+                        let rows: Vec<AnyElement> = group
+                            .rows
+                            .iter()
+                            .map(|r| {
+                                self.pane_row(r, None, r.branch.clone(), cx)
+                                    .into_any_element()
+                            })
+                            .collect();
+                        column = column.children(rows);
+                        after_tab = true;
+                    }
+                    Child::Worktree(kid) => {
+                        column = column.child(self.card_view(kid, context, cx));
+                        after_tab = false;
+                    }
+                }
+            }
+            if card.children.is_empty() {
+                column = column.child(
+                    div()
+                        .text_xs()
+                        .text_color(p.muted)
+                        .child(t("workspaces.noPanes")),
+                );
+            }
+        } else {
+            column = column.children(self.levels_view(&card.fold_levels(), FOLD_DOTS, 1));
+        }
+        let outer = v_flex()
+            .id(SharedString::from(format!("card-{}", card.id)))
+            .p_2()
+            .rounded_md()
+            .border_1()
+            .border_color(if chosen { p.accent } else { p.border })
+            .bg(if card.nested { p.raised } else { p.popover })
+            .child(column);
+        // A worktree is a box inside the card of its main checkout: tighter, on a lifted background.
+        if card.nested {
+            outer.p_1().rounded_sm().into_any_element()
+        } else {
+            outer.into_any_element()
+        }
+    }
+
+    /// One pane's row: a status dot, its title, a second line and how long ago its status changed.
+    ///
+    /// # Parameters
+    /// - `row`: the pane.
+    /// - `mark`: the workspace's colour slot and letter, shown before the dot in the urgency list; `None` in a card.
+    /// - `second`: the text of the second line.
+    /// - `cx`: the view context (the click handlers).
+    fn pane_row(
+        &self,
+        row: &PaneRow,
+        mark: Option<(usize, &str)>,
+        second: String,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = &self.palette;
+        let chosen = self.model.selection.pane.as_deref() == Some(row.address.as_str());
+        let address = row.address.clone();
+        let menu_address = row.address.clone();
+        let dot = if row.failed {
+            p.blocked
+        } else {
+            self.status_colour(row.status)
+        };
+        h_flex()
+            .id(SharedString::from(format!("pane-{}", row.address)))
+            .gap_2()
+            .items_center()
+            .px_2()
+            .py_1()
+            .rounded_sm()
+            .bg(if chosen {
+                p.selected
+            } else {
+                transparent_black()
+            })
+            .hover(|s| s.bg(p.hover))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.model.select_pane(&address);
+                // A hidden terminal lost the keyboard focus when it left the window; give it back.
+                this.focus_pending = true;
+                this.ensure_attached(cx);
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    let pop = InfoPop::Pane {
+                        address: menu_address.clone(),
+                        page: Page::Details,
+                    };
+                    this.open_info(pop, event.position, window, cx);
+                }),
+            )
+            .children(mark.map(|(slot, initial)| self.avatar(slot, initial, 14.0)))
+            .child(Self::dot(dot))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().truncate().child(row.title.clone()))
+                    .child(div().text_xs().text_color(p.muted).truncate().child(second)),
+            )
+            .children(
+                row.age
+                    .clone()
+                    .map(|age| div().flex_none().text_xs().text_color(p.dim).child(age)),
+            )
+    }
+
+    /// Finds a pane by its address, with the machine, space and tab that hold it.
+    ///
+    /// # Parameters
+    /// - `address`: the pane's address.
+    fn find_pane(&self, address: &str) -> Option<(&MachineWorld, &Space, &Tab, &Pane)> {
+        self.model.world.machines.iter().find_map(|m| {
+            m.spaces.iter().find_map(|s| {
+                s.tabs.iter().find_map(|t| {
+                    t.panes
+                        .iter()
+                        .find(|p| p.address == address)
+                        .map(|p| (m, s, t, p))
+                })
+            })
+        })
+    }
+
+    /// Whether what a workspace or pane pop window is about still exists (it closes itself when it does not).
+    ///
+    /// # Parameters
+    /// - `pop`: the open window.
+    pub(super) fn pop_target_exists(&self, pop: &InfoPop) -> bool {
+        match pop {
+            InfoPop::Space { machine, space, .. } => self
+                .model
+                .machine(machine)
+                .is_some_and(|m| m.spaces.iter().any(|s| s.id == *space)),
+            InfoPop::Pane { address, .. } => self.find_pane(address).is_some(),
+            _ => true,
+        }
+    }
+
+    /// Ends every program of a workspace (the core kills the terminals; the world then loses the space).
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's key.
+    /// - `space`: the space's id.
+    /// - `cx`: the view context.
+    fn close_space(&mut self, machine: &str, space: &str, cx: &mut Context<Self>) {
+        let addresses: Vec<String> = self
+            .model
+            .machine(machine)
+            .and_then(|m| m.spaces.iter().find(|s| s.id == space))
+            .map(|s| s.panes().map(|p| p.address.clone()).collect())
+            .unwrap_or_default();
+        for address in addresses {
+            self.close_pane(address, cx);
+        }
+    }
+
+    /// Opens the rename page of a workspace or pane inside its open window, with the field filled with the current
+    /// alias and the keyboard in it.
+    ///
+    /// # Parameters
+    /// - `pop`: the window to put on the rename page (it is stored as the open window).
+    /// - `current`: the alias now (empty when there is none).
+    /// - `placeholder`: the name the core gives it (shown in the empty field).
+    /// - `window`: the window (the input needs it).
+    /// - `cx`: the view context.
+    fn open_name_page(
+        &mut self,
+        pop: InfoPop,
+        current: String,
+        placeholder: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder(placeholder);
+            state.set_value(current, window, cx);
+            state
+        });
+        // Enter saves, like the Save button.
+        let target = pop.clone();
+        cx.subscribe_in(
+            &input,
+            window,
+            move |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.save_name(&target, window, cx);
+                }
+            },
+        )
+        .detach();
+        let focus = input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        self.rename_input = Some(input);
+        self.info_pop = Some(pop);
+        cx.notify();
+    }
+
+    /// Keeps the name typed in the rename page as the alias of the workspace or pane (an empty field gives the core's
+    /// name back) and returns to the details.
+    ///
+    /// # Parameters
+    /// - `pop`: the window that is on its rename page.
+    /// - `window`: the window (the keyboard goes back to the pop window).
+    /// - `cx`: the view context.
+    fn save_name(&mut self, pop: &InfoPop, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self
+            .rename_input
+            .as_ref()
+            .map(|i| i.read(cx).value().to_string())
+            .unwrap_or_default();
+        self.set_alias(pop, &text);
+        self.back_to_details(pop, window, cx);
+    }
+
+    /// Writes (or, with an empty text, removes) the alias a window is about.
+    ///
+    /// # Parameters
+    /// - `pop`: the window of a workspace or pane.
+    /// - `text`: the alias.
+    fn set_alias(&mut self, pop: &InfoPop, text: &str) {
+        let now = store::now_secs();
+        match pop {
+            InfoPop::Space { machine, space, .. } => {
+                self.store.set_space_alias(machine, space, text, now);
+            }
+            InfoPop::Pane { address, .. } => self.store.set_pane_alias(address, text, now),
+            _ => return,
+        }
+        self.flush_store();
+    }
+
+    /// Leaves the rename or close page for the details of the same workspace or pane.
+    ///
+    /// # Parameters
+    /// - `pop`: the window that is on another page.
+    /// - `window`: the window (the keyboard goes back to the pop window, so that Esc still closes it).
+    /// - `cx`: the view context.
+    fn back_to_details(&mut self, pop: &InfoPop, window: &mut Window, cx: &mut Context<Self>) {
+        self.rename_input = None;
+        window.focus(&self.pop_focus, cx);
+        self.info_pop = Some(pop.with_page(Page::Details));
+        self.focus_pending = true;
+        cx.notify();
+    }
+
+    /// The rename page of a workspace or pane.
+    ///
+    /// # Parameters
+    /// - `pop`: the window (on its rename page).
+    /// - `title`: the key of the page's title.
+    /// - `original`: the name the core gives it, which "use the core's name" brings back.
+    /// - `cx`: the view context.
+    fn name_page(
+        &self,
+        pop: &InfoPop,
+        title: &'static str,
+        original: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = &self.palette;
+        let save = pop.clone();
+        let reset = pop.clone();
+        let back = pop.clone();
+        v_flex()
+            .gap_3()
+            .p_4()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(t(title)))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(p.muted)
+                            .child(t("machines.rename.field")),
+                    )
+                    .children(self.rename_input.as_ref().map(Input::new)),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(p.muted)
+                    .child(t("desktop.names.rename.hint")),
+            )
+            .child(
+                Button::new("name-use-original")
+                    .ghost()
+                    .label(tf("names.rename.useOriginal %@", &[&original]))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.set_alias(&reset, "");
+                        this.back_to_details(&reset, window, cx);
+                    })),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new("name-cancel")
+                            .label(t("common.cancel"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.back_to_details(&back, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("name-save")
+                            .primary()
+                            .label(t("machines.rename.save"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.save_name(&save, window, cx);
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// The "Close it?" page of a workspace or pane.
+    ///
+    /// # Parameters
+    /// - `pop`: the window (on its close page).
+    /// - `title`: the question's text.
+    /// - `message`: what closing does.
+    /// - `confirm`: what the red button does.
+    /// - `cx`: the view context.
+    fn close_page(
+        &self,
+        pop: &InfoPop,
+        title: SharedString,
+        message: SharedString,
+        confirm: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = &self.palette;
+        let back = pop.clone();
+        v_flex()
+            .gap_3()
+            .p_4()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(div().text_color(p.muted).child(message))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new("close-cancel")
+                            .label(t("common.cancel"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.back_to_details(&back, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("close-confirm")
+                            .danger()
+                            .label(t("common.remove"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.close_pop(cx);
+                                confirm(this, cx);
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// The content of a workspace's or a pane's small window.
+    ///
+    /// # Parameters
+    /// - `pop`: the window (a [`InfoPop::Space`] or [`InfoPop::Pane`]).
+    /// - `cx`: the view context.
+    pub(super) fn workspace_pop(&self, pop: &InfoPop, cx: &mut Context<Self>) -> AnyElement {
+        match pop {
+            InfoPop::Space {
+                machine,
+                space,
+                page,
+            } => self.space_pop(pop, machine, space, *page, cx),
+            InfoPop::Pane { address, page } => self.pane_pop(pop, address, *page, cx),
+            _ => div().into_any_element(),
+        }
+    }
+
+    /// The pages of a workspace's window.
+    ///
+    /// # Parameters
+    /// - `pop`: the window.
+    /// - `machine`: the machine's key.
+    /// - `space`: the space's id.
+    /// - `page`: the page to show.
+    /// - `cx`: the view context.
+    fn space_pop(
+        &self,
+        pop: &InfoPop,
+        machine: &str,
+        space: &str,
+        page: Page,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = &self.palette;
+        let Some(found) = self
+            .model
+            .machine(machine)
+            .and_then(|m| m.spaces.iter().find(|s| s.id == space))
+        else {
+            return div().into_any_element();
+        };
+        let title = self
+            .store
+            .space_alias(machine, space)
+            .map_or_else(|| found.label.clone(), str::to_owned);
+        let panes = found.pane_count();
+        match page {
+            Page::Rename => {
+                self.name_page(pop, "names.rename.space.title", found.label.clone(), cx)
+            }
+            Page::Remove => {
+                let machine = machine.to_owned();
+                let space = space.to_owned();
+                self.close_page(
+                    pop,
+                    t("space.remove.confirm.title"),
+                    tf("space.remove.confirm.message %lld", &[&panes]),
+                    move |this, cx| this.close_space(&machine, &space, cx),
+                    cx,
+                )
+            }
+            Page::Details => {
+                let folder = workspaces::space_folder(found);
+                let facts = self.git.get(machine, &folder);
+                let mut rows = Vec::new();
+                if !folder.is_empty() {
+                    let copy = folder.clone();
+                    rows.push(info_row(
+                        p,
+                        t("space.details.folder"),
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(div().flex_1().min_w_0().truncate().child(folder.clone()))
+                            .child(
+                                Button::new("space-copy-folder")
+                                    .ghost()
+                                    .label(t("common.copy"))
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            copy.clone(),
+                                        ));
+                                    })),
+                            )
+                            .into_any_element(),
+                    ));
+                }
+                if let Some(facts) = facts {
+                    let branch = if facts.detached {
+                        "detached".to_owned()
+                    } else {
+                        facts.branch.clone()
+                    };
+                    rows.push(info_row(
+                        p,
+                        t("pane.details.branch"),
+                        branch.into_any_element(),
+                    ));
+                }
+                rows.push(info_row(
+                    p,
+                    t("space.details.contents"),
+                    tf(
+                        "space.details.counts %lld %lld",
+                        &[&found.tabs.len(), &panes],
+                    )
+                    .into_any_element(),
+                ));
+                rows.push(info_row(
+                    p,
+                    t("pane.details.id"),
+                    found.id.clone().into_any_element(),
+                ));
+                let rename = pop.with_page(Page::Rename);
+                let remove = pop.with_page(Page::Remove);
+                let current = self
+                    .store
+                    .space_alias(machine, space)
+                    .unwrap_or_default()
+                    .to_owned();
+                let original = found.label.clone();
+                v_flex()
+                    .gap_3()
+                    .p_4()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate()
+                                    .child(title),
+                            )
+                            .child(
+                                Button::new("space-rename")
+                                    .ghost()
+                                    .label(t("machines.rename"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.open_name_page(
+                                            rename.clone(),
+                                            current.clone(),
+                                            original.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    })),
+                            ),
+                    )
+                    .children(rows)
+                    .child(
+                        Button::new("space-remove")
+                            .danger()
+                            .label(t("space.details.remove"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.info_pop = Some(remove.clone());
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+
+    /// The pages of a pane's window.
+    ///
+    /// # Parameters
+    /// - `pop`: the window.
+    /// - `address`: the pane's address.
+    /// - `page`: the page to show.
+    /// - `cx`: the view context.
+    fn pane_pop(
+        &self,
+        pop: &InfoPop,
+        address: &str,
+        page: Page,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = &self.palette;
+        let Some((machine, space, tab, pane)) = self.find_pane(address) else {
+            return div().into_any_element();
+        };
+        let key = machine_key(machine);
+        let original = row_title_original(pane, tab);
+        let title = workspaces::row_title(pane, tab, self.store.pane_alias(address));
+        match page {
+            Page::Rename => self.name_page(pop, "names.rename.pane.title", original, cx),
+            Page::Remove => {
+                let address = address.to_owned();
+                self.close_page(
+                    pop,
+                    t("manage.closePane.confirm.title"),
+                    t("manage.closePane.confirm.message"),
+                    move |this, cx| this.close_pane(address.clone(), cx),
+                    cx,
+                )
+            }
+            Page::Details => {
+                let facts = askable_facts(self, key, &pane.cwd);
+                let status = match self.unseen.level(pane) {
+                    Some(level) => t(level_text(level)),
+                    None => t("stage.terminal"),
+                };
+                let mut rows = vec![info_row(
+                    p,
+                    t("pane.details.status"),
+                    status.into_any_element(),
+                )];
+                if pane.agent != SHELL_AGENT {
+                    rows.push(info_row(
+                        p,
+                        t("pane.details.program"),
+                        pane.agent.into_any_element(),
+                    ));
+                }
+                if !pane.cwd.is_empty() {
+                    rows.push(info_row(
+                        p,
+                        t("pane.details.path"),
+                        div().truncate().child(pane.cwd.clone()).into_any_element(),
+                    ));
+                }
+                if let Some(facts) = facts {
+                    let branch = if facts.detached {
+                        "detached".to_owned()
+                    } else {
+                        facts.branch.clone()
+                    };
+                    rows.push(info_row(
+                        p,
+                        t("pane.details.branch"),
+                        branch.into_any_element(),
+                    ));
+                }
+                let space_title = self
+                    .store
+                    .space_alias(key, &space.id)
+                    .map_or_else(|| space.label.clone(), str::to_owned);
+                rows.push(info_row(
+                    p,
+                    t("pane.details.workspace"),
+                    space_title.into_any_element(),
+                ));
+                if let Some(age) = workspaces::age_text(now_ms(), pane.since_ms) {
+                    rows.push(info_row(
+                        p,
+                        t("pane.details.lastActive"),
+                        age.into_any_element(),
+                    ));
+                }
+                rows.push(info_row(
+                    p,
+                    t("pane.details.id"),
+                    pane.address.clone().into_any_element(),
+                ));
+                let rename = pop.with_page(Page::Rename);
+                let remove = pop.with_page(Page::Remove);
+                let current = self
+                    .store
+                    .pane_alias(address)
+                    .unwrap_or_default()
+                    .to_owned();
+                v_flex()
+                    .gap_3()
+                    .p_4()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate()
+                                    .child(title),
+                            )
+                            .child(
+                                Button::new("pane-rename")
+                                    .ghost()
+                                    .label(t("machines.rename"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.open_name_page(
+                                            rename.clone(),
+                                            current.clone(),
+                                            original.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    })),
+                            ),
+                    )
+                    .children(rows)
+                    .child(
+                        Button::new("pane-remove")
+                            .danger()
+                            .label(t("pane.details.remove"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.info_pop = Some(remove.clone());
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+}
+
+/// The title a pane has without the person's own name (what "use the core's name" brings back).
+///
+/// # Parameters
+/// - `pane`: the pane.
+/// - `tab`: the tab that holds it.
+fn row_title_original(pane: &Pane, tab: &Tab) -> String {
+    workspaces::row_title(pane, tab, None)
+}
+
+/// The git facts of a pane's folder, when the folder can be asked about and the answer is there.
+///
+/// # Parameters
+/// - `app`: the window state (it holds the git book).
+/// - `machine`: the machine's key.
+/// - `folder`: the pane's folder.
+fn askable_facts<'a>(app: &'a DogrApp, machine: &str, folder: &str) -> Option<&'a git::GitFacts> {
+    git::askable(folder)
+        .then(|| app.git.get(machine, folder))
+        .flatten()
+}
