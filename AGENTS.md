@@ -5,8 +5,9 @@
 Dogr Desktop is the desktop sibling of the Dogr iOS app. It is a native GPUI app, macOS first, with Linux and
 Windows to follow, for terminals and coding agents that run on this computer or on machines reached over SSH.
 The repository is a submodule of `herdogr-v2` (path `dogr-desktop/`); the iOS app, Collie (the web UI and bridge for
-terminal agents) and the design notes (Chinese wiki pages) live there. Read `home.md` and `dogr-desktop.md` in the
-parent repository for the design, the decisions and the verification records.
+terminal agents) and the Chinese wiki live there. The design, the decisions and the verification records of the desktop app
+are in `docs/design.md` in this repository (moved here from the parent repository on 2026-11-28); read it first. The
+parent repository's `home.md` gives the overview of the whole Dogr project.
 
 The app does not run terminals itself. A local [herdr-core](https://github.com/herdrdev/herdr-core) (`hc`) runs them
 and keeps the connections to other machines (the system `ssh` binary, as in
@@ -33,6 +34,7 @@ Every other feature of the iOS app is wanted on the desktop; when one is not cle
 ```text
 Cargo.toml, rust-toolchain.toml   # one workspace; Rust 1.98.1; Zig 0.16.0 builds libghostty (ghostty-sys)
 vendor/ghostty/                   # git submodule (ghostty-org/ghostty, shallow, same commit as herdr-app); clone with --recursive
+docs/design.md                    # design, decisions, verification results, cleanup rules, rollback and risks (English; keep it current, see rule 11)
 tools/                            # clean-target.sh (+ test): cleanup of build output, run by the post-commit hook, see rule 10
 crates/dogr-app/                  # the binary: window, three-column screen (machines, spaces, terminal), settings page (settings.rs, settings_panel.rs); texts from strings.csv
 crates/ghostty-sys/               # generated bindings to libghostty-vt (build.rs runs Zig on vendor/ghostty; from herdr-app)
@@ -50,8 +52,9 @@ themes) are built in the parent repository and read from there at build time; th
 
 ## Rules
 
-1. **Everything in this repository is English**: code, comments, commit messages, docs. Wiki pages about this
-   project are written in Chinese, but they live in the parent repository, not here. Only string literals that are
+1. **Everything in this repository is English**: code, comments, commit messages, docs, including the design
+   page `docs/design.md`. Chinese wiki pages of the parent repository may mention this project, but nothing written here is
+   Chinese. Only string literals that are
    test data (real CJK or emoji text for wide-character tests) may contain other scripts.
    **Enforcement:** run `tools/install-hooks.sh` once per clone; the `pre-commit` and `commit-msg` hooks call
    `tools/check-english.py`, which rejects CJK text in added comments, in added document lines and in commit
@@ -108,8 +111,13 @@ themes) are built in the parent repository and read from there at build time; th
       not count. There is deliberately no timer: a macOS launchd job has no permission to read `~/Documents`
       (tested 2026-11-27, "Operation not permitted") and would need Full Disk Access for `/bin/sh`. A clone that has
       not run the hook installer, or that nobody commits to, is not cleaned: run the script by hand then.
-    - Change the numbers in `tools/clean-target.sh`, its help text, this rule and `dogr-desktop.md` together, and run
+    - Change the numbers in `tools/clean-target.sh`, its help text, this rule and `docs/design.md` together, and run
       `sh tools/test-clean-target.sh` and `shellcheck -s sh tools/*.sh tools/hooks/*`.
+11. **Keep `docs/design.md` current.** When a decision, a behaviour, a command, a test count or a limit changes, update the
+    matching section of `docs/design.md` and its dates in the same series of commits. Record verified facts separately from
+    assumptions, and keep a rollback or cleanup note for anything that touches the owner's machine. The iOS behaviour
+    that the desktop app mirrors is documented in the parent repository's `herdogr-app.md` (Chinese); ask the owner before
+    dropping an iOS feature.
 
 ## Safety when testing
 

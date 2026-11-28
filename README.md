@@ -7,4 +7,5 @@ submodule of the `herdogr-v2` repository.
 Terminals are run by [herdr-core](https://github.com/herdrdev/herdr-core) (`hc`); the window is
 drawn with GPUI through [gpui-kit](https://github.com/longbridge/gpui-kit) (the `gpui-fast` engine).
 
-Status: planning. Read AGENTS.md for the scope, the layout and the rules.
+Read AGENTS.md for the scope, the layout and the rules, and `docs/design.md` for the design, the decisions, the
+verification results and the current status.
