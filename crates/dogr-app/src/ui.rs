@@ -1,7 +1,9 @@
 //! The main window: three columns (machines, spaces, terminal) like the iPad app's landscape layout, on real data.
 //!
-//! The columns sit in a resizable group (the dividers drag; the widths start from `layout::columns` and a narrow window
-//! hides machines first, then spaces). What is shown comes from the watch of a herdr-core connection
+//! The columns sit side by side (`columns_area`): the two dividers of the side columns drag between a lower and an upper
+//! limit, each side column can be folded away (machines first, then spaces) and brought back from a small button at the
+//! window's left edge, and a narrow window hides machines first, then spaces (`layout`). What is shown comes from the
+//! watch of a herdr-core connection
 //! (`dogr_hc::watch`): machines (the one the core runs on and the ones added with `hc machine add`), their spaces and
 //! panes. What is chosen lives in `model::Model`. Choosing a pane attaches its terminal (once; the screen of an earlier
 //! pane stays in memory while it exists) and shows it in the third column. A new space starts a shell with the labels
@@ -18,7 +20,7 @@ use crate::agent_dots::{self, DOTS_PER_ROW, DotPlan, Level, MAX_ROWS};
 use crate::core_io::CoreIo;
 use crate::i18n::{t, tf};
 use crate::icons::{ROW_SIDE, branch_icon, program_icon};
-use crate::layout::{self, MACHINES_RANGE, SPACES_RANGE};
+use crate::layout;
 use crate::model::{Model, machine_key};
 use crate::palette::{self, Palette};
 use crate::pop_window::{self, ArrowDir, PopWindow};
@@ -43,7 +45,6 @@ use dogr_term::vt::{OptionAsAlt, Theme as TerminalTheme, Vt};
 use dogr_theme::catalog::Catalog;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel};
 use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::*;
 use serde_json::json;
@@ -52,6 +53,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod columns_area;
 mod drag_area;
 mod new_area;
 mod spaces_area;
@@ -179,8 +181,10 @@ pub struct DogrApp {
     palette: Palette,
     /// The colours of the terminals.
     terminal_theme: TerminalTheme,
-    /// The widths of the three columns, which the dividers change.
-    columns: Entity<ResizableState>,
+    /// The widths the person dragged the machines and spaces columns to (in memory only).
+    side_widths: layout::Wanted,
+    /// Which side columns the person folded away (in memory only).
+    folded: layout::Folded,
     /// The connection to the core, if it started.
     core: Option<Arc<Core>>,
     /// The watch of the core; dropping it stops the follow-up. [`Watch::refresh`] reads everything again.
@@ -334,7 +338,8 @@ impl DogrApp {
             model: Model::default(),
             palette,
             terminal_theme,
-            columns: cx.new(|_| ResizableState::default()),
+            side_widths: layout::Wanted::default(),
+            folded: layout::Folded::default(),
             core: None,
             watch: None,
             scratch: true,
@@ -1938,7 +1943,11 @@ impl Render for DogrApp {
         if !cx.has_active_drag() {
             self.finish_divider_drag();
         }
-        let columns = layout::columns(f32::from(window.viewport_size().width));
+        let columns = layout::columns(
+            f32::from(window.viewport_size().width),
+            self.side_widths,
+            self.folded,
+        );
         // A folded machines column draws no buttons: forget where they were so a pop window does not point at the air.
         if columns.machines.is_none() {
             let mut anchors = self.anchors.borrow_mut();
@@ -1973,25 +1982,7 @@ impl Render for DogrApp {
             .bg(p.canvas)
             .text_color(p.foreground)
             .text_sm()
-            .child(
-                h_resizable("columns")
-                    .with_state(&self.columns)
-                    .child(
-                        resizable_panel()
-                            .visible(columns.machines.is_some())
-                            .size(px(columns.machines.unwrap_or(MACHINES_RANGE.0)))
-                            .size_range(px(MACHINES_RANGE.0)..px(MACHINES_RANGE.1))
-                            .child(self.machines_column(cx)),
-                    )
-                    .child(
-                        resizable_panel()
-                            .visible(columns.spaces.is_some())
-                            .size(px(columns.spaces.unwrap_or(SPACES_RANGE.0)))
-                            .size_range(px(SPACES_RANGE.0)..px(SPACES_RANGE.1))
-                            .child(self.spaces_column(cx)),
-                    )
-                    .child(self.terminal_column(cx)),
-            )
+            .child(self.columns_view(&columns, window, cx))
             .children(self.pop_window(cx))
     }
 }

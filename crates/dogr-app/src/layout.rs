@@ -1,26 +1,90 @@
 //! The three columns of the main window (machines, spaces, terminal) and how they share the window's width.
 //!
-//! The shares and limits are the iPad app's landscape layout (`herdogr-app.md`): machines 16 % of the width but 150-220
-//! points, spaces 22 % but 190-300 points, the terminal gets the rest. On a narrow window the two side columns may take
-//! at most 60 % together; when they would take more, machines goes first, then spaces. No GPUI here, so it is unit tested.
+//! The two side columns start at their lower limit (machines 150 points, spaces 190: the iPad app's landscape
+//! widths). The person drags the dividers to make them wider, up to the upper limit, and may fold them away: machines
+//! first, then spaces (the one that leads to a terminal stays longest). While anything is folded a small button at the
+//! window's left edge (drawn over the columns, it takes no width) brings the last folded column back. The two side
+//! columns may take at most 60 % of the room together, so the terminal keeps the rest; on a narrow window the columns shrink toward their lower
+//! limits and, when even those do not fit, machines is left out first, then spaces. No GPUI here, so it is unit tested.
+// TEST:layout::tests
 
-/// The share of the window's width the machines column asks for.
-pub const MACHINES_SHARE: f32 = 0.16;
-/// The limits of the machines column, in logical pixels.
-pub const MACHINES_RANGE: (f32, f32) = (150.0, 220.0);
-/// The share of the window's width the spaces column asks for.
-pub const SPACES_SHARE: f32 = 0.22;
-/// The limits of the spaces column, in logical pixels.
-pub const SPACES_RANGE: (f32, f32) = (190.0, 300.0);
-/// The most of the window's width the two side columns may take together.
+/// The limits of the machines column, in logical pixels: the lower one is also its starting width.
+pub const MACHINES_RANGE: (f32, f32) = (150.0, 300.0);
+/// The limits of the spaces column, in logical pixels: the lower one is also its starting width.
+pub const SPACES_RANGE: (f32, f32) = (190.0, 420.0);
+/// The most of the room the two side columns may take together.
 pub const SIDE_LIMIT: f32 = 0.6;
 
-/// Which columns show and how wide the side columns start.
+/// Which side columns the person folded away. Spaces can only be folded after machines, so there are three states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Folded {
+    /// Nothing is folded.
+    #[default]
+    None,
+    /// Machines is folded.
+    Machines,
+    /// Machines and spaces are both folded.
+    Both,
+}
+
+impl Folded {
+    /// The state after the next column is folded (machines first, then spaces).
+    ///
+    /// # Returns
+    /// The new state; folding when everything is folded changes nothing.
+    pub fn fold(self) -> Folded {
+        match self {
+            Folded::None => Folded::Machines,
+            Folded::Machines | Folded::Both => Folded::Both,
+        }
+    }
+
+    /// The state after the last folded column is shown again (spaces first, then machines).
+    ///
+    /// # Returns
+    /// The new state; showing when nothing is folded changes nothing.
+    pub fn unfold(self) -> Folded {
+        match self {
+            Folded::Both => Folded::Machines,
+            Folded::Machines | Folded::None => Folded::None,
+        }
+    }
+}
+
+/// The widths the person wants for the side columns (set by dragging a divider).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Wanted {
+    /// The machines column's width.
+    pub machines: f32,
+    /// The spaces column's width.
+    pub spaces: f32,
+}
+
+impl Default for Wanted {
+    /// The starting widths: the lower limits.
+    fn default() -> Self {
+        Wanted {
+            machines: MACHINES_RANGE.0,
+            spaces: SPACES_RANGE.0,
+        }
+    }
+}
+
+/// Which divider the pointer carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Divider {
+    /// The one between machines and spaces: it changes the machines column.
+    Machines,
+    /// The one between spaces and the terminal: it changes the spaces column.
+    Spaces,
+}
+
+/// Which columns show and how wide they are.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Columns {
-    /// The machines column's width, or `None` when the window is too narrow for it.
+    /// The machines column's width, or `None` when it is folded or the window is too narrow for it.
     pub machines: Option<f32>,
-    /// The spaces column's width, or `None` when the window is too narrow for it.
+    /// The spaces column's width, or `None` when it is folded or the window is too narrow for it.
     pub spaces: Option<f32>,
     /// What is left for the terminal.
     pub terminal: f32,
@@ -30,21 +94,32 @@ pub struct Columns {
 ///
 /// # Parameters
 /// - `width`: the window's width in logical pixels.
+/// - `wanted`: the widths the person dragged the side columns to.
+/// - `folded`: which side columns the person folded away.
 ///
 /// # Returns
-/// The columns that show, with their starting widths (the user may drag the dividers afterwards).
+/// The columns that show, with their widths: the wanted widths kept inside the limits, shrunk (spaces first) when the
+/// window is too small for them, and left out (machines first) when even the lower limits do not fit.
 /// TEST:layout::tests
-pub fn columns(width: f32) -> Columns {
-    let machines = (width * MACHINES_SHARE).clamp(MACHINES_RANGE.0, MACHINES_RANGE.1);
-    let spaces = (width * SPACES_SHARE).clamp(SPACES_RANGE.0, SPACES_RANGE.1);
-    let limit = width * SIDE_LIMIT;
-    // Machines goes first, then spaces: the list of spaces is what leads to a terminal.
-    let (machines, spaces) = if machines + spaces <= limit {
-        (Some(machines), Some(spaces))
-    } else if spaces <= limit {
-        (None, Some(spaces))
-    } else {
-        (None, None)
+pub fn columns(width: f32, wanted: Wanted, folded: Folded) -> Columns {
+    let limit = width.max(0.0) * SIDE_LIMIT;
+    let want_m = (folded == Folded::None).then(|| clamp_to(wanted.machines, MACHINES_RANGE));
+    let want_s = (folded != Folded::Both).then(|| clamp_to(wanted.spaces, SPACES_RANGE));
+    let (machines, spaces) = match (want_m, want_s) {
+        (Some(m), Some(s)) if m + s <= limit => (Some(m), Some(s)),
+        (Some(m), Some(s)) if MACHINES_RANGE.0 + SPACES_RANGE.0 <= limit => {
+            // Too wide for the window but the lower limits fit: spaces gives up its extra first, then machines.
+            let mut excess = m + s - limit;
+            let give_s = excess.min(s - SPACES_RANGE.0);
+            excess -= give_s;
+            let give_m = excess.min(m - MACHINES_RANGE.0);
+            (Some(m - give_m), Some(s - give_s))
+        }
+        // Machines goes first: the list of spaces is what leads to a terminal.
+        (Some(_), Some(s)) | (None, Some(s)) if SPACES_RANGE.0 <= limit => {
+            (None, Some(s.min(limit)))
+        }
+        _ => (None, None),
     };
     let side = machines.unwrap_or(0.0) + spaces.unwrap_or(0.0);
     Columns {
@@ -54,50 +129,221 @@ pub fn columns(width: f32) -> Columns {
     }
 }
 
+/// Where a column's width ends up after a divider is dragged.
+///
+/// # Parameters
+/// - `width`: the window's width in logical pixels.
+/// - `wanted`: the widths before the drag.
+/// - `folded`: which side columns are folded.
+/// - `divider`: the divider the pointer carries.
+/// - `pointer_x`: the pointer's distance from the window's left edge.
+///
+/// # Returns
+/// The new wanted widths: the carried column follows the pointer inside its limits and the room the terminal needs; the
+/// other column keeps the width it is drawn at now. A divider that is not on screen changes nothing.
+/// TEST:layout::tests
+pub fn dragged(
+    width: f32,
+    wanted: Wanted,
+    folded: Folded,
+    divider: Divider,
+    pointer_x: f32,
+) -> Wanted {
+    let now = columns(width, wanted, folded);
+    let limit = width.max(0.0) * SIDE_LIMIT;
+    let (m, s) = (now.machines, now.spaces);
+    let shown = Wanted {
+        machines: m.unwrap_or(wanted.machines),
+        spaces: s.unwrap_or(wanted.spaces),
+    };
+    match divider {
+        Divider::Machines => {
+            let Some(s) = s.filter(|_| m.is_some()) else {
+                return wanted;
+            };
+            let top = MACHINES_RANGE.1.min(limit - s);
+            Wanted {
+                machines: pointer_x.min(top).max(MACHINES_RANGE.0),
+                spaces: s,
+            }
+        }
+        Divider::Spaces => {
+            if s.is_none() {
+                return wanted;
+            }
+            let others = m.unwrap_or(0.0);
+            let top = SPACES_RANGE.1.min(limit - others);
+            Wanted {
+                machines: shown.machines,
+                spaces: (pointer_x - others).min(top).max(SPACES_RANGE.0),
+            }
+        }
+    }
+}
+
+/// Keeps `value` inside `range`.
+///
+/// # Parameters
+/// - `value`: the width.
+/// - `range`: the lower and upper limit.
+///
+/// # Returns
+/// The width inside the limits.
+fn clamp_to(value: f32, range: (f32, f32)) -> f32 {
+    value.min(range.1).max(range.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_wide_window_caps_both_side_columns() {
-        let c = columns(1536.0);
-        assert_eq!((c.machines, c.spaces), (Some(220.0), Some(300.0)));
-        assert_eq!(c.terminal, 1016.0);
+    fn start() -> Wanted {
+        Wanted::default()
+    }
+
+    /// Whether two widths are the same up to the rounding of a share of the window.
+    fn near(a: f32, b: f32) -> bool {
+        (a - b).abs() < 0.01
     }
 
     #[test]
-    fn a_middle_window_uses_the_shares() {
-        // 16 % of 1000 is 160 and 22 % is 220: both inside their limits, and 380 is under 60 % of 1000.
-        let c = columns(1000.0);
-        assert_eq!((c.machines, c.spaces), (Some(160.0), Some(220.0)));
-        assert_eq!(c.terminal, 620.0);
-    }
-
-    #[test]
-    fn a_small_window_raises_to_the_lower_limits() {
-        let c = columns(700.0);
+    fn the_side_columns_start_at_their_lower_limits() {
+        let c = columns(1536.0, start(), Folded::None);
         assert_eq!((c.machines, c.spaces), (Some(150.0), Some(190.0)));
+        assert_eq!(c.terminal, 1196.0);
+    }
+
+    #[test]
+    fn wanted_widths_stay_inside_their_limits() {
+        let wide = Wanted {
+            machines: 900.0,
+            spaces: 900.0,
+        };
+        let c = columns(2400.0, wide, Folded::None);
+        assert_eq!((c.machines, c.spaces), (Some(300.0), Some(420.0)));
+        let thin = Wanted {
+            machines: 10.0,
+            spaces: 10.0,
+        };
+        let c = columns(2400.0, thin, Folded::None);
+        assert_eq!((c.machines, c.spaces), (Some(150.0), Some(190.0)));
+    }
+
+    #[test]
+    fn a_small_window_takes_the_extra_from_spaces_first() {
+        // 60 % of 800 is 480: 300 + 420 does not fit, spaces gives up 240 down to its lower limit of 190.
+        let wide = Wanted {
+            machines: 300.0,
+            spaces: 420.0,
+        };
+        let c = columns(800.0, wide, Folded::None);
+        assert!(
+            near(c.machines.unwrap(), 290.0) && near(c.spaces.unwrap(), 190.0),
+            "{c:?}"
+        );
+        // 60 % of 700 is 420: both lower limits (340) fit, spaces gives up to 190 then machines 70 less.
+        let c = columns(700.0, wide, Folded::None);
+        assert!(
+            near(c.machines.unwrap(), 230.0) && near(c.spaces.unwrap(), 190.0),
+            "{c:?}"
+        );
     }
 
     #[test]
     fn machines_goes_first_then_spaces() {
         // 150 + 190 is more than 60 % of 500, but 190 alone fits.
-        let c = columns(500.0);
+        let c = columns(500.0, start(), Folded::None);
         assert_eq!((c.machines, c.spaces), (None, Some(190.0)));
         assert_eq!(c.terminal, 310.0);
         // 190 is more than 60 % of 300.
-        let c = columns(300.0);
+        let c = columns(300.0, start(), Folded::None);
         assert_eq!((c.machines, c.spaces), (None, None));
         assert_eq!(c.terminal, 300.0);
     }
 
     #[test]
-    fn the_three_widths_always_add_up() {
-        for width in (200..2400).step_by(37) {
-            let w = width as f32;
-            let c = columns(w);
-            let sum = c.machines.unwrap_or(0.0) + c.spaces.unwrap_or(0.0) + c.terminal;
-            assert!((sum - w).abs() < 0.01, "{w}: {c:?}");
+    fn a_fold_frees_the_room() {
+        let c = columns(1000.0, start(), Folded::Machines);
+        assert_eq!((c.machines, c.spaces), (None, Some(190.0)));
+        assert_eq!(c.terminal, 1000.0 - 190.0);
+        let c = columns(1000.0, start(), Folded::Both);
+        assert_eq!((c.machines, c.spaces), (None, None));
+        assert_eq!(c.terminal, 1000.0);
+    }
+
+    #[test]
+    fn folding_goes_machines_then_spaces_and_showing_goes_back() {
+        assert_eq!(Folded::None.fold(), Folded::Machines);
+        assert_eq!(Folded::Machines.fold(), Folded::Both);
+        assert_eq!(Folded::Both.fold(), Folded::Both);
+        assert_eq!(Folded::Both.unfold(), Folded::Machines);
+        assert_eq!(Folded::Machines.unfold(), Folded::None);
+        assert_eq!(Folded::None.unfold(), Folded::None);
+    }
+
+    #[test]
+    fn a_divider_follows_the_pointer_inside_the_limits() {
+        // The machines divider is at the right edge of machines: the pointer's x is the new width.
+        let w = dragged(1536.0, start(), Folded::None, Divider::Machines, 240.0);
+        assert_eq!((w.machines, w.spaces), (240.0, 190.0));
+        let w = dragged(1536.0, start(), Folded::None, Divider::Machines, 20.0);
+        assert_eq!(w.machines, 150.0);
+        let w = dragged(1536.0, start(), Folded::None, Divider::Machines, 900.0);
+        assert_eq!(w.machines, 300.0);
+        // The spaces divider is machines + spaces from the left edge.
+        let w = dragged(
+            1536.0,
+            start(),
+            Folded::None,
+            Divider::Spaces,
+            150.0 + 260.0,
+        );
+        assert_eq!((w.machines, w.spaces), (150.0, 260.0));
+        let w = dragged(1536.0, start(), Folded::None, Divider::Spaces, 1400.0);
+        assert_eq!(w.spaces, 420.0);
+    }
+
+    #[test]
+    fn a_divider_never_leaves_less_than_forty_percent_to_the_terminal() {
+        // 60 % of 800 is 480: machines 300 leaves 180 for spaces, below its lower limit, so spaces keeps 190.
+        let w = dragged(800.0, start(), Folded::None, Divider::Machines, 500.0);
+        assert!(near(w.machines, 290.0) && near(w.spaces, 190.0), "{w:?}");
+        let w = dragged(800.0, start(), Folded::None, Divider::Spaces, 700.0);
+        assert!(near(w.machines, 150.0) && near(w.spaces, 330.0), "{w:?}");
+    }
+
+    #[test]
+    fn the_spaces_divider_is_at_the_edge_when_machines_is_folded() {
+        // No machines: the divider is at the spaces column's own width.
+        let w = dragged(1536.0, start(), Folded::Machines, Divider::Spaces, 300.0);
+        assert_eq!(w.spaces, 300.0);
+        // A divider that is not drawn changes nothing.
+        let before = start();
+        assert_eq!(
+            dragged(1536.0, before, Folded::Machines, Divider::Machines, 400.0),
+            before
+        );
+        assert_eq!(
+            dragged(1536.0, before, Folded::Both, Divider::Spaces, 400.0),
+            before
+        );
+    }
+
+    #[test]
+    fn the_widths_always_add_up() {
+        let wide = Wanted {
+            machines: 300.0,
+            spaces: 420.0,
+        };
+        for folded in [Folded::None, Folded::Machines, Folded::Both] {
+            for width in (200..2400).step_by(37) {
+                let w = width as f32;
+                let c = columns(w, wide, folded);
+                let sum = c.machines.unwrap_or(0.0) + c.spaces.unwrap_or(0.0) + c.terminal;
+                assert!((sum - w).abs() < 0.01, "{w} {folded:?}: {c:?}");
+                // The terminal keeps at least 40 % of the width.
+                assert!(c.terminal >= w * 0.4 - 0.01, "{w} {folded:?}: {c:?}");
+            }
         }
     }
 }

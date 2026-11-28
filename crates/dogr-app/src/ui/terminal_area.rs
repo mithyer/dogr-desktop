@@ -56,7 +56,7 @@ pub(super) struct DividerDrag {
 }
 
 /// The picture that follows the pointer while a divider is carried: none, the divider itself moves.
-struct NoGhost;
+pub(super) struct NoGhost;
 
 impl Render for NoGhost {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {

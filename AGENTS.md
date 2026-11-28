@@ -23,7 +23,7 @@ Decisions of 2026-11-27 (owner):
 | Machines | this computer and SSH machines (hc over system `ssh`, hc installed there on request) | machines reached only through Collie: Tailscale, own domain, LAN, tailcat, iroh |
 | Terminal | native: libghostty screen state, drawn on GPUI | none |
 | Chat view | **reserved, not built**: no WebView, no Collie code, no web dependency | Collie pages in a WebView (the iOS `pane-web` bundle), checked lazily when the user opens the chat view; a machine without Collie stays a plain terminal machine |
-| Layout | the iPad layout: machines, spaces, terminal in three resizable columns (landscape iPad ratios 16%, 22%, 62%), columns collapse when the window is narrow | herdr-app style tabs and splits |
+| Layout | the iPad layout: machines, spaces, terminal in three columns (machines starts at 150 px and spaces at 190 px; the dividers drag up to 300 and 420 px, each side column can be folded away and shown again from a button at the window's left edge), the side columns shrink and drop out when the window is narrow | herdr-app style tabs and splits |
 | Notifications | local system notifications while the app runs | relay push (`push.dogr.dev`) when the window is closed |
 | Left out on purpose | in-app purchases, rating requests, TestFlight and install-channel logic, notification extension, app icon and launch page logic, QR camera (paste a link instead) | |
 
