@@ -17,6 +17,7 @@ use crate::add_panel::{AddEvent, AddPanel};
 use crate::agent_dots::{self, DOTS_PER_ROW, DotPlan, Level, MAX_ROWS};
 use crate::core_io::CoreIo;
 use crate::i18n::{t, tf};
+use crate::icons::{ROW_SIDE, program_icon};
 use crate::layout::{self, MACHINES_RANGE, SPACES_RANGE};
 use crate::model::{Model, machine_key};
 use crate::palette::{self, Palette};

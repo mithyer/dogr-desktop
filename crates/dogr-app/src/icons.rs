@@ -1,0 +1,411 @@
+//! The pictures of the programs (herdr-app's icons, see `NOTICE`), and how they are drawn.
+//!
+//! A picture is an SVG file embedded in the program. Two things are done to it on the way to the screen:
+//! - the root tag is rewritten so that the picture is square (some are 14 x 12 or 56 x 48; the engine would stretch
+//!   them to the square it draws into) and 96 units wide (the engine draws a picture it is given as an image at its own
+//!   size, so a small size would be blurred when it is enlarged);
+//! - a one-colour program ([`Program::tint`]) is drawn as a mask in the text colour of the theme, the others keep their
+//!   own colours.
+
+use dogr_hc::programs::Program;
+use gpui_kit::{
+    AnyElement, AssetSource, Hsla, IntoElement, ObjectFit, Pixels, SharedString, Styled,
+    StyledImage, img, px, svg,
+};
+use std::borrow::Cow;
+
+/// The folder part of the asset path of every picture (`program-icons/<key>.svg`).
+pub const PREFIX: &str = "program-icons/";
+
+/// The side of the square a picture is rewritten to, in SVG units.
+const SIDE: u32 = 96;
+
+/// Every picture by program key.
+// TEST:icons[every_program_has_a_picture_and_nothing_else_does]
+const FILES: &[(&str, &str)] = &[
+    ("claude", include_str!("../assets/program-icons/claude.svg")),
+    ("codex", include_str!("../assets/program-icons/codex.svg")),
+    ("pi", include_str!("../assets/program-icons/pi.svg")),
+    ("pig", include_str!("../assets/program-icons/pig.svg")),
+    (
+        "opencode",
+        include_str!("../assets/program-icons/opencode.svg"),
+    ),
+    ("cursor", include_str!("../assets/program-icons/cursor.svg")),
+    (
+        "copilot",
+        include_str!("../assets/program-icons/copilot.svg"),
+    ),
+    ("amp", include_str!("../assets/program-icons/amp.svg")),
+    ("grok", include_str!("../assets/program-icons/grok.svg")),
+    (
+        "dsh-tui",
+        include_str!("../assets/program-icons/dsh-tui.svg"),
+    ),
+    ("goose", include_str!("../assets/program-icons/goose.svg")),
+    (
+        "antigravity",
+        include_str!("../assets/program-icons/antigravity.svg"),
+    ),
+    ("kimi", include_str!("../assets/program-icons/kimi.svg")),
+    ("kiro", include_str!("../assets/program-icons/kiro.svg")),
+    ("hermes", include_str!("../assets/program-icons/hermes.svg")),
+    (
+        "mastracode",
+        include_str!("../assets/program-icons/mastracode.svg"),
+    ),
+    ("qoder", include_str!("../assets/program-icons/qoder.svg")),
+    ("muse", include_str!("../assets/program-icons/muse.svg")),
+    ("crush", include_str!("../assets/program-icons/crush.svg")),
+    (
+        "command-code",
+        include_str!("../assets/program-icons/command-code.svg"),
+    ),
+    (
+        "prime-agent",
+        include_str!("../assets/program-icons/prime-agent.svg"),
+    ),
+    ("gemini", include_str!("../assets/program-icons/gemini.svg")),
+    ("ollama", include_str!("../assets/program-icons/ollama.svg")),
+    ("omp", include_str!("../assets/program-icons/omp.svg")),
+    ("agent", include_str!("../assets/program-icons/agent.svg")),
+    ("shell", include_str!("../assets/program-icons/shell.svg")),
+    (
+        "program",
+        include_str!("../assets/program-icons/program.svg"),
+    ),
+];
+
+/// The asset path of a program's picture.
+///
+/// # Parameters
+/// - `key`: the program's key.
+pub fn path_of(key: &str) -> String {
+    format!("{PREFIX}{key}.svg")
+}
+
+/// The raw text of a program's picture.
+///
+/// # Parameters
+/// - `key`: the program's key.
+///
+/// # Returns
+/// The SVG text, or `None` for a key that has no picture.
+fn file_of(key: &str) -> Option<&'static str> {
+    FILES.iter().find(|(k, _)| *k == key).map(|(_, text)| *text)
+}
+
+/// Finds the value of an attribute inside a tag.
+///
+/// # Parameters
+/// - `tag`: the text of one tag, from `<` to `>`.
+/// - `name`: the attribute's name (`width` does not match `stroke-width`).
+///
+/// # Returns
+/// The byte range of the whole attribute (leading space included) and its value; `None` when the tag has no such
+/// attribute.
+fn attribute<'a>(tag: &'a str, name: &str) -> Option<(std::ops::Range<usize>, &'a str)> {
+    let needle = format!("{name}=\"");
+    let mut from = 0;
+    while let Some(found) = tag[from..].find(&needle) {
+        let at = from + found;
+        let value_start = at + needle.len();
+        let before = tag[..at].chars().next_back();
+        // The name must start after white space: `stroke-width=` is not `width=`.
+        if before.is_some_and(char::is_whitespace) {
+            let end = value_start + tag[value_start..].find('"')?;
+            return Some((at - 1..end + 1, &tag[value_start..end]));
+        }
+        from = value_start;
+    }
+    None
+}
+
+/// A number from an attribute value, when it is a plain number (`24`, `0.5`; not `1em`).
+fn number(text: &str) -> Option<f32> {
+    text.trim().parse::<f32>().ok().filter(|n| n.is_finite())
+}
+
+/// Rewrites the root tag of a picture so that it is a square of [`SIDE`] units with its content centred.
+///
+/// # Parameters
+/// - `svg`: the picture's text.
+///
+/// # Returns
+/// The rewritten text; the text unchanged when the root tag has neither a view box nor a plain width and height.
+// TEST:icons[a_wide_picture_is_centred_in_a_square, a_square_picture_keeps_its_box, a_picture_without_a_box_is_left_alone]
+pub fn squared(svg: &str) -> String {
+    let Some(start) = svg.find("<svg") else {
+        return svg.to_owned();
+    };
+    let Some(close) = svg[start..].find('>') else {
+        return svg.to_owned();
+    };
+    let end = start + close;
+    let tag = &svg[start..=end];
+    let boxed = attribute(tag, "viewBox").and_then(|(_, value)| {
+        let parts: Vec<f32> = value
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .filter(|s| !s.is_empty())
+            .filter_map(number)
+            .collect();
+        (parts.len() == 4).then(|| (parts[0], parts[1], parts[2], parts[3]))
+    });
+    let (x, y, w, h) = match boxed {
+        Some(found) => found,
+        None => {
+            let w = attribute(tag, "width").and_then(|(_, v)| number(v));
+            let h = attribute(tag, "height").and_then(|(_, v)| number(v));
+            match (w, h) {
+                (Some(w), Some(h)) => (0.0, 0.0, w, h),
+                _ => return svg.to_owned(),
+            }
+        }
+    };
+    if w <= 0.0 || h <= 0.0 {
+        return svg.to_owned();
+    }
+    let side = w.max(h);
+    let new_box = format!(
+        "viewBox=\"{} {} {} {}\" width=\"{SIDE}\" height=\"{SIDE}\"",
+        x - (side - w) / 2.0,
+        y - (side - h) / 2.0,
+        side,
+        side
+    );
+    // Cut out the three attributes (from the back, so the ranges stay right), then put the new ones in front of `>`.
+    let mut ranges: Vec<std::ops::Range<usize>> = ["viewBox", "width", "height"]
+        .iter()
+        .filter_map(|name| attribute(tag, name).map(|(range, _)| range))
+        .collect();
+    ranges.sort_by_key(|r| std::cmp::Reverse(r.start));
+    let mut new_tag = tag.to_owned();
+    for range in ranges {
+        new_tag.replace_range(range, "");
+    }
+    let tail = if new_tag.ends_with("/>") { 2 } else { 1 };
+    new_tag.insert_str(new_tag.len() - tail, &format!(" {new_box}"));
+    format!("{}{}{}", &svg[..start], new_tag, &svg[end + 1..])
+}
+
+/// The programs whose colour picture is mostly white, so it would vanish on a light theme: they get a dark tile behind
+/// them (the iOS app bakes the same tile into its PNGs). This is artwork, not theme, like the pixel dog of the iOS app.
+const TILED: &[&str] = &["kimi"];
+
+/// The colour of the tile behind a [`TILED`] picture (herdr-app's own tile colour for these programs).
+const TILE: &str = "#1c1d21";
+
+/// What share of the tile the picture itself takes; the rest is the tile's margin.
+const TILE_FILL: f32 = 0.72;
+
+/// Puts a dark rounded tile behind a squared picture and shrinks the picture a little so it sits inside the tile.
+///
+/// # Parameters
+/// - `svg`: the text of a picture already made square by [`squared`].
+///
+/// # Returns
+/// The picture on a tile, or the text unchanged when it has no square box to put a tile on.
+// TEST:icons[a_tile_goes_behind_a_white_picture]
+pub fn tiled(svg: &str) -> String {
+    let Some(start) = svg.find("<svg") else {
+        return svg.to_owned();
+    };
+    let Some(close) = svg[start..].find('>') else {
+        return svg.to_owned();
+    };
+    let end = start + close;
+    let Some(last) = svg.rfind("</svg>") else {
+        return svg.to_owned();
+    };
+    let Some((_, value)) = attribute(&svg[start..=end], "viewBox") else {
+        return svg.to_owned();
+    };
+    let parts: Vec<f32> = value
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|s| !s.is_empty())
+        .filter_map(number)
+        .collect();
+    let [x, y, side, _] = parts[..] else {
+        return svg.to_owned();
+    };
+    let (cx, cy) = (x + side / 2.0, y + side / 2.0);
+    let tile = format!(
+        "<rect x=\"{x}\" y=\"{y}\" width=\"{side}\" height=\"{side}\" rx=\"{}\" fill=\"{TILE}\"/><g transform=\"translate({cx} {cy}) scale({TILE_FILL}) translate({} {})\">",
+        side * 0.22,
+        -cx,
+        -cy
+    );
+    format!(
+        "{}{}{}</g>{}",
+        &svg[..=end],
+        tile,
+        &svg[end + 1..last],
+        &svg[last..]
+    )
+}
+
+/// The asset source of the app: the toolkit's icons, plus the pictures of the programs under [`PREFIX`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Assets;
+
+impl AssetSource for Assets {
+    /// Loads an asset.
+    ///
+    /// # Parameters
+    /// - `path`: the asset path: `program-icons/<key>.svg` for a program's picture, anything else is the toolkit's.
+    fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
+        if let Some(rest) = path.strip_prefix(PREFIX) {
+            let key = rest.strip_suffix(".svg").unwrap_or(rest);
+            return Ok(file_of(key).map(|text| {
+                let square = squared(text);
+                let text = if TILED.contains(&key) {
+                    tiled(&square)
+                } else {
+                    square
+                };
+                Cow::Owned(text.into_bytes())
+            }));
+        }
+        gpui_kit::assets::Assets.load(path)
+    }
+
+    /// Lists assets.
+    ///
+    /// # Parameters
+    /// - `path`: the folder to list.
+    fn list(&self, path: &str) -> gpui_kit::Result<Vec<SharedString>> {
+        gpui_kit::assets::Assets.list(path)
+    }
+}
+
+/// Draws the picture of a program.
+///
+/// # Parameters
+/// - `program`: the program.
+/// - `side`: the side of the square it is drawn in.
+/// - `ink`: the colour of a one-colour picture (the theme's text colour); a colour picture ignores it.
+///
+/// # Returns
+/// The element; it does not shrink.
+pub fn program_icon(program: &Program, side: Pixels, ink: Hsla) -> AnyElement {
+    let path = path_of(program.key);
+    if program.tint {
+        svg()
+            .path(path)
+            .size(side)
+            .flex_none()
+            .text_color(ink)
+            .into_any_element()
+    } else {
+        img(path)
+            .size(side)
+            .flex_none()
+            .object_fit(ObjectFit::Contain)
+            .into_any_element()
+    }
+}
+
+/// The side of the small picture in a pane row.
+pub const ROW_SIDE: Pixels = px(16.0);
+
+#[cfg(test)]
+mod tests {
+    use super::{FILES, SIDE, attribute, file_of, squared};
+    use dogr_hc::programs::PROGRAMS;
+    use std::collections::HashSet;
+
+    /// The viewBox numbers and the width and height of a rewritten picture.
+    fn boxed(svg: &str) -> ([f32; 4], f32, f32) {
+        let tag = &svg[svg.find("<svg").unwrap()..];
+        let tag = &tag[..=tag.find('>').unwrap()];
+        let nums: Vec<f32> = attribute(tag, "viewBox")
+            .unwrap()
+            .1
+            .split_whitespace()
+            .map(|n| n.parse().unwrap())
+            .collect();
+        let width = attribute(tag, "width").unwrap().1.parse().unwrap();
+        let height = attribute(tag, "height").unwrap().1.parse().unwrap();
+        ([nums[0], nums[1], nums[2], nums[3]], width, height)
+    }
+
+    #[test]
+    fn a_wide_picture_is_centred_in_a_square() {
+        let out =
+            squared(r#"<svg xmlns="x" width="56" height="48" viewBox="0 0 14 12"><path/></svg>"#);
+        let (view, w, h) = boxed(&out);
+        assert_eq!(view, [0.0, -1.0, 14.0, 14.0]);
+        assert_eq!((w, h), (SIDE as f32, SIDE as f32));
+        assert!(out.ends_with("<path/></svg>"));
+    }
+
+    #[test]
+    fn a_square_picture_keeps_its_box() {
+        let out = squared(
+            r#"<svg height="1em" style="flex:none" viewBox="0 0 24 24" width="1em" xmlns="x"><path/></svg>"#,
+        );
+        let (view, w, h) = boxed(&out);
+        assert_eq!(view, [0.0, 0.0, 24.0, 24.0]);
+        assert_eq!((w, h), (SIDE as f32, SIDE as f32));
+        // Unrelated attributes stay.
+        assert!(out.contains(r#"style="flex:none""#) && out.contains(r#"xmlns="x""#));
+    }
+
+    #[test]
+    fn a_picture_without_a_box_is_left_alone() {
+        let plain = r#"<svg xmlns="x" width="1em"><path/></svg>"#;
+        assert_eq!(squared(plain), plain);
+        assert_eq!(squared("not a picture"), "not a picture");
+    }
+
+    #[test]
+    fn a_picture_with_only_a_width_and_height_gets_a_box() {
+        let (view, _, _) = boxed(&squared(
+            r#"<svg xmlns="x" width="46" height="40"><path/></svg>"#,
+        ));
+        assert_eq!(view, [0.0, -3.0, 46.0, 46.0]);
+    }
+
+    #[test]
+    fn a_stroke_width_is_not_mistaken_for_the_width() {
+        let svg = r#"<svg stroke-width="2" viewBox="0 0 24 24" xmlns="x"><path/></svg>"#;
+        let (view, w, _) = boxed(&squared(svg));
+        assert_eq!(view, [0.0, 0.0, 24.0, 24.0]);
+        assert_eq!(w, SIDE as f32);
+        assert!(squared(svg).contains(r#"stroke-width="2""#));
+    }
+
+    #[test]
+    fn a_tile_goes_behind_a_white_picture() {
+        let square = squared(file_of("kimi").unwrap());
+        let tiled = super::tiled(&square);
+        // The tile comes first, the picture follows inside a group, and the file is still one svg.
+        let rect = tiled.find("<rect").unwrap();
+        let path = tiled.find("<path").unwrap();
+        assert!(rect < path);
+        assert!(tiled.contains("<g transform"));
+        assert!(tiled.ends_with("</svg>") || tiled.trim_end().ends_with("</svg>"));
+        assert_eq!(tiled.matches("<g ").count(), tiled.matches("</g>").count());
+        // A text without a square box is not touched.
+        assert_eq!(super::tiled("<svg></svg>"), "<svg></svg>");
+        assert_eq!(super::tiled("no picture"), "no picture");
+    }
+
+    #[test]
+    fn every_picture_becomes_a_square() {
+        for (key, text) in FILES {
+            let (view, w, h) = boxed(&squared(text));
+            assert_eq!(view[2], view[3], "{key} is square");
+            assert_eq!((w, h), (SIDE as f32, SIDE as f32), "{key}");
+        }
+    }
+
+    #[test]
+    fn every_program_has_a_picture_and_nothing_else_does() {
+        let programs: HashSet<&str> = PROGRAMS.iter().map(|p| p.key).collect();
+        let files: HashSet<&str> = FILES.iter().map(|(k, _)| *k).collect();
+        assert_eq!(programs, files);
+        assert!(file_of("claude").is_some());
+        assert!(file_of("nope").is_none());
+    }
+}

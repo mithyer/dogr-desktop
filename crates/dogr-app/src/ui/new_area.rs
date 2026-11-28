@@ -14,7 +14,9 @@ use crate::menu::{self, Gate, Problem};
 use crate::workspaces::space_folder;
 use dogr_hc::agents::{self, Known};
 use dogr_hc::git::{self, Worktree};
+use dogr_hc::programs::{self, Program};
 use dogr_hc::worktree::{self, AddError};
+use dogr_hc::world::SHELL_AGENT;
 use gpui_kit::component::Disableable;
 use std::time::Instant;
 
@@ -699,6 +701,7 @@ impl DogrApp {
     ///
     /// # Parameters
     /// - `id`: the row's element id.
+    /// - `program`: the program whose picture goes before the text, if any.
     /// - `label`: the row's text.
     /// - `enabled`: whether a click does anything.
     /// - `action`: what a click does.
@@ -706,18 +709,22 @@ impl DogrApp {
     fn menu_row(
         &self,
         id: impl Into<ElementId>,
+        program: Option<&'static Program>,
         label: SharedString,
         enabled: bool,
         action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = &self.palette;
-        let row = div()
+        let row = h_flex()
             .id(id)
+            .gap_2()
+            .items_center()
             .px_2()
             .py_1()
             .rounded_sm()
             .text_sm()
+            .children(program.map(|program| program_icon(program, ROW_SIDE, p.foreground)))
             .child(label);
         if enabled {
             let hover = p.hover;
@@ -868,6 +875,7 @@ impl DogrApp {
             let (machine, space) = (machine.to_owned(), space.to_owned());
             self.menu_row(
                 "menu-terminal",
+                Some(programs::program_of(SHELL_AGENT, "")),
                 t("manage.workspaceMenu.terminal"),
                 true,
                 move |this, _, cx| {
@@ -892,6 +900,7 @@ impl DogrApp {
                     // The agent's name is a name, not language: shown as it is.
                     starts = starts.child(self.menu_row(
                         ("menu-agent", i),
+                        programs::program_for(agent.key),
                         SharedString::from(agent.name),
                         true,
                         move |this, _, cx| {
@@ -906,6 +915,7 @@ impl DogrApp {
         let mut trees = v_flex()
             .child(self.menu_row(
                 "menu-new-worktree",
+                None,
                 t("manage.workspaceMenu.newWorktree"),
                 ready,
                 |this, window, cx| this.go_page(MenuPage::Create, window, cx),
@@ -913,6 +923,7 @@ impl DogrApp {
             ))
             .child(self.menu_row(
                 "menu-open-worktree",
+                None,
                 t("manage.workspaceMenu.openWorktree"),
                 ready,
                 |this, window, cx| this.go_page(MenuPage::Open, window, cx),

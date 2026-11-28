@@ -83,7 +83,7 @@ fn main() {
     let session = Rc::new(RefCell::new((!own).then(IsolatedSession::new)));
     let for_close = session.clone();
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(dogr_app::icons::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
             cx.text_system()

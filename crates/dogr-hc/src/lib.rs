@@ -15,6 +15,7 @@ pub mod scratch;
 
 /// Machines, spaces and panes as plain data (the grouping Collie uses).
 pub mod machines;
+pub mod programs;
 pub mod watch;
 pub mod worktree;
 pub mod world;

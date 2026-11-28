@@ -6,6 +6,7 @@ pub mod add_panel;
 pub mod agent_dots;
 pub mod core_io;
 pub mod i18n;
+pub mod icons;
 pub mod layout;
 pub mod menu;
 pub mod model;

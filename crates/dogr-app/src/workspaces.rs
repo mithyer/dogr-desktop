@@ -9,6 +9,7 @@
 use std::collections::{HashMap, HashSet};
 
 use dogr_hc::git::{GitFacts, askable};
+use dogr_hc::programs::{self, Program};
 use dogr_hc::world::{AgentStatus, MachineWorld, Pane, SHELL_AGENT, Space, Tab};
 
 use crate::agent_dots::Level;
@@ -42,6 +43,8 @@ pub struct PaneRow {
     pub address: String,
     /// The agent that runs in it, or [`SHELL_AGENT`].
     pub agent: &'static str,
+    /// The program whose picture the row shows (the agent's own, a known program a shell runs, or a generic one).
+    pub program: &'static Program,
     /// The status the row is drawn with (a finished turn that was seen rests as idle).
     pub status: AgentStatus,
     /// How urgent it is; `None` for a plain shell.
@@ -286,7 +289,12 @@ fn clean_title(title: &str) -> String {
 }
 
 /// A title without a leading program mark: `X - rest` where `X` is one character, the program's name or its key.
-fn without_program_mark(title: &str, program: &str) -> String {
+///
+/// # Parameters
+/// - `title`: the cleaned title.
+/// - `name`: the program's name from [`program_name`].
+/// - `key`: the pane's agent key.
+fn without_program_mark(title: &str, name: &str, key: &str) -> String {
     // A dash that stands alone between spaces, or at the end.
     let bytes: Vec<(usize, char)> = title.char_indices().collect();
     for (n, (at, c)) in bytes.iter().enumerate() {
@@ -297,9 +305,7 @@ fn without_program_mark(title: &str, program: &str) -> String {
         let after = bytes.get(n + 1).map(|(_, c)| *c);
         if before.is_whitespace() && after.is_none_or(char::is_whitespace) {
             let head = title[..*at].trim();
-            let mark = head.chars().count() == 1
-                || head.eq_ignore_ascii_case(program)
-                || head.to_lowercase() == program.to_lowercase();
+            let mark = head.chars().count() == 1 || is_program_word(head, name, key);
             if !mark {
                 return title.to_owned();
             }
@@ -321,14 +327,24 @@ fn looks_like_path_or_prompt(title: &str) -> bool {
     title.contains('@')
 }
 
-/// The name a program goes by on screen.
-///
-/// The desktop shows the agent's own name; the iOS app's program table (display names, icons) arrives with the icons.
+/// The name a program goes by on screen: its name in the program table (`Claude Code`), or the agent's own key for
+/// an agent the table does not know.
 ///
 /// # Parameters
 /// - `agent`: the agent key of a pane.
+// TEST:workspaces[a_program_name_in_a_title_tells_nothing]
 fn program_name(agent: &str) -> &str {
-    agent
+    programs::program_for(agent).map_or(agent, |program| program.name)
+}
+
+/// Whether a word is the program's name or its key, in any case (a title or a tab called that tells nothing new).
+///
+/// # Parameters
+/// - `word`: the text to look at.
+/// - `name`: the program's name from [`program_name`].
+/// - `key`: the pane's agent key.
+fn is_program_word(word: &str, name: &str, key: &str) -> bool {
+    word.eq_ignore_ascii_case(name) || word.eq_ignore_ascii_case(key)
 }
 
 /// The title of an agent's row by herdr-app's rule: a name given to the pane; else the title the program wrote when it
@@ -348,21 +364,20 @@ pub fn agent_title(pane: &Pane, tab: &Tab) -> Option<String> {
         return Some(label.to_owned());
     }
     let program = program_name(pane.agent);
-    let live = without_program_mark(&clean_title(&pane.title), program);
+    let live = without_program_mark(&clean_title(&pane.title), program, pane.agent);
     let raw = pane.title.trim();
     // The path test looks at the title as the terminal wrote it: cleaning strips a leading `~` or `/` first.
     let telling = !live.is_empty()
-        && live != program
-        && live.to_lowercase() != pane.agent
+        && !is_program_word(&live, program, pane.agent)
         && !looks_like_path_or_prompt(raw)
         && !looks_like_path_or_prompt(&live);
     let tab_name = if tab.named { tab.label.trim() } else { "" };
     let unnamed = is_unnamed_tab(tab_name);
-    if telling && (unnamed || tab_name == program) {
+    if telling && (unnamed || is_program_word(tab_name, program, pane.agent)) {
         return Some(live);
     }
     // A tab called after the program adds nothing to the picture either.
-    if unnamed || tab_name.eq_ignore_ascii_case(program) {
+    if unnamed || is_program_word(tab_name, program, pane.agent) {
         return None;
     }
     Some(tab_name.to_owned())
@@ -485,6 +500,7 @@ fn make_row(pane: &Pane, tab: &Tab, inputs: &Inputs) -> PaneRow {
     PaneRow {
         address: pane.address.clone(),
         agent: pane.agent,
+        program: programs::program_of(pane.agent, &pane.command),
         status: inputs.unseen.shown_status(pane),
         level: inputs.unseen.level(pane),
         failed: pane.failed,
@@ -764,7 +780,8 @@ mod tests {
 
     use super::{
         Card, Child, Inputs, PaneRow, addresses, age_text, agent_title, branch_line, build,
-        folder_tail, git_line, initial, row_title, space_count, tab_key, urgent, worktree_key,
+        folder_tail, git_line, initial, program_name, row_title, space_count, tab_key, urgent,
+        worktree_key,
     };
     use crate::agent_dots::Level;
     use crate::store::Store;
@@ -967,6 +984,31 @@ mod tests {
     }
 
     #[test]
+    fn a_program_name_in_a_title_tells_nothing() {
+        let t = tab("1", Vec::new());
+        let mut p = pane("t1", "claude", AgentStatus::Idle, "/w/repo");
+        // The table's name for the program, as the program often writes it in its title.
+        p.title = "Claude Code".into();
+        assert_eq!(agent_title(&p, &t), None);
+        p.title = "Claude Code - Fix the login bug".into();
+        assert_eq!(agent_title(&p, &t).as_deref(), Some("Fix the login bug"));
+        // A tab called after the program (its name or its key) adds nothing either.
+        for label in ["Claude Code", "claude"] {
+            let named = Tab {
+                id: "2".into(),
+                label: label.into(),
+                named: true,
+                panes: Vec::new(),
+            };
+            p.title = String::new();
+            assert_eq!(agent_title(&p, &named), None, "{label}");
+        }
+        // The name on screen is the table's, an unknown agent keeps its key.
+        assert_eq!(program_name("claude"), "Claude Code");
+        assert_eq!(program_name("mcode"), "mcode");
+    }
+
+    #[test]
     fn a_pane_name_beats_everything() {
         let t = tab("1", Vec::new());
         let mut p = pane("t1", "claude", AgentStatus::Idle, "/w/repo");
@@ -982,7 +1024,8 @@ mod tests {
         let p = pane("t1", "pi", AgentStatus::Idle, "/w/repo");
         assert_eq!(row_title(&p, &t, None), "repo");
         let nowhere = pane("t2", "pi", AgentStatus::Idle, "");
-        assert_eq!(row_title(&nowhere, &t, None), "pi");
+        // With no folder the program's name from the table is what stands there.
+        assert_eq!(row_title(&nowhere, &t, None), "Pi");
     }
 
     #[test]
@@ -1185,6 +1228,10 @@ mod tests {
         PaneRow {
             address: address.into(),
             agent: if level.is_some() { "pi" } else { SHELL_AGENT },
+            program: super::programs::program_of(
+                if level.is_some() { "pi" } else { SHELL_AGENT },
+                "",
+            ),
             status: AgentStatus::Idle,
             level,
             failed: false,

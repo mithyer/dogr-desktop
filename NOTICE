@@ -41,6 +41,11 @@ herdr-app (https://github.com/herdrdev/herdr-app), Apache License 2.0
     crates/dogr-hc/src/agents.rs  <-  the table of `defaults/programs.json` (names and start commands of the agents), and
       `check`, `launch` and `in_shell` of src/remote_shell.rs and the answer format of `installed_result` of src/programs.rs
       (same clone and commit; rewritten as documented functions with tests, same shell script text)
+    crates/dogr-hc/src/programs.rs  <-  the names, one-colour flags and match names of `defaults/programs.json` for the 27
+      programs of the table (same clone and commit; written as a Rust table with tests)
+    crates/dogr-app/assets/program-icons/*.svg  <-  defaults/icons/<program>.svg for the same 27 programs (same clone and
+      commit; unchanged files; `crates/dogr-app/src/icons.rs` only rewrites the root tag to a square box when it serves
+      them, and puts a tile behind the white `kimi`). The pictures are the programs' brands and belong to their owners.
     crates/dogr-platform/src/spawn.rs  <-  src/spawn.rs  (same; comments added)
     crates/ghostty-sys/build.rs and src/lib.rs  <-  crates/ghostty-sys/  (same; build.rs only reformatted by rustfmt)
     crates/dogr-term/src/cell_positions.rs and cell_metrics.rs are rewrites of the HERDR patches of its GPUI copy

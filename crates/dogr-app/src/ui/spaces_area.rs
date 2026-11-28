@@ -731,7 +731,7 @@ impl DogrApp {
         }
     }
 
-    /// One pane's row: a status dot, its title, a second line and how long ago its status changed.
+    /// One pane's row: the program's picture, a status dot, its title, a second line and how long ago its status changed.
     ///
     /// # Parameters
     /// - `row`: the pane.
@@ -791,6 +791,8 @@ impl DogrApp {
             )
             .child(self.track(row_key))
             .children(mark.map(|(slot, initial)| self.avatar(slot, initial, 14.0)))
+            // The program's picture comes first, then the status dot, as in the iOS row.
+            .child(program_icon(row.program, ROW_SIDE, p.foreground))
             .child(Self::dot(dot))
             .child(
                 v_flex()
