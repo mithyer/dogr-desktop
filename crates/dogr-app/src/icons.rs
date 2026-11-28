@@ -24,6 +24,13 @@ pub const BRANCH_PATH: &str = "icons/git-branch.svg";
 /// The text of the branch picture.
 const BRANCH_FILE: &str = include_str!("../assets/icons/git-branch.svg");
 
+/// The asset path of the swap picture (Lucide's `arrow-left-right`, see `NOTICE`): the button on a pane's top line that
+/// swaps its place with another pane. The toolkit's own icon set does not carry it.
+pub const SWAP_PATH: &str = "icons/arrow-left-right.svg";
+
+/// The text of the swap picture.
+const SWAP_FILE: &str = include_str!("../assets/icons/arrow-left-right.svg");
+
 /// The side of the square a picture is rewritten to, in SVG units.
 const SIDE: u32 = 96;
 
@@ -260,11 +267,14 @@ impl AssetSource for Assets {
     ///
     /// # Parameters
     /// - `path`: the asset path: `program-icons/<key>.svg` for a program's picture, [`BRANCH_PATH`] for the branch
-    ///   picture, anything else is the toolkit's.
-    // TEST:icons[the_branch_picture_is_served]
+    ///   picture, [`SWAP_PATH`] for the swap picture, anything else is the toolkit's.
+    // TEST:icons[the_branch_picture_is_served, the_swap_picture_is_served]
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
         if path == BRANCH_PATH {
             return Ok(Some(Cow::Borrowed(BRANCH_FILE.as_bytes())));
+        }
+        if path == SWAP_PATH {
+            return Ok(Some(Cow::Borrowed(SWAP_FILE.as_bytes())));
         }
         if let Some(rest) = path.strip_prefix(PREFIX) {
             let key = rest.strip_suffix(".svg").unwrap_or(rest);
@@ -328,6 +338,23 @@ pub fn program_icon(program: &Program, side: Pixels, ink: Hsla) -> AnyElement {
 pub fn branch_icon(side: Pixels, ink: Hsla) -> AnyElement {
     svg()
         .path(BRANCH_PATH)
+        .size(side)
+        .flex_none()
+        .text_color(ink)
+        .into_any_element()
+}
+
+/// Draws the swap picture (two arrows, one each way), a one-colour line drawing that takes the colour it is given.
+///
+/// # Parameters
+/// - `side`: the side of the square it is drawn in.
+/// - `ink`: its colour.
+///
+/// # Returns
+/// The element; it does not shrink.
+pub fn swap_icon(side: Pixels, ink: Hsla) -> AnyElement {
+    svg()
+        .path(SWAP_PATH)
         .size(side)
         .flex_none()
         .text_color(ink)
@@ -438,6 +465,14 @@ mod tests {
         assert!(text.contains("<svg") && text.contains("currentColor"));
         // A path that is not ours falls through to the toolkit's own set.
         assert!(super::Assets.load("icons/plus.svg").unwrap().is_some());
+    }
+
+    #[test]
+    fn the_swap_picture_is_served() {
+        use gpui_kit::AssetSource;
+        let served = super::Assets.load(super::SWAP_PATH).unwrap().unwrap();
+        let text = String::from_utf8(served.into_owned()).unwrap();
+        assert!(text.contains("<svg") && text.contains("currentColor"));
     }
 
     #[test]

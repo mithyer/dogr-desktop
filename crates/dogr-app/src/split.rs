@@ -274,6 +274,49 @@ pub fn set_ratio(node: &mut SplitNode, path: &[Side], ratio: f32) -> bool {
     }
 }
 
+/// Swaps the places of two panes: each takes the leaf the other had, so the shape of the tree and every ratio stay
+/// where they are (a divider keeps its place, the panes move).
+///
+/// # Parameters
+/// - `node`: the tree to change.
+/// - `a`: one pane's address.
+/// - `b`: the other pane's address.
+///
+/// # Returns
+/// `true` when the two are different panes and both are in the tree (it was changed); `false` otherwise (nothing
+/// changed).
+// TEST:split::tests[two_panes_swap_places_and_nothing_else_moves, a_swap_with_itself_or_a_stranger_changes_nothing]
+pub fn swap_leaves(node: &mut SplitNode, a: &str, b: &str) -> bool {
+    let present = leaves(node);
+    if a == b || !present.contains(&a) || !present.contains(&b) {
+        return false;
+    }
+    rename_swapped(node, a, b);
+    true
+}
+
+/// Renames the leaves `a` to `b` and `b` to `a`, all over the tree (the work of [`swap_leaves`] after its checks).
+///
+/// # Parameters
+/// - `node`: the tree or subtree.
+/// - `a`: one pane's address.
+/// - `b`: the other pane's address.
+fn rename_swapped(node: &mut SplitNode, a: &str, b: &str) {
+    match node {
+        SplitNode::Leaf { pane } => {
+            if pane == a {
+                *pane = b.to_owned();
+            } else if pane == b {
+                *pane = a.to_owned();
+            }
+        }
+        SplitNode::Split { first, second, .. } => {
+            rename_swapped(first, a, b);
+            rename_swapped(second, a, b);
+        }
+    }
+}
+
 /// The smallest area a tree can be drawn in: every pane keeps [`MIN_LEAF`], and a divider sits between two parts.
 ///
 /// # Parameters
@@ -336,7 +379,7 @@ pub fn ratio_at(pointer: f32, origin: f32, total: f32) -> f32 {
 mod tests {
     use super::{
         DIVIDER, MIN_LEAF, Side, add_pane, clamp_ratio, fit, leaves, min_size, neighbour, node_at,
-        ratio_at, set_ratio,
+        ratio_at, set_ratio, swap_leaves,
     };
     use crate::store::{SplitDir, SplitNode};
     use std::collections::HashSet;
@@ -631,5 +674,52 @@ mod tests {
         // The same panes, fitted again, give the same tree.
         let panes = names(&["box/t1", "box/t2", "box/t3"]);
         assert_eq!(fit(Some(&back), &panes), Some(tree));
+    }
+
+    #[test]
+    fn two_panes_swap_places_and_nothing_else_moves() {
+        // a | (b over c), with its own ratios.
+        let mut tree = s(
+            SplitDir::Right,
+            0.3,
+            l("a"),
+            s(SplitDir::Down, 0.7, l("b"), l("c")),
+        );
+        assert!(swap_leaves(&mut tree, "a", "c"));
+        assert_eq!(
+            tree,
+            s(
+                SplitDir::Right,
+                0.3,
+                l("c"),
+                s(SplitDir::Down, 0.7, l("b"), l("a")),
+            )
+        );
+        // Asking in the other order is the same swap, and doing it twice puts everything back.
+        assert!(swap_leaves(&mut tree, "a", "c"));
+        assert_eq!(
+            tree,
+            s(
+                SplitDir::Right,
+                0.3,
+                l("a"),
+                s(SplitDir::Down, 0.7, l("b"), l("c")),
+            )
+        );
+    }
+
+    #[test]
+    fn a_swap_with_itself_or_a_stranger_changes_nothing() {
+        let before = s(SplitDir::Right, 0.5, l("a"), l("b"));
+        let mut tree = before.clone();
+        assert!(!swap_leaves(&mut tree, "a", "a"));
+        assert!(!swap_leaves(&mut tree, "a", "zz"));
+        assert!(!swap_leaves(&mut tree, "zz", "b"));
+        assert!(!swap_leaves(&mut tree, "x", "y"));
+        assert_eq!(tree, before);
+        // A tree of one leaf has nobody to swap with.
+        let mut alone = l("a");
+        assert!(!swap_leaves(&mut alone, "a", "b"));
+        assert_eq!(alone, l("a"));
     }
 }

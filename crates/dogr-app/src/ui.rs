@@ -18,7 +18,7 @@ use crate::add_panel::{AddEvent, AddPanel};
 use crate::agent_dots::{self, DOTS_PER_ROW, DotPlan, Level, MAX_ROWS};
 use crate::core_io::CoreIo;
 use crate::i18n::{t, tf};
-use crate::icons::{ROW_SIDE, branch_icon, program_icon};
+use crate::icons::{ROW_SIDE, branch_icon, program_icon, swap_icon};
 use crate::layout;
 use crate::model::{Model, machine_key};
 use crate::palette::{self, Palette};
@@ -204,6 +204,9 @@ pub struct DogrApp {
     pending_splits: Vec<PendingSplit>,
     /// A divider drag changed a layout that is not written yet; the frame writes it when the drag is over.
     divider_dirty: bool,
+    /// The pane whose "swap places" button was pressed: while it is set every pane of the tab waits for a click, the
+    /// next one swaps places with this pane and a click anywhere else only ends the wait (see `terminal_area`).
+    swapping: Option<String>,
     /// The "add a machine" panel while it is open.
     add: Option<Entity<AddPanel>>,
     /// A problem to show over the terminal column (a failed call or a lost connection); empty while fine.
@@ -349,6 +352,7 @@ impl DogrApp {
             focus_pending: true,
             pending_splits: Vec::new(),
             divider_dirty: false,
+            swapping: None,
             add: None,
             status: String::new(),
             settings: startup.settings,
@@ -1959,11 +1963,23 @@ impl Render for DogrApp {
         if self.anchors.borrow().len() > ANCHOR_LIMIT {
             self.anchors.borrow_mut().clear();
         }
+        // A wait for the second pane of a swap ends when its tab or its panes are gone.
+        self.settle_swap();
         let p = self.palette.clone();
         div()
             .size_full()
             .relative()
             .key_context("DogrApp")
+            // A click anywhere that no pane takes (the panes take theirs while a swap waits) ends the swap's wait; the
+            // click goes on to whatever it hit, as the wait only shows a hint and blocks nothing outside the panes.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _, cx| this.cancel_swap(cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _: &MouseDownEvent, _, cx| this.cancel_swap(cx)),
+            )
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 let anchor = this.trigger(GEAR_KEY, window);
                 this.open_settings(anchor, window, cx);

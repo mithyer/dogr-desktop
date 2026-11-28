@@ -38,6 +38,16 @@ const GRAB: f32 = DIVIDER + 2.0 * GAP;
 
 /// The height in pixels of the line on top of every pane (folder and branch).
 const PANE_HEAD: f32 = 22.0;
+/// The side in pixels of the "swap places" button at the right end of that line, and of its picture.
+const SWAP_BUTTON: f32 = 18.0;
+const SWAP_PICTURE: f32 = 12.0;
+/// How opaque the accent is over a pane that waits to be picked for a swap, at rest and under the pointer, and over
+/// the pane the swap started from.
+const PICK_REST: f32 = 0.06;
+const PICK_HOVER: f32 = 0.18;
+const PICK_SOURCE: f32 = 0.22;
+/// How far in pixels the hint of a swap hangs below the top of the terminal area (below the first pane's line).
+const SWAP_TIP_TOP: f32 = 30.0;
 /// How opaque the fill of that line is: half, so the screen's own background shows through a little (the owner's
 /// choice of 2026-11-28).
 const PANE_HEAD_FILL: f32 = 0.5;
@@ -407,6 +417,28 @@ impl DogrApp {
                     .min_h_0()
                     .relative()
                     .child(content)
+                    // The hint of a swap: text only, no handlers, so a click goes through it to the panes.
+                    .children(self.swapping.is_some().then(|| {
+                        div()
+                            .absolute()
+                            .top(px(SWAP_TIP_TOP))
+                            .left_0()
+                            .right_0()
+                            .flex()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(p.raised)
+                                    .border_1()
+                                    .border_color(p.accent)
+                                    .text_sm()
+                                    .text_color(p.foreground)
+                                    .child(t("desktop.swap.tip")),
+                            )
+                    }))
                     .children(status.map(|problem| {
                         div()
                             .absolute()
@@ -435,17 +467,78 @@ impl DogrApp {
         }
     }
 
+    /// Starts a swap: the pane waits for the person to click the pane it should change places with.
+    ///
+    /// # Parameters
+    /// - `address`: the pane whose button was pressed.
+    /// - `cx`: the view context.
+    // TEST:split::tests[two_panes_swap_places_and_nothing_else_moves]
+    fn start_swap(&mut self, address: &str, cx: &mut Context<Self>) {
+        self.swapping = Some(address.to_owned());
+        cx.notify();
+    }
+
+    /// Ends the wait of a swap without changing anything.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    pub(super) fn cancel_swap(&mut self, cx: &mut Context<Self>) {
+        if self.swapping.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Ends the wait of a swap with a click on a pane: that pane and the one the swap started from change places in
+    /// the tab's layout (the sizes stay with the places), and the layout is saved. A click on the starting pane itself
+    /// only ends the wait.
+    ///
+    /// # Parameters
+    /// - `target`: the pane that was clicked.
+    /// - `cx`: the view context.
+    // TEST:split::tests[two_panes_swap_places_and_nothing_else_moves, a_swap_with_itself_or_a_stranger_changes_nothing]
+    fn finish_swap(&mut self, target: &str, cx: &mut Context<Self>) {
+        let Some(source) = self.swapping.take() else {
+            return;
+        };
+        if source != target
+            && let Some(shown) = self.shown()
+            && let Some(mut tree) =
+                split::fit(self.store.splits(&shown.machine, &shown.key), &shown.panes)
+            && split::swap_leaves(&mut tree, &source, target)
+        {
+            self.store
+                .set_splits(&shown.machine, &shown.key, Some(tree), store::now_secs());
+            self.flush_store();
+        }
+        // The terminals only moved; the chosen one gets the keyboard back at the next frame.
+        self.focus_pending = true;
+        cx.notify();
+    }
+
+    /// Ends the wait of a swap when it cannot go on: the pane it started from is no longer on screen (another tab or
+    /// space was chosen, the pane closed) or the tab has fewer than two panes. Called at every frame.
+    pub(super) fn settle_swap(&mut self) {
+        if let Some(source) = &self.swapping {
+            let panes = self.shown_panes();
+            if panes.len() < 2 || !panes.contains(source) {
+                self.swapping = None;
+            }
+        }
+    }
+
     /// The line on top of a pane: its folder, a dot, and its branch. A click opens the pane's details (the same window
-    /// as a right click on its row in the workspace list).
+    /// as a right click on its row in the workspace list). In a tab with more than one pane the right end of the line
+    /// holds the "swap places" button.
     ///
     /// # Parameters
     /// - `address`: the pane.
-    /// - `cx`: the view context (the click handler).
+    /// - `swap`: whether to draw the swap button (the tab has other panes to change places with).
+    /// - `cx`: the view context (the click handlers).
     ///
     /// # Returns
     /// The line; `None` when the pane is not in the world (it has just gone).
     // TEST:workspaces[the_pane_line_keeps_the_end_of_the_path]
-    fn pane_header(&self, address: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn pane_header(&self, address: &str, swap: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = &self.palette;
         let (machine, _, _, pane) = self.find_pane(address)?;
         let facts = spaces_area::askable_facts(self, machine_key(machine), &pane.cwd);
@@ -454,6 +547,36 @@ impl DogrApp {
         let key = format!("pane-head:{address}");
         let open_key = key.clone();
         let target = address.to_owned();
+        // The swap button: a small square at the right end, lit (accent) while this pane waits for the other one. Its
+        // click stops here, so it does not also open the details the line opens.
+        let waiting = self.swapping.as_deref() == Some(address);
+        let swap_button = swap.then(|| {
+            let tip = t("desktop.swap.button");
+            let start = address.to_owned();
+            let button = div()
+                .id(SharedString::from(format!("pane-swap-{address}")))
+                .size(px(SWAP_BUTTON))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_sm()
+                .cursor_pointer()
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .on_click(cx.listener(move |this, _, _window, cx| {
+                    cx.stop_propagation();
+                    this.start_swap(&start, cx);
+                }));
+            if waiting {
+                button
+                    .bg(p.accent)
+                    .child(swap_icon(px(SWAP_PICTURE), p.accent_foreground))
+            } else {
+                button
+                    .hover(|s| s.bg(p.hover))
+                    .child(swap_icon(px(SWAP_PICTURE), p.muted))
+            }
+        });
         Some(
             h_flex()
                 .id(SharedString::from(format!("pane-head-{address}")))
@@ -478,10 +601,19 @@ impl DogrApp {
                     this.open_info(pop, anchor, window, cx);
                 }))
                 .child(self.track(key))
-                // The folder and the branch each give way (are cut) when the pane is narrow, neither pushes the other out.
-                .child(div().min_w_0().truncate().child(path))
-                .children(branch.as_ref().map(|_| div().flex_none().child("\u{b7}")))
-                .children(branch.map(|b| div().min_w_0().truncate().child(b)))
+                // The folder and the branch each give way (are cut) when the pane is narrow, neither pushes the other out;
+                // together they take what the swap button leaves.
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1()
+                        .items_center()
+                        .child(div().min_w_0().truncate().child(path))
+                        .children(branch.as_ref().map(|_| div().flex_none().child("\u{b7}")))
+                        .children(branch.map(|b| div().min_w_0().truncate().child(b))),
+                )
+                .children(swap_button)
                 .into_any_element(),
         )
     }
@@ -503,7 +635,7 @@ impl DogrApp {
                 .into_any_element(),
             None => self.blank(t("common.loading")),
         };
-        let header = self.pane_header(address, cx);
+        let header = self.pane_header(address, ring, cx);
         let focused = self.model.selection.pane.as_deref() == Some(address);
         let chosen = address.to_owned();
         // The leaf holds two boxes laid over each other, both placed by their distance from the leaf's edges: the
@@ -570,6 +702,45 @@ impl DogrApp {
                     p.background.opacity(0.0)
                 })
         });
+        // While a swap waits, every pane of the tab is covered by a box that takes the click: the starting pane ends
+        // the wait (a click on itself cancels), another pane swaps places with it. The box is only a faint accent
+        // tint (stronger on the starting pane and under the pointer), so the screens stay readable; it lies over the
+        // content's box and takes the click away from the terminal.
+        let pick = self.swapping.as_ref().filter(|_| ring).map(|source| {
+            let (from, to) = (source == address, address.to_owned());
+            let inset = px(GAP + RING);
+            let cover = div()
+                .id(SharedString::from(format!("swap-pick-{address}")))
+                .absolute()
+                .top(inset)
+                .left(inset)
+                .right(inset)
+                .bottom(inset)
+                .occlude()
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.finish_swap(&to, cx);
+                    }),
+                )
+                // A right click on a pane only ends the wait, as it does anywhere else.
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.cancel_swap(cx);
+                    }),
+                );
+            if from {
+                cover.bg(p.accent.opacity(PICK_SOURCE))
+            } else {
+                cover
+                    .bg(p.accent.opacity(PICK_REST))
+                    .hover(|s| s.bg(p.accent.opacity(PICK_HOVER)))
+            }
+        });
         leaf.child(
             content
                 .children(header)
@@ -593,6 +764,7 @@ impl DogrApp {
                 .children(veil),
         )
         .children(outline)
+        .children(pick)
         .into_any_element()
     }
 
