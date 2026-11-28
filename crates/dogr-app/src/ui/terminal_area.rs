@@ -20,17 +20,20 @@ use std::time::{Duration, Instant};
 /// How long a split waits for its new pane to show up in the world before it is forgotten.
 const PENDING_LIFE: Duration = Duration::from_secs(15);
 
-/// The width in pixels of the ring that wraps the focused pane on all four sides (twice the line of a divider). The
-/// ring is always laid out, in the accent colour for the focused pane and invisible for the others, so the screens do
-/// not shift when the focus moves. The engine only offers fixed border steps, so `leaf_view` writes `border_4`; the
-/// check below keeps that step, this number and the divider's line (half of it) in step.
-const RING: f32 = 4.0;
+/// The width in pixels of the ring that wraps the focused pane on all four sides (as wide as the line of a divider).
+/// The ring is always laid out, in the accent colour for the focused pane and invisible for the others, so the screens
+/// do not shift when the focus moves. The engine only offers fixed steps, so `leaf_view` writes `border_2`.
+const RING: f32 = 2.0;
 
-// TEST:compile-time (the ring is twice the divider's line, and `border_4` is 4 px)
-const _: () = assert!(RING == 2.0 * DIVIDER && RING == 4.0);
+/// The width in pixels of the empty space between the edge of a pane's box (where the divider's line or the edge of the
+/// column is) and its ring. The engine only offers fixed steps, so `leaf_view` writes `p_0p5` (2 px).
+const GAP: f32 = 2.0;
 
-/// The width in pixels of the strip of a divider that the pointer can grab: the thin line and a little of the rings
-/// beside it (never as much as the terminal's own padding, so the text is never covered).
+// TEST:compile-time (the ring and the gap are as wide as the divider's line, and they are the 2 px steps `leaf_view` writes)
+const _: () = assert!(RING == DIVIDER && GAP == DIVIDER && RING == 2.0);
+
+/// The width in pixels of the strip of a divider that the pointer can grab: the thin line and a little of the gap
+/// beside it (never as much as the ring and the gap together, so a press on the ring box still reaches no pane).
 const GRAB: f32 = 8.0;
 
 /// How much of the screen's page colour is laid over a pane that does not have the keyboard (0 = none, 1 = hides it).
@@ -485,25 +488,18 @@ impl DogrApp {
         };
         let focused = self.model.selection.pane.as_deref() == Some(address);
         let chosen = address.to_owned();
-        // The outer box carries the ring on all four sides; the inner box is what a click chooses (the ring itself
-        // takes no click, so the grab strip of a divider can lie over it without choosing a pane).
+        // Boxes inside each other: the leaf leaves `GAP` px between the divider (or the column's edge) and the ring;
+        // the shell keeps `RING` px free for the ring; the content is what a click chooses (the gap and the ring take
+        // no click, so the grab strip of a divider can lie over them without choosing a pane).
         let leaf = div()
             .id(SharedString::from(format!("leaf-{address}")))
             .size_full()
             .relative()
             .overflow_hidden();
-        // The ring is always `RING` px wide so that moving the focus never shifts the screen; only its colour
-        // changes: the accent for the pane that has the keyboard, nothing visible for the others.
-        let leaf = if ring {
-            leaf.border_4().border_color(if focused {
-                p.accent
-            } else {
-                p.background.opacity(0.0)
-            })
-        } else {
-            leaf
-        };
-        let inner = div().size_full().relative().on_mouse_down(
+        let leaf = if ring { leaf.p_0p5() } else { leaf };
+        let shell = div().size_full().relative();
+        let shell = if ring { shell.p_0p5() } else { shell };
+        let content = div().size_full().relative().on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
                 // The terminal view takes the keyboard itself; the window only learns which pane is chosen.
@@ -523,21 +519,44 @@ impl DogrApp {
                 .size_full()
                 .bg(p.background.opacity(INACTIVE_VEIL))
         });
+        // The ring is drawn last, over the shell's whole box, as a rounded border without a fill: a rounded border
+        // cannot clip the terminal inside it (the engine's clip is a rectangle), but nothing of the terminal reaches
+        // the corners (its own padding is wider than the ring), and the ring covers the square corners of its box.
+        // It is always laid out and only its colour changes (the accent for the pane that has the keyboard, nothing
+        // visible for the others), so the screens do not shift when the focus moves. `rounded_md` is 6 px.
+        let outline = ring.then(|| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .rounded_md()
+                .border_2()
+                .border_color(if focused {
+                    p.accent
+                } else {
+                    p.background.opacity(0.0)
+                })
+        });
         leaf.child(
-            inner.child(screen).children(veil).children(
-                terminal
-                    .and_then(|terminal| terminal.problem.clone())
-                    .map(|problem| {
-                        div()
-                            .absolute()
-                            .top_0()
-                            .right_0()
-                            .p_1()
-                            .text_xs()
-                            .text_color(p.blocked)
-                            .child(problem)
-                    }),
-            ),
+            shell
+                .child(
+                    content.child(screen).children(veil).children(
+                        terminal
+                            .and_then(|terminal| terminal.problem.clone())
+                            .map(|problem| {
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .right_0()
+                                    .p_1()
+                                    .text_xs()
+                                    .text_color(p.blocked)
+                                    .child(problem)
+                            }),
+                    ),
+                )
+                .children(outline),
         )
         .into_any_element()
     }
