@@ -21,6 +21,18 @@ pub const MAX_FONT_SIZE: f32 = 32.0;
 /// The terminal text size when the person has not chosen one (the same as herdr-app's default).
 pub const DEFAULT_FONT_SIZE: f32 = 14.0;
 
+/// The smallest interface scale, in percent (the same range as the iOS app's text size setting).
+pub const MIN_UI_SCALE: u32 = 80;
+
+/// The largest interface scale, in percent.
+pub const MAX_UI_SCALE: u32 = 140;
+
+/// The step of the interface scale, in percent: every press of "larger" or "smaller" moves by this much.
+pub const UI_SCALE_STEP: u32 = 10;
+
+/// The interface scale when the person has not chosen one, in percent.
+pub const DEFAULT_UI_SCALE: u32 = 100;
+
 /// The language setting that follows the system's language.
 pub const SYSTEM_LANGUAGE: &str = "system";
 
@@ -47,6 +59,10 @@ pub struct Settings {
     /// The terminal text size in points, between [`MIN_FONT_SIZE`] and [`MAX_FONT_SIZE`].
     #[serde(rename = "fontSize")]
     pub font_size: f32,
+    /// The scale of the interface text (and of the boxes that hold it) around the terminal, in percent: a multiple of
+    /// [`UI_SCALE_STEP`] from [`MIN_UI_SCALE`] to [`MAX_UI_SCALE`]. The terminal text has its own size above.
+    #[serde(rename = "uiScale")]
+    pub ui_scale: u32,
     /// Which herdr-core to use; a change takes effect when the app starts again.
     pub session: SessionKind,
 }
@@ -57,6 +73,7 @@ impl Default for Settings {
             theme: dogr_theme::DEFAULT_NAME.to_owned(),
             language: SYSTEM_LANGUAGE.to_owned(),
             font_size: DEFAULT_FONT_SIZE,
+            ui_scale: DEFAULT_UI_SCALE,
             session: SessionKind::Temporary,
         }
     }
@@ -86,7 +103,25 @@ pub fn clamp_font_size(size: f32) -> f32 {
     size.round().clamp(MIN_FONT_SIZE, MAX_FONT_SIZE)
 }
 
+/// Brings an interface scale onto the allowed steps.
+///
+/// # Parameters
+/// - `percent`: any number, for example from a hand-edited file.
+///
+/// # Returns
+/// The nearest multiple of [`UI_SCALE_STEP`] from [`MIN_UI_SCALE`] to [`MAX_UI_SCALE`] (a half step rounds up).
+// TEST:settings::tests[the_ui_scale_stays_on_its_steps]
+pub fn clamp_ui_scale(percent: u32) -> u32 {
+    let stepped = (percent + UI_SCALE_STEP / 2) / UI_SCALE_STEP * UI_SCALE_STEP;
+    stepped.clamp(MIN_UI_SCALE, MAX_UI_SCALE)
+}
+
 impl Settings {
+    /// The interface scale as a factor (100 % is 1.0).
+    pub fn ui_factor(&self) -> f32 {
+        self.ui_scale as f32 / 100.0
+    }
+
     /// Reads the settings file of a folder.
     ///
     /// # Parameters
@@ -142,6 +177,7 @@ impl Settings {
             self.language = SYSTEM_LANGUAGE.to_owned();
         }
         self.font_size = clamp_font_size(self.font_size);
+        self.ui_scale = clamp_ui_scale(self.ui_scale);
         self
     }
 
@@ -170,8 +206,8 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::{
-        DEFAULT_FONT_SIZE, FILE, MAX_FONT_SIZE, MIN_FONT_SIZE, SYSTEM_LANGUAGE, SessionKind,
-        Settings, clamp_font_size,
+        DEFAULT_FONT_SIZE, DEFAULT_UI_SCALE, FILE, MAX_FONT_SIZE, MAX_UI_SCALE, MIN_FONT_SIZE,
+        MIN_UI_SCALE, SYSTEM_LANGUAGE, SessionKind, Settings, clamp_font_size, clamp_ui_scale,
     };
     use std::path::PathBuf;
 
@@ -221,6 +257,7 @@ mod tests {
             theme: "Dracula".to_owned(),
             language: "zh-TW".to_owned(),
             font_size: 17.0,
+            ui_scale: 120,
             session: SessionKind::Own,
         };
         settings.save(&scratch.0.join("deeper")).expect("save");
@@ -289,5 +326,34 @@ mod tests {
         assert_eq!(clamp_font_size(13.6), 14.0);
         assert_eq!(clamp_font_size(f32::NAN), DEFAULT_FONT_SIZE);
         assert_eq!(clamp_font_size(f32::INFINITY), DEFAULT_FONT_SIZE);
+    }
+
+    #[test]
+    fn the_ui_scale_stays_on_its_steps() {
+        assert_eq!(clamp_ui_scale(0), MIN_UI_SCALE);
+        assert_eq!(clamp_ui_scale(500), MAX_UI_SCALE);
+        assert_eq!(clamp_ui_scale(100), DEFAULT_UI_SCALE);
+        // A value off the steps goes to the nearest step; half a step goes up.
+        assert_eq!(clamp_ui_scale(104), 100);
+        assert_eq!(clamp_ui_scale(105), 110);
+        assert_eq!(clamp_ui_scale(139), 140);
+        // The factor is the percentage over 100.
+        let mut s = Settings::default();
+        assert_eq!(s.ui_factor(), 1.0);
+        s.ui_scale = 130;
+        assert!((s.ui_factor() - 1.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_hand_edited_scale_is_brought_onto_the_steps_on_load() {
+        let scratch = Scratch::new("scale");
+        std::fs::write(scratch.0.join(FILE), r#"{"uiScale":133}"#).unwrap();
+        assert_eq!(Settings::load(&scratch.0).settings.ui_scale, 130);
+        // A file from before the setting existed has the default.
+        std::fs::write(scratch.0.join(FILE), r#"{"theme":"dogr"}"#).unwrap();
+        assert_eq!(
+            Settings::load(&scratch.0).settings.ui_scale,
+            DEFAULT_UI_SCALE
+        );
     }
 }

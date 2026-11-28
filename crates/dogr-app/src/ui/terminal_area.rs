@@ -344,7 +344,7 @@ impl DogrApp {
         let p = &self.palette;
         let base = div()
             .id(id)
-            .size(px(24.0))
+            .size(self.ui(24.0))
             .flex_none()
             .flex()
             .items_center()
@@ -655,7 +655,7 @@ impl DogrApp {
             let button = div()
                 .id(SharedString::from(format!("pane-more-{address}")))
                 .relative()
-                .size(px(MORE_BUTTON))
+                .size(self.ui(MORE_BUTTON))
                 .flex_none()
                 .flex()
                 .items_center()
@@ -687,7 +687,7 @@ impl DogrApp {
         Some(
             h_flex()
                 .id(SharedString::from(format!("pane-head-{address}")))
-                .h(px(PANE_HEAD))
+                .h(self.ui(PANE_HEAD))
                 .flex_none()
                 .px_2()
                 .gap_1()

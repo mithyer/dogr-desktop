@@ -354,7 +354,7 @@ pub fn swap_icon() -> Icon {
     Icon::empty().path(SWAP_PATH)
 }
 
-/// The side of the small picture in a pane row.
+/// The side of the small picture in a pane row, at an interface scale of 100 % (drawn through `DogrApp::ui`).
 pub const ROW_SIDE: Pixels = px(16.0);
 
 #[cfg(test)]

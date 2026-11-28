@@ -716,16 +716,19 @@ impl DogrApp {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = &self.palette;
-        let row = h_flex()
-            .id(id)
-            .gap_2()
-            .items_center()
-            .px_2()
-            .py_1()
-            .rounded_sm()
-            .text_sm()
-            .children(program.map(|program| program_icon(program, ROW_SIDE, p.foreground)))
-            .child(label);
+        let row =
+            h_flex()
+                .id(id)
+                .gap_2()
+                .items_center()
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .text_sm()
+                .children(program.map(|program| {
+                    program_icon(program, self.ui(f32::from(ROW_SIDE)), p.foreground)
+                }))
+                .child(label);
         if enabled {
             let hover = p.hover;
             row.hover(move |s| s.bg(hover))

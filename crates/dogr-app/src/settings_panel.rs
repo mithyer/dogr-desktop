@@ -1,4 +1,5 @@
-//! The settings panel: theme, language, terminal text size and which herdr-core the window talks to.
+//! The settings panel: theme, language, interface text scale, terminal text size and which herdr-core the window talks
+//! to.
 //!
 //! The panel only shows and asks. It never changes the app itself: each choice is sent to the window as a
 //! [`SettingsEvent`], which applies it, saves it and sends the new state back with [`SettingsPanel::show`]. So there
@@ -9,7 +10,10 @@
 // TEST:settings_panel::tests (this file)
 use crate::i18n::{LANGUAGES, t, tf};
 use crate::palette::Palette;
-use crate::settings::{MAX_FONT_SIZE, MIN_FONT_SIZE, SYSTEM_LANGUAGE, SessionKind, Settings};
+use crate::settings::{
+    MAX_FONT_SIZE, MAX_UI_SCALE, MIN_FONT_SIZE, MIN_UI_SCALE, SYSTEM_LANGUAGE, SessionKind,
+    Settings, UI_SCALE_STEP,
+};
 use dogr_theme::catalog::Problem;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::radio::{Radio, RadioGroup};
@@ -24,8 +28,10 @@ pub enum SettingsEvent {
     Theme(String),
     /// The person picked a language: a column name or `system`.
     Language(String),
-    /// The person asked for another text size, in points.
+    /// The person asked for another terminal text size, in points.
     FontSize(f32),
+    /// The person asked for another interface scale, in percent.
+    UiScale(u32),
     /// The person picked which herdr-core to use.
     Session(SessionKind),
     /// The person asked to read the themes folder again.
@@ -338,9 +344,46 @@ impl Render for SettingsPanel {
             .gap_2()
             .child(self.heading(t("settings.language.title")))
             .child(Select::new(&self.languages).menu_max_h(px(320.0)));
+        // The scale of the interface text, a step of 10 % at a time.
+        let scale = state.settings.ui_scale;
+        let ui_scale = v_flex()
+            .gap_2()
+            .child(self.heading(t("desktop.settings.uiScale.title")))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        Button::new("ui-smaller")
+                            .label(t("settings.fontSize.smaller"))
+                            .disabled(scale <= MIN_UI_SCALE)
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(SettingsEvent::UiScale(
+                                    scale.saturating_sub(UI_SCALE_STEP),
+                                ));
+                            })),
+                    )
+                    .child(
+                        div()
+                            .min_w(px(48.0))
+                            .flex()
+                            .justify_center()
+                            .text_color(p.foreground)
+                            .child(SharedString::from(format!("{scale}%"))),
+                    )
+                    .child(
+                        Button::new("ui-larger")
+                            .label(t("settings.fontSize.larger"))
+                            .disabled(scale >= MAX_UI_SCALE)
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(SettingsEvent::UiScale(scale + UI_SCALE_STEP));
+                            })),
+                    ),
+            )
+            .child(self.hint(t("desktop.settings.uiScale.hint")));
         let text_size = v_flex()
             .gap_2()
-            .child(self.heading(t("settings.fontSize.title")))
+            .child(self.heading(t("desktop.settings.terminalSize.title")))
             .child(
                 h_flex()
                     .gap_2()
@@ -444,6 +487,7 @@ impl Render for SettingsPanel {
             }))
             .child(appearance)
             .child(language)
+            .child(ui_scale)
             .child(text_size)
             .child(session)
             .children(

@@ -65,6 +65,13 @@ use self::terminal_area::PendingSplit;
 /// Height of the thin bar at the top of each column, in logical pixels.
 const BAR_HEIGHT: f32 = 36.0;
 
+/// The height a pop window may take at a scale of 100 %, in logical pixels; the settings page, now with the scale
+/// section, is about 770 high.
+const POP_MAX_HEIGHT: f32 = 800.0;
+
+/// The window's rem size at a scale of 100 %, in logical pixels (the engine's own default).
+const BASE_REM: f32 = 16.0;
+
 /// The key under which the gear button's bounds are noted for the pop window (see [`DogrApp::track`]).
 const GEAR_KEY: &str = "gear";
 
@@ -361,7 +368,7 @@ impl DogrApp {
             model: Model::default(),
             palette,
             terminal_theme,
-            side_widths: layout::Wanted::default(),
+            side_widths: layout::Wanted::at(startup.settings.ui_factor()),
             folded: layout::Folded::default(),
             core: None,
             watch: None,
@@ -978,6 +985,7 @@ impl DogrApp {
                 self.save_settings();
             }
             SettingsEvent::FontSize(size) => self.set_font_size(*size, cx),
+            SettingsEvent::UiScale(percent) => self.set_ui_scale(*percent, cx),
             SettingsEvent::Session(kind) => {
                 self.settings.session = *kind;
                 self.save_settings();
@@ -1032,6 +1040,26 @@ impl DogrApp {
             pane.view
                 .update(cx, |view, cx| view.set_font_size(size, cx));
         }
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// Sets the scale of the interface text, keeps it and applies it at the next paint (see [`DogrApp::render`]).
+    ///
+    /// The side columns keep their share of the text they hold: their widths are carried to the new scale, so a column
+    /// the person made twice as wide as the minimum is still twice as wide.
+    ///
+    /// # Parameters
+    /// - `percent`: the scale in percent; it is brought onto the steps of the allowed range.
+    /// - `cx`: the view context.
+    // TEST:settings[the_ui_scale_stays_on_its_steps], layout::tests[the_limits_follow_the_interface_scale]
+    fn set_ui_scale(&mut self, percent: u32, cx: &mut Context<Self>) {
+        let percent = settings::clamp_ui_scale(percent);
+        if percent == self.settings.ui_scale {
+            return;
+        }
+        self.settings.ui_scale = percent;
+        self.side_widths = self.side_widths.rescaled(self.settings.ui_factor());
         self.save_settings();
         cx.notify();
     }
@@ -1176,17 +1204,27 @@ impl DogrApp {
         // pages, and under a card in the left columns there is rarely room, so a panel pushed back over its own
         // trigger would lose the arrow.
         let (content, width, side) = if let Some(add) = &self.add {
-            (add.clone().into_any_element(), 480.0, ArrowDir::Auto)
+            (
+                add.clone().into_any_element(),
+                self.scaled(480.0),
+                ArrowDir::Auto,
+            )
         } else if let Some(settings) = &self.settings_panel {
-            (settings.clone().into_any_element(), 520.0, ArrowDir::Auto)
+            (
+                settings.clone().into_any_element(),
+                self.scaled(520.0),
+                ArrowDir::Auto,
+            )
         } else {
             // A small pop window of a card or row; `?` ends the function when none is open.
             let info = self.info_pop.clone()?;
             // The small window of a "more" button is a short list under its button; the others are tall pages that
             // open to the right of the card or row.
             let (width, side) = match info {
-                InfoPop::PaneMore { .. } => (terminal_area::PANE_MENU_WIDTH, ArrowDir::Auto),
-                _ => (340.0, ArrowDir::Left),
+                InfoPop::PaneMore { .. } => {
+                    (self.scaled(terminal_area::PANE_MENU_WIDTH), ArrowDir::Auto)
+                }
+                _ => (self.scaled(340.0), ArrowDir::Left),
             };
             (self.info_content(&info, cx), width, side)
         };
@@ -1200,8 +1238,32 @@ impl DogrApp {
                 content,
             )
             .width(width)
+            // The pages grow with the interface scale; the window still caps the height (and the page scrolls past it).
+            .max_height(self.scaled(POP_MAX_HEIGHT))
             .arrow(side),
         )
+    }
+
+    /// A length that holds text or an icon, at the interface scale of the settings. Text that is sized in rem (`text_xs`,
+    /// `text_sm`, the spacing steps) follows the scale by itself through the window's rem size; a box that is given in
+    /// pixels must be scaled by hand, or a larger text would not fit in it.
+    ///
+    /// # Parameters
+    /// - `value`: the length at a scale of 100 %, in logical pixels.
+    ///
+    /// # Returns
+    /// The length at the scale in use.
+    // TEST:settings[the_ui_scale_stays_on_its_steps]
+    pub(super) fn ui(&self, value: f32) -> Pixels {
+        px(self.scaled(value))
+    }
+
+    /// The same as [`DogrApp::ui`] for a length that is kept as a plain number (a window's width).
+    ///
+    /// # Parameters
+    /// - `value`: the length at a scale of 100 %, in logical pixels.
+    pub(super) fn scaled(&self, value: f32) -> f32 {
+        value * self.settings.ui_factor()
     }
 
     /// A canvas that notes where the element around it is drawn, so a pop window can point at its middle. Put it among
@@ -1234,7 +1296,10 @@ impl DogrApp {
     fn trigger(&self, key: &str, window: &Window) -> Bounds<Pixels> {
         match self.anchors.borrow().get(key) {
             Some(b) if b.size.width > px(0.0) => *b,
-            _ => pop_window::around(point(window.viewport_size().width / 2.0, px(BAR_HEIGHT))),
+            _ => pop_window::around(point(
+                window.viewport_size().width / 2.0,
+                self.ui(BAR_HEIGHT),
+            )),
         }
     }
 
@@ -1246,7 +1311,7 @@ impl DogrApp {
     fn bar(&self, title: impl IntoElement, right: Option<AnyElement>) -> Div {
         let p = &self.palette;
         h_flex()
-            .h(px(BAR_HEIGHT))
+            .h(self.ui(BAR_HEIGHT))
             .flex_none()
             .px_3()
             .gap_2()
@@ -1276,7 +1341,7 @@ impl DogrApp {
         let p = &self.palette;
         div()
             .id(id)
-            .size(px(22.0))
+            .size(self.ui(22.0))
             .flex_none()
             .flex()
             .items_center()
@@ -1343,7 +1408,7 @@ impl DogrApp {
         // The gear opens the settings panel (also Cmd+, / Ctrl+,).
         let gear = div()
             .id("open-settings")
-            .size(px(22.0))
+            .size(self.ui(22.0))
             .flex_none()
             .flex()
             .items_center()
@@ -1551,7 +1616,7 @@ impl DogrApp {
         let why_button = why_key.map(|why_key| {
             div()
                 .id(("machine-why", index))
-                .size(px(16.0))
+                .size(self.ui(16.0))
                 .flex_none()
                 .flex()
                 .items_center()
@@ -1576,7 +1641,7 @@ impl DogrApp {
         });
         let info_button = div()
             .id(("machine-info", index))
-            .size(px(20.0))
+            .size(self.ui(20.0))
             .flex_none()
             .flex()
             .items_center()
@@ -1679,11 +1744,11 @@ impl DogrApp {
                     .children(machine.connected().then(|| {
                         div()
                             .flex_none()
-                            .px(px(4.0))
+                            .px(self.ui(4.0))
                             .rounded_full()
                             .border_1()
                             .border_color(p.border)
-                            .text_size(px(10.0))
+                            .text_size(self.ui(10.0))
                             .text_color(p.muted)
                             .child(MUX_NAME)
                     })),
@@ -1949,6 +2014,13 @@ impl DogrApp {
 
 impl Render for DogrApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The interface scale is the window's rem size: every text size and spacing that is given in rem (the text
+        // steps, the padding and gap steps, the toolkit's own controls) follows it. The terminal's text is not rem-based
+        // and has its own size.
+        let rem = px(BASE_REM * self.settings.ui_factor());
+        if window.rem_size() != rem {
+            window.set_rem_size(rem);
+        }
         // Give the chosen terminal the keyboard once it exists; while the add panel is open its inputs keep it.
         if self.focus_pending
             && !self.pop_open()

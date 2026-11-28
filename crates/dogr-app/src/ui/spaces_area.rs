@@ -329,7 +329,7 @@ impl DogrApp {
         let p = &self.palette;
         let base = div()
             .id(id)
-            .size(px(20.0))
+            .size(self.ui(20.0))
             .flex_none()
             .flex()
             .items_center()
@@ -604,16 +604,16 @@ impl DogrApp {
             // The mark sits beside the first line of the name, which may take two.
             .child(
                 div()
-                    .h(px(HEADER_LINE))
+                    .h(self.ui(HEADER_LINE))
                     .flex_none()
                     .flex()
                     .items_center()
                     .child(if card.nested {
                         // A worktree is a branch of the card it sits in: the branch picture in the card's colour,
                         // not a letter.
-                        branch_icon(px(16.0), p.space[card.slot % p.space.len()])
+                        branch_icon(self.ui(16.0), p.space[card.slot % p.space.len()])
                     } else {
-                        self.avatar(card.slot, &card.initial, 18.0)
+                        self.avatar(card.slot, &card.initial, self.scaled(18.0))
                             .into_any_element()
                     }),
             )
@@ -622,7 +622,7 @@ impl DogrApp {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .min_h(px(HEADER_LINE))
+                    .min_h(self.ui(HEADER_LINE))
                     .flex()
                     .items_center()
                     .child(
@@ -692,7 +692,7 @@ impl DogrApp {
                             this.open_info(pop.clone(), anchor, window, cx);
                         }))
                         .child(self.track(branch_key))
-                        .child(div().mt(px(2.0)).child(branch_icon(px(12.0), p.muted)))
+                        .child(div().mt(px(2.0)).child(branch_icon(self.ui(12.0), p.muted)))
                         .child(
                             div()
                                 .flex_1()
@@ -873,14 +873,18 @@ impl DogrApp {
                 }),
             )
             .child(self.track(row_key))
-            .children(mark.map(|(slot, initial)| self.avatar(slot, initial, 14.0)))
+            .children(mark.map(|(slot, initial)| self.avatar(slot, initial, self.scaled(14.0))))
             // The program's picture on top and the status dot under it (a column, not side by side).
             .child(
                 v_flex()
                     .flex_none()
                     .items_center()
                     .gap_1()
-                    .child(program_icon(row.program, ROW_SIDE, p.foreground))
+                    .child(program_icon(
+                        row.program,
+                        self.ui(f32::from(ROW_SIDE)),
+                        p.foreground,
+                    ))
                     .child(Self::dot(dot)),
             )
             .child(

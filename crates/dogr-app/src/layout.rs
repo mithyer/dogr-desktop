@@ -6,12 +6,14 @@
 //! corner of a divider (drawn over the columns, it takes no width) folds a column, one in the corner of the next column
 //! brings it back. The two side columns may take at most 60 % of the window together, so the terminal keeps the rest;
 //! on a narrow window the columns shrink toward their lower limits and, when even those do not fit, machines is left
-//! out first, then spaces. No GPUI here, so it is unit tested.
+//! out first, then spaces. All the numbers are for an interface scale of 100 %; at another scale (the settings page)
+//! every limit and the starting widths are multiplied by it, so a larger text does not squeeze its column. No GPUI
+//! here, so it is unit tested.
 // TEST:layout::tests
 
-/// The limits of the machines column, in logical pixels: the lower one is also its starting width.
+/// The limits of the machines column at a scale of 100 %, in logical pixels: the lower one is also its starting width.
 pub const MACHINES_RANGE: (f32, f32) = (150.0, 300.0);
-/// The limits of the spaces column, in logical pixels: the lower one is also its starting width.
+/// The limits of the spaces column at a scale of 100 %, in logical pixels: the lower one is also its starting width.
 pub const SPACES_RANGE: (f32, f32) = (190.0, 420.0);
 /// The most of the room the two side columns may take together.
 pub const SIDE_LIMIT: f32 = 0.6;
@@ -52,22 +54,66 @@ impl Folded {
     }
 }
 
-/// The widths the person wants for the side columns (set by dragging a divider).
+/// The widths the person wants for the side columns (set by dragging a divider), and the interface scale they are
+/// measured at: the limits above are for a scale of 1.0, and a larger interface text needs wider columns, so every
+/// limit is multiplied by the scale.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Wanted {
     /// The machines column's width.
     pub machines: f32,
     /// The spaces column's width.
     pub spaces: f32,
+    /// The interface scale (1.0 is 100 %) the limits follow.
+    pub scale: f32,
 }
 
 impl Default for Wanted {
-    /// The starting widths: the lower limits.
+    /// The starting widths: the lower limits, at the scale 1.0.
     fn default() -> Self {
+        Wanted::at(1.0)
+    }
+}
+
+impl Wanted {
+    /// The starting widths at a scale: the lower limits of that scale.
+    ///
+    /// # Parameters
+    /// - `scale`: the interface scale (1.0 is 100 %).
+    // TEST:layout::tests[the_limits_follow_the_interface_scale]
+    pub fn at(scale: f32) -> Wanted {
         Wanted {
-            machines: MACHINES_RANGE.0,
-            spaces: SPACES_RANGE.0,
+            machines: MACHINES_RANGE.0 * scale,
+            spaces: SPACES_RANGE.0 * scale,
+            scale,
         }
+    }
+
+    /// The same wishes after the interface scale changed: the widths grow or shrink with it, so a column keeps its
+    /// share of the text it holds.
+    ///
+    /// # Parameters
+    /// - `scale`: the new interface scale.
+    ///
+    /// # Returns
+    /// The wishes measured at the new scale.
+    // TEST:layout::tests[the_limits_follow_the_interface_scale]
+    pub fn rescaled(self, scale: f32) -> Wanted {
+        let factor = scale / self.scale;
+        Wanted {
+            machines: self.machines * factor,
+            spaces: self.spaces * factor,
+            scale,
+        }
+    }
+
+    /// The limits of the machines column at this scale.
+    fn machines_range(&self) -> (f32, f32) {
+        (MACHINES_RANGE.0 * self.scale, MACHINES_RANGE.1 * self.scale)
+    }
+
+    /// The limits of the spaces column at this scale.
+    fn spaces_range(&self) -> (f32, f32) {
+        (SPACES_RANGE.0 * self.scale, SPACES_RANGE.1 * self.scale)
     }
 }
 
@@ -103,23 +149,22 @@ pub struct Columns {
 /// window is too small for them, and left out (machines first) when even the lower limits do not fit.
 /// TEST:layout::tests
 pub fn columns(width: f32, wanted: Wanted, folded: Folded) -> Columns {
+    let (mr, sr) = (wanted.machines_range(), wanted.spaces_range());
     let limit = width.max(0.0) * SIDE_LIMIT;
-    let want_m = (folded == Folded::None).then(|| clamp_to(wanted.machines, MACHINES_RANGE));
-    let want_s = (folded != Folded::Both).then(|| clamp_to(wanted.spaces, SPACES_RANGE));
+    let want_m = (folded == Folded::None).then(|| clamp_to(wanted.machines, mr));
+    let want_s = (folded != Folded::Both).then(|| clamp_to(wanted.spaces, sr));
     let (machines, spaces) = match (want_m, want_s) {
         (Some(m), Some(s)) if m + s <= limit => (Some(m), Some(s)),
-        (Some(m), Some(s)) if MACHINES_RANGE.0 + SPACES_RANGE.0 <= limit => {
+        (Some(m), Some(s)) if mr.0 + sr.0 <= limit => {
             // Too wide for the window but the lower limits fit: spaces gives up its extra first, then machines.
             let mut excess = m + s - limit;
-            let give_s = excess.min(s - SPACES_RANGE.0);
+            let give_s = excess.min(s - sr.0);
             excess -= give_s;
-            let give_m = excess.min(m - MACHINES_RANGE.0);
+            let give_m = excess.min(m - mr.0);
             (Some(m - give_m), Some(s - give_s))
         }
         // Machines goes first: the list of spaces is what leads to a terminal.
-        (Some(_), Some(s)) | (None, Some(s)) if SPACES_RANGE.0 <= limit => {
-            (None, Some(s.min(limit)))
-        }
+        (Some(_), Some(s)) | (None, Some(s)) if sr.0 <= limit => (None, Some(s.min(limit))),
         _ => (None, None),
     };
     let side = machines.unwrap_or(0.0) + spaces.unwrap_or(0.0);
@@ -151,21 +196,24 @@ pub fn dragged(
     pointer_x: f32,
 ) -> Wanted {
     let now = columns(width, wanted, folded);
+    let (mr, sr) = (wanted.machines_range(), wanted.spaces_range());
     let limit = width.max(0.0) * SIDE_LIMIT;
     let (m, s) = (now.machines, now.spaces);
     let shown = Wanted {
         machines: m.unwrap_or(wanted.machines),
         spaces: s.unwrap_or(wanted.spaces),
+        scale: wanted.scale,
     };
     match divider {
         Divider::Machines => {
             let Some(s) = s.filter(|_| m.is_some()) else {
                 return wanted;
             };
-            let top = MACHINES_RANGE.1.min(limit - s);
+            let top = mr.1.min(limit - s);
             Wanted {
-                machines: pointer_x.min(top).max(MACHINES_RANGE.0),
+                machines: pointer_x.min(top).max(mr.0),
                 spaces: s,
+                scale: wanted.scale,
             }
         }
         Divider::Spaces => {
@@ -173,10 +221,11 @@ pub fn dragged(
                 return wanted;
             }
             let others = m.unwrap_or(0.0);
-            let top = SPACES_RANGE.1.min(limit - others);
+            let top = sr.1.min(limit - others);
             Wanted {
                 machines: shown.machines,
-                spaces: (pointer_x - others).min(top).max(SPACES_RANGE.0),
+                spaces: (pointer_x - others).min(top).max(sr.0),
+                scale: wanted.scale,
             }
         }
     }
@@ -219,12 +268,14 @@ mod tests {
         let wide = Wanted {
             machines: 900.0,
             spaces: 900.0,
+            scale: 1.0,
         };
         let c = columns(2400.0, wide, Folded::None);
         assert_eq!((c.machines, c.spaces), (Some(300.0), Some(420.0)));
         let thin = Wanted {
             machines: 10.0,
             spaces: 10.0,
+            scale: 1.0,
         };
         let c = columns(2400.0, thin, Folded::None);
         assert_eq!((c.machines, c.spaces), (Some(150.0), Some(190.0)));
@@ -236,6 +287,7 @@ mod tests {
         let wide = Wanted {
             machines: 300.0,
             spaces: 420.0,
+            scale: 1.0,
         };
         let c = columns(800.0, wide, Folded::None);
         assert!(
@@ -331,10 +383,49 @@ mod tests {
     }
 
     #[test]
+    fn the_limits_follow_the_interface_scale() {
+        // At 140 % the columns start at 1.4 times their lower limits and may grow to 1.4 times their upper limits.
+        let big = Wanted::at(1.4);
+        let c = columns(2400.0, big, Folded::None);
+        assert!(
+            near(c.machines.unwrap(), 210.0) && near(c.spaces.unwrap(), 266.0),
+            "{c:?}"
+        );
+        let wide = Wanted {
+            machines: 900.0,
+            spaces: 900.0,
+            scale: 1.4,
+        };
+        let c = columns(3000.0, wide, Folded::None);
+        assert!(
+            near(c.machines.unwrap(), 420.0) && near(c.spaces.unwrap(), 588.0),
+            "{c:?}"
+        );
+        // A divider cannot go below the scaled lower limit.
+        let w = dragged(2400.0, big, Folded::None, Divider::Machines, 20.0);
+        assert!(near(w.machines, 210.0), "{w:?}");
+        // A change of scale carries the widths along: a column twice as wide at 100 % is twice as wide at 140 %.
+        let kept = Wanted {
+            machines: 200.0,
+            spaces: 300.0,
+            scale: 1.0,
+        }
+        .rescaled(1.4);
+        assert!(
+            near(kept.machines, 280.0) && near(kept.spaces, 420.0) && kept.scale == 1.4,
+            "{kept:?}"
+        );
+        // The window that is too narrow for the scaled limits leaves machines out sooner: 210 + 266 > 60 % of 700.
+        let c = columns(700.0, big, Folded::None);
+        assert_eq!((c.machines, c.spaces), (None, Some(266.0)));
+    }
+
+    #[test]
     fn the_widths_always_add_up() {
         let wide = Wanted {
             machines: 300.0,
             spaces: 420.0,
+            scale: 1.0,
         };
         for folded in [Folded::None, Folded::Machines, Folded::Both] {
             for width in (200..2400).step_by(37) {
