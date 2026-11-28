@@ -69,6 +69,9 @@ const BAR_HEIGHT: f32 = 36.0;
 /// section, is about 770 high.
 const POP_MAX_HEIGHT: f32 = 800.0;
 
+/// The width of the settings dialog at a scale of 100 %, in logical pixels.
+const SETTINGS_WIDTH: f32 = 560.0;
+
 /// The window's rem size at a scale of 100 %, in logical pixels (the engine's own default).
 const BASE_REM: f32 = 16.0;
 
@@ -1210,9 +1213,10 @@ impl DogrApp {
                 ArrowDir::Auto,
             )
         } else if let Some(settings) = &self.settings_panel {
+            // The settings page has no trigger to point at: it is a dialog in the middle of the window (below).
             (
                 settings.clone().into_any_element(),
-                self.scaled(520.0),
+                self.scaled(SETTINGS_WIDTH),
                 ArrowDir::Auto,
             )
         } else {
@@ -1229,19 +1233,24 @@ impl DogrApp {
             (self.info_content(&info, cx), width, side)
         };
         let app = cx.entity();
-        Some(
-            PopWindow::new(
-                self.pop_anchor,
-                self.palette.clone(),
-                self.pop_focus.clone(),
-                move |_, cx| app.update(cx, |this, cx| this.close_pop(cx)),
-                content,
-            )
-            .width(width)
-            // The pages grow with the interface scale; the window still caps the height (and the page scrolls past it).
-            .max_height(self.scaled(POP_MAX_HEIGHT))
-            .arrow(side),
+        let pop = PopWindow::new(
+            self.pop_anchor,
+            self.palette.clone(),
+            self.pop_focus.clone(),
+            move |_, cx| app.update(cx, |this, cx| this.close_pop(cx)),
+            content,
         )
+        .width(width)
+        // The pages grow with the interface scale; the window still caps the height (and the page scrolls past it).
+        .max_height(self.scaled(POP_MAX_HEIGHT))
+        .arrow(side);
+        // The settings page opens in the middle of the window, not next to the gear that was pressed (the add panel,
+        // opened first when both exist, keeps its arrow).
+        Some(if self.add.is_none() && self.settings_panel.is_some() {
+            pop.centered()
+        } else {
+            pop
+        })
     }
 
     /// A length that holds text or an icon, at the interface scale of the settings. Text that is sized in rem (`text_xs`,

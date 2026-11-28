@@ -5,6 +5,9 @@
 //! The window never covers the whole screen. A click anywhere outside it closes it and is swallowed (nothing below
 //! reacts to that click), and Esc closes it too.
 //!
+//! One kind of panel has no trigger to point at: the settings page. [`PopWindow::centered`] makes it a dialog in the
+//! middle of the window, with no arrow, over a veil that fades the window behind it; the closing is the same.
+//!
 //! The side, the flip and the clamp into the window are done by `gpui_kit::base::Positioner`; this file adds the
 //! panel's chrome, the arrow and the closing. The arithmetic of the arrow is plain `f32` code at the top of the file so
 //! that it can be tested without a window.
@@ -41,6 +44,38 @@ pub const WINDOW_MARGIN: f32 = 8.0;
 
 /// The panel's border width (the arrow's inner triangle covers it so the outline looks like one line).
 pub const BORDER: f32 = 1.0;
+
+/// The space kept between a centred dialog and the edge of the window (more than [`WINDOW_MARGIN`]: a dialog in the
+/// middle must show that it floats).
+pub const DIALOG_MARGIN: f32 = 24.0;
+
+/// How strongly the veil behind a centred dialog hides the window (the canvas colour at this opacity).
+pub const DIALOG_VEIL: f32 = 0.6;
+
+/// The size of a centred dialog: the wanted size, made smaller when the window leaves less room.
+///
+/// # Parameters
+/// - `width`: the wanted width.
+/// - `max_height`: the wanted height limit (the content scrolls beyond it).
+/// - `viewport_width`: the window's width.
+/// - `viewport_height`: the window's height.
+///
+/// # Returns
+/// The width and the height limit, each keeping [`DIALOG_MARGIN`] from the window's edges and never below zero.
+// TEST:pop_window[a_dialog_keeps_its_margin_to_the_window]
+pub fn dialog_size(
+    width: f32,
+    max_height: f32,
+    viewport_width: f32,
+    viewport_height: f32,
+) -> (f32, f32) {
+    (
+        width.min(viewport_width - 2.0 * DIALOG_MARGIN).max(0.0),
+        max_height
+            .min(viewport_height - 2.0 * DIALOG_MARGIN)
+            .max(0.0),
+    )
+}
 
 /// Binds Esc for the pop window. Called once at start.
 ///
@@ -367,6 +402,9 @@ pub struct PopWindow {
     on_close: CloseHandler,
     /// What the panel shows.
     content: AnyElement,
+    /// Whether the panel is a dialog in the middle of the window (no arrow, a veil behind it) instead of a window at
+    /// its trigger.
+    centered: bool,
 }
 
 /// A trigger that is only a place (a click on empty space, or an element that is not on screen).
@@ -412,7 +450,15 @@ impl PopWindow {
             focus,
             on_close: Rc::new(on_close),
             content: content.into_any_element(),
+            centered: false,
         }
+    }
+
+    /// Makes the panel a dialog in the middle of the window: no arrow, a veil behind it, and the anchor is not used.
+    // TEST:pop_window[a_dialog_keeps_its_margin_to_the_window]
+    pub fn centered(mut self) -> Self {
+        self.centered = true;
+        self
     }
 
     /// Sets the wanted width.
@@ -445,6 +491,9 @@ impl PopWindow {
 
 impl RenderOnce for PopWindow {
     fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        if self.centered {
+            return self.render_dialog(window).into_any_element();
+        }
         let p = self.palette;
         let viewport = window.viewport_size();
         // Never wider or higher than the window leaves room for.
@@ -517,6 +566,77 @@ impl RenderOnce for PopWindow {
             .inset_0()
             .child(deferred(backdrop).with_priority(POPUP_PRIORITY - 1))
             .child(deferred(positioned).with_priority(POPUP_PRIORITY))
+            .into_any_element()
+    }
+}
+
+impl PopWindow {
+    /// Draws the panel as a dialog in the middle of the window.
+    ///
+    /// The veil behind it is the canvas colour at [`DIALOG_VEIL`], so it fades the window toward the theme's own
+    /// background (lighter on a light theme, darker on a dark one). A click on the veil closes the dialog and goes no
+    /// further, like the click outside a pop window; a click on the dialog itself does not reach the veil because the
+    /// dialog occludes it.
+    ///
+    /// # Parameters
+    /// - `self`: the pop window (its anchor is not used).
+    /// - `window`: the window, for its size.
+    ///
+    /// # Returns
+    /// The element to put over the screen.
+    fn render_dialog(self, window: &Window) -> impl IntoElement {
+        let p = self.palette;
+        let viewport = window.viewport_size();
+        let (width, max_height) = dialog_size(
+            self.width,
+            self.max_height,
+            f32::from(viewport.width),
+            f32::from(viewport.height),
+        );
+        let close = self.on_close.clone();
+        let panel = div()
+            .id("pop-window")
+            .w(px(width))
+            .max_h(px(max_height))
+            .overflow_y_scroll()
+            .rounded(px(CORNER_RADIUS))
+            .border_1()
+            .border_color(p.border)
+            .bg(p.popover)
+            .text_color(p.foreground)
+            .child(self.content);
+        let shell = div()
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(move |_: &ClosePop, window, cx| close(window, cx))
+            .occlude()
+            .shadow_lg()
+            .child(panel);
+        let close = self.on_close;
+        let veil = div()
+            .id("pop-window-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(p.canvas.opacity(DIALOG_VEIL))
+            .on_any_mouse_down(move |_, window, cx| {
+                cx.stop_propagation();
+                close(window, cx);
+            });
+        // The dialog sits in a full-window box that centres it; that box has no hit area of its own, so a click beside
+        // the dialog reaches the veil under it.
+        let centre = div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(shell);
+        div()
+            .absolute()
+            .inset_0()
+            .child(deferred(veil).with_priority(POPUP_PRIORITY - 1))
+            .child(deferred(centre).with_priority(POPUP_PRIORITY))
     }
 }
 
@@ -524,8 +644,8 @@ impl RenderOnce for PopWindow {
 mod tests {
     // Named imports, not `super::*`: the glob would bring in gpui's own `test` macro and shadow `#[test]`.
     use super::{
-        ARROW_BASE, ARROW_HEIGHT, ArrowDir, BORDER, CORNER_RADIUS, Placement, Rect, arrow_offset,
-        arrow_points_at_trigger, arrow_triangle, trigger_middle,
+        ARROW_BASE, ARROW_HEIGHT, ArrowDir, BORDER, CORNER_RADIUS, DIALOG_MARGIN, Placement, Rect,
+        arrow_offset, arrow_points_at_trigger, arrow_triangle, dialog_size, trigger_middle,
     };
 
     /// A panel 300 wide and 200 high whose top-left corner is at (100, 50).
@@ -535,6 +655,19 @@ mod tests {
         w: 300.0,
         h: 200.0,
     };
+
+    #[test]
+    fn a_dialog_keeps_its_margin_to_the_window() {
+        // Room enough: the wanted size.
+        assert_eq!(dialog_size(520.0, 800.0, 1100.0, 900.0), (520.0, 800.0));
+        // A lower and narrower window: each size is the window minus a margin on both sides.
+        assert_eq!(
+            dialog_size(520.0, 800.0, 400.0, 500.0),
+            (400.0 - 2.0 * DIALOG_MARGIN, 500.0 - 2.0 * DIALOG_MARGIN)
+        );
+        // A window smaller than the margins leaves nothing, never a negative size.
+        assert_eq!(dialog_size(520.0, 800.0, 20.0, 20.0), (0.0, 0.0));
+    }
 
     #[test]
     fn side_and_arrow_agree() {
