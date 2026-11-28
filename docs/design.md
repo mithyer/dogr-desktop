@@ -10,7 +10,7 @@
 | Item | State |
 | --- | --- |
 | Phase | The small verification steps are mostly done: window, drawing cells, a real terminal, the keyboard, frame rate and idle CPU were all measured on this machine (see "Verification results"). Mouse, scrolling, selecting and copying, pasting, and composing text with a Chinese input method (2d) were also verified in a real window. A side-by-side comparison with the release build of herdr-app was done (2e: same screen, idle, flooding output). The positions of underline and strikethrough and the five underline styles are complete (2f). The three-column skeleton (machine column, space column, terminal column, theme switching, texts in twelve languages) was built and verified in a real window (C). Machines, spaces and panes are connected to real data, and adding and removing machines (this computer and SSH) works (D); it was verified in a real window against a temporary `sshd`. The settings page (theme, language, terminal font size, which terminal session to use, settings saved to disk, keyboard shortcuts) was also built and verified in a real window (E). Not done yet: a Retina screen, a window check of Shift plus drag, a check against the owner's real `default` session, renaming and ordering of panes |
-| Next work | Step G (UI restructure after the iOS app) is specified in "UI restructure, step G" and waits for the owner's confirmation; no code has been written for it |
+| Next work | Step G (UI restructure after the iOS app) is confirmed and is being built item by item (see "UI restructure, step G"). Done: G1 (`PopWindow`, 2026-11-28). Next: G2 (machine area) |
 | Repository | `mithyer/dogr-desktop` (private), placed as a submodule at `dogr-desktop/` of the parent repository `herdogr-v2`; its `AGENTS.md` is entirely English |
 | Platform | macOS first (Apple silicon); the code leaves room for Linux and Windows from the start |
 | Scope of version 1 | This computer and SSH machines, native terminal; **the chat view is only reserved, not built** (no web content, no Collie code) |
@@ -135,14 +135,25 @@ A panel that opens **at the point that was clicked**, with an arrow that points 
 | Resize | While open, a window resize recomputes the placement from the same click point |
 | Settings and add machine | `settings_panel.rs` and `add_panel.rs` keep their content and lose the full-window cover and the "Done" bar: the content is handed to `PopWindow` as it is. The gear and `+` of the machine area are the click points. Later pages follow the same way |
 
-How it is built (a spike comes first, see work item G1):
+How it is built (done in G1, 2026-11-28; the spike chose option B, see the table):
 
-| Option | How | For | Against |
-| --- | --- | --- | --- |
-| A (default) | gpui-kit `Popover`, controlled (`.open(true)`), with an invisible 1 x 1 trigger placed at the click point and `on_position` giving the resolved bounds and side for the arrow | Reuses focus capture and restore, Escape, outside click, nested popups from gpui-kit | The arrow is drawn by us from the callback's data; the first frame may not know the bounds yet (check for a one-frame flicker) |
-| B | gpui-kit `Positioner` directly (`PositionerState::side` on a 1 x 1 rectangle at the click, `Align::Center`, `margin(8)`, `occlude()`) | Full control of geometry | Focus, Escape and outside click have to be written again |
+| Option | How | Result |
+| --- | --- | --- |
+| A | gpui-kit `Popover`, controlled, with an invisible 1 x 1 trigger at the click point | Not used: the `Popover` of the published `gpui-base 0.11.0` has no way to report the side it chose to the arrow, and its focus and outside-click handling is built around a visible trigger |
+| B (chosen) | `gpui_kit::base::Positioner::side` on a 1 x 1 rectangle at the click point (`Align::Center`, `offset` = the arrow height, `margin(8)`, `occlude()`), inside `deferred(..).with_priority(POPUP_PRIORITY)`; `on_position` hands the resolved bounds and side to the arrow | Works. The side, the flip and the clamp into the window come from the positioner; the arrow, the chrome (border, background, scroll) and the closing are ours |
 
-The pure part is separate from the window and has its own unit tests: `place(click, size, window, margin, dir) -> { bounds, dir, arrow_offset }` (flip, slide along the edge, click near a corner, content higher than the window, window smaller than the preferred width). The arrow is painted with a path in a canvas element; if `gpui-fast` cannot paint a path, the fallback is a small rotated-square image made from the theme colour (checked in the spike). Tests of the control: `// TEST:pop_window[place_*]`.
+What `pop_window.rs` contains, and how the plan above was changed by the spike:
+
+| Part | Built as |
+| --- | --- |
+| Placement | There is no `place` function of our own: the positioner already does the flip, the slide and the clamp, so writing it again would only be a second copy. The pure code that is ours is the arrow: `arrow_offset` (where along the panel's edge the arrow sits: under the click, never nearer a corner than the corner radius plus half the base) and `arrow_triangle` (the three corners, for the outer triangle and the inner one). Both are plain `f32` code with unit tests (`// TEST:pop_window[...]`, six tests) |
+| Arrow | A `canvas` element painted after the panel. It paints two triangles with `PathBuilder` and `Window::paint_path`: one in the border colour, and a second, smaller one in the panel colour that is moved into the panel by the border width, so it wipes the border line under the arrow and the outline looks like one line. The canvas reads the side the positioner chose from a shared cell that `on_position` writes before the children paint, so the arrow is right in the first frame (no flicker seen). The arrow tip is the click point; a click near a corner moves the arrow along the edge, never the panel |
+| Layer and closing | The panel is in a `deferred` layer above everything; behind it, one layer lower, is a transparent full-window element that `occlude`s the mouse and closes the pop window on any mouse button (so the click is swallowed: A3). `Esc` is an action (`ClosePop`) bound in the key context `PopWindow`, which only exists while the keyboard focus is inside the panel, so the terminal still gets its own Esc. Esc works while a text field has the focus; with a drop-down open, Esc closes the drop-down first |
+| Focus | `DogrApp` keeps a focus handle for the panel. The settings page (no input of its own) takes it on open; the add panel focuses its first field itself. When the panel closes the terminal gets the keyboard back (the existing `focus_pending`) |
+| Click point | A click on a button: the middle of the button's lower edge, found by a small canvas in the button that records its bounds (`DogrApp::track_bounds`); the shortcut uses the same record. When the button is not on screen (the machines column is folded away) the point is the middle of the window under the top bar. Later pop windows (cards) will use the mouse position of the click |
+| Content | `settings_panel.rs` and `add_panel.rs` now return only their content (padding and gaps). The settings page lost its "Done" button and `SettingsEvent::Close`. The width is given by the caller (520 and 480), and is limited to the window width minus 16 px; the height is limited to the window height minus 26 px and scrolls |
+
+Checked in a real window (scratch core, 2026-11-28): the arrow points at the gear and at `+` and joins the outline; Esc closes both pages (also with the cursor in a field); a click outside closes and does not reach the button below (the workspace `+` created no space); a theme chosen from the drop-down inside the settings page is applied and saved while the page stays open; after closing, typed keys reach the terminal; a window 560 px wide shows the page clamped to the window and scrolling, opened from `Cmd+,` with the arrow in the middle under the top bar. Not checked yet: all four corners of a large window with a card-sized panel (the cards come with G2 and G5), the Retina screen.
 
 ### Machine area
 
@@ -234,7 +245,7 @@ Each item ends with the checks of `AGENTS.md` (`cargo fmt --check`, `cargo clipp
 
 | Item | Content | Tests |
 | --- | --- | --- |
-| G1 | `PopWindow`: spike for options A and B (arrow drawing, one-frame flicker, focus), then the pure `place` function and the control; settings and add machine moved into it | Unit tests of `place`; window check at the four corners and the edges of the window |
+| G1 (done 2026-11-28) | `PopWindow`: spike for options A and B (arrow drawing, one-frame flicker, focus), then the control; settings and add machine moved into it. Result: option B, see "How it is built" | Unit tests of the arrow geometry (six); window check of arrow, Esc, outside click, focus, drop-down inside, narrow window |
 | G2 | Machine area: header, cards, details pop-up, remove through the pop-up, empty state | Pure counts and agent-dot plan; window check |
 | G3 | Git through `hc`: `machine_exec`, the script and its parser, the cache and refresh rules | Parser unit tests; ignored live test with a temporary repository and worktree |
 | G4 | Dogr's local storage (`workspace.json`) and the stores on it: aliases, colours, order | Round trip, broken file, garbage collection of pane keys |

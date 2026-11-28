@@ -8,6 +8,7 @@ pub mod i18n;
 pub mod layout;
 pub mod model;
 pub mod palette;
+pub mod pop_window;
 pub mod session;
 pub mod settings;
 pub mod settings_panel;

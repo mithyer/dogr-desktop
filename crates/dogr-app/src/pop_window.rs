@@ -1,0 +1,471 @@
+//! The pop window: a panel that opens at the place where the person asked for it, with a small arrow that points back
+//! at that place. The settings page and the "add a machine" page live in one; later the details of a machine or a
+//! space do too.
+//!
+//! The window never covers the whole screen. A click anywhere outside it closes it and is swallowed (nothing below
+//! reacts to that click), and Esc closes it too.
+//!
+//! The side, the flip and the clamp into the window are done by `gpui_kit::base::Positioner`; this file adds the
+//! panel's chrome, the arrow and the closing. The arithmetic of the arrow is plain `f32` code at the top of the file so
+//! that it can be tested without a window.
+
+use crate::palette::Palette;
+use gpui_kit::base::{Align, POPUP_PRIORITY, Placement, Positioner, ResolvedPosition};
+use gpui_kit::*;
+use std::cell::Cell;
+use std::rc::Rc;
+
+actions!(
+    pop_window,
+    [
+        /// Closes the pop window that is open.
+        ClosePop
+    ]
+);
+
+/// Key context of the pop window: the Esc binding only works while the keyboard focus is inside it, so the terminal
+/// still gets its own Esc.
+const CONTEXT: &str = "PopWindow";
+
+/// How far the arrow reaches out of the panel, in logical pixels.
+pub const ARROW_HEIGHT: f32 = 10.0;
+
+/// The width of the arrow where it meets the panel.
+pub const ARROW_BASE: f32 = 18.0;
+
+/// The radius of the panel's corners; the arrow keeps this far (plus half its base) from every corner.
+pub const CORNER_RADIUS: f32 = 6.0;
+
+/// The space kept between the panel and the edge of the window.
+pub const WINDOW_MARGIN: f32 = 8.0;
+
+/// The panel's border width (the arrow's inner triangle covers it so the outline looks like one line).
+pub const BORDER: f32 = 1.0;
+
+/// Binds Esc for the pop window. Called once at start.
+///
+/// # Parameters
+/// - `cx`: the application.
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("escape", ClosePop, Some(CONTEXT))]);
+}
+
+/// Which way the arrow points, which also says on which side of the click the panel opens.
+// TEST:pop_window[side_and_arrow_agree]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArrowDir {
+    /// The arrow points up: the panel is below the click.
+    Up,
+    /// The arrow points down: the panel is above the click.
+    Down,
+    /// The arrow points left: the panel is to the right of the click.
+    Left,
+    /// The arrow points right: the panel is to the left of the click.
+    Right,
+    /// The window decides: below if it fits, else above, else the side with more room.
+    Auto,
+}
+
+impl ArrowDir {
+    /// The side of the click the panel prefers.
+    ///
+    /// # Returns
+    /// The placement to ask the positioner for; `Auto` asks for "below".
+    pub fn preferred_side(self) -> Placement {
+        match self {
+            ArrowDir::Up | ArrowDir::Auto => Placement::Bottom,
+            ArrowDir::Down => Placement::Top,
+            ArrowDir::Left => Placement::Right,
+            ArrowDir::Right => Placement::Left,
+        }
+    }
+
+    /// The arrow that belongs to the side the panel really got.
+    ///
+    /// # Parameters
+    /// - `side`: the side of the click the panel was put on.
+    ///
+    /// # Returns
+    /// The direction the arrow must point (never `Auto`).
+    pub fn of_side(side: Placement) -> ArrowDir {
+        match side {
+            Placement::Bottom => ArrowDir::Up,
+            Placement::Top => ArrowDir::Down,
+            Placement::Right => ArrowDir::Left,
+            Placement::Left => ArrowDir::Right,
+        }
+    }
+}
+
+/// A rectangle in window coordinates, as plain numbers (so the arrow can be tested without a window).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    /// Left edge.
+    pub x: f32,
+    /// Top edge.
+    pub y: f32,
+    /// Width.
+    pub w: f32,
+    /// Height.
+    pub h: f32,
+}
+
+/// Where along the panel's edge the arrow sits: under the click, but never closer to a corner than the corner's radius
+/// plus half of the arrow's base.
+///
+/// # Parameters
+/// - `click`: the click's coordinate along the edge (x for a top or bottom edge, y for a left or right one).
+/// - `start`: the edge's first coordinate on the same axis.
+/// - `length`: the edge's length.
+///
+/// # Returns
+/// The distance from `start` to the middle of the arrow's base; the edge's middle when the edge is too short to hold
+/// the arrow away from both corners.
+// TEST:pop_window[arrow_offset_follows_the_click, arrow_offset_keeps_away_from_corners, arrow_offset_on_a_short_edge]
+pub fn arrow_offset(click: f32, start: f32, length: f32) -> f32 {
+    let reach = CORNER_RADIUS + ARROW_BASE / 2.0;
+    if length < reach * 2.0 {
+        return length / 2.0;
+    }
+    (click - start).clamp(reach, length - reach)
+}
+
+/// The three corners of the arrow.
+///
+/// The arrow is drawn twice: once in the border colour (`inset` 0) and once, smaller, in the panel's colour
+/// (`inset` = [`BORDER`]). The second one is moved into the panel by the border's width, so it wipes out the border
+/// line under the arrow and what is left looks like one outline that goes up into the arrow.
+///
+/// # Parameters
+/// - `panel`: the panel's bounds.
+/// - `dir`: which way the arrow points (`Auto` is treated like `Up`: callers pass the resolved direction).
+/// - `offset`: the distance from the start of the panel's edge to the middle of the arrow's base ([`arrow_offset`]).
+/// - `inset`: 0 for the outer triangle, the border width for the inner one.
+///
+/// # Returns
+/// The two base corners, then the tip, in window coordinates.
+// TEST:pop_window[outer_triangle_reaches_out, inner_triangle_sits_inside_the_outer]
+pub fn arrow_triangle(panel: Rect, dir: ArrowDir, offset: f32, inset: f32) -> [(f32, f32); 3] {
+    let half = ARROW_BASE / 2.0;
+    // The slanted sides, moved inwards by `inset`, are still parallel to the outer ones: they are `inset * slope` closer
+    // along the lateral axis.
+    let slope = (1.0 + (half / ARROW_HEIGHT).powi(2)).sqrt();
+    let base_half = half * (1.0 + inset / ARROW_HEIGHT) - inset * slope;
+    let tip = ARROW_HEIGHT * (1.0 - inset * slope / half);
+    // `v` is the distance along the edge from the arrow's middle, `u` the distance out of the panel.
+    let to = |v: f32, u: f32| match dir {
+        ArrowDir::Up | ArrowDir::Auto => (panel.x + offset + v, panel.y - u),
+        ArrowDir::Down => (panel.x + offset + v, panel.y + panel.h + u),
+        ArrowDir::Left => (panel.x - u, panel.y + offset + v),
+        ArrowDir::Right => (panel.x + panel.w + u, panel.y + offset + v),
+    };
+    [to(-base_half, -inset), to(base_half, -inset), to(0.0, tip)]
+}
+
+/// Paints the arrow of a resolved panel.
+///
+/// # Parameters
+/// - `window`: the window (the paint phase only).
+/// - `resolved`: where the positioner put the panel and on which side.
+/// - `click`: the place the arrow must point at.
+/// - `border`: the colour of the outline.
+/// - `fill`: the colour of the panel.
+fn paint_arrow(
+    window: &mut Window,
+    resolved: ResolvedPosition,
+    click: Point<Pixels>,
+    border: Hsla,
+    fill: Hsla,
+) {
+    // Corner positioning has no side and therefore no arrow.
+    let Some(side) = resolved.placement else {
+        return;
+    };
+    let dir = ArrowDir::of_side(side);
+    let bounds = resolved.bounds;
+    let panel = Rect {
+        x: f32::from(bounds.origin.x),
+        y: f32::from(bounds.origin.y),
+        w: f32::from(bounds.size.width),
+        h: f32::from(bounds.size.height),
+    };
+    let offset = match dir {
+        ArrowDir::Left | ArrowDir::Right => arrow_offset(f32::from(click.y), panel.y, panel.h),
+        _ => arrow_offset(f32::from(click.x), panel.x, panel.w),
+    };
+    for (inset, colour) in [(0.0, border), (BORDER, fill)] {
+        let [a, b, tip] = arrow_triangle(panel, dir, offset, inset);
+        let mut path = PathBuilder::fill();
+        path.move_to(point(px(a.0), px(a.1)));
+        path.line_to(point(px(b.0), px(b.1)));
+        path.line_to(point(px(tip.0), px(tip.1)));
+        path.close();
+        if let Ok(path) = path.build() {
+            window.paint_path(path, colour);
+        }
+    }
+}
+
+/// What closes a pop window: it gets the window and the application, and does whatever the owner of the panel needs.
+type CloseHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// A panel that opens at a place, with an arrow that points at it.
+///
+/// Put it among the children of a full-window element (the host is `absolute` and covers its parent); it draws a layer
+/// behind the panel that swallows the click that closes it.
+#[derive(IntoElement)]
+pub struct PopWindow {
+    /// The place the arrow points at, in window coordinates (the click, or the middle of a button's lower edge).
+    anchor: Point<Pixels>,
+    /// Which way the arrow points; decides the side the panel prefers.
+    dir: ArrowDir,
+    /// The wanted width of the panel (made smaller when the window is narrower).
+    width: f32,
+    /// The wanted height limit of the panel (the content scrolls beyond it; made smaller when the window is lower).
+    max_height: f32,
+    /// The theme's colours.
+    palette: Palette,
+    /// The focus of the panel: the keyboard goes here when it opens, and Esc works while the focus is inside.
+    focus: FocusHandle,
+    /// What closes it (a click outside, Esc).
+    on_close: CloseHandler,
+    /// What the panel shows.
+    content: AnyElement,
+}
+
+impl PopWindow {
+    /// Makes a pop window.
+    ///
+    /// # Parameters
+    /// - `anchor`: the place the arrow points at, in window coordinates.
+    /// - `palette`: the theme's colours.
+    /// - `focus`: the panel's focus handle (the caller moves the keyboard into it when the panel opens).
+    /// - `on_close`: what to do when the person clicks outside or presses Esc.
+    /// - `content`: what the panel shows.
+    ///
+    /// # Returns
+    /// The pop window, 480 pixels wide, up to 640 high, arrow chosen by the window.
+    pub fn new(
+        anchor: Point<Pixels>,
+        palette: Palette,
+        focus: FocusHandle,
+        on_close: impl Fn(&mut Window, &mut App) + 'static,
+        content: impl IntoElement,
+    ) -> Self {
+        PopWindow {
+            anchor,
+            dir: ArrowDir::Auto,
+            width: 480.0,
+            max_height: 640.0,
+            palette,
+            focus,
+            on_close: Rc::new(on_close),
+            content: content.into_any_element(),
+        }
+    }
+
+    /// Sets the wanted width.
+    ///
+    /// # Parameters
+    /// - `width`: logical pixels.
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = width;
+        self
+    }
+
+    /// Sets the wanted height limit.
+    ///
+    /// # Parameters
+    /// - `height`: logical pixels.
+    pub fn max_height(mut self, height: f32) -> Self {
+        self.max_height = height;
+        self
+    }
+
+    /// Sets which way the arrow points (and so the side the panel prefers).
+    ///
+    /// # Parameters
+    /// - `dir`: the direction.
+    pub fn arrow(mut self, dir: ArrowDir) -> Self {
+        self.dir = dir;
+        self
+    }
+}
+
+impl RenderOnce for PopWindow {
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let p = self.palette;
+        let viewport = window.viewport_size();
+        // Never wider or higher than the window leaves room for.
+        let width = self
+            .width
+            .min(f32::from(viewport.width) - 2.0 * WINDOW_MARGIN);
+        let max_height = self
+            .max_height
+            .min(f32::from(viewport.height) - 2.0 * WINDOW_MARGIN - ARROW_HEIGHT);
+
+        // The positioner reports where it put the panel before the children paint; the arrow reads it from here.
+        let resolved: Rc<Cell<Option<ResolvedPosition>>> = Rc::new(Cell::new(None));
+        let anchor = self.anchor;
+        let (border, fill) = (p.border, p.popover);
+        let arrow = canvas(|_, _, _| (), {
+            let resolved = resolved.clone();
+            move |_, (), window, _| {
+                if let Some(resolved) = resolved.get() {
+                    paint_arrow(window, resolved, anchor, border, fill);
+                }
+            }
+        })
+        .absolute()
+        .size_0();
+
+        let close = self.on_close.clone();
+        let panel = div()
+            .id("pop-window")
+            .w(px(width))
+            .max_h(px(max_height))
+            .overflow_y_scroll()
+            .rounded(px(CORNER_RADIUS))
+            .border_1()
+            .border_color(p.border)
+            .bg(p.popover)
+            .text_color(p.foreground)
+            .child(self.content);
+        // The panel and its arrow. The arrow is outside the panel's box, so this wrapper does not clip.
+        let shell = div()
+            .relative()
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(move |_: &ClosePop, window, cx| close(window, cx))
+            .child(panel)
+            .child(arrow);
+        let positioned = Positioner::side(Bounds {
+            origin: anchor,
+            size: size(px(1.0), px(1.0)),
+        })
+        .placement(self.dir.preferred_side())
+        .align(Align::Center)
+        // The gap is the arrow: its tip touches the anchor, its base the panel.
+        .offset(px(ARROW_HEIGHT))
+        .margin(px(WINDOW_MARGIN))
+        .occlude()
+        .on_position(move |position| resolved.set(Some(position)))
+        .child(shell);
+
+        // A transparent layer under the panel and over everything else: a click on it closes the pop window and goes
+        // no further (nothing below reacts to it).
+        let close = self.on_close;
+        let backdrop = div()
+            .id("pop-window-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_any_mouse_down(move |_, window, cx| {
+                cx.stop_propagation();
+                close(window, cx);
+            });
+        div()
+            .absolute()
+            .inset_0()
+            .child(deferred(backdrop).with_priority(POPUP_PRIORITY - 1))
+            .child(deferred(positioned).with_priority(POPUP_PRIORITY))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Named imports, not `super::*`: the glob would bring in gpui's own `test` macro and shadow `#[test]`.
+    use super::{
+        ARROW_BASE, ARROW_HEIGHT, ArrowDir, BORDER, CORNER_RADIUS, Placement, Rect, arrow_offset,
+        arrow_triangle,
+    };
+
+    /// A panel 300 wide and 200 high whose top-left corner is at (100, 50).
+    const PANEL: Rect = Rect {
+        x: 100.0,
+        y: 50.0,
+        w: 300.0,
+        h: 200.0,
+    };
+
+    #[test]
+    fn side_and_arrow_agree() {
+        // Every side the positioner can choose has one arrow, and asking for an arrow asks for its side.
+        for side in [
+            Placement::Top,
+            Placement::Bottom,
+            Placement::Left,
+            Placement::Right,
+        ] {
+            assert_eq!(ArrowDir::of_side(side).preferred_side(), side);
+        }
+        assert_eq!(ArrowDir::Auto.preferred_side(), Placement::Bottom);
+    }
+
+    #[test]
+    fn arrow_offset_follows_the_click() {
+        // A click 120 pixels from the left edge of the panel puts the arrow 120 from the edge.
+        assert_eq!(arrow_offset(220.0, 100.0, 300.0), 120.0);
+    }
+
+    #[test]
+    fn arrow_offset_keeps_away_from_corners() {
+        let reach = CORNER_RADIUS + ARROW_BASE / 2.0;
+        // A click left of the panel, on its left edge, right of it.
+        assert_eq!(arrow_offset(-50.0, 100.0, 300.0), reach);
+        assert_eq!(arrow_offset(100.0, 100.0, 300.0), reach);
+        assert_eq!(arrow_offset(900.0, 100.0, 300.0), 300.0 - reach);
+    }
+
+    #[test]
+    fn arrow_offset_on_a_short_edge() {
+        // An edge that cannot hold the arrow between its corners gets it in the middle.
+        assert_eq!(arrow_offset(5.0, 0.0, 20.0), 10.0);
+    }
+
+    #[test]
+    fn outer_triangle_reaches_out() {
+        let half = ARROW_BASE / 2.0;
+        // Up: the base is on the top edge, the tip above it.
+        let up = arrow_triangle(PANEL, ArrowDir::Up, 120.0, 0.0);
+        assert_eq!(up[0], (220.0 - half, 50.0));
+        assert_eq!(up[1], (220.0 + half, 50.0));
+        assert_eq!(up[2], (220.0, 50.0 - ARROW_HEIGHT));
+        // Down: the base is on the bottom edge, the tip below it.
+        let down = arrow_triangle(PANEL, ArrowDir::Down, 120.0, 0.0);
+        assert_eq!(down[2], (220.0, 250.0 + ARROW_HEIGHT));
+        // Left: the base is on the left edge, the tip to the left of it.
+        let left = arrow_triangle(PANEL, ArrowDir::Left, 80.0, 0.0);
+        assert_eq!(left[2], (100.0 - ARROW_HEIGHT, 130.0));
+        // Right: the base is on the right edge, the tip to the right of it.
+        let right = arrow_triangle(PANEL, ArrowDir::Right, 80.0, 0.0);
+        assert_eq!(right[2], (400.0 + ARROW_HEIGHT, 130.0));
+    }
+
+    #[test]
+    fn inner_triangle_sits_inside_the_outer() {
+        for dir in [
+            ArrowDir::Up,
+            ArrowDir::Down,
+            ArrowDir::Left,
+            ArrowDir::Right,
+        ] {
+            let outer = arrow_triangle(PANEL, dir, 100.0, 0.0);
+            let inner = arrow_triangle(PANEL, dir, 100.0, BORDER);
+            // The inner base is narrower, and its tip is nearer to the panel than the outer tip.
+            let width = |t: [(f32, f32); 3]| (t[1].0 - t[0].0).abs() + (t[1].1 - t[0].1).abs();
+            assert!(width(inner) < width(outer), "{dir:?}: base");
+            let reach = |t: [(f32, f32); 3]| match dir {
+                ArrowDir::Up => PANEL.y - t[2].1,
+                ArrowDir::Down => t[2].1 - (PANEL.y + PANEL.h),
+                ArrowDir::Left => PANEL.x - t[2].0,
+                _ => t[2].0 - (PANEL.x + PANEL.w),
+            };
+            assert!(reach(inner) < reach(outer), "{dir:?}: tip");
+            assert!(
+                reach(inner) > 0.0,
+                "{dir:?}: the inner tip is still outside the panel"
+            );
+        }
+    }
+}

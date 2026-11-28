@@ -32,8 +32,6 @@ pub enum SettingsEvent {
     ReloadThemes,
     /// The person asked to start the app again (for a changed session).
     Restart,
-    /// The person closed the panel.
-    Close,
 }
 
 /// Everything the panel shows. The window builds it from its own state.
@@ -427,34 +425,16 @@ impl Render for SettingsPanel {
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Restart))),
                     )
             }));
-        let card = v_flex()
-            .id("settings-card")
-            .w(px(520.0))
-            .max_h(px(640.0))
-            .overflow_y_scroll()
+        // Only the content: the pop window (`pop_window.rs`) draws the border, the background, the scroll and the arrow,
+        // and closes on a click outside or Esc, so there is no "Done" button.
+        v_flex()
             .gap_4()
             .p_4()
-            .rounded_md()
-            .border_1()
-            .border_color(p.border)
-            .bg(p.popover)
-            .text_color(p.foreground)
             .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(t("settings.title")),
-                    )
-                    .child(
-                        Button::new("settings-done")
-                            .primary()
-                            .label(t("common.done"))
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close))),
-                    ),
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(t("settings.title")),
             )
             .children(state.notice.as_ref().map(|notice| {
                 div()
@@ -471,18 +451,7 @@ impl Render for SettingsPanel {
                     .config_dir
                     .as_ref()
                     .map(|dir| self.hint(tf("desktop.settings.configPath", &[dir]))),
-            );
-        // A dimmed layer over the window with the card in the middle; a click on the layer is swallowed.
-        div()
-            .id("settings-panel")
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(p.canvas.opacity(0.7))
-            .occlude()
-            .child(card)
+            )
     }
 }
 

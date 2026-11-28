@@ -214,16 +214,10 @@ impl Render for AddPanel {
                     .child(div().text_xs().text_color(p.muted).child(detail))
             })
             .collect();
-        let card = v_flex()
-            .w(px(480.0))
-            .max_h(px(560.0))
+        // Only the content: the pop window (`pop_window.rs`) draws the border, the background, the scroll and the arrow.
+        v_flex()
             .gap_3()
             .p_4()
-            .rounded_md()
-            .border_1()
-            .border_color(p.border)
-            .bg(p.popover)
-            .text_color(p.foreground)
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
@@ -297,19 +291,7 @@ impl Render for AddPanel {
                             .loading(self.busy)
                             .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
                     ),
-            );
-        // A dimmed layer over the window, the card in the middle. A click on the layer is swallowed so nothing below
-        // it reacts while the panel is open.
-        div()
-            .id("add-panel")
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(p.canvas.opacity(0.7))
-            .occlude()
-            .child(card)
+            )
     }
 }
 

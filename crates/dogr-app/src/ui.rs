@@ -19,6 +19,7 @@ use crate::i18n::{t, tf};
 use crate::layout::{self, MACHINES_RANGE, SPACES_RANGE};
 use crate::model::{Model, machine_key};
 use crate::palette::{self, Palette};
+use crate::pop_window::{self, PopWindow};
 use crate::session::{self, Backend};
 use crate::settings::{self, SessionKind, Settings};
 use crate::settings_panel::{PanelState, SettingsEvent, SettingsPanel};
@@ -35,6 +36,7 @@ use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_pane
 use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::*;
 use serde_json::json;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -79,6 +81,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(smaller, FontSmaller, None),
         KeyBinding::new(reset, FontReset, None),
     ]);
+    pop_window::bind_keys(cx);
 }
 
 /// The key caps of the text size shortcuts (larger, smaller, reset), for the settings panel's hint.
@@ -178,6 +181,14 @@ pub struct DogrApp {
     notice: Option<Notice>,
     /// The settings panel while it is open.
     settings_panel: Option<Entity<SettingsPanel>>,
+    /// The place the open pop window points at (window coordinates).
+    pop_anchor: Point<Pixels>,
+    /// The focus of the pop window: the keyboard goes here when it opens, and Esc closes it while the focus is inside.
+    pop_focus: FocusHandle,
+    /// Where the gear button was last drawn (the shortcut opens the settings pointing at it).
+    gear_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Where the "add a machine" button was last drawn.
+    add_bounds: Rc<Cell<Bounds<Pixels>>>,
 }
 
 impl DogrApp {
@@ -211,6 +222,10 @@ impl DogrApp {
             session_in_use: startup.session_in_use,
             notice: startup.settings_broken.then_some(Notice::Broken),
             settings_panel: None,
+            pop_anchor: Point::default(),
+            pop_focus: cx.focus_handle(),
+            gear_bounds: Rc::new(Cell::new(Bounds::default())),
+            add_bounds: Rc::new(Cell::new(Bounds::default())),
         };
         match backend {
             Ok(backend) => {
@@ -544,13 +559,22 @@ impl DogrApp {
     /// Opens the settings panel (also closes the "add a machine" panel: only one panel is open at a time).
     ///
     /// # Parameters
+    /// - `anchor`: the place the pop window points at, in window coordinates.
     /// - `window`: the window (the panel's drop-downs need it).
     /// - `cx`: the view context.
-    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_settings(
+        &mut self,
+        anchor: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.settings_panel.is_some() {
             return;
         }
         self.add = None;
+        self.pop_anchor = anchor;
+        // The settings page has no input of its own that takes the keyboard, so the pop window does (Esc works then).
+        window.focus(&self.pop_focus, cx);
         let (state, palette) = (self.panel_state(), self.palette.clone());
         let panel = cx.new(|cx| SettingsPanel::new(state, palette, window, cx));
         cx.subscribe_in(
@@ -562,16 +586,6 @@ impl DogrApp {
         )
         .detach();
         self.settings_panel = Some(panel);
-        cx.notify();
-    }
-
-    /// Closes the settings panel and gives the keyboard back to the terminal.
-    ///
-    /// # Parameters
-    /// - `cx`: the view context.
-    fn close_settings(&mut self, cx: &mut Context<Self>) {
-        self.settings_panel = None;
-        self.focus_pending = true;
         cx.notify();
     }
 
@@ -619,10 +633,6 @@ impl DogrApp {
                 self.apply_theme(&name, cx);
             }
             SettingsEvent::Restart => self.restart(cx),
-            SettingsEvent::Close => {
-                self.close_settings(cx);
-                return;
-            }
         }
         self.refresh_settings(window, cx);
         cx.notify();
@@ -709,9 +719,10 @@ impl DogrApp {
     /// Opens the "add a machine" panel.
     ///
     /// # Parameters
+    /// - `anchor`: the place the pop window points at, in window coordinates.
     /// - `window`: the window (the panel's inputs need it).
     /// - `cx`: the view context.
-    fn open_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_add(&mut self, anchor: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(core) = self.core.clone() else {
             return;
         };
@@ -719,6 +730,7 @@ impl DogrApp {
             return;
         }
         self.settings_panel = None;
+        self.pop_anchor = anchor;
         let palette = self.palette.clone();
         let panel = cx.new(|cx| AddPanel::new(core, palette, window, cx));
         cx.subscribe(&panel, |this, _, event: &AddEvent, cx| match event {
@@ -748,6 +760,69 @@ impl DogrApp {
         self.add = None;
         self.focus_pending = true;
         cx.notify();
+    }
+
+    /// Closes whatever pop window is open (a click outside it, or Esc).
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    fn close_pop(&mut self, cx: &mut Context<Self>) {
+        self.add = None;
+        self.settings_panel = None;
+        self.focus_pending = true;
+        cx.notify();
+    }
+
+    /// The pop window that holds the open panel, if one is open.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context (the closing handler needs this window's entity).
+    ///
+    /// # Returns
+    /// The element to put over the screen, or `None` when no panel is open.
+    fn pop_window(&self, cx: &mut Context<Self>) -> Option<PopWindow> {
+        let (content, width) = if let Some(add) = &self.add {
+            (add.clone().into_any_element(), 480.0)
+        } else if let Some(settings) = &self.settings_panel {
+            (settings.clone().into_any_element(), 520.0)
+        } else {
+            return None;
+        };
+        let app = cx.entity();
+        Some(
+            PopWindow::new(
+                self.pop_anchor,
+                self.palette.clone(),
+                self.pop_focus.clone(),
+                move |_, cx| app.update(cx, |this, cx| this.close_pop(cx)),
+                content,
+            )
+            .width(width),
+        )
+    }
+
+    /// A canvas that notes where the element around it is drawn, so a pop window can point at it.
+    ///
+    /// # Parameters
+    /// - `cell`: where to write the bounds (window coordinates).
+    fn track_bounds(cell: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
+        canvas(move |bounds, _, _| cell.set(bounds), |_, (), _, _| {})
+            .absolute()
+            .size_full()
+    }
+
+    /// The place a pop window points at when it belongs to a button: the middle of the button's lower edge, a little
+    /// below it.
+    ///
+    /// # Parameters
+    /// - `bounds`: where the button was last drawn (empty when it is not on screen: its column is folded away).
+    /// - `window`: the window (the fallback is under its top bar, in the middle).
+    fn below(bounds: &Cell<Bounds<Pixels>>, window: &Window) -> Point<Pixels> {
+        let b = bounds.get();
+        if b.size.width <= px(0.0) {
+            return point(window.viewport_size().width / 2.0, px(BAR_HEIGHT));
+        }
+        point(b.origin.x + b.size.width / 2.0, b.bottom() + px(2.0))
     }
 
     /// The thin bar at the top of a column.
@@ -840,12 +915,17 @@ impl DogrApp {
             .enumerate()
             .map(|(index, machine)| self.machine_card(index, machine, cx))
             .collect();
-        let add = self.glyph_button(
-            "add-machine",
-            "+",
-            |this, window, cx| this.open_add(window, cx),
-            cx,
-        );
+        let add = self
+            .glyph_button(
+                "add-machine",
+                "+",
+                |this, window, cx| {
+                    let anchor = Self::below(&this.add_bounds, window);
+                    this.open_add(anchor, window, cx);
+                },
+                cx,
+            )
+            .child(Self::track_bounds(self.add_bounds.clone()));
         // The gear opens the settings panel (also Cmd+, / Ctrl+,).
         let gear = div()
             .id("open-settings")
@@ -858,8 +938,12 @@ impl DogrApp {
             .text_color(p.muted)
             .hover(|s| s.bg(p.hover).text_color(p.foreground))
             .cursor_pointer()
-            .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)))
-            .child(Icon::new(IconName::Settings).size_4());
+            .on_click(cx.listener(|this, _, window, cx| {
+                let anchor = Self::below(&this.gear_bounds, window);
+                this.open_settings(anchor, window, cx);
+            }))
+            .child(Icon::new(IconName::Settings).size_4())
+            .child(Self::track_bounds(self.gear_bounds.clone()));
         v_flex()
             .size_full()
             .bg(p.popover)
@@ -1253,13 +1337,19 @@ impl Render for DogrApp {
             self.focus_pending = false;
         }
         let columns = layout::columns(f32::from(window.viewport_size().width));
+        // A folded machines column draws no buttons: forget where they were so a pop window does not point at the air.
+        if columns.machines.is_none() {
+            self.gear_bounds.set(Bounds::default());
+            self.add_bounds.set(Bounds::default());
+        }
         let p = self.palette.clone();
         div()
             .size_full()
             .relative()
             .key_context("DogrApp")
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
-                this.open_settings(window, cx);
+                let anchor = Self::below(&this.gear_bounds, window);
+                this.open_settings(anchor, window, cx);
             }))
             .on_action(cx.listener(|this, _: &FontLarger, window, cx| {
                 this.set_font_size(this.settings.font_size + 1.0, cx);
@@ -1295,7 +1385,6 @@ impl Render for DogrApp {
                     )
                     .child(self.terminal_column(cx)),
             )
-            .children(self.add.clone())
-            .children(self.settings_panel.clone())
+            .children(self.pop_window(cx))
     }
 }
