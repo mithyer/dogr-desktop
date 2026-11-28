@@ -24,6 +24,10 @@ const FOLD_DOTS: usize = 16;
 /// The anchor key of the plus in the column's header (the pop-up of a new workspace points at it).
 const NEW_SPACE_KEY: &str = "new-space";
 
+/// The height of one line of a card's header: the mark and the plus are centred on it, and a name of two lines starts at
+/// its top.
+const HEADER_LINE: f32 = 22.0;
+
 /// The start of the anchor key of the plus on a workspace card (`card-plus:<machine>:<space>`).
 const CARD_PLUS_KEY: &str = "card-plus";
 
@@ -253,22 +257,21 @@ impl DogrApp {
                 ));
             }
         }
-        if can_make {
-            // The page opens below the plus and asks for a folder.
-            let new_key = key.clone();
-            right = right.child(
-                self.glyph_button(
-                    "new-space",
-                    "+",
-                    move |this, window, cx| {
-                        let anchor = this.trigger(NEW_SPACE_KEY, window);
-                        this.open_new_space(new_key.clone(), anchor, window, cx);
-                    },
-                    cx,
-                )
-                .child(self.track(NEW_SPACE_KEY)),
-            );
-        }
+        // The plus sits right after the count (not at the far end of the bar). The page opens below it and asks for a
+        // folder.
+        let new_key = key.clone();
+        let plus = can_make.then(|| {
+            self.icon_button(
+                "new-space",
+                IconName::Plus,
+                move |this, window, cx| {
+                    let anchor = this.trigger(NEW_SPACE_KEY, window);
+                    this.open_new_space(new_key.clone(), anchor, window, cx);
+                },
+                cx,
+            )
+            .child(self.track(NEW_SPACE_KEY))
+        });
         v_flex()
             .size_full()
             .bg(p.chrome)
@@ -283,9 +286,16 @@ impl DogrApp {
                             div()
                                 .truncate()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(t("stage.workspaces")),
+                                .child(t("desktop.stage.spaces")),
                         )
-                        .child(div().text_color(p.muted).child(count.to_string())),
+                        .child(
+                            h_flex()
+                                .gap_1()
+                                .items_center()
+                                .flex_none()
+                                .child(div().text_color(p.muted).child(count.to_string()))
+                                .children(plus),
+                        ),
                     machine
                         .is_some()
                         .then(|| right.flex_none().into_any_element()),
@@ -486,9 +496,10 @@ impl DogrApp {
         }
         let p = &self.palette;
         Some(match agent_dots::plan(levels, per_row, max_rows) {
+            // Rows start at the left edge, as the iOS app draws them.
             DotPlan::Dots(rows) => v_flex()
                 .gap_1()
-                .items_end()
+                .items_start()
                 .children(rows.into_iter().map(|row| {
                     h_flex()
                         .gap_1()
@@ -498,7 +509,6 @@ impl DogrApp {
             DotPlan::Counts(counts) => h_flex()
                 .gap_2()
                 .flex_wrap()
-                .justify_end()
                 .children(counts.into_iter().map(|(level, count)| {
                     h_flex()
                         .gap_1()
@@ -552,7 +562,7 @@ impl DogrApp {
         let mut header = h_flex()
             .id(SharedString::from(format!("card-title-{}", card.id)))
             .gap_2()
-            .items_center()
+            .items_start()
             .cursor_pointer()
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 if chosen {
@@ -587,21 +597,42 @@ impl DogrApp {
                 }),
             )
             .child(self.track(format!("card-title:{}:{}", context.machine, card.id)))
-            .child(self.avatar(
-                card.slot,
-                &card.initial,
-                if card.nested { 14.0 } else { 18.0 },
-            ))
+            // The mark sits beside the first line of the name, which may take two.
+            .child(
+                div()
+                    .h(px(HEADER_LINE))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .child(if card.nested {
+                        // A worktree is a branch of the card it sits in: the branch picture in the card's colour,
+                        // not a letter.
+                        branch_icon(px(16.0), p.space[card.slot % p.space.len()])
+                    } else {
+                        self.avatar(card.slot, &card.initial, 18.0)
+                            .into_any_element()
+                    }),
+            )
+            // The name takes two lines at most, then is cut with an ellipsis.
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(card.title.clone()),
+                    .min_h(px(HEADER_LINE))
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_ellipsis()
+                            .line_clamp(2)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(card.title.clone()),
+                    ),
             );
-        // The plus of the chosen card adds a terminal, an agent or a worktree to that workspace.
-        if chosen
+        // The plus adds a terminal, an agent or a worktree to that workspace. A first-level card always has it (the iOS
+        // app shows it on the chosen card only); a worktree only while it is the chosen one.
+        if (chosen || !card.nested)
             && self
                 .model
                 .machine(&context.machine)
@@ -611,9 +642,9 @@ impl DogrApp {
             let (plus_machine, plus_space, key) =
                 (context.machine.clone(), card.id.clone(), plus_key.clone());
             header = header.child(
-                self.glyph_button(
+                self.icon_button(
                     SharedString::from(format!("card-plus-{}", card.id)),
-                    "+",
+                    IconName::Plus,
                     move |this, window, cx| {
                         let anchor = this.trigger(&key, window);
                         this.open_card_menu(
@@ -634,14 +665,34 @@ impl DogrApp {
             header = self.reorder_source(header, slot);
         }
         let mut column = v_flex().gap_1().child(header);
-        if let Some(line) = &card.git_line {
-            column = column.child(
-                div()
-                    .text_xs()
-                    .text_color(p.muted)
-                    .truncate()
-                    .child(line.clone()),
-            );
+        match (&card.git_branch, chosen && !card.nested, &card.git_line) {
+            // The chosen first-level card shows its whole branch under the whole header row, wrapping when it is long.
+            (Some(branch), true, _) => {
+                column = column.child(
+                    h_flex()
+                        .gap_1()
+                        .items_start()
+                        .child(div().mt(px(2.0)).child(branch_icon(px(12.0), p.muted)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(p.muted)
+                                .child(branch.clone()),
+                        ),
+                );
+            }
+            (_, _, Some(line)) => {
+                column = column.child(
+                    div()
+                        .text_xs()
+                        .text_color(p.muted)
+                        .truncate()
+                        .child(line.clone()),
+                );
+            }
+            _ => {}
         }
         if open {
             let mut after_tab = false;
@@ -715,7 +766,15 @@ impl DogrApp {
             .p_2()
             .rounded_md()
             .border_1()
-            .border_color(if chosen { p.accent } else { p.border })
+            // A worktree card has no outline of its own: only the chosen one is outlined (its border stays, transparent,
+            // so the card does not move when it is chosen).
+            .border_color(if chosen {
+                p.accent
+            } else if card.nested {
+                transparent_black()
+            } else {
+                p.border
+            })
             .bg(if card.nested { p.raised } else { p.popover })
             .child(column);
         // Any card of the same list can take a dropped card or tab group.
@@ -791,9 +850,15 @@ impl DogrApp {
             )
             .child(self.track(row_key))
             .children(mark.map(|(slot, initial)| self.avatar(slot, initial, 14.0)))
-            // The program's picture comes first, then the status dot, as in the iOS row.
-            .child(program_icon(row.program, ROW_SIDE, p.foreground))
-            .child(Self::dot(dot))
+            // The program's picture on top and the status dot under it (a column, not side by side).
+            .child(
+                v_flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_1()
+                    .child(program_icon(row.program, ROW_SIDE, p.foreground))
+                    .child(Self::dot(dot)),
+            )
             .child(
                 v_flex()
                     .flex_1()
@@ -812,7 +877,7 @@ impl DogrApp {
     ///
     /// # Parameters
     /// - `address`: the pane's address.
-    fn find_pane(&self, address: &str) -> Option<(&MachineWorld, &Space, &Tab, &Pane)> {
+    pub(super) fn find_pane(&self, address: &str) -> Option<(&MachineWorld, &Space, &Tab, &Pane)> {
         self.model.world.machines.iter().find_map(|m| {
             m.spaces.iter().find_map(|s| {
                 s.tabs.iter().find_map(|t| {
@@ -1395,7 +1460,11 @@ fn row_title_original(pane: &Pane, tab: &Tab) -> String {
 /// - `app`: the window state (it holds the git book).
 /// - `machine`: the machine's key.
 /// - `folder`: the pane's folder.
-fn askable_facts<'a>(app: &'a DogrApp, machine: &str, folder: &str) -> Option<&'a git::GitFacts> {
+pub(super) fn askable_facts<'a>(
+    app: &'a DogrApp,
+    machine: &str,
+    folder: &str,
+) -> Option<&'a git::GitFacts> {
     git::askable(folder)
         .then(|| app.git.get(machine, folder))
         .flatten()

@@ -17,7 +17,7 @@ use crate::add_panel::{AddEvent, AddPanel};
 use crate::agent_dots::{self, DOTS_PER_ROW, DotPlan, Level, MAX_ROWS};
 use crate::core_io::CoreIo;
 use crate::i18n::{t, tf};
-use crate::icons::{ROW_SIDE, program_icon};
+use crate::icons::{ROW_SIDE, branch_icon, program_icon};
 use crate::layout::{self, MACHINES_RANGE, SPACES_RANGE};
 use crate::model::{Model, machine_key};
 use crate::palette::{self, Palette};
@@ -1216,17 +1216,18 @@ impl DogrApp {
             .children(right)
     }
 
-    /// A small square button with a symbol (a plus, a cross). The symbol is a drawing, not language, so it is not a key.
+    /// A small square button with a picture (a plus). The picture is an SVG icon of the same size and box as the other
+    /// icons of the headers (the gear, the switches), so they line up; a text glyph sat on another baseline.
     ///
     /// # Parameters
     /// - `id`: the element's id.
-    /// - `glyph`: the symbol.
+    /// - `icon`: the picture.
     /// - `action`: what a click does.
     /// - `cx`: the view context (the click handler).
-    fn glyph_button(
+    fn icon_button(
         &self,
         id: impl Into<ElementId>,
-        glyph: &'static str,
+        icon: IconName,
         action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -1247,7 +1248,7 @@ impl DogrApp {
                 cx.stop_propagation();
                 action(this, window, cx);
             }))
-            .child(glyph)
+            .child(Icon::new(icon).size_4())
     }
 
     /// A small coloured dot (status of a pane, state of a machine).
@@ -1287,9 +1288,9 @@ impl DogrApp {
             .map(|(index, machine)| self.machine_card(index, machine, cx))
             .collect();
         let add = self
-            .glyph_button(
+            .icon_button(
                 "add-machine",
-                "+",
+                IconName::Plus,
                 |this, window, cx| {
                     let anchor = this.trigger(ADD_KEY, window);
                     this.open_add(anchor, window, cx);
@@ -1365,12 +1366,19 @@ impl DogrApp {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(t("stage.machines")),
                         )
+                        // The plus sits right after the count, not at the far end of the bar.
                         .child(
-                            div()
-                                .text_color(p.muted)
-                                .child(self.model.world.machines.len().to_string()),
+                            h_flex()
+                                .gap_1()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .text_color(p.muted)
+                                        .child(self.model.world.machines.len().to_string()),
+                                )
+                                .child(add),
                         ),
-                    Some(h_flex().gap_1().child(add).child(gear).into_any_element()),
+                    Some(h_flex().gap_1().child(gear).into_any_element()),
                 ),
             )
             .child(body)
@@ -1580,11 +1588,13 @@ impl DogrApp {
                 h_flex()
                     .gap_2()
                     .items_center()
+                    // The name takes two lines at most, then is cut with an ellipsis.
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
+                            .text_ellipsis()
+                            .line_clamp(2)
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )
@@ -1599,42 +1609,44 @@ impl DogrApp {
                     .child(Icon::new(route_icon).size_3().flex_none())
                     .child(div().min_w_0().text_xs().truncate().child(address)),
             )
+            // The state, and right after it the terminal program (of a machine that answers; this build only knows
+            // herdr-core). The column is narrow: the tag is small, and it wraps to the next line when it still does not
+            // fit beside the state.
             .child(
                 h_flex()
-                    .gap_1()
-                    .items_center()
-                    .child(Icon::new(state_icon).size_3().text_color(state_colour))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(state_colour)
-                            .truncate()
-                            .child(state_text),
-                    )
-                    .children(why_button),
-            )
-            .child(div().text_xs().text_color(p.muted).truncate().child(counts))
-            // The terminal program (of a machine that answers; this build only knows herdr-core) and the agent dots. The
-            // column is narrow, so the two wrap onto two lines when they do not fit side by side.
-            .children((machine.connected() || dots.is_some()).then(|| {
-                h_flex()
                     .flex_wrap()
+                    .gap_x_1()
+                    .gap_y_1()
                     .items_center()
-                    .justify_between()
-                    .gap_1()
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            .child(Icon::new(state_icon).size_3().text_color(state_colour))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(state_colour)
+                                    .truncate()
+                                    .child(state_text),
+                            )
+                            .children(why_button),
+                    )
                     .children(machine.connected().then(|| {
                         div()
                             .flex_none()
-                            .px_2()
+                            .px(px(4.0))
                             .rounded_full()
                             .border_1()
                             .border_color(p.border)
-                            .text_xs()
+                            .text_size(px(10.0))
                             .text_color(p.muted)
                             .child(MUX_NAME)
-                    }))
-                    .children(dots)
-            }))
+                    })),
+            )
+            .child(div().text_xs().text_color(p.muted).truncate().child(counts))
+            // The agent dots, alone on the bottom: at most two rows, then one count per level (as on iOS).
+            .children(dots)
     }
 
     /// The content of a machine card's pop window.

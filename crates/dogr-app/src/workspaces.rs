@@ -116,6 +116,9 @@ pub struct Card {
     pub slot: usize,
     /// The small line beside the title (repository and branch), only when it says something new.
     pub git_line: Option<String>,
+    /// The branch the space's folder is on, in full and always (`main` too; `detached` for a detached head): what the
+    /// chosen card of the first level shows under its title. `None` when git says nothing about the folder.
+    pub git_branch: Option<String>,
     /// The folder the space lives in, or empty.
     pub folder: String,
     /// Whether this card is a linked worktree drawn inside the card of its main checkout.
@@ -473,6 +476,61 @@ pub fn git_line(title: &str, facts: Option<&GitFacts>, nested: bool) -> Option<S
     }
 }
 
+/// The full branch of a card's folder, for the chosen card: unlike [`git_line`] nothing is left out because it is usual
+/// (`main`) or says what the title says.
+///
+/// # Parameters
+/// - `facts`: what git says about the space's folder.
+///
+/// # Returns
+/// The branch name, `detached` for a detached head; `None` when git says nothing or the head has no name.
+// TEST:workspaces[the_full_branch_is_never_left_out]
+pub fn git_branch(facts: Option<&GitFacts>) -> Option<String> {
+    let facts = facts?;
+    if facts.detached {
+        return Some("detached".into());
+    }
+    (!facts.branch.is_empty()).then(|| facts.branch.clone())
+}
+
+/// How many trailing parts of a pane's folder the line on top of the pane keeps.
+const PATH_PARTS: usize = 2;
+
+/// The folder of a pane for the line on top of the pane: the last [`PATH_PARTS`] parts, with `…/` in front when the
+/// folder is longer (the pane may be narrow, and the end of a path says where you are).
+///
+/// # Parameters
+/// - `path`: the folder, such as `/Users/ray/code/herdr` (`\` separates parts too, for a Windows machine).
+///
+/// # Returns
+/// `…/code/herdr`; the whole folder when it has no more parts than that (`/tmp/x`); `/` for the root; empty for an
+/// empty path.
+// TEST:workspaces[the_pane_line_keeps_the_end_of_the_path]
+pub fn path_label(path: &str) -> String {
+    let trimmed = path.trim();
+    let parts: Vec<&str> = trimmed
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return if trimmed.is_empty() {
+            String::new()
+        } else {
+            "/".into()
+        };
+    }
+    if parts.len() <= PATH_PARTS {
+        let joined = parts.join("/");
+        // A path that starts at the root keeps its first slash.
+        return if trimmed.starts_with(['/', '\\']) {
+            format!("/{joined}")
+        } else {
+            joined
+        };
+    }
+    format!("\u{2026}/{}", parts[parts.len() - PATH_PARTS..].join("/"))
+}
+
 /// The letter in a card's colour square: the first character, capitalised; `?` for an empty name.
 ///
 /// # Parameters
@@ -547,6 +605,7 @@ fn make_card(space: &Space, facts: Option<&GitFacts>, nested: bool, inputs: &Inp
         initial: initial(&title),
         slot: inputs.store.colour_slot(key, &space.id),
         git_line: git_line(&title, facts, nested),
+        git_branch: git_branch(facts),
         folder: space_folder(space),
         title,
         nested,
@@ -780,8 +839,8 @@ mod tests {
 
     use super::{
         Card, Child, Inputs, PaneRow, addresses, age_text, agent_title, branch_line, build,
-        folder_tail, git_line, initial, program_name, row_title, space_count, tab_key, urgent,
-        worktree_key,
+        folder_tail, git_branch, git_line, initial, path_label, program_name, row_title,
+        space_count, tab_key, urgent, worktree_key,
     };
     use crate::agent_dots::Level;
     use crate::store::Store;
@@ -890,6 +949,21 @@ mod tests {
     }
 
     #[test]
+    fn the_pane_line_keeps_the_end_of_the_path() {
+        assert_eq!(path_label("/Users/ray/code/herdr"), "\u{2026}/code/herdr");
+        assert_eq!(path_label("/Users/ray/code/herdr/"), "\u{2026}/code/herdr");
+        // A short path is shown whole, the root slash kept.
+        assert_eq!(path_label("/tmp/x"), "/tmp/x");
+        assert_eq!(path_label("/tmp"), "/tmp");
+        assert_eq!(path_label("~/code"), "~/code");
+        assert_eq!(path_label("~/code/herdr"), "\u{2026}/code/herdr");
+        assert_eq!(path_label("/"), "/");
+        assert_eq!(path_label("  "), "");
+        // A Windows folder is cut the same way.
+        assert_eq!(path_label("C:\\Users\\ray\\code"), "\u{2026}/ray/code");
+    }
+
+    #[test]
     fn the_initial_is_the_first_character() {
         assert_eq!(initial("herdr"), "H");
         assert_eq!(initial("éclair"), "É");
@@ -903,6 +977,24 @@ mod tests {
         f.detached = true;
         assert_eq!(branch_line(Some(&f)), "detached");
         assert_eq!(branch_line(None), "~");
+    }
+
+    #[test]
+    fn the_full_branch_is_never_left_out() {
+        // `main` is usual, so the one-line summary leaves it out; the chosen card still shows it.
+        let mut f = facts("/w/repo", "main", None);
+        assert_eq!(git_branch(Some(&f)).as_deref(), Some("main"));
+        f.branch = "feature/a-very-long-branch-name".into();
+        assert_eq!(
+            git_branch(Some(&f)).as_deref(),
+            Some("feature/a-very-long-branch-name")
+        );
+        f.detached = true;
+        assert_eq!(git_branch(Some(&f)).as_deref(), Some("detached"));
+        f.detached = false;
+        f.branch.clear();
+        assert_eq!(git_branch(Some(&f)), None);
+        assert_eq!(git_branch(None), None);
     }
 
     #[test]
@@ -1251,6 +1343,7 @@ mod tests {
             initial: initial(id),
             slot: 0,
             git_line: None,
+            git_branch: None,
             folder: String::new(),
             nested: false,
             children: tabs

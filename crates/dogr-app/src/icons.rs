@@ -17,6 +17,13 @@ use std::borrow::Cow;
 /// The folder part of the asset path of every picture (`program-icons/<key>.svg`).
 pub const PREFIX: &str = "program-icons/";
 
+/// The asset path of the branch picture (Lucide's `git-branch`, see `NOTICE`): the mark of a worktree card and the line of
+/// a branch. The toolkit's own icon set does not carry it.
+pub const BRANCH_PATH: &str = "icons/git-branch.svg";
+
+/// The text of the branch picture.
+const BRANCH_FILE: &str = include_str!("../assets/icons/git-branch.svg");
+
 /// The side of the square a picture is rewritten to, in SVG units.
 const SIDE: u32 = 96;
 
@@ -252,8 +259,13 @@ impl AssetSource for Assets {
     /// Loads an asset.
     ///
     /// # Parameters
-    /// - `path`: the asset path: `program-icons/<key>.svg` for a program's picture, anything else is the toolkit's.
+    /// - `path`: the asset path: `program-icons/<key>.svg` for a program's picture, [`BRANCH_PATH`] for the branch
+    ///   picture, anything else is the toolkit's.
+    // TEST:icons[the_branch_picture_is_served]
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
+        if path == BRANCH_PATH {
+            return Ok(Some(Cow::Borrowed(BRANCH_FILE.as_bytes())));
+        }
         if let Some(rest) = path.strip_prefix(PREFIX) {
             let key = rest.strip_suffix(".svg").unwrap_or(rest);
             return Ok(file_of(key).map(|text| {
@@ -303,6 +315,23 @@ pub fn program_icon(program: &Program, side: Pixels, ink: Hsla) -> AnyElement {
             .object_fit(ObjectFit::Contain)
             .into_any_element()
     }
+}
+
+/// Draws the branch picture, a one-colour line drawing that takes the colour it is given.
+///
+/// # Parameters
+/// - `side`: the side of the square it is drawn in.
+/// - `ink`: its colour.
+///
+/// # Returns
+/// The element; it does not shrink.
+pub fn branch_icon(side: Pixels, ink: Hsla) -> AnyElement {
+    svg()
+        .path(BRANCH_PATH)
+        .size(side)
+        .flex_none()
+        .text_color(ink)
+        .into_any_element()
 }
 
 /// The side of the small picture in a pane row.
@@ -398,6 +427,17 @@ mod tests {
             assert_eq!(view[2], view[3], "{key} is square");
             assert_eq!((w, h), (SIDE as f32, SIDE as f32), "{key}");
         }
+    }
+
+    #[test]
+    fn the_branch_picture_is_served() {
+        use gpui_kit::AssetSource;
+        let served = super::Assets.load(super::BRANCH_PATH).unwrap().unwrap();
+        let text = String::from_utf8(served.into_owned()).unwrap();
+        // A line drawing in the text colour: the engine paints it as a mask.
+        assert!(text.contains("<svg") && text.contains("currentColor"));
+        // A path that is not ours falls through to the toolkit's own set.
+        assert!(super::Assets.load("icons/plus.svg").unwrap().is_some());
     }
 
     #[test]

@@ -36,6 +36,8 @@ const _: () = assert!(RING + GAP == 2.0 * DIVIDER && RING == 1.0);
 /// side (the strip must stay inside the gap, so a press on it never reaches a pane's own box).
 const GRAB: f32 = DIVIDER + 2.0 * GAP;
 
+/// The height in pixels of the line on top of every pane (folder and branch).
+const PANE_HEAD: f32 = 22.0;
 /// How much of the screen's page colour is laid over a pane that does not have the keyboard (0 = none, 1 = hides it).
 const INACTIVE_VEIL: f32 = 0.45;
 
@@ -338,51 +340,18 @@ impl DogrApp {
         .child(Icon::new(icon).size_4())
     }
 
-    /// The terminal column: a bar with the pane's place, the view switch and the split buttons, and the terminals of
-    /// the chosen tab group below.
+    /// The terminal column: a bar with only the function buttons (the two split buttons) and the terminals of the chosen
+    /// tab group below. What is known about a pane (its folder and branch) is on the pane's own top line, see
+    /// [`Self::pane_header`].
+    ///
+    /// The iOS app has one more button in its bar, the switch between the screen and the chat. It is left out until the
+    /// chat view exists (the desktop has only the screen in this version); it would be the third button here.
     ///
     /// # Parameters
     /// - `cx`: the view context.
     pub(super) fn terminal_column(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = &self.palette;
         let pane = self.model.selected_pane();
-        // Where the pane is: data, not language, so it is shown as it is.
-        let place: String = match (
-            self.model.selected_machine(),
-            self.model.selected_space(),
-            pane,
-        ) {
-            (Some(m), Some(s), Some(pn)) => {
-                format!(
-                    "{} / {} \u{b7} {}",
-                    self.machine_title(m),
-                    s.label,
-                    pn.agent
-                )
-            }
-            (Some(m), _, _) => self.machine_title(m),
-            _ => String::new(),
-        };
-        // The screen / chat switch: only the screen exists in version 1, the chat is kept for later.
-        let switch = h_flex()
-            .flex_none()
-            .gap_1()
-            .child(
-                div()
-                    .px_2()
-                    .rounded_sm()
-                    .bg(p.selected)
-                    .text_xs()
-                    .child(t("pane.mode.screen")),
-            )
-            .child(
-                div()
-                    .px_2()
-                    .rounded_sm()
-                    .text_xs()
-                    .text_color(p.dim)
-                    .child(t("pane.mode.chat")),
-            );
         let shown = self.shown();
         // A split needs a chosen pane and a machine that answers.
         let can_split = shown.is_some()
@@ -410,13 +379,6 @@ impl DogrApp {
                 cx,
             ))
             .into_any_element();
-        let title = h_flex()
-            .flex_1()
-            .min_w_0()
-            .gap_2()
-            .items_center()
-            .child(div().min_w_0().truncate().text_color(p.muted).child(place))
-            .children(pane.map(|_| switch));
         let content: AnyElement = match &shown {
             Some(shown) => self.tab_content(shown, cx),
             // A pane is chosen but its tab group cannot be found (the world changed under the choice).
@@ -434,7 +396,8 @@ impl DogrApp {
         v_flex()
             .size_full()
             .bg(p.background)
-            .child(self.bar(title, Some(buttons)))
+            // The left of the bar stays empty: the buttons are the whole bar.
+            .child(self.bar(div(), Some(buttons)))
             .child(
                 div()
                     .flex_1()
@@ -469,8 +432,59 @@ impl DogrApp {
         }
     }
 
-    /// One pane of the layout: its terminal (or a loading hint), a ring that shows whether it has the keyboard, and the
-    /// pane's own problem in a corner. A click on it chooses the pane.
+    /// The line on top of a pane: its folder, a dot, and its branch. A click opens the pane's details (the same window
+    /// as a right click on its row in the workspace list).
+    ///
+    /// # Parameters
+    /// - `address`: the pane.
+    /// - `cx`: the view context (the click handler).
+    ///
+    /// # Returns
+    /// The line; `None` when the pane is not in the world (it has just gone).
+    // TEST:workspaces[the_pane_line_keeps_the_end_of_the_path]
+    fn pane_header(&self, address: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = &self.palette;
+        let (machine, _, _, pane) = self.find_pane(address)?;
+        let facts = spaces_area::askable_facts(self, machine_key(machine), &pane.cwd);
+        let branch = workspaces::git_branch(facts);
+        let path = workspaces::path_label(&pane.cwd);
+        let key = format!("pane-head:{address}");
+        let open_key = key.clone();
+        let target = address.to_owned();
+        Some(
+            h_flex()
+                .id(SharedString::from(format!("pane-head-{address}")))
+                .h(px(PANE_HEAD))
+                .flex_none()
+                .px_2()
+                .gap_1()
+                .items_center()
+                .border_b_1()
+                .border_color(p.border)
+                .bg(p.chrome)
+                .text_xs()
+                .text_color(p.muted)
+                .hover(|s| s.bg(p.hover).text_color(p.foreground))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let pop = InfoPop::Pane {
+                        address: target.clone(),
+                        page: Page::Details,
+                    };
+                    let anchor = this.trigger(&open_key, window);
+                    this.open_info(pop, anchor, window, cx);
+                }))
+                .child(self.track(key))
+                // The folder and the branch each give way (are cut) when the pane is narrow, neither pushes the other out.
+                .child(div().min_w_0().truncate().child(path))
+                .children(branch.as_ref().map(|_| div().flex_none().child("\u{b7}")))
+                .children(branch.map(|b| div().min_w_0().truncate().child(b)))
+                .into_any_element(),
+        )
+    }
+
+    /// One pane of the layout: the line on top, its terminal (or a loading hint), a ring that shows whether it has the
+    /// keyboard, and the pane's own problem in a corner. A click on it chooses the pane.
     ///
     /// # Parameters
     /// - `address`: the pane.
@@ -486,6 +500,7 @@ impl DogrApp {
                 .into_any_element(),
             None => self.blank(t("common.loading")),
         };
+        let header = self.pane_header(address, cx);
         let focused = self.model.selection.pane.as_deref() == Some(address);
         let chosen = address.to_owned();
         // The leaf holds two boxes laid over each other, both placed by their distance from the leaf's edges: the
@@ -508,6 +523,9 @@ impl DogrApp {
         } else {
             div().size_full().relative()
         }
+        // The line on top and the screen under it, one above the other.
+        .flex()
+        .flex_col()
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
@@ -550,20 +568,26 @@ impl DogrApp {
                 })
         });
         leaf.child(
-            content.child(screen).children(veil).children(
-                terminal
-                    .and_then(|terminal| terminal.problem.clone())
-                    .map(|problem| {
-                        div()
-                            .absolute()
-                            .top_0()
-                            .right_0()
-                            .p_1()
-                            .text_xs()
-                            .text_color(p.blocked)
-                            .child(problem)
-                    }),
-            ),
+            content
+                .children(header)
+                // The terminal fills what the line leaves; its problem sits in the corner of the screen, under the line.
+                .child(
+                    div().flex_1().min_h_0().relative().child(screen).children(
+                        terminal
+                            .and_then(|terminal| terminal.problem.clone())
+                            .map(|problem| {
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .right_0()
+                                    .p_1()
+                                    .text_xs()
+                                    .text_color(p.blocked)
+                                    .child(problem)
+                            }),
+                    ),
+                )
+                .children(veil),
         )
         .children(outline)
         .into_any_element()
