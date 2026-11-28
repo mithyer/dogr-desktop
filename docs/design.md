@@ -10,6 +10,7 @@
 | Item | State |
 | --- | --- |
 | Phase | The small verification steps are mostly done: window, drawing cells, a real terminal, the keyboard, frame rate and idle CPU were all measured on this machine (see "Verification results"). Mouse, scrolling, selecting and copying, pasting, and composing text with a Chinese input method (2d) were also verified in a real window. A side-by-side comparison with the release build of herdr-app was done (2e: same screen, idle, flooding output). The positions of underline and strikethrough and the five underline styles are complete (2f). The three-column skeleton (machine column, space column, terminal column, theme switching, texts in twelve languages) was built and verified in a real window (C). Machines, spaces and panes are connected to real data, and adding and removing machines (this computer and SSH) works (D); it was verified in a real window against a temporary `sshd`. The settings page (theme, language, terminal font size, which terminal session to use, settings saved to disk, keyboard shortcuts) was also built and verified in a real window (E). Not done yet: a Retina screen, a window check of Shift plus drag, a check against the owner's real `default` session, renaming and ordering of panes |
+| Next work | Step G (UI restructure after the iOS app) is specified in "UI restructure, step G" and waits for the owner's confirmation; no code has been written for it |
 | Repository | `mithyer/dogr-desktop` (private), placed as a submodule at `dogr-desktop/` of the parent repository `herdogr-v2`; its `AGENTS.md` is entirely English |
 | Platform | macOS first (Apple silicon); the code leaves room for Linux and Windows from the start |
 | Scope of version 1 | This computer and SSH machines, native terminal; **the chat view is only reserved, not built** (no web content, no Collie code) |
@@ -91,6 +92,170 @@ Manage terminals and coding agents on a computer: see which one is busy and whic
 | Where it is stored | The settings folder: on macOS `~/Library/Application Support/dev.dogr.desktop`, on Windows `%APPDATA%\Dogr Desktop`, on other systems `dogr-desktop` under `$XDG_CONFIG_HOME` or `~/.config`; the environment variable `DOGR_CONFIG_DIR` can point elsewhere (a test must always use it, see the safety rules). Inside are `settings.json` (keys `theme`, `language`, `fontSize`, `session`) and `themes/`. A file that cannot be read gives the defaults, and the bad file is saved as `settings.json.broken` with a note at the top of the panel; a write goes to a temporary file first and is then renamed; when writing fails the panel shows the reason (`dogr-app/src/settings.rs`, 7 unit tests; `dogr-platform/src/dirs.rs`, 5 unit tests) |
 | New texts | 12 new keys were added to the master table `app-ios/Herdogr/l10n/strings.csv` (all twelve languages): `desktop.settings.*`; the rest reuse keys the iOS app already has (`settings.*`, `theme.*`) |
 | Not done in this version | Renaming and ordering panes and spaces (it needs writes to herdr-app's layout document, and a wrong write could mess up the owner's arrangement in herdr-app, so the risk is high and it comes later); actions on the "needs login" machine card; overall UI scaling; a "Restore defaults" button in the settings |
+
+## UI restructure, step G (2026-11-28, specification only: written for the owner's confirmation, no code yet)
+
+Source of the request: the owner asked on 2026-11-28 to re-sort the structure and the interactions of the whole window so that it follows the iOS app (`app-ios/Herdogr/Sources` in the parent repository, mainly `MachinesRegion.swift`, `WorkspacesRegion.swift`, `Controls.swift`), with one new shared control, `PopWindow`, and a new pane area with split buttons. This section is the plan. Nothing in it is built yet; the "Decisions of the owner" table is what was answered, the "Assumptions and open questions" table is what still needs a yes or a change.
+
+### Decisions of the owner (answered on 2026-11-28)
+
+| Question | Answer | Consequence |
+| --- | --- | --- |
+| Where does the split layout live? | In Dogr's own local storage (the settings folder), **not** in herdr-app's layout document. A new split terminal gets the same `herdr.space` / `herdr.tab` labels as the tab it was split from | No write to herdr-app's document, so the risk that blocked step F is gone; herdr-app and Collie still see the new pane in the same tab, but they do not see Dogr's arrangement |
+| Split buttons | Exactly two: split right and split down. No four-way pop-up | Two icon buttons at the top right of the pane area |
+| Data for cards (git branch, worktrees) | Do it all now. Git runs through herdr-core on each machine (`hc exec`, JSON-RPC `machine.exec`), local and remote alike | No Collie needed for worktree cards, branch lines and the "new worktree" menu; see "Git through `hc`" |
+| What to deliver first | The specification, then wait for the owner's confirmation before any code | This section; the work list is "Work plan" below |
+| Everything iOS has | Every behaviour of the iOS machine card and workspace card is wanted, except what depends on Collie (update Collie on the computer, demo machine) or on the phone (rotation, purchases) | "Left out" is listed per area |
+
+### Overview of the new window
+
+| Area | Header (left) | Header (right) | Body |
+| --- | --- | --- | --- |
+| Machines (about 16%) | `Machines` + count | `+` add machine, gear settings | Machine cards (iOS `MachineCard`) |
+| Workspaces (about 22%) | `Workspaces` + count + `+` (new workspace) | needs-you filter, tree / urgency switch, fold switch | Workspace cards with their pane rows, or the flat urgency list |
+| Terminal (the rest) | breadcrumb `machine / space · pane`, greyed Screen / Chat pill | split right, split down | The split layout of the selected tab: one terminal, or several terminals with draggable dividers |
+
+- The three titles are fixed English words, not translated, the same as the iOS app since 2026-11-28 (`stage.machines`, `stage.workspaces` keep their keys but all twelve languages carry the English word). The owner's note said "workspaces" for the top left of the machine area; this is read as "Machines" (assumption A1 below).
+- There is no tab strip like herdr-app's. A tab is reached through the workspace area: the panes of one tab sit in one group of the space card, separated from the next tab by a divider (iOS `TabDivider`). Choosing any pane of a group shows the whole group in the terminal area.
+- Every window that used to cover the screen (settings, add machine) and every new detail or menu is a `PopWindow`.
+
+### `PopWindow`: the shared pop-up control
+
+A panel that opens **at the point that was clicked**, with an arrow that points at that point, floats above the whole UI, and moves its content so that it always fits in the window (the iPad Popover). New file `dogr-app/src/pop_window.rs`; no other code draws a pop-up.
+
+| Part | Rule |
+| --- | --- |
+| Opening | The caller gives the click point in window coordinates (mouse position of the click; for a key shortcut the middle of the button), the arrow direction it wants, a preferred width and the content (any element). The app keeps one `Option<PopRequest>` for the whole window |
+| Arrow direction | `ArrowDir::{Up, Down, Left, Right, Auto}`. `Up` means the arrow points up, so the panel is below the point. `Auto` prefers `Up`. The caller chooses; the control flips to the opposite direction when the chosen one does not fit, and when neither fits it takes the side with more room and the content scrolls |
+| Fitting | The panel keeps 8 px from every window edge. If the click is near an edge the panel slides along the edge, and the arrow stays on the click point: its offset along the panel edge is the click position, limited to the panel's corner radius plus half the arrow width. The width is the preferred width limited to the window width minus 16 px; the height is limited to the window height minus 16 px, and a taller content scrolls inside the panel |
+| Look | Surface, border and arrow all come from the theme (the arrow has the surface colour and the border colour, no literal). Arrow: 10 px high, 18 px wide at the base. Corner radius and shadow follow the existing cards. No animation in the first version |
+| Layer | Above every column, above the other overlays. It occludes the mouse over its own area. It must also be drawable above web content later (`gpui-fast`'s reason to exist), so it uses gpui-kit's deferred popup layer, never an ordinary child |
+| Closing | Click outside (the click is swallowed and does not reach the UI below: assumption A3), `Esc`, the caller's own close button, or the click point leaving the window after a resize. Only one `PopWindow` at a time: opening another one replaces it. A window that needs a second level (for example "Remove machine?" asking again) changes its own content instead of opening another panel |
+| Focus | On open, focus moves into the panel (first text field if there is one); on close, focus returns to what had it (usually the terminal) |
+| Resize | While open, a window resize recomputes the placement from the same click point |
+| Settings and add machine | `settings_panel.rs` and `add_panel.rs` keep their content and lose the full-window cover and the "Done" bar: the content is handed to `PopWindow` as it is. The gear and `+` of the machine area are the click points. Later pages follow the same way |
+
+How it is built (a spike comes first, see work item G1):
+
+| Option | How | For | Against |
+| --- | --- | --- | --- |
+| A (default) | gpui-kit `Popover`, controlled (`.open(true)`), with an invisible 1 x 1 trigger placed at the click point and `on_position` giving the resolved bounds and side for the arrow | Reuses focus capture and restore, Escape, outside click, nested popups from gpui-kit | The arrow is drawn by us from the callback's data; the first frame may not know the bounds yet (check for a one-frame flicker) |
+| B | gpui-kit `Positioner` directly (`PositionerState::side` on a 1 x 1 rectangle at the click, `Align::Center`, `margin(8)`, `occlude()`) | Full control of geometry | Focus, Escape and outside click have to be written again |
+
+The pure part is separate from the window and has its own unit tests: `place(click, size, window, margin, dir) -> { bounds, dir, arrow_offset }` (flip, slide along the edge, click near a corner, content higher than the window, window smaller than the preferred width). The arrow is painted with a path in a canvas element; if `gpui-fast` cannot paint a path, the fallback is a small rotated-square image made from the theme colour (checked in the spike). Tests of the control: `// TEST:pop_window[place_*]`.
+
+### Machine area
+
+Follows iOS `MachinesRegion.swift`.
+
+| Part | Specification | Source in iOS |
+| --- | --- | --- |
+| Header | Title `Machines`, the count, then at the right: `+` (add machine, opens `PopWindow` with the add panel) and the gear (settings). The order changes from today's (gear first) to iOS's (add first) | `RegionHeader`, `AddMachineButton`, `SettingsButton` |
+| Empty list | Icon, `machines.empty.title` / `machines.empty.detail`, prominent button `machines.empty.action` that opens the add panel. No "Try the demo" link (the demo needs Collie's scene) | `BlankNotice` in `MachinesRegion` |
+| Card, first line | Picture of the route (this computer, SSH), the name, and a small info button. A click on the name only selects the machine | `MachineIcon`, `MachineNameLine` |
+| Card, second line | The address (`this computer`, or `user@host[:port]`); a lighter "(host name)" after it when the machine was renamed | `app.machines.addressLine` |
+| Card, state | At the right: a mark (check for online, cross for offline, a small loading mark while connecting) and the state word in the state's colour: connecting, online, needs login (desktop only), offline. For offline a red "?" button opens a `PopWindow` with the causes (`MachineInfo.why`) | `MachineStateMark`, `HelpMarkButton` |
+| Card, bottom | A capsule with the multiplexer name (`herdr-core`), the counts "N spaces, M panes" (`machines.counts`), and the agent dots at the right (every agent of the machine as a dot, two rows at most; more than that becomes per-state counts "dot x n") | `AgentDotsView`, `AgentDotPlan` |
+| Click | A tap on a machine other than the chosen one chooses it and takes its first space and that space's first pane, so the terminal is not left empty (today's code clears the selection). A tap on the machine that is already chosen changes nothing | `MachineCard` tap, `StageNavigator.tapMachine(_:defaultSelection:)` in landscape |
+| Details | The info button, or a right click on the card, opens a `PopWindow` at the click point: rename (pencil; the name is a local alias, assumption A2, the original name is shown under it), status, host name, connection method, address, multiplexer and version, number of spaces and panes. For a remote machine the red button "Remove machine" (`machines.forget`) changes the panel into a question "Remove?" with Cancel / Remove; the removal runs `machine.rm` and the terminals on that machine keep running. The "Remove machine" link under the selected card goes away | Details pop-up, `askToForget` |
+| Left out | The "Update Collie on the computer" row (needs Collie), the demo machine, the "added on" date (hc does not record it), the narrow rail of icons (the column keeps today's rule of hiding first when the window is narrow) | |
+
+### Workspace area
+
+Follows iOS `WorkspacesRegion.swift`. "Workspace" is the iOS word for a space.
+
+| Part | Specification | Source in iOS |
+| --- | --- | --- |
+| Header, left | Title `Workspaces`, the count, and next to it `+` (new workspace). It is disabled when no machine is chosen or the chosen machine is not connected | `RegionHeader`, `NewSpaceButton`, `manage.canCreateSpace` |
+| Header, right | Three icon switches: needs-you filter (`overview.needsYou`, only panes that need a person, tinted in the needs colour), tree / urgency mode (`workspaces.mode.title`), fold (`workspaces.fold`, tree mode only) | `HeaderToggle`, `HeaderStateButton` |
+| New workspace (`+` at the title) | Opens a `PopWindow` at the click: the hint text, a folder field, a list of known folders (the distinct folders of the machine's spaces) that fill the field when clicked, and the button "New space" (`manage.newSpace`). It opens a shell in that folder with new `herdr.space` / `herdr.tab` labels (empty folder: the machine's home) | `NewSpaceContent` |
+| Workspace card (tree mode) | A first-level card per space; the colour slot (each space gets the least-used colour of the machine, kept, taken from the theme's colours); the title button; the git line (branch, with the repository name when it differs from the space name); the pane rows; tab dividers between tab groups; worktrees nested as outlined boxes inside the card of their main checkout | `WorkspaceCard`, `SpaceColorBook`, `SpaceGitLine`, `SpaceChildren`, `TabDivider` |
+| Pane row | Program icon, status dot (working blinks), the title (for an agent the rule of herdr-app; for a shell the end of its folder), a second line with the git branch of the pane's folder or `~`, and the age in herdr-app's short form (`12s`, `4m`, `2h`, `3d`) | `AgentRow` |
+| Title button | On a card that is not selected: select the space (the most urgent pane). On the selected card: open the details | `WorkspaceCard` title |
+| Details (`PopWindow`) | Rename (local alias, the original name stays visible under it); machine; folder (copyable; for a worktree its own folder, the repository and the base branch); branch; tabs and panes counts; id; "Close workspace" (closes every pane, asks again first) | `SpaceDetailsContent`, `askToCloseSpace` |
+| Pane details (`PopWindow`) | Status, branch, id, age, rename (local alias), "Close pane" (asks again first). Opened by a right click on a pane row | pane details pop-up |
+| Per-card `+` (selected card only) | A `PopWindow` menu: Terminal (a new tab group in the space), every installed agent, New worktree (new branch name, optional base branch, parent folder), Open existing worktree (list from the machine, or a typed path) | `NewTabButton`, `WorkspaceMenu` |
+| Fold | With the switch on, a first-level card that is not selected shrinks to its title and one row of status dots (16 dots a row, 8 in a narrow column; more than that becomes per-state counts); the selected card stays open and is scrolled to the top of the list | `FoldedDots`, `keepChosenCardInView` |
+| Urgency mode | One flat list of panes: needs a person, then done but not yet looked at, then working, then idle; plain terminals after the agents. Each row carries the mark of its space. While the pointer is over the list the order stays still (so a row does not jump under the mouse) | `HeldOrder`, urgency ordering |
+| Reorder by hand | Press and drag a card (or a pane row inside its card, or a worktree among tab groups); only in tree mode and not while the filter is on. The order, the fold switch and the mode are stored per machine in Dogr's local storage | `ListReorder`, `SpaceOrderBook` |
+| Notices | A line for "connecting" and for "core not reachable", the empty texts `overview.empty.title`, `overview.empty.needsYou`, `workspaces.noPanes` | `ProblemNotice`, `BlankNotice` |
+| Left out | Rotation and station sliding, anything that needs Collie (chat, question cards), the `Add to workspace` button of the compact list (the desktop has no compact list) | |
+
+"Done but not yet looked at" is tracked in memory by Dogr: a pane that goes from working to done or idle while it is not the selected pane stays marked until it is selected once. The mark does not survive a restart in the first version.
+
+### Terminal area
+
+| Part | Specification |
+| --- | --- |
+| Top bar | Left: the breadcrumb `machine / space · pane`, then the greyed Screen / Chat pill (chat is reserved, see rule 9 of `AGENTS.md`). Right: two icon buttons, **split right** (the new pane appears to the right) and **split down** (it appears below). No tab strip |
+| Which panes are shown | The tab group of the selected pane: all panes that carry the same `herdr.space` and `herdr.tab` values. One pane: as today. Several: the split layout below |
+| Split layout | A binary tree stored in Dogr's local storage per tab: a leaf is a pane address, a node has an axis (right = side by side, down = stacked), a ratio (default 0.5) and two children. Dividers are draggable and save the ratio; a leaf has a minimum of 160 x 80 px |
+| Split button | Creates a terminal on the same machine with the same two labels as the focused pane and its folder, replaces the focused leaf with a node holding the old leaf and the new one, and focuses the new pane. The buttons are disabled with no pane selected or when the machine is not connected |
+| Panes that the tree does not know | A pane that appears in the tab without Dogr (made in herdr-app or by an agent) is added to the right of the root; a pane that has gone is removed from the tree and its sibling takes its place |
+| Focus | One focused leaf takes the keyboard; a click on a leaf focuses it; the focused leaf is marked by a border in the theme's accent colour. Every leaf of the shown tab is attached to its terminal at the same time (today only the selected pane is attached) |
+| Closing | Closing a pane (the existing control, the details pop-up) removes its leaf; the last pane of a tab removes the tree |
+| Sizes | Each leaf computes its own number of cells from its bounds and tells the core; when two clients (Dogr and herdr-app) attach to the same terminal they still fight over its size, as today |
+
+### Git through `hc`
+
+All git facts come from running git on the machine the pane lives on, with no terminal and nothing visible in the owner's terminals.
+
+| Part | Rule |
+| --- | --- |
+| Call | `machine.exec` (the same as `hc exec --on <machine> --cwd <folder> ...`) through the existing `HcClient::call`; result is the exit code and the output. Folders are given as separate arguments to a fixed script, never pasted into a shell line, so a folder name cannot inject a command |
+| Batching | One call per machine per refresh: a small POSIX script that takes every distinct folder of that machine as an argument and prints one record per folder (top level of the work tree, branch or short commit, the git directory and the common directory, which is how a worktree is told from a main checkout). So a machine costs one process per refresh, not one per pane |
+| When | At start, when a pane appears or its folder changes, and every 10 seconds for the folders on screen; results are cached by folder with a 10-second life; one refresh at a time per machine, a 5-second limit on a call |
+| Worktrees | `git worktree list --porcelain` (for "Open existing worktree" and nesting a worktree card under its main checkout) and `git worktree add -b <branch> <folder> [<base>]` (for "New worktree"). The base branch of a worktree made by Dogr is kept in Dogr's local storage; a worktree made elsewhere has no known base and the field is hidden |
+| Failure | A failed or timed-out call shows no git line (not an error banner) and writes one log line; a machine without git, a folder that is not a repository, or a Windows remote machine (POSIX script, not supported in this version) all look the same: no branch line, `~` in the second line of the pane row |
+| Writes | Only the two explicit actions above write anything (`git worktree add`, and closing a worktree space never removes the folder). Every other call only reads |
+| Tests | The script's output parser is pure and has unit tests; one `#[ignore]` live test runs the script in a scratch session against a temporary repository with a worktree (`crates/dogr-hc/tests/live.rs`) |
+
+### Dogr's local storage
+
+One new file in the settings folder (`DOGR_CONFIG_DIR` in tests): `workspace.json`, written like `settings.json` (a temporary file, then rename; a file that cannot be read gives the defaults and is saved as `workspace.json.broken` with a note in the settings panel). Version field first. It holds, per machine name:
+
+| Key | Content |
+| --- | --- |
+| `aliases` | Local names of the machine, spaces and panes |
+| `order` | Order of the cards, of the tab groups and worktrees inside a card, the fold switch, the mode |
+| `colours` | The colour slot of each space |
+| `splits` | The split tree of each tab |
+| `bases` | The base branch of worktrees made by Dogr |
+
+Pane keys are the terminal address (`machine/t7`); entries of panes not seen for 7 days are deleted when the file is written, because terminal numbers may repeat after a core restart (not checked), and a stale alias must not stick to a new terminal.
+
+### Texts
+
+New keys go into the shared table `app-ios/Herdogr/l10n/strings.csv` of the parent repository under `desktop.*`, each with all twelve languages in the same commit, and are checked with `python3 tools/l10n.py check` and `python3 tools/check-l10n.py` in the parent. Every iOS key that already says the same thing is reused (`overview.needsYou`, `workspaces.mode.title`, `workspaces.fold`, `manage.newSpace`, `space.details.counts`, `machines.forget`, ...). The three titles are English words in every language.
+
+### Work plan
+
+Each item ends with the checks of `AGENTS.md` (`cargo fmt --check`, `cargo clippy --workspace --all-targets`, `cargo test --workspace`, `tools/check-english.py --worktree`), a check in a real window in a scratch session (screenshots through `agent-desktop`, scratch `DOGR_CONFIG_DIR`), this page updated, and its own commit.
+
+| Item | Content | Tests |
+| --- | --- | --- |
+| G1 | `PopWindow`: spike for options A and B (arrow drawing, one-frame flicker, focus), then the pure `place` function and the control; settings and add machine moved into it | Unit tests of `place`; window check at the four corners and the edges of the window |
+| G2 | Machine area: header, cards, details pop-up, remove through the pop-up, empty state | Pure counts and agent-dot plan; window check |
+| G3 | Git through `hc`: `machine_exec`, the script and its parser, the cache and refresh rules | Parser unit tests; ignored live test with a temporary repository and worktree |
+| G4 | Dogr's local storage (`workspace.json`) and the stores on it: aliases, colours, order | Round trip, broken file, garbage collection of pane keys |
+| G5 | Workspace area: header with `+` and the three switches, cards, pane rows, tab dividers, worktree nesting, git line, details pop-ups, fold, urgency mode with held order, notices | Urgency ranking, fold dots, held order, child ordering as unit tests; window check |
+| G6 | New workspace pop-up, per-card `+` menu (terminal, agents, new worktree, open worktree) with the probe of installed agents | Probe parser; ignored live test of worktree add in a scratch repository |
+| G7 | Reorder by drag in the workspace area | Move and drop rules as unit tests; window check with synthetic drags |
+| G8 | Terminal area: bar without tabs, the two split buttons, the split tree, dividers, several attached terminals, focus, closing | Split tree unit tests (split, close, unknown pane, ratio limits, persistence); window check with two and four panes |
+| G9 | Program icons for the pane rows (the pictures that the parent's `tools/agent-icons.ts` draws from Collie's data) and "done but not yet looked at" | Icon table test against the agent list; window check |
+
+The order can change if the owner wants something earlier. G1 comes first because every later item needs `PopWindow`, G3 and G4 before G5 because the cards read them.
+
+### Assumptions and open questions (each has a default; the owner can say "confirm" or change one)
+
+| No | Question | Default | Why this default, and the other choice |
+| --- | --- | --- | --- |
+| A1 | The title at the top left of the machine area: the owner's note said "workspaces", read as "Machines" | `Machines` | The iOS app shows `Machines` there and `Workspaces` over the workspace list. Two lists with the same title would be confusing. The other choice is literally `Workspaces` in both, which is clearer in no way |
+| A2 | Renaming a machine: a local alias in Dogr's storage, or `machine.rename` in herdr-core | Local alias | Spaces and panes are renamed locally by the owner's answer 1; machines follow the same rule, the original name stays visible, and herdr-app is not affected. The other choice (`machine.rename`) gives one name in every client, but it changes the machine part of every terminal address and can break scripts that use `machine/t7` |
+| A3 | A click outside a pop-up: closes it and is swallowed, or closes it and also acts on what is under the mouse | Closes and is swallowed | It is what the iPad popover does, and it avoids pressing a destructive control by accident. The other choice is faster for people who click through, at the cost of surprises |
+| A4 | "Installed agents" in the per-card `+` menu: probe the machine for the programs of herdr-app's table, or show the fixed list | Probe (one `machine.exec` per machine, cached for a minute) | The iOS app shows only what is installed. The fixed list is simpler, but offers programs that fail to start. The probe needs the same exec call as git, so it adds no new mechanism |
+| A5 | Program icons in this round | Yes, in G9 | The owner said "everything iOS has". They need the pictures drawn by `tools/agent-icons.ts`; if these cannot be shown by GPUI as they are, the fallback is a coloured letter badge, and the real icons wait |
+| A6 | Press and drag for manual reorder (instead of iOS's press and hold) | Press and drag after 4 px of movement | A hold timer is awkward with a mouse and a click would have to wait for it. The other choice, a drag handle on each card, takes space and differs from iOS |
 
 ## Feature comparison with the iOS app
 
@@ -333,7 +498,8 @@ tail -n 20 "$(git rev-parse --git-dir)/clean-target.log"   # what the hook clean
 | C | iPad-style three-column UI skeleton (machine column, space column, terminal column, theme switching, texts in twelve languages) | Done (2026-11-27): the skeleton was verified in a real window; the data was sample data and only this computer had a real terminal; see "Skeleton built" and "Verification results" |
 | D | Add machines: this computer and SSH, real lists of spaces and panes | Done (2026-11-28): observer, add panel, new space, closing a pane, removing a machine, see "Machines, spaces, panes" and "Verification results"; what was not verified is in "What D did not verify" |
 | E | Settings page (theme, language, terminal font size, session choice, settings saved to disk, shortcuts), turning `DOGR_SESSION` into an option in the UI | Done (2026-11-28): see "Settings page" and "Verification results"; what was not verified is in "What E did not verify" |
-| F | Renaming and ordering panes and spaces (needs writes to herdr-app's layout document); actions for a machine that "needs login"; splitting a pane further | Not started, waiting for the owner's decision |
+| F | Renaming and ordering panes and spaces (needs writes to herdr-app's layout document); actions for a machine that "needs login"; splitting a pane further | Replaced by G on 2026-11-28: renaming, ordering and splitting now live in Dogr's own local storage, so herdr-app's layout document is not written. Actions for a machine that "needs login" stay open |
+| G | UI restructure after the iOS app: the shared `PopWindow` pop-up, machine area, workspace area, terminal area with split right / split down, git through `hc exec`, Dogr's local storage | Specified (2026-11-28, section "UI restructure, step G"); waiting for the owner's confirmation, no code yet |
 | 3 | Small verification: QuickJS runs `core-js` (needed by the chat view; it can run in parallel with version 1 or later) | Not started, waiting for the owner to pick the time |
 | 4 | Web embedding verification (`gpui-webview` loads `chat.html`) | Not done for now, at the owner's request |
 
