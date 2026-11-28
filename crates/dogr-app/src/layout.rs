@@ -2,10 +2,11 @@
 //!
 //! The two side columns start at their lower limit (machines 150 points, spaces 190: the iPad app's landscape
 //! widths). The person drags the dividers to make them wider, up to the upper limit, and may fold them away: machines
-//! first, then spaces (the one that leads to a terminal stays longest). While anything is folded a small button at the
-//! window's left edge (drawn over the columns, it takes no width) brings the last folded column back. The two side
-//! columns may take at most 60 % of the room together, so the terminal keeps the rest; on a narrow window the columns shrink toward their lower
-//! limits and, when even those do not fit, machines is left out first, then spaces. No GPUI here, so it is unit tested.
+//! first, then spaces (the one that leads to a terminal stays longest). A square button in a bottom
+//! corner of a divider (drawn over the columns, it takes no width) folds a column, one in the corner of the next column
+//! brings it back. The two side columns may take at most 60 % of the window together, so the terminal keeps the rest;
+//! on a narrow window the columns shrink toward their lower limits and, when even those do not fit, machines is left
+//! out first, then spaces. No GPUI here, so it is unit tested.
 // TEST:layout::tests
 
 /// The limits of the machines column, in logical pixels: the lower one is also its starting width.

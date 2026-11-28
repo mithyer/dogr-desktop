@@ -412,6 +412,8 @@ impl DogrApp {
                     .min_h_0()
                     .overflow_y_scroll()
                     .p_2()
+                    // Room under the last card for the corner buttons.
+                    .pb(px(super::columns_area::CORNER_ROOM))
                     .gap_2()
                     .children(cards)
                     .into_any_element()
@@ -438,6 +440,8 @@ impl DogrApp {
                     .min_h_0()
                     .overflow_y_scroll()
                     .p_2()
+                    // Room under the last row for the corner buttons.
+                    .pb(px(super::columns_area::CORNER_ROOM))
                     .gap_1()
                     .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                         this.list_hover.set(*hovered);

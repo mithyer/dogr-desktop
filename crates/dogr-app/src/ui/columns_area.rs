@@ -1,11 +1,12 @@
-//! The three columns side by side: the dividers that drag, the buttons that fold a side column away and the small button
-//! at the window's left edge that brings it back.
+//! The three columns side by side: the dividers that drag, and the square buttons in the four corners at the bottom of the
+//! dividers that fold a side column away and show it again.
 //!
 //! The widths, the limits and the folding order are the pure module [`crate::layout`]; this file is the engine wiring.
 //! A divider is a thin strip laid over the boundary of two columns (it takes the pointer, the columns themselves stay
-//! plain boxes). A fold button sits in the middle of a divider; while something is folded the window's left edge has
-//! one button that shows the last folded column again. It is drawn over the columns and takes no width of its own. It is a child module of `ui` so that it can reach the
-//! private fields of [`DogrApp`].
+//! plain boxes). The buttons belong to the dividers: the one that folds the column on the left of a divider sits in that
+//! column's bottom-right corner (an arrow to the left), the one that shows it again sits in the bottom-left corner of
+//! the next column (an arrow to the right). They are drawn over the columns and take no width of their own. This is a
+//! child module of `ui` so that it can reach the private fields of [`DogrApp`].
 // TEST:layout::tests (the rules); the pointer handling is checked in a window (see docs/design.md, "Columns: dragging and folding")
 use super::terminal_area::NoGhost;
 use super::*;
@@ -16,24 +17,41 @@ use gpui_kit::component::tooltip::Tooltip;
 const GRAB: f32 = 8.0;
 /// The width of the line that turns accent while the strip is under the pointer.
 const LINE: f32 = 2.0;
-/// The width of a fold button on a divider.
-const FOLD_WIDTH: f32 = 16.0;
-/// The width of the show button at the window's left edge: narrow, so it covers little of the first column.
-const SHOW_WIDTH: f32 = 12.0;
-/// The height of a fold button.
-const FOLD_HEIGHT: f32 = 40.0;
+/// The side of a fold or show button.
+const SQUARE: f32 = 22.0;
+/// The distance of a corner button from the two edges of its corner (more than half of [`GRAB`], so the divider strip
+/// never lies under it).
+const CORNER_GAP: f32 = 6.0;
+/// How opaque a corner button is while the pointer is elsewhere: it may lie over the last line of a list or a terminal.
+const CORNER_REST: f32 = 0.7;
+/// The room a list keeps empty at its bottom so that its last row can be scrolled clear of the corner buttons.
+pub(super) const CORNER_ROOM: f32 = SQUARE + 2.0 * CORNER_GAP;
 
 /// A column divider while the pointer carries it.
 #[derive(Clone, Copy)]
 pub(super) struct ColumnDrag(Divider);
 
+/// What a corner button does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Corner {
+    /// Folds the next column away (an arrow to the left, in the bottom-right corner of the column that goes).
+    Fold,
+    /// Shows the last folded column again (an arrow to the right, in the bottom-left corner of the next column).
+    Show,
+}
+
 impl DogrApp {
     /// Draws the columns: the machines and spaces columns that show, the terminal column, and over them the divider
-    /// strips, the fold buttons and (while something is folded) the show button at the left edge.
+    /// strips and the corner buttons.
+    ///
+    /// Which buttons show: nothing folded, machines shows its fold button; machines folded, the first column on the
+    /// right of it (spaces) shows the button that brings machines back and, in its other corner, the one that folds
+    /// spaces; both folded, the terminal column shows the button that brings spaces back. Spaces cannot be folded
+    /// before machines, and the columns come back in the reverse order.
     ///
     /// # Parameters
     /// - `columns`: which columns show and how wide, from [`layout::columns`].
-    /// - `window`: the window (its height centres the buttons).
+    /// - `window`: the window (its height puts the buttons at the bottom).
     /// - `cx`: the view context.
     ///
     /// # Returns
@@ -66,39 +84,76 @@ impl DogrApp {
                     .h_full()
                     .child(self.terminal_column(cx)),
             );
-        // The boundaries, measured from the window's left edge.
+        // The boundaries, measured from the window's left edge: `first` is the right edge of machines (or 0 when it is
+        // not drawn) and `second` the right edge of spaces.
         let first = columns.machines.unwrap_or(0.0);
         let second = first + columns.spaces.unwrap_or(0.0);
-        let middle = f32::from(window.viewport_size().height) / 2.0;
+        let bottom = f32::from(window.viewport_size().height) - CORNER_GAP - SQUARE;
         let mut overlays = Vec::new();
-        if let (Some(_), Some(_)) = (columns.machines, columns.spaces) {
+        if columns.machines.is_some() && columns.spaces.is_some() {
             overlays.push(self.divider_strip(Divider::Machines, first));
-            overlays.push(self.fold_button(
-                "fold-machines",
-                IconName::ChevronLeft,
-                "desktop.columns.hideMachines",
-                first,
-                middle,
-                cx,
-            ));
         }
         if columns.spaces.is_some() {
             overlays.push(self.divider_strip(Divider::Spaces, second));
-            // The spaces column folds only after machines: the button is there while machines is folded.
-            if self.folded == Folded::Machines {
-                overlays.push(self.fold_button(
-                    "fold-spaces",
-                    IconName::ChevronLeft,
-                    "desktop.columns.hideSpaces",
-                    second,
-                    middle,
+        }
+        // The corner on the left of the first column that is drawn (the window's own left edge).
+        let left_corner = CORNER_GAP;
+        match self.folded {
+            Folded::None => {
+                // Bottom-right of machines.
+                if columns.machines.is_some() && columns.spaces.is_some() {
+                    overlays.push(self.corner_button(
+                        "fold-machines",
+                        Corner::Fold,
+                        "desktop.columns.hideMachines",
+                        first - CORNER_GAP - SQUARE,
+                        bottom,
+                        cx,
+                    ));
+                }
+            }
+            Folded::Machines => {
+                if columns.spaces.is_some() {
+                    // Bottom-left of spaces: machines comes back. Bottom-right of spaces: spaces folds.
+                    overlays.push(self.corner_button(
+                        "show-machines",
+                        Corner::Show,
+                        "desktop.columns.showMachines",
+                        left_corner,
+                        bottom,
+                        cx,
+                    ));
+                    overlays.push(self.corner_button(
+                        "fold-spaces",
+                        Corner::Fold,
+                        "desktop.columns.hideSpaces",
+                        second - CORNER_GAP - SQUARE,
+                        bottom,
+                        cx,
+                    ));
+                } else {
+                    // A narrow window left no room for spaces: the way back is in the terminal's corner.
+                    overlays.push(self.corner_button(
+                        "show-machines",
+                        Corner::Show,
+                        "desktop.columns.showMachines",
+                        left_corner,
+                        bottom,
+                        cx,
+                    ));
+                }
+            }
+            Folded::Both => {
+                // Bottom-left of the terminal column (which starts at the window's edge): spaces comes back.
+                overlays.push(self.corner_button(
+                    "show-spaces",
+                    Corner::Show,
+                    "desktop.columns.showSpaces",
+                    left_corner,
+                    bottom,
                     cx,
                 ));
             }
-        }
-        // Something is folded: the way back sits at the left edge, over whatever column is there.
-        if self.folded != Folded::None {
-            overlays.push(self.show_button(middle, cx));
         }
         div()
             .size_full()
@@ -139,36 +194,6 @@ impl DogrApp {
             .border_color(self.palette.border)
     }
 
-    /// The button at the window's left edge that shows the last folded column again.
-    ///
-    /// # Parameters
-    /// - `middle`: half the window's height.
-    /// - `cx`: the view context (the click handler).
-    ///
-    /// # Returns
-    /// The button, laid over the window's left edge; it takes no width of its own.
-    fn show_button(&self, middle: f32, cx: &mut Context<Self>) -> AnyElement {
-        // The spaces column was folded last when both are folded, so it comes back first.
-        let tip = if self.folded == Folded::Both {
-            "desktop.columns.showSpaces"
-        } else {
-            "desktop.columns.showMachines"
-        };
-        self.fold_pill("show-columns", IconName::ChevronRight, tip, SHOW_WIDTH, cx)
-            // Square on the window's edge, round on the inside.
-            .rounded_l_none()
-            .absolute()
-            .left_0()
-            .top(px(middle - FOLD_HEIGHT / 2.0))
-            .on_click(cx.listener(|this, _, _window, cx| {
-                this.folded = this.folded.unfold();
-                // A pop window that belonged to a column that was hidden has nothing to point at now.
-                this.close_pop(cx);
-                cx.notify();
-            }))
-            .into_any_element()
-    }
-
     /// The strip the pointer takes to drag a divider, with the line that shows it.
     ///
     /// # Parameters
@@ -205,80 +230,64 @@ impl DogrApp {
             .into_any_element()
     }
 
-    /// A fold button that sits in the middle of a divider.
+    /// A square corner button with an arrow: it folds the next column away or shows the last folded one again.
     ///
     /// # Parameters
     /// - `id`: the element's id.
-    /// - `icon`: the picture.
+    /// - `kind`: what the click does; it also picks the arrow (left to fold, right to show).
     /// - `tip`: the key of the tooltip text.
-    /// - `x`: the divider's distance from the window's left edge.
-    /// - `middle`: half the window's height.
+    /// - `left`: the button's distance from the window's left edge.
+    /// - `top`: the button's distance from the window's top edge.
     /// - `cx`: the view context (the click handler).
     ///
     /// # Returns
-    /// The button, laid over the divider; a click folds the next column away.
-    fn fold_button(
+    /// The button, laid over the columns. It is a little see-through until the pointer is on it, and it has no hole
+    /// for whatever lies under it (a press on it must not reach that).
+    fn corner_button(
         &self,
         id: &'static str,
-        icon: IconName,
+        kind: Corner,
         tip: &'static str,
-        x: f32,
-        middle: f32,
+        left: f32,
+        top: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.fold_pill(id, icon, tip, FOLD_WIDTH, cx)
-            .absolute()
-            .left(px(x - FOLD_WIDTH / 2.0))
-            .top(px(middle - FOLD_HEIGHT / 2.0))
-            .on_click(cx.listener(|this, _, _window, cx| {
-                this.folded = this.folded.fold();
-                // A pop window that belonged to the column that is gone has nothing to point at now.
-                this.close_pop(cx);
-                cx.notify();
-            }))
-            .into_any_element()
-    }
-
-    /// The look of a fold or show button: a small pill with an arrow, a tooltip and no hole for the divider strip
-    /// underneath it (a press on it must not start a drag).
-    ///
-    /// # Parameters
-    /// - `id`: the element's id.
-    /// - `icon`: the picture.
-    /// - `tip`: the key of the tooltip text.
-    /// - `width`: the pill's width.
-    /// - `cx`: the view context.
-    ///
-    /// # Returns
-    /// The pill; the caller adds its position and click handler.
-    fn fold_pill(
-        &self,
-        id: &'static str,
-        icon: IconName,
-        tip: &'static str,
-        width: f32,
-        _cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
         let p = &self.palette;
         let tip = t(tip);
+        let icon = match kind {
+            Corner::Fold => IconName::ChevronLeft,
+            Corner::Show => IconName::ChevronRight,
+        };
         div()
             .id(id)
-            .w(px(width))
-            .h(px(FOLD_HEIGHT))
-            .flex_none()
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .size(px(SQUARE))
             .flex()
             .items_center()
             .justify_center()
-            .rounded_md()
+            .rounded_sm()
             .border_1()
             .border_color(p.border)
             .bg(p.raised)
             .text_color(p.muted)
-            .hover(|s| s.bg(p.hover).text_color(p.foreground))
+            .opacity(CORNER_REST)
+            .hover(|s| s.bg(p.hover).text_color(p.foreground).opacity(1.0))
             .cursor_pointer()
-            // The strip of the divider lies under the button: without this a press on the button would grab it.
+            // The strip of a divider or a card may lie under the button: without this a press would reach it.
             .occlude()
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            .child(Icon::new(icon).size(px(10.0)))
+            .on_click(cx.listener(move |this, _, _window, cx| {
+                this.folded = match kind {
+                    Corner::Fold => this.folded.fold(),
+                    Corner::Show => this.folded.unfold(),
+                };
+                // A pop window that belonged to a column that went has nothing to point at now.
+                this.close_pop(cx);
+                cx.notify();
+            }))
+            .child(Icon::new(icon).size_4())
+            .into_any_element()
     }
 }

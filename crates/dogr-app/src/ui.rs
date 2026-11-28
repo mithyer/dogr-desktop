@@ -1,10 +1,9 @@
 //! The main window: three columns (machines, spaces, terminal) like the iPad app's landscape layout, on real data.
 //!
 //! The columns sit side by side (`columns_area`): the two dividers of the side columns drag between a lower and an upper
-//! limit, each side column can be folded away (machines first, then spaces) and brought back from a small button at the
-//! window's left edge, and a narrow window hides machines first, then spaces (`layout`). What is shown comes from the
-//! watch of a herdr-core connection
-//! (`dogr_hc::watch`): machines (the one the core runs on and the ones added with `hc machine add`), their spaces and
+//! limit, each side column can be folded away (machines first, then spaces) and brought back with the square buttons in
+//! the bottom corners of the dividers, and a narrow window hides machines first, then spaces (`layout`). What is shown
+//! comes from the watch of a herdr-core connection (`dogr_hc::watch`): machines (the one the core runs on and the ones added with `hc machine add`), their spaces and
 //! panes. What is chosen lives in `model::Model`. Choosing a pane attaches its terminal (once; the screen of an earlier
 //! pane stays in memory while it exists) and shows it in the third column. A new space starts a shell with the labels
 //! herdr-app and Collie read; an "x" closes a pane; a machine can be added in a panel (`add_panel`) and removed.
@@ -1355,6 +1354,8 @@ impl DogrApp {
                 .min_h_0()
                 .overflow_y_scroll()
                 .p_2()
+                // Room under the last card for the corner buttons.
+                .pb(px(columns_area::CORNER_ROOM))
                 .gap_2()
                 .children(cards)
                 .into_any_element()
