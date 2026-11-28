@@ -1107,7 +1107,9 @@ impl DogrApp {
             )
             .child(
                 Button::new("name-use-original")
-                    .ghost()
+                    .outline()
+                    .w_full()
+                    .icon(IconName::Undo2)
                     .label(tf("names.rename.useOriginal %@", &[&original]))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.set_alias(&reset, "");
@@ -1261,7 +1263,9 @@ impl DogrApp {
                             .child(div().flex_1().min_w_0().child(folder.clone()))
                             .child(
                                 Button::new("space-copy-folder")
-                                    .ghost()
+                                    .outline()
+                                    .small()
+                                    .icon(IconName::Copy)
                                     .label(t("common.copy"))
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         cx.write_to_clipboard(ClipboardItem::new_string(
@@ -1322,7 +1326,9 @@ impl DogrApp {
                             )
                             .child(
                                 Button::new("space-rename")
-                                    .ghost()
+                                    .outline()
+                                    .small()
+                                    .icon(pencil_icon())
                                     .label(t("machines.rename"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.open_name_page(
@@ -1465,7 +1471,9 @@ impl DogrApp {
                             )
                             .child(
                                 Button::new("pane-rename")
-                                    .ghost()
+                                    .outline()
+                                    .small()
+                                    .icon(pencil_icon())
                                     .label(t("machines.rename"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.open_name_page(

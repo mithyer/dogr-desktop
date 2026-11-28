@@ -18,7 +18,7 @@ use crate::add_panel::{AddEvent, AddPanel};
 use crate::agent_dots::{self, DOTS_PER_ROW, DotPlan, Level, MAX_ROWS};
 use crate::core_io::CoreIo;
 use crate::i18n::{t, tf};
-use crate::icons::{ROW_SIDE, branch_icon, program_icon, swap_icon};
+use crate::icons::{ROW_SIDE, branch_icon, pencil_icon, program_icon, swap_icon};
 use crate::layout;
 use crate::model::{Model, machine_key};
 use crate::palette::{self, Palette};
@@ -45,7 +45,7 @@ use dogr_term::vt::{OptionAsAlt, Theme as TerminalTheme, Vt};
 use dogr_theme::catalog::Catalog;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
+use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 use serde_json::json;
 use std::cell::{Cell, RefCell};
@@ -1923,7 +1923,9 @@ impl DogrApp {
                     )
                     .child(
                         Button::new("machine-rename-host")
-                            .ghost()
+                            .outline()
+                            .w_full()
+                            .icon(IconName::Undo2)
                             .label(tf("machines.rename.useHost %@", &[&host]))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.store.set_machine_alias(&host_key, "");
@@ -2059,7 +2061,9 @@ impl DogrApp {
                             )
                             .child(
                                 Button::new("machine-rename")
-                                    .ghost()
+                                    .outline()
+                                    .small()
+                                    .icon(pencil_icon())
                                     .label(t("machines.rename"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.open_rename(rename_key.clone(), window, cx);

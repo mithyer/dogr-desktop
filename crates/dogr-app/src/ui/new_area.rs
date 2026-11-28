@@ -31,6 +31,14 @@ pub(super) enum MenuPage {
     Open,
 }
 
+/// The picture that goes before the text of a menu row.
+pub(super) enum RowIcon {
+    /// A program's own picture (a terminal, an agent).
+    Program(&'static Program),
+    /// A plain line icon of the toolkit, drawn in the text colour.
+    Plain(IconName),
+}
+
 /// What the open-worktree page knows about the repository's worktrees.
 #[derive(Default)]
 pub(super) enum Trees {
@@ -697,46 +705,65 @@ impl DogrApp {
         }
     }
 
-    /// A clickable row of a menu; a row that is not available is quiet and does nothing.
+    /// A row of a menu, drawn as a button: a full-width outlined box with a picture, the text, and room at its end
+    /// for a mark that tells more is behind it. A row that is not available is quiet (the text and the outline are
+    /// faint, nothing lights up) and does nothing.
     ///
     /// # Parameters
     /// - `id`: the row's element id.
-    /// - `program`: the program whose picture goes before the text, if any.
+    /// - `icon`: the picture that goes before the text, if any.
     /// - `label`: the row's text.
     /// - `enabled`: whether a click does anything.
     /// - `action`: what a click does.
     /// - `cx`: the view context.
+    ///
+    /// # Returns
+    /// The row; the caller may add a mark after the text (it is pushed to the right end).
     fn menu_row(
         &self,
         id: impl Into<ElementId>,
-        program: Option<&'static Program>,
+        icon: Option<RowIcon>,
         label: SharedString,
         enabled: bool,
         action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = &self.palette;
-        let row =
-            h_flex()
-                .id(id)
-                .gap_2()
-                .items_center()
-                .px_2()
-                .py_1()
-                .rounded_sm()
-                .text_sm()
-                .children(program.map(|program| {
-                    program_icon(program, self.ui(f32::from(ROW_SIDE)), p.foreground)
-                }))
-                .child(label);
+        let lead = icon.map(|icon| match icon {
+            RowIcon::Program(program) => {
+                program_icon(program, self.ui(f32::from(ROW_SIDE)), p.foreground)
+            }
+            RowIcon::Plain(name) => Icon::new(name).size_4().into_any_element(),
+        });
+        let row = h_flex()
+            .id(id)
+            .w_full()
+            .h_8()
+            .gap_2()
+            .items_center()
+            .px_2p5()
+            .rounded_md()
+            .border_1()
+            .border_color(p.border)
+            .text_sm()
+            .children(lead)
+            // The text takes the room that is left, so a mark added by the caller sits at the right end.
+            .child(div().flex_1().min_w_0().truncate().child(label));
         if enabled {
-            let hover = p.hover;
-            row.hover(move |s| s.bg(hover))
+            let (hover, accent) = (p.hover, p.accent);
+            row.hover(move |s| s.bg(hover).border_color(accent))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, window, cx| action(this, window, cx)))
         } else {
-            row.text_color(p.muted)
+            row.text_color(p.muted).border_color(p.border.opacity(0.5))
         }
+    }
+
+    /// The mark at the right end of a menu row that opens another page.
+    fn opens_mark(&self) -> Icon {
+        Icon::new(IconName::ChevronRight)
+            .size_4()
+            .text_color(self.palette.muted)
     }
 
     /// A quiet one-line note in a menu.
@@ -878,7 +905,7 @@ impl DogrApp {
             let (machine, space) = (machine.to_owned(), space.to_owned());
             self.menu_row(
                 "menu-terminal",
-                Some(programs::program_of(SHELL_AGENT, "")),
+                Some(RowIcon::Program(programs::program_of(SHELL_AGENT, ""))),
                 t("manage.workspaceMenu.terminal"),
                 true,
                 move |this, _, cx| {
@@ -888,14 +915,14 @@ impl DogrApp {
                 cx,
             )
         };
-        let mut starts = v_flex().child(terminal);
+        let mut starts = v_flex().gap_1p5().child(terminal);
         match self.agents.known(machine) {
-            Known::Loading => starts = starts.child(self.note(t("desktop.menu.loading"))),
+            Known::Loading => starts = starts.child(self.note(t("desktop.menu.loading")).px_0p5()),
             Known::Failed => {
-                starts = starts.child(self.note(t("manage.workspaceMenu.loadFailed")));
+                starts = starts.child(self.note(t("manage.workspaceMenu.loadFailed")).px_0p5());
             }
             Known::Ready(list) if list.is_empty() => {
-                starts = starts.child(self.note(t("desktop.menu.agents.none")));
+                starts = starts.child(self.note(t("desktop.menu.agents.none")).px_0p5());
             }
             Known::Ready(list) => {
                 for (i, agent) in list.iter().enumerate() {
@@ -903,7 +930,7 @@ impl DogrApp {
                     // The agent's name is a name, not language: shown as it is.
                     starts = starts.child(self.menu_row(
                         ("menu-agent", i),
-                        programs::program_for(agent.key),
+                        programs::program_for(agent.key).map(RowIcon::Program),
                         SharedString::from(agent.name),
                         true,
                         move |this, _, cx| {
@@ -915,30 +942,44 @@ impl DogrApp {
             }
         }
         let ready = matches!(gate, Gate::Ready { .. });
+        // The two rows open a page of their own, so each ends with a mark that says so (only while it can be opened).
         let mut trees = v_flex()
-            .child(self.menu_row(
-                "menu-new-worktree",
-                None,
-                t("manage.workspaceMenu.newWorktree"),
-                ready,
-                |this, window, cx| this.go_page(MenuPage::Create, window, cx),
-                cx,
-            ))
-            .child(self.menu_row(
-                "menu-open-worktree",
-                None,
-                t("manage.workspaceMenu.openWorktree"),
-                ready,
-                |this, window, cx| this.go_page(MenuPage::Open, window, cx),
-                cx,
-            ));
+            .gap_1p5()
+            .child(
+                self.menu_row(
+                    "menu-new-worktree",
+                    Some(RowIcon::Plain(IconName::Plus)),
+                    t("manage.workspaceMenu.newWorktree"),
+                    ready,
+                    |this, window, cx| this.go_page(MenuPage::Create, window, cx),
+                    cx,
+                )
+                .children(ready.then(|| self.opens_mark())),
+            )
+            .child(
+                self.menu_row(
+                    "menu-open-worktree",
+                    Some(RowIcon::Plain(IconName::FolderOpen)),
+                    t("manage.workspaceMenu.openWorktree"),
+                    ready,
+                    |this, window, cx| this.go_page(MenuPage::Open, window, cx),
+                    cx,
+                )
+                .children(ready.then(|| self.opens_mark())),
+            );
         // The reason a row is not available is told, not left to be guessed.
         match gate {
             Gate::NoRepo => {
-                trees = trees.child(self.note(t("manage.workspaceMenu.worktree.noRepo")));
+                trees = trees.child(
+                    self.note(t("manage.workspaceMenu.worktree.noRepo"))
+                        .px_0p5(),
+                );
             }
             Gate::IsWorktree => {
-                trees = trees.child(self.note(t("manage.workspaceMenu.worktree.isWorktree")));
+                trees = trees.child(
+                    self.note(t("manage.workspaceMenu.worktree.isWorktree"))
+                        .px_0p5(),
+                );
             }
             Gate::Ready { .. } => {}
         }
@@ -947,13 +988,16 @@ impl DogrApp {
             .p_3()
             .child(
                 div()
-                    .px_2()
+                    .px_0p5()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(t("manage.workspaceMenu.title")),
             )
-            .child(self.section("manage.workspaceMenu.section.start"))
+            .child(self.section("manage.workspaceMenu.section.start").px_0p5())
             .child(starts)
-            .child(self.section("manage.workspaceMenu.section.worktree"))
+            .child(
+                self.section("manage.workspaceMenu.section.worktree")
+                    .px_0p5(),
+            )
             .child(trees)
             .into_any_element()
     }
@@ -964,7 +1008,9 @@ impl DogrApp {
     /// - `cx`: the view context.
     fn back_button(&self, cx: &mut Context<Self>) -> Button {
         Button::new("menu-back")
-            .ghost()
+            .outline()
+            .small()
+            .icon(IconName::ChevronLeft)
             .label(t("manage.workspaceMenu.back"))
             .on_click(cx.listener(|this, _, window, cx| this.go_page(MenuPage::Start, window, cx)))
     }

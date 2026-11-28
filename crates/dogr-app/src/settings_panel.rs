@@ -19,7 +19,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::searchable_list::SearchableListItem;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use gpui_kit::component::{Disableable, IndexPath, h_flex, v_flex};
+use gpui_kit::component::{Disableable, IconName, IndexPath, h_flex, v_flex};
 use gpui_kit::*;
 
 /// What the panel tells the window.
@@ -355,7 +355,7 @@ impl Render for SettingsPanel {
                     .items_center()
                     .child(
                         Button::new("ui-smaller")
-                            .label(t("settings.fontSize.smaller"))
+                            .icon(IconName::Minus)
                             .disabled(scale <= MIN_UI_SCALE)
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(SettingsEvent::UiScale(
@@ -373,7 +373,7 @@ impl Render for SettingsPanel {
                     )
                     .child(
                         Button::new("ui-larger")
-                            .label(t("settings.fontSize.larger"))
+                            .icon(IconName::Plus)
                             .disabled(scale >= MAX_UI_SCALE)
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(SettingsEvent::UiScale(scale + UI_SCALE_STEP));
@@ -390,7 +390,7 @@ impl Render for SettingsPanel {
                     .items_center()
                     .child(
                         Button::new("font-smaller")
-                            .label(t("settings.fontSize.smaller"))
+                            .icon(IconName::Minus)
                             .disabled(size <= MIN_FONT_SIZE)
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(SettingsEvent::FontSize(size - 1.0));
@@ -406,7 +406,7 @@ impl Render for SettingsPanel {
                     )
                     .child(
                         Button::new("font-larger")
-                            .label(t("settings.fontSize.larger"))
+                            .icon(IconName::Plus)
                             .disabled(size >= MAX_FONT_SIZE)
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(SettingsEvent::FontSize(size + 1.0));

@@ -32,6 +32,13 @@ pub const SWAP_PATH: &str = "icons/arrow-left-right.svg";
 /// The text of the swap picture.
 const SWAP_FILE: &str = include_str!("../assets/icons/arrow-left-right.svg");
 
+/// The asset path of the pencil picture (Lucide's `pencil`, see `NOTICE`): the "Rename" buttons of the small windows.
+/// The toolkit's own icon set does not carry it.
+pub const PENCIL_PATH: &str = "icons/pencil.svg";
+
+/// The text of the pencil picture.
+const PENCIL_FILE: &str = include_str!("../assets/icons/pencil.svg");
+
 /// The side of the square a picture is rewritten to, in SVG units.
 const SIDE: u32 = 96;
 
@@ -268,14 +275,18 @@ impl AssetSource for Assets {
     ///
     /// # Parameters
     /// - `path`: the asset path: `program-icons/<key>.svg` for a program's picture, [`BRANCH_PATH`] for the branch
-    ///   picture, [`SWAP_PATH`] for the swap picture, anything else is the toolkit's.
-    // TEST:icons[the_branch_picture_is_served, the_swap_picture_is_served]
+    ///   picture, [`SWAP_PATH`] for the swap picture, [`PENCIL_PATH`] for the pencil picture, anything else is the
+    ///   toolkit's.
+    // TEST:icons[the_branch_picture_is_served, the_swap_picture_is_served, the_pencil_picture_is_served]
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
         if path == BRANCH_PATH {
             return Ok(Some(Cow::Borrowed(BRANCH_FILE.as_bytes())));
         }
         if path == SWAP_PATH {
             return Ok(Some(Cow::Borrowed(SWAP_FILE.as_bytes())));
+        }
+        if path == PENCIL_PATH {
+            return Ok(Some(Cow::Borrowed(PENCIL_FILE.as_bytes())));
         }
         if let Some(rest) = path.strip_prefix(PREFIX) {
             let key = rest.strip_suffix(".svg").unwrap_or(rest);
@@ -352,6 +363,14 @@ pub fn branch_icon(side: Pixels, ink: Hsla) -> AnyElement {
 /// The icon; its size is chosen by whoever draws it.
 pub fn swap_icon() -> Icon {
     Icon::empty().path(SWAP_PATH)
+}
+
+/// The pencil picture, a one-colour line drawing that takes the text colour of the button it sits in.
+///
+/// # Returns
+/// The icon; its size is chosen by whoever draws it.
+pub fn pencil_icon() -> Icon {
+    Icon::empty().path(PENCIL_PATH)
 }
 
 /// The side of the small picture in a pane row, at an interface scale of 100 % (drawn through `DogrApp::ui`).
@@ -464,6 +483,14 @@ mod tests {
     fn the_swap_picture_is_served() {
         use gpui_kit::AssetSource;
         let served = super::Assets.load(super::SWAP_PATH).unwrap().unwrap();
+        let text = String::from_utf8(served.into_owned()).unwrap();
+        assert!(text.contains("<svg") && text.contains("currentColor"));
+    }
+
+    #[test]
+    fn the_pencil_picture_is_served() {
+        use gpui_kit::AssetSource;
+        let served = super::Assets.load(super::PENCIL_PATH).unwrap().unwrap();
         let text = String::from_utf8(served.into_owned()).unwrap();
         assert!(text.contains("<svg") && text.contains("currentColor"));
     }
