@@ -72,6 +72,12 @@ const POP_MAX_HEIGHT: f32 = 800.0;
 /// The width of the settings dialog at a scale of 100 %, in logical pixels.
 const SETTINGS_WIDTH: f32 = 560.0;
 
+/// The width of a centred form (a new workspace, a new or an open worktree) at a scale of 100 %, in logical pixels.
+const FORM_WIDTH: f32 = 440.0;
+
+/// The width of a centred "remove it?" question at a scale of 100 %, in logical pixels.
+const QUESTION_WIDTH: f32 = 380.0;
+
 /// The window's rem size at a scale of 100 %, in logical pixels (the engine's own default).
 const BASE_REM: f32 = 16.0;
 
@@ -355,6 +361,26 @@ enum InfoPop {
         /// The page that is shown.
         page: MenuPage,
     },
+}
+
+/// Whether a small pop window is a dialog in the middle of the window (see [`DogrApp::pop_centered`] for the rule).
+///
+/// # Parameters
+/// - `pop`: the open small window, or `None`.
+///
+/// # Returns
+/// `true` for a form or a "remove it?" question, `false` for everything that keeps its arrow (and for no window).
+// TEST:ui[pop_windows_are_centred_by_what_they_ask]
+fn info_pop_is_centered(pop: Option<&InfoPop>) -> bool {
+    match pop {
+        Some(InfoPop::NewSpace { .. }) => true,
+        Some(InfoPop::Menu { page, .. }) => *page != MenuPage::Start,
+        Some(InfoPop::Details { removing, .. }) => *removing,
+        Some(InfoPop::Space { page, .. } | InfoPop::Pane { page, .. }) => *page == Page::Remove,
+        Some(InfoPop::Why { .. } | InfoPop::Rename { .. } | InfoPop::PaneMore { .. }) | None => {
+            false
+        }
+    }
 }
 
 impl DogrApp {
@@ -1169,6 +1195,25 @@ impl DogrApp {
         self.add.is_some() || self.settings_panel.is_some() || self.info_pop.is_some()
     }
 
+    /// Whether the open pop window is a dialog in the middle of the window instead of a window with an arrow.
+    ///
+    /// The rule (the owner's decision of 2026-11-28): a page where the person fills in a form or answers a question
+    /// that cannot be undone is a dialog; a quick action tied to an element, or an explanation of that element, keeps
+    /// its arrow. So these are centred: the settings page, the "add a machine" page, the "new workspace" page, the
+    /// forms of a card's menu (new worktree, open worktree), and the three "remove?" questions (machine, workspace,
+    /// pane). The first page of a card's menu, the details, the rename pages, the red question mark and the pane's
+    /// "more" menu keep the arrow.
+    ///
+    /// # Returns
+    /// `true` when the open pop window should be drawn in the middle.
+    // TEST:ui[pop_windows_are_centred_by_what_they_ask]
+    fn pop_centered(&self) -> bool {
+        if self.add.is_some() || self.settings_panel.is_some() {
+            return true;
+        }
+        info_pop_is_centered(self.info_pop.as_ref())
+    }
+
     /// Opens a small pop window of a machine, workspace or pane, pointing at the middle of the element that was used
     /// (not at the exact spot of the click). Another pop window that is open closes: only one is open at a time.
     ///
@@ -1213,7 +1258,7 @@ impl DogrApp {
                 ArrowDir::Auto,
             )
         } else if let Some(settings) = &self.settings_panel {
-            // The settings page has no trigger to point at: it is a dialog in the middle of the window (below).
+            // The settings page is a dialog in the middle of the window (see `pop_centered`).
             (
                 settings.clone().into_any_element(),
                 self.scaled(SETTINGS_WIDTH),
@@ -1228,6 +1273,11 @@ impl DogrApp {
                 InfoPop::PaneMore { .. } => {
                     (self.scaled(terminal_area::PANE_MENU_WIDTH), ArrowDir::Auto)
                 }
+                // A form is wider than a question; neither has an arrow (see `pop_centered`).
+                InfoPop::NewSpace { .. } | InfoPop::Menu { .. } if self.pop_centered() => {
+                    (self.scaled(FORM_WIDTH), ArrowDir::Auto)
+                }
+                _ if self.pop_centered() => (self.scaled(QUESTION_WIDTH), ArrowDir::Auto),
                 _ => (self.scaled(340.0), ArrowDir::Left),
             };
             (self.info_content(&info, cx), width, side)
@@ -1244,9 +1294,8 @@ impl DogrApp {
         // The pages grow with the interface scale; the window still caps the height (and the page scrolls past it).
         .max_height(self.scaled(POP_MAX_HEIGHT))
         .arrow(side);
-        // The settings page opens in the middle of the window, not next to the gear that was pressed (the add panel,
-        // opened first when both exist, keeps its arrow).
-        Some(if self.add.is_none() && self.settings_panel.is_some() {
+        // Forms and questions open in the middle of the window, not next to the element that was pressed.
+        Some(if self.pop_centered() {
             pop.centered()
         } else {
             pop
@@ -2121,5 +2170,59 @@ impl Render for DogrApp {
             .child(self.columns_view(&columns, window, cx))
             .children(self.swap_hint())
             .children(self.pop_window(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Named imports, not `super::*`: the glob would bring in gpui's own `test` macro and shadow `#[test]`.
+    use super::{InfoPop, MenuPage, Page, info_pop_is_centered};
+
+    #[test]
+    fn pop_windows_are_centred_by_what_they_ask() {
+        let (machine, space) = ("m".to_owned(), "s".to_owned());
+        let space_page = |page| InfoPop::Space {
+            machine: machine.clone(),
+            space: space.clone(),
+            page,
+        };
+        let menu = |page| InfoPop::Menu {
+            machine: machine.clone(),
+            space: space.clone(),
+            page,
+        };
+        // Forms and "remove it?" questions are dialogs in the middle.
+        assert!(info_pop_is_centered(Some(&InfoPop::NewSpace {
+            machine: machine.clone()
+        })));
+        assert!(info_pop_is_centered(Some(&menu(MenuPage::Create))));
+        assert!(info_pop_is_centered(Some(&menu(MenuPage::Open))));
+        assert!(info_pop_is_centered(Some(&InfoPop::Details {
+            key: machine.clone(),
+            removing: true,
+        })));
+        assert!(info_pop_is_centered(Some(&space_page(Page::Remove))));
+        assert!(info_pop_is_centered(Some(&InfoPop::Pane {
+            address: "a".to_owned(),
+            page: Page::Remove,
+        })));
+        // Quick actions and explanations keep their arrow.
+        assert!(!info_pop_is_centered(Some(&menu(MenuPage::Start))));
+        assert!(!info_pop_is_centered(Some(&InfoPop::Details {
+            key: machine.clone(),
+            removing: false,
+        })));
+        assert!(!info_pop_is_centered(Some(&space_page(Page::Details))));
+        assert!(!info_pop_is_centered(Some(&space_page(Page::Rename))));
+        assert!(!info_pop_is_centered(Some(&InfoPop::Why {
+            key: machine.clone()
+        })));
+        assert!(!info_pop_is_centered(Some(&InfoPop::Rename {
+            key: machine.clone()
+        })));
+        assert!(!info_pop_is_centered(Some(&InfoPop::PaneMore {
+            address: "a".to_owned()
+        })));
+        assert!(!info_pop_is_centered(None));
     }
 }
