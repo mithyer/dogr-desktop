@@ -50,6 +50,10 @@ const PICK_SOURCE: f32 = 0.22;
 /// How opaque the fill of that line is: half, so the screen's own background shows through a little (the owner's
 /// choice of 2026-11-28).
 const PANE_HEAD_FILL: f32 = 0.5;
+/// Space left free around a picture's preview, on every side, in px.
+const PREVIEW_MARGIN: f32 = 12.0;
+/// How much of the page colour covers the screen behind a preview (the text stays faintly readable).
+const PREVIEW_VEIL: f32 = 0.7;
 /// How much of the screen's page colour is laid over a pane that does not have the keyboard (0 = none, 1 = hides it).
 const INACTIVE_VEIL: f32 = 0.45;
 
@@ -461,7 +465,49 @@ impl DogrApp {
     // TEST:split::tests[two_panes_swap_places_and_nothing_else_moves]
     fn start_swap(&mut self, address: &str, cx: &mut Context<Self>) {
         self.swapping = Some(address.to_owned());
+        // The wait covers the panes with its own boxes: a picture shown big would only be in the way.
+        self.preview = None;
         cx.notify();
+    }
+
+    /// Shows a picture the person clicked in a terminal, big, in the middle of that pane.
+    ///
+    /// # Parameters
+    /// - `address`: the pane whose terminal was clicked.
+    /// - `clicked`: the picture, its size on the screen and the room the screen has.
+    /// - `cx`: the view context.
+    // TEST:images::tests[the_preview_is_twice_as_big_unless_the_pane_is_too_small]
+    pub(super) fn show_preview(
+        &mut self,
+        address: &str,
+        clicked: &PictureClicked,
+        cx: &mut Context<Self>,
+    ) {
+        // The pane is chosen by the same click (the terminal takes the keyboard), the preview follows it.
+        self.preview = Some(Preview {
+            address: address.to_owned(),
+            image: clicked.image.clone(),
+            size: preview_size(clicked.size, clicked.area, PREVIEW_MARGIN),
+        });
+        cx.notify();
+    }
+
+    /// A click on the preview: it ends.
+    fn close_preview(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // The click was for the preview, not for the pane under it.
+        cx.stop_propagation();
+        self.preview = None;
+        cx.notify();
+    }
+
+    /// Ends the preview of a pane that is no longer on screen (closed, or its tab was left), so it does not come back
+    /// when the pane is shown again.
+    pub(super) fn settle_preview(&mut self) {
+        if let Some(preview) = &self.preview
+            && !self.shown_panes().contains(&preview.address)
+        {
+            self.preview = None;
+        }
     }
 
     /// Ends the wait of a swap without changing anything.
@@ -802,15 +848,56 @@ impl DogrApp {
                     .hover(|s| s.bg(p.accent.opacity(PICK_HOVER)))
             }
         });
+        // A picture that was clicked in this pane's terminal: the screen is veiled and the picture lies in the middle of
+        // it at twice its size (smaller when the screen is small). The box takes every click, so nothing reaches the
+        // terminal under it, and a click on it (left or right) closes it.
+        let preview = self
+            .preview
+            .as_ref()
+            .filter(|preview| preview.address == address)
+            .map(|preview| {
+                div()
+                    .id(SharedString::from(format!("preview-{address}")))
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .occlude()
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .bg(p.background.opacity(PREVIEW_VEIL))
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::close_preview))
+                    .on_mouse_down(MouseButton::Right, cx.listener(Self::close_preview))
+                    .child(
+                        div()
+                            .border_1()
+                            .border_color(p.border)
+                            .bg(p.background)
+                            .child(
+                                img(preview.image.clone())
+                                    // The shape of the screen's copy, as the program asked for it (a picture
+                                    // that was stretched to a cell box stays stretched), not the data's shape.
+                                    .object_fit(ObjectFit::Fill)
+                                    .w(preview.size.width)
+                                    .h(preview.size.height),
+                            ),
+                    )
+            });
         leaf.child(
             content
                 .children(header)
                 // The terminal fills what the line leaves; its problem sits in the corner of the screen, under the line.
                 .child(
-                    div().flex_1().min_h_0().relative().child(screen).children(
-                        terminal
-                            .and_then(|terminal| terminal.problem.clone())
-                            .map(|problem| {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .relative()
+                        .child(screen)
+                        .children(terminal.and_then(|terminal| terminal.problem.clone()).map(
+                            |problem| {
                                 div()
                                     .absolute()
                                     .top_0()
@@ -819,8 +906,9 @@ impl DogrApp {
                                     .text_xs()
                                     .text_color(p.blocked)
                                     .child(problem)
-                            }),
-                    ),
+                            },
+                        ))
+                        .children(preview),
                 )
                 .children(veil),
         )

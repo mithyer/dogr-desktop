@@ -13,7 +13,7 @@
 //! public API and for one view per `Entity` instead of herdr-app's shared `Rc<RefCell<Grid>>`.
 use crate::cell_metrics::{CellMetrics, measure};
 use crate::fonts;
-use crate::images::ImageCache;
+use crate::images::{DrawnImage, ImageCache, picture_at};
 use crate::input::{
     Composition, GridSize, Shortcut, mouse_mods, scroll_delta_steps, scroll_mouse_bytes,
     selection_scroll_lines, shortcut, track_mouse_button,
@@ -24,6 +24,7 @@ use crate::vt::{Select, Theme, Vt, theme};
 use ghostty_sys::*;
 use gpui_kit::*;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 /// How the view reaches its program: the app's side of the terminal channel.
 ///
@@ -76,6 +77,22 @@ pub fn device_cell(cell: Size<Pixels>, scale: f32) -> (u32, u32) {
     let device = |v: Pixels| (f32::from(v) * scale).round().max(1.0) as u32;
     (device(cell.width), device(cell.height))
 }
+/// A click on a picture the program drew (the program does not track the mouse): the view says so and leaves what to
+/// show to the app, which owns the layers over the pane.
+///
+/// Subscribe to it with `cx.subscribe(&view, ..)`.
+// TEST:images::tests[a_click_hits_the_topmost_picture_over_the_text]
+#[derive(Clone)]
+pub struct PictureClicked {
+    /// The uploaded pixels of the picture, as drawn (cropped to the part that is visible).
+    pub image: Arc<RenderImage>,
+    /// The size the picture has on the screen, in logical pixels.
+    pub size: Size<Pixels>,
+    /// The size of the area the screen is drawn in (the view's bounds), in logical pixels.
+    pub area: Size<Pixels>,
+}
+impl EventEmitter<PictureClicked> for TerminalView {}
+
 /// The GPUI view of one terminal. Put it in an `Entity` and give it output with [`TerminalView::feed`].
 pub struct TerminalView {
     /// The screen state of the program. Public so an app can read the frame (tests, status line).
@@ -102,6 +119,10 @@ pub struct TerminalView {
     cell_device: (u32, u32),
     /// The kitty graphics pictures that are uploaded for drawing.
     images: ImageCache,
+    /// The pictures of the last frame (what a click is tested against).
+    pictures: Vec<DrawnImage>,
+    /// The size of the area the screen was last painted in.
+    area: Size<Pixels>,
     /// The user's scroll speed factor (1.0 = as Ghostty).
     pub scroll_speed: f32,
     /// Copy a mouse selection to the clipboard as soon as the button is released.
@@ -153,6 +174,8 @@ impl TerminalView {
             scale: 1.0,
             cell_device: (0, 0),
             images: ImageCache::default(),
+            pictures: Vec::new(),
+            area: Size::default(),
             scroll_speed: 1.0,
             copy_on_select: false,
             scrolled: Point::default(),
@@ -413,7 +436,8 @@ impl TerminalView {
         }
         cx.notify();
     }
-    /// A left button press: focus, then the program's (if it tracks the mouse) or a selection.
+    /// A left button press: focus, then the program's (if it tracks the mouse), a click on a picture (the app is told
+    /// with [`PictureClicked`]) or a selection.
     fn left_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         // A program shared with other windows takes the size of the one used last: say what this one has.
@@ -426,6 +450,16 @@ impl TerminalView {
         ) {
             // The program took the click: an old selection ends, so a copy cannot repeat it.
             self.clear_selection(cx);
+        } else if let Some(clicked) =
+            picture_at(&self.pictures, self.origin, ev.position).map(|drawn| PictureClicked {
+                image: drawn.image.clone(),
+                size: drawn.bounds.size,
+                area: self.area,
+            })
+        {
+            // A picture over the text is not text: no selection starts on it, an old one ends.
+            self.clear_selection(cx);
+            cx.emit(clicked);
         } else {
             self.start_selection(ev.position, cx);
         }
@@ -587,6 +621,9 @@ impl TerminalView {
             window,
             cx,
         );
+        // What a click is tested against, and how much room the app has for a preview.
+        self.pictures = pictures;
+        self.area = bounds.size;
         // Where the cursor is, even when the program hides it: the input method's candidate list goes there.
         self.cursor_at = frame.cursor_cell.map(|(x, y)| {
             Bounds::new(

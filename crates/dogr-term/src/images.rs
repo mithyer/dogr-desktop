@@ -74,6 +74,57 @@ pub fn is_below(p: &Placement) -> bool {
     p.z < 0 && p.cell_pixels.is_none()
 }
 
+/// How much bigger than on the screen a picture is shown when it is clicked.
+pub const PREVIEW_FACTOR: f32 = 2.0;
+
+/// The picture under a pointer position, if any: the topmost one that is painted over the text. A picture under the
+/// text is skipped, so a click on text that stands on a background picture still selects the text.
+///
+/// # Parameters
+/// - `pictures`: the pictures of the last frame, the lowest layer first.
+/// - `origin`: where the first cell's top-left corner is in the window.
+/// - `position`: the pointer, in window pixels.
+///
+/// # Returns
+/// The picture hit, or `None`.
+// TEST:images::tests[a_click_hits_the_topmost_picture_over_the_text]
+pub fn picture_at(
+    pictures: &[DrawnImage],
+    origin: Point<Pixels>,
+    position: Point<Pixels>,
+) -> Option<&DrawnImage> {
+    pictures
+        .iter()
+        .rev()
+        .filter(|drawn| !drawn.below)
+        .find(|drawn| {
+            Bounds::new(origin + drawn.bounds.origin, drawn.bounds.size).contains(&position)
+        })
+}
+
+/// The size of a clicked picture's preview: [`PREVIEW_FACTOR`] times the size on the screen, but never bigger than
+/// the area it is shown in (less the margin on every side); the shape of the picture is kept.
+///
+/// # Parameters
+/// - `picture`: the size on the screen, in logical pixels.
+/// - `area`: the room the preview may fill (the pane's screen), in logical pixels.
+/// - `margin`: space to leave free on every side of the area, in logical pixels.
+///
+/// # Returns
+/// The size of the preview, in logical pixels (at least 1 x 1).
+// TEST:images::tests[the_preview_is_twice_as_big_unless_the_pane_is_too_small]
+pub fn preview_size(picture: Size<Pixels>, area: Size<Pixels>, margin: f32) -> Size<Pixels> {
+    let (w, h) = (
+        f32::from(picture.width) * PREVIEW_FACTOR,
+        f32::from(picture.height) * PREVIEW_FACTOR,
+    );
+    let room_w = (f32::from(area.width) - 2.0 * margin).max(1.0);
+    let room_h = (f32::from(area.height) - 2.0 * margin).max(1.0);
+    // One shrink factor for both sides keeps the shape; it never enlarges beyond the factor above.
+    let fit = (room_w / w.max(1.0)).min(room_h / h.max(1.0)).min(1.0);
+    size(px((w * fit).max(1.0)), px((h * fit).max(1.0)))
+}
+
 impl ImageCache {
     /// The pictures to paint now, uploading the ones that are new and dropping the ones that left the screen.
     ///
@@ -130,9 +181,63 @@ impl ImageCache {
 #[cfg(test)]
 mod tests {
     // Explicit imports: `use super::*` would also bring the toolkit's own `test` attribute, which shadows `#[test]`.
-    use super::{ImageCache, Placement, Vt, is_below, placement_rect};
-    use gpui_kit::{px, size};
+    use super::{
+        DrawnImage, ImageCache, Placement, Vt, is_below, picture_at, placement_rect, preview_size,
+    };
+    use gpui_kit::{Bounds, RenderImage, point, px, size};
     use std::sync::Arc;
+
+    /// A picture of `w` x `h` logical pixels with its top-left corner at (`x`, `y`); one transparent pixel of data.
+    fn drawn(x: f32, y: f32, w: f32, h: f32, below: bool) -> DrawnImage {
+        DrawnImage {
+            below,
+            bounds: Bounds::new(point(px(x), px(y)), size(px(w), px(h))),
+            image: Arc::new(RenderImage::new(vec![image::Frame::new(
+                image::RgbaImage::new(1, 1),
+            )])),
+        }
+    }
+
+    #[test]
+    fn a_click_hits_the_topmost_picture_over_the_text() {
+        // Window position of the grid's corner is (10, 20): the pictures are placed from there.
+        let origin = point(px(10.0), px(20.0));
+        let pictures = vec![
+            drawn(0.0, 0.0, 100.0, 100.0, true),
+            drawn(0.0, 0.0, 50.0, 50.0, false),
+            drawn(25.0, 25.0, 50.0, 50.0, false),
+        ];
+        // Where two pictures overlap, the later (upper) one wins.
+        let hit = picture_at(&pictures, origin, point(px(10.0 + 30.0), px(20.0 + 30.0)));
+        assert!(Arc::ptr_eq(&hit.unwrap().image, &pictures[2].image));
+        // Only the lower picture is there: it is the first of the two that are over the text.
+        let hit = picture_at(&pictures, origin, point(px(10.0 + 5.0), px(20.0 + 5.0)));
+        assert!(Arc::ptr_eq(&hit.unwrap().image, &pictures[1].image));
+        // The picture under the text is never hit, and the space outside every picture is nothing.
+        assert!(picture_at(&pictures, origin, point(px(10.0 + 90.0), px(20.0 + 90.0))).is_none());
+        assert!(picture_at(&pictures, origin, point(px(5.0), px(5.0))).is_none());
+    }
+
+    #[test]
+    fn the_preview_is_twice_as_big_unless_the_pane_is_too_small() {
+        // Room to spare: exactly twice.
+        let big = size(px(800.0), px(600.0));
+        assert_eq!(
+            preview_size(size(px(120.0), px(60.0)), big, 16.0),
+            size(px(240.0), px(120.0))
+        );
+        // Too wide for the pane: shrunk to fit inside the margins, the shape kept.
+        let narrow = size(px(200.0), px(600.0));
+        let fitted = preview_size(size(px(120.0), px(60.0)), narrow, 16.0);
+        assert_eq!(fitted, size(px(168.0), px(84.0)));
+        // Too tall: the height decides.
+        let low = size(px(800.0), px(100.0));
+        let fitted = preview_size(size(px(120.0), px(60.0)), low, 10.0);
+        assert_eq!(fitted, size(px(160.0), px(80.0)));
+        // A pane with no room at all still gives a picture that can be drawn.
+        let tiny = preview_size(size(px(120.0), px(60.0)), size(px(10.0), px(10.0)), 16.0);
+        assert!(f32::from(tiny.width) >= 1.0 && f32::from(tiny.height) >= 1.0);
+    }
 
     /// A placement with the fields the geometry reads.
     fn placement(cell_pixels: Option<[u32; 2]>, z: i32) -> Placement {

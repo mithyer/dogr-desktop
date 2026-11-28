@@ -38,8 +38,9 @@ use dogr_hc::watch::Watch;
 use dogr_hc::world::{AgentStatus, Connection, MachineWorld, Pane, Space, World};
 use dogr_hc::{Attached, Core, Stream};
 use dogr_term::fonts;
+use dogr_term::images::preview_size;
 use dogr_term::paint::GridFont;
-use dogr_term::view::TerminalView;
+use dogr_term::view::{PictureClicked, TerminalView};
 use dogr_term::vt::{OptionAsAlt, Theme as TerminalTheme, Vt};
 use dogr_theme::catalog::Catalog;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -163,6 +164,18 @@ struct PaneTerminal {
     channel: u32,
     /// Why the terminal ended or was lost, shown over its screen (data from the core, not a translated text).
     problem: Option<String>,
+    /// Listens for a click on a picture in the terminal (ends with the pane).
+    _picture: Subscription,
+}
+
+/// A picture of a terminal shown big in the middle of its pane after a click on it.
+struct Preview {
+    /// The pane whose screen it covers.
+    address: String,
+    /// The uploaded pixels of the picture.
+    image: Arc<RenderImage>,
+    /// The size to draw it at (twice the size on the screen, less if the pane is small), in logical pixels.
+    size: Size<Pixels>,
 }
 
 impl Drop for PaneTerminal {
@@ -207,6 +220,9 @@ pub struct DogrApp {
     /// The pane whose "swap places" button was pressed: while it is set every pane of the tab waits for a click, the
     /// next one swaps places with this pane and a click anywhere else only ends the wait (see `terminal_area`).
     swapping: Option<String>,
+    /// The picture that was clicked in a terminal, shown big over its pane until a click closes it (see
+    /// `terminal_area`).
+    preview: Option<Preview>,
     /// The "add a machine" panel while it is open.
     add: Option<Entity<AddPanel>>,
     /// A problem to show over the terminal column (a failed call or a lost connection); empty while fine.
@@ -358,6 +374,7 @@ impl DogrApp {
             pending_splits: Vec::new(),
             divider_dirty: false,
             swapping: None,
+            preview: None,
             add: None,
             status: String::new(),
             settings: startup.settings,
@@ -592,6 +609,11 @@ impl DogrApp {
             view.set_theme(theme, cx);
             view
         });
+        // A click on a picture the program drew: show it big over this pane. The pane's address is the key.
+        let pane = address.clone();
+        let picture = cx.subscribe(&view, move |this, _, clicked: &PictureClicked, cx| {
+            this.show_preview(&pane, clicked, cx);
+        });
         let screen = view.downgrade();
         let key = address.clone();
         let reader = cx.spawn(async move |app, cx| {
@@ -624,6 +646,7 @@ impl DogrApp {
                 core,
                 channel,
                 problem: None,
+                _picture: picture,
             },
         );
         self.focus_pending = true;
@@ -1979,6 +2002,7 @@ impl Render for DogrApp {
         }
         // A wait for the second pane of a swap ends when its tab or its panes are gone.
         self.settle_swap();
+        self.settle_preview();
         let p = self.palette.clone();
         div()
             .size_full()
