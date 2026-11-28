@@ -38,16 +38,15 @@ const GRAB: f32 = DIVIDER + 2.0 * GAP;
 
 /// The height in pixels of the line on top of every pane (folder and branch).
 const PANE_HEAD: f32 = 22.0;
-/// The side in pixels of the "swap places" button at the right end of that line, and of its picture.
-const SWAP_BUTTON: f32 = 18.0;
-const SWAP_PICTURE: f32 = 12.0;
+/// The side in pixels of the "more" (three dots) button at the right end of that line.
+const MORE_BUTTON: f32 = 20.0;
+/// The width in pixels of the small window the "more" button opens (two buttons, one above the other).
+pub(super) const PANE_MENU_WIDTH: f32 = 150.0;
 /// How opaque the accent is over a pane that waits to be picked for a swap, at rest and under the pointer, and over
 /// the pane the swap started from.
 const PICK_REST: f32 = 0.06;
 const PICK_HOVER: f32 = 0.18;
 const PICK_SOURCE: f32 = 0.22;
-/// How far in pixels the hint of a swap hangs below the top of the terminal area (below the first pane's line).
-const SWAP_TIP_TOP: f32 = 30.0;
 /// How opaque the fill of that line is: half, so the screen's own background shows through a little (the owner's
 /// choice of 2026-11-28).
 const PANE_HEAD_FILL: f32 = 0.5;
@@ -108,6 +107,15 @@ fn path_key(path: &[Side]) -> String {
             Side::Second => 'b',
         })
         .collect()
+}
+
+/// The name under which a pane's "more" button notes where it is drawn ([`DogrApp::track`]): the small window it opens
+/// and the hint of a swap point at it.
+///
+/// # Parameters
+/// - `address`: the pane.
+fn more_key(address: &str) -> String {
+    format!("pane-more:{address}")
 }
 
 impl DogrApp {
@@ -417,28 +425,6 @@ impl DogrApp {
                     .min_h_0()
                     .relative()
                     .child(content)
-                    // The hint of a swap: text only, no handlers, so a click goes through it to the panes.
-                    .children(self.swapping.is_some().then(|| {
-                        div()
-                            .absolute()
-                            .top(px(SWAP_TIP_TOP))
-                            .left_0()
-                            .right_0()
-                            .flex()
-                            .justify_center()
-                            .child(
-                                div()
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_md()
-                                    .bg(p.raised)
-                                    .border_1()
-                                    .border_color(p.accent)
-                                    .text_sm()
-                                    .text_color(p.foreground)
-                                    .child(t("desktop.swap.tip")),
-                            )
-                    }))
                     .children(status.map(|problem| {
                         div()
                             .absolute()
@@ -470,7 +456,7 @@ impl DogrApp {
     /// Starts a swap: the pane waits for the person to click the pane it should change places with.
     ///
     /// # Parameters
-    /// - `address`: the pane whose button was pressed.
+    /// - `address`: the pane whose "Swap" row was chosen.
     /// - `cx`: the view context.
     // TEST:split::tests[two_panes_swap_places_and_nothing_else_moves]
     fn start_swap(&mut self, address: &str, cx: &mut Context<Self>) {
@@ -526,19 +512,79 @@ impl DogrApp {
         }
     }
 
+    /// The small window of a pane's "more" button: two bordered buttons, one above the other, each with a picture and
+    /// its name: "Swap" (only when the tab has another pane to change places with), which starts the wait of a swap
+    /// and shows its hint, and "Close" (in the colour of the details window's "Remove pane" button), which ends the
+    /// pane's program at once (no question; the details window's "Remove pane" still asks).
+    ///
+    /// # Parameters
+    /// - `pop`: the window (a [`InfoPop::PaneMore`]).
+    /// - `cx`: the view context.
+    // TEST:split::tests[two_panes_swap_places_and_nothing_else_moves]
+    pub(super) fn pane_more_pop(&self, pop: &InfoPop, cx: &mut Context<Self>) -> AnyElement {
+        let InfoPop::PaneMore { address } = pop else {
+            return div().into_any_element();
+        };
+        // Swapping needs a second pane in the same tab group.
+        let panes = self.shown_panes();
+        let can_swap = panes.len() >= 2 && panes.contains(address);
+        let (swap, close) = (address.clone(), address.clone());
+        v_flex()
+            .p_2()
+            .gap_2()
+            .children(can_swap.then(|| {
+                Button::new("pane-more-swap")
+                    .outline()
+                    .icon(swap_icon())
+                    .label(t("desktop.pane.swap"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        // The window closes first (it gives the keyboard back to the terminal), then the wait starts.
+                        this.close_pop(cx);
+                        this.start_swap(&swap, cx);
+                    }))
+            }))
+            .child(
+                Button::new("pane-more-close")
+                    .danger()
+                    // The same fill as "Remove pane"; the border is the red of the text, so both buttons have one.
+                    .border_1()
+                    .border_color(self.palette.blocked)
+                    .icon(IconName::Close)
+                    .label(t("common.close"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.close_pop(cx);
+                        this.close_pane(close.clone(), cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// The hint of a swap: a bubble under the "more" button of the pane the swap started from, with an arrow that
+    /// points at the button. It takes no click, so the click that picks the other pane (or ends the wait) goes through
+    /// it, and it goes away with the wait.
+    ///
+    /// # Returns
+    /// The hint, or `None` when no swap waits or the button is not on screen (its column is folded away).
+    pub(super) fn swap_hint(&self) -> Option<Hint> {
+        let source = self.swapping.as_deref()?;
+        let anchor = *self.anchors.borrow().get(&more_key(source))?;
+        (anchor.size.width > px(0.0))
+            .then(|| Hint::new(anchor, self.palette.clone(), t("desktop.swap.tip")))
+    }
+
     /// The line on top of a pane: its folder, a dot, and its branch. A click opens the pane's details (the same window
-    /// as a right click on its row in the workspace list). In a tab with more than one pane the right end of the line
-    /// holds the "swap places" button.
+    /// as a right click on its row in the workspace list). The right end of the line holds the "more" button (three
+    /// dots), which opens a small window with "Swap" (only in a tab with other panes) and "Close", see
+    /// [`Self::pane_more_pop`].
     ///
     /// # Parameters
     /// - `address`: the pane.
-    /// - `swap`: whether to draw the swap button (the tab has other panes to change places with).
     /// - `cx`: the view context (the click handlers).
     ///
     /// # Returns
     /// The line; `None` when the pane is not in the world (it has just gone).
     // TEST:workspaces[the_pane_line_keeps_the_end_of_the_path]
-    fn pane_header(&self, address: &str, swap: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn pane_header(&self, address: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = &self.palette;
         let (machine, _, _, pane) = self.find_pane(address)?;
         let facts = spaces_area::askable_facts(self, machine_key(machine), &pane.cwd);
@@ -547,15 +593,23 @@ impl DogrApp {
         let key = format!("pane-head:{address}");
         let open_key = key.clone();
         let target = address.to_owned();
-        // The swap button: a small square at the right end, lit (accent) while this pane waits for the other one. Its
-        // click stops here, so it does not also open the details the line opens.
-        let waiting = self.swapping.as_deref() == Some(address);
-        let swap_button = swap.then(|| {
-            let tip = t("desktop.swap.button");
+        // The "more" button: a small square at the right end, lit (accent) while its small window is open or while its
+        // pane waits for the other pane of a swap. Its click stops here, so it does not also open the details the line
+        // opens. The element notes where it is drawn (`more_key`): the small window and the hint of a swap point at it.
+        let more_key = more_key(address);
+        let open_more = more_key.clone();
+        let menu_open = matches!(
+            &self.info_pop,
+            Some(InfoPop::PaneMore { address: open }) if open == address
+        );
+        let lit = menu_open || self.swapping.as_deref() == Some(address);
+        let more_button = {
+            let tip = t("desktop.pane.more");
             let start = address.to_owned();
             let button = div()
-                .id(SharedString::from(format!("pane-swap-{address}")))
-                .size(px(SWAP_BUTTON))
+                .id(SharedString::from(format!("pane-more-{address}")))
+                .relative()
+                .size(px(MORE_BUTTON))
                 .flex_none()
                 .flex()
                 .items_center()
@@ -563,20 +617,27 @@ impl DogrApp {
                 .rounded_sm()
                 .cursor_pointer()
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .on_click(cx.listener(move |this, _, _window, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
-                    this.start_swap(&start, cx);
-                }));
-            if waiting {
+                    let pop = InfoPop::PaneMore {
+                        address: start.clone(),
+                    };
+                    let anchor = this.trigger(&open_more, window);
+                    this.open_info(pop, anchor, window, cx);
+                }))
+                .child(self.track(more_key));
+            if lit {
                 button
                     .bg(p.accent)
-                    .child(swap_icon(px(SWAP_PICTURE), p.accent_foreground))
+                    .text_color(p.accent_foreground)
+                    .child(Icon::new(IconName::Ellipsis).size_4())
             } else {
                 button
-                    .hover(|s| s.bg(p.hover))
-                    .child(swap_icon(px(SWAP_PICTURE), p.muted))
+                    .text_color(p.muted)
+                    .hover(|s| s.bg(p.hover).text_color(p.foreground))
+                    .child(Icon::new(IconName::Ellipsis).size_4())
             }
-        });
+        };
         Some(
             h_flex()
                 .id(SharedString::from(format!("pane-head-{address}")))
@@ -602,7 +663,7 @@ impl DogrApp {
                 }))
                 .child(self.track(key))
                 // The folder and the branch each give way (are cut) when the pane is narrow, neither pushes the other out;
-                // together they take what the swap button leaves.
+                // together they take what the "more" button leaves.
                 .child(
                     h_flex()
                         .flex_1()
@@ -613,7 +674,7 @@ impl DogrApp {
                         .children(branch.as_ref().map(|_| div().flex_none().child("\u{b7}")))
                         .children(branch.map(|b| div().min_w_0().truncate().child(b))),
                 )
-                .children(swap_button)
+                .child(more_button)
                 .into_any_element(),
         )
     }
@@ -635,7 +696,7 @@ impl DogrApp {
                 .into_any_element(),
             None => self.blank(t("common.loading")),
         };
-        let header = self.pane_header(address, ring, cx);
+        let header = self.pane_header(address, cx);
         let focused = self.model.selection.pane.as_deref() == Some(address);
         let chosen = address.to_owned();
         // The leaf holds two boxes laid over each other, both placed by their distance from the leaf's edges: the

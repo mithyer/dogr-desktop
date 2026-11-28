@@ -8,6 +8,7 @@
 //!   own colours.
 
 use dogr_hc::programs::Program;
+use gpui_kit::component::Icon;
 use gpui_kit::{
     AnyElement, AssetSource, Hsla, IntoElement, ObjectFit, Pixels, SharedString, Styled,
     StyledImage, img, px, svg,
@@ -24,8 +25,8 @@ pub const BRANCH_PATH: &str = "icons/git-branch.svg";
 /// The text of the branch picture.
 const BRANCH_FILE: &str = include_str!("../assets/icons/git-branch.svg");
 
-/// The asset path of the swap picture (Lucide's `arrow-left-right`, see `NOTICE`): the button on a pane's top line that
-/// swaps its place with another pane. The toolkit's own icon set does not carry it.
+/// The asset path of the swap picture (Lucide's `arrow-left-right`, see `NOTICE`): the "Swap" button in the small window
+/// of a pane's "more" button, which swaps the pane's place with another pane. The toolkit's own icon set does not carry it.
 pub const SWAP_PATH: &str = "icons/arrow-left-right.svg";
 
 /// The text of the swap picture.
@@ -344,21 +345,13 @@ pub fn branch_icon(side: Pixels, ink: Hsla) -> AnyElement {
         .into_any_element()
 }
 
-/// Draws the swap picture (two arrows, one each way), a one-colour line drawing that takes the colour it is given.
-///
-/// # Parameters
-/// - `side`: the side of the square it is drawn in.
-/// - `ink`: its colour.
+/// The swap picture (two arrows, one each way), a one-colour line drawing that takes the colour of the text around it.
+/// It is an [`Icon`] (not a bare picture) so that a button can take it as its icon.
 ///
 /// # Returns
-/// The element; it does not shrink.
-pub fn swap_icon(side: Pixels, ink: Hsla) -> AnyElement {
-    svg()
-        .path(SWAP_PATH)
-        .size(side)
-        .flex_none()
-        .text_color(ink)
-        .into_any_element()
+/// The icon; its size is chosen by whoever draws it.
+pub fn swap_icon() -> Icon {
+    Icon::empty().path(SWAP_PATH)
 }
 
 /// The side of the small picture in a pane row.

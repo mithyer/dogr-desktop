@@ -22,7 +22,7 @@ use crate::icons::{ROW_SIDE, branch_icon, program_icon, swap_icon};
 use crate::layout;
 use crate::model::{Model, machine_key};
 use crate::palette::{self, Palette};
-use crate::pop_window::{self, ArrowDir, PopWindow};
+use crate::pop_window::{self, ArrowDir, Hint, PopWindow};
 use crate::reorder::Over;
 use crate::session::{self, Backend};
 use crate::settings::{self, SessionKind, Settings};
@@ -309,6 +309,11 @@ enum InfoPop {
         address: String,
         /// The page that is shown.
         page: Page,
+    },
+    /// The small window of a pane's "more" button on its top line: swap and close, see [`terminal_area`].
+    PaneMore {
+        /// The pane's address.
+        address: String,
     },
     /// The page of the workspaces header's plus: a new workspace in a folder, see [`new_area`].
     NewSpace {
@@ -1154,7 +1159,13 @@ impl DogrApp {
         } else {
             // A small pop window of a card or row; `?` ends the function when none is open.
             let info = self.info_pop.clone()?;
-            (self.info_content(&info, cx), 340.0, ArrowDir::Left)
+            // The small window of a "more" button is a short list under its button; the others are tall pages that
+            // open to the right of the card or row.
+            let (width, side) = match info {
+                InfoPop::PaneMore { .. } => (terminal_area::PANE_MENU_WIDTH, ArrowDir::Auto),
+                _ => (340.0, ArrowDir::Left),
+            };
+            (self.info_content(&info, cx), width, side)
         };
         let app = cx.entity();
         Some(
@@ -1675,6 +1686,8 @@ impl DogrApp {
             InfoPop::Space { .. } | InfoPop::Pane { .. } => return self.workspace_pop(pop, cx),
             // The pages of the two "new" windows are drawn by their own module.
             InfoPop::NewSpace { .. } | InfoPop::Menu { .. } => return self.new_pop(pop, cx),
+            // The small window of a pane's "more" button is drawn by the terminal column's module.
+            InfoPop::PaneMore { .. } => return self.pane_more_pop(pop, cx),
         };
         let Some(machine) = self.model.machine(key) else {
             return div().into_any_element();
@@ -1692,7 +1705,8 @@ impl DogrApp {
             InfoPop::Space { .. }
             | InfoPop::Pane { .. }
             | InfoPop::NewSpace { .. }
-            | InfoPop::Menu { .. } => div().into_any_element(),
+            | InfoPop::Menu { .. }
+            | InfoPop::PaneMore { .. } => div().into_any_element(),
             InfoPop::Why { .. } => {
                 // The core's own words come first, as they are; then the usual causes.
                 let why = machine
@@ -2000,6 +2014,7 @@ impl Render for DogrApp {
             .text_color(p.foreground)
             .text_sm()
             .child(self.columns_view(&columns, window, cx))
+            .children(self.swap_hint())
             .children(self.pop_window(cx))
     }
 }

@@ -261,6 +261,87 @@ fn paint_arrow(
     }
 }
 
+/// A bubble with an arrow that points at an element (the trigger) and takes no part in the mouse: it has no layer under
+/// it and no hit area of its own, so a click anywhere (also on the bubble) goes to whatever is below. It never closes
+/// by itself; its owner stops drawing it. The side, the flip and the clamp into the window are done by the same
+/// positioner as for a [`PopWindow`], and the arrow is the same one.
+///
+/// Put it among the children of a full-window element (the host is `absolute` and covers its parent).
+#[derive(IntoElement)]
+pub struct Hint {
+    /// The element the arrow points at, in window coordinates.
+    anchor: Bounds<Pixels>,
+    /// The theme's colours.
+    palette: Palette,
+    /// The text of the bubble.
+    text: SharedString,
+}
+
+impl Hint {
+    /// The widest the bubble gets before its text wraps, in logical pixels.
+    const MAX_WIDTH: f32 = 320.0;
+
+    /// Makes a hint.
+    ///
+    /// # Parameters
+    /// - `anchor`: the bounds of the element to point at (below it the bubble opens; above it when there is no room).
+    /// - `palette`: the theme's colours.
+    /// - `text`: what the bubble says.
+    ///
+    /// # Returns
+    /// The hint.
+    pub fn new(anchor: Bounds<Pixels>, palette: Palette, text: SharedString) -> Self {
+        Hint {
+            anchor,
+            palette,
+            text,
+        }
+    }
+}
+
+impl RenderOnce for Hint {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let p = self.palette;
+        // The positioner reports where it put the bubble before the children paint; the arrow reads it from here.
+        let resolved: Rc<Cell<Option<ResolvedPosition>>> = Rc::new(Cell::new(None));
+        let anchor = self.anchor;
+        let (border, fill) = (p.border, p.popover);
+        let arrow = canvas(|_, _, _| (), {
+            let resolved = resolved.clone();
+            move |_, (), window, _| {
+                if let Some(resolved) = resolved.get() {
+                    paint_arrow(window, resolved, anchor, border, fill);
+                }
+            }
+        })
+        .absolute()
+        .size_0();
+        // No id, no handler and no scrolling: the bubble has no hit area, so the mouse reaches what is below.
+        let bubble = div()
+            .max_w(px(Self::MAX_WIDTH))
+            .px_3()
+            .py_1p5()
+            .rounded(px(CORNER_RADIUS))
+            .border_1()
+            .border_color(p.border)
+            .bg(p.popover)
+            .text_sm()
+            .text_color(p.foreground)
+            .child(self.text);
+        let positioned = Positioner::side(anchor)
+            .placement(Placement::Bottom)
+            .align(Align::Center)
+            .offset(px(ARROW_HEIGHT))
+            .margin(px(WINDOW_MARGIN))
+            .on_position(move |position| resolved.set(Some(position)))
+            .child(div().relative().child(bubble).child(arrow));
+        div()
+            .absolute()
+            .inset_0()
+            .child(deferred(positioned).with_priority(POPUP_PRIORITY))
+    }
+}
+
 /// What closes a pop window: it gets the window and the application, and does whatever the owner of the panel needs.
 type CloseHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
