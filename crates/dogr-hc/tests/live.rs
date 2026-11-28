@@ -8,6 +8,7 @@
 //! `test-<pid>`, the four `XDG_*` folders, `HOME` and `ZDOTDIR` under `/tmp/dogr-hc-test-<pid>`; the owner's
 //! `default` session and Herdr.app are never touched, and the folder is removed when the test ends.
 
+use dogr_hc::git::{fetch, list_worktrees};
 use dogr_hc::machines::{AddRequest, add_machine, remove_machine};
 use dogr_hc::scratch::IsolatedSession;
 use dogr_hc::watch::{Watch, watch};
@@ -400,4 +401,121 @@ fn a_machine_is_added_listed_used_and_removed() {
         hc_in_session(&scratch, &other, &["server", "stop"]),
         "stop the other scratch session"
     );
+}
+
+/// Runs `git` in a folder without any user or system configuration; panics when it fails.
+///
+/// # Parameters
+/// - `home`: a scratch folder used as `HOME`.
+/// - `folder`: where git runs.
+/// - `args`: the git arguments.
+fn run_git(home: &Path, folder: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(folder)
+        .env("HOME", home)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("run git");
+    assert!(status.success(), "git {args:?} failed in {folder:?}");
+}
+
+/// The git facts of folders are read through `machine.exec`, for this computer and for an added machine (the "other
+/// machine" is a second scratch session reached through `sh -c`, as above), in one call each; an unknown machine and a
+/// folder that is not a repository give words the screen can act on; the worktree list names both work trees. Nothing
+/// is typed into any terminal.
+#[test]
+#[ignore = "starts isolated herdr-core sessions and needs `hc` and `git` on PATH"]
+fn git_facts_come_from_the_machine_that_owns_the_folders() {
+    need_hc();
+    let scratch = IsolatedSession::new();
+    assert!(
+        scratch.hc(&["server", "start"]),
+        "the scratch core did not start"
+    );
+    let core = Core::connect(&scratch.launch()).expect("connect to the scratch core");
+    let other = format!("other-{}", std::process::id());
+    let request = AddRequest {
+        name: "loop".into(),
+        session: other.clone(),
+        via: "sh -c".into(),
+        ..Default::default()
+    };
+    add_machine(&core, &request).expect("machine.add through sh -c");
+
+    // `canonicalize`: on macOS /tmp is a link and git prints the real folder.
+    let base = std::env::temp_dir().join(format!("dogr-git-live-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let base = base.canonicalize().unwrap();
+    let app = base.join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    run_git(&base, &app, &["init", "-q", "-b", "main"]);
+    run_git(&base, &app, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    let tree = base.join("app-fix");
+    run_git(
+        &base,
+        &app,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "fix/login",
+            tree.to_str().unwrap(),
+        ],
+    );
+    let plain = base.join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    let folders: Vec<String> = [&app, &tree, &plain]
+        .iter()
+        .map(|p| p.to_str().unwrap().to_owned())
+        .collect();
+
+    // The same answer from this computer and from the added machine.
+    for machine in ["", "loop"] {
+        let facts = fetch(&core, machine, &folders)
+            .unwrap_or_else(|e| panic!("git facts on {machine:?}: {e:#}"));
+        assert_eq!(facts.len(), 2, "{machine:?}: the plain folder has no facts");
+        let main = facts.iter().find(|f| f.folder == folders[0]).unwrap();
+        let linked = facts.iter().find(|f| f.folder == folders[1]).unwrap();
+        assert_eq!((main.branch.as_str(), main.is_worktree()), ("main", false));
+        assert_eq!(
+            (linked.branch.as_str(), linked.is_worktree()),
+            ("fix/login", true)
+        );
+        assert!(linked.same_repository(main));
+        assert_eq!(linked.repository_name(), "app");
+    }
+    let trees = list_worktrees(&core, "loop", &folders[1]).expect("worktree list");
+    assert_eq!(trees.len(), 2);
+    assert_eq!(trees[0].branch.as_deref(), Some("main"));
+    assert_eq!(trees[1].branch.as_deref(), Some("fix/login"));
+    assert!(
+        list_worktrees(&core, "", &folders[2]).is_err(),
+        "not a repository"
+    );
+
+    // An unknown machine answers with a kind that is not a result.
+    let unknown = fetch(&core, "nowhere", &folders).expect_err("no such machine");
+    assert_eq!(dogr_hc::error_kind(&unknown), Some("machine_unknown"));
+
+    remove_machine(&core, "loop").expect("machine.rm");
+    drop(core);
+    assert!(
+        hc_in_session(&scratch, &other, &["server", "stop"]),
+        "stop the other scratch session"
+    );
+    let _ = std::fs::remove_dir_all(&base);
 }

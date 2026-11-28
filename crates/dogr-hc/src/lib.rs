@@ -8,6 +8,8 @@
 pub mod hc;
 pub use hc::*;
 
+pub mod exec;
+pub mod git;
 pub mod scratch;
 
 /// Machines, spaces and panes as plain data (the grouping Collie uses).
