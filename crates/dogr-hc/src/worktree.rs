@@ -1,0 +1,577 @@
+//! Making a git worktree on a machine (`git worktree add`), the one write the app does to a repository.
+//!
+//! The rules follow Collie (`bridge/worktree-add.ts`, `worktree-folder.ts`, `worktree-branch.ts`, `worktree-base.ts`) so
+//! that a worktree made here and one made on the phone look the same: the folder is `<parent>/<slug of the branch>`,
+//! the default parent is `~/.herdr/worktrees/<name of the repository folder>`, and a branch that is created is never
+//! tracked. Names are checked here first (a refusal costs no call), then the machine runs one fixed script that gets its
+//! values as arguments, never pasted into the text.
+//!
+//! Closing a space never removes the folder, and nothing here deletes anything.
+// TEST:worktree::tests (this file), live[a_worktree_is_added_on_the_machine_that_owns_the_repository] (crates/dogr-hc/tests/live.rs)
+use crate::Core;
+use crate::exec::{ExecResult, exec};
+use crate::git::list_worktrees;
+use std::time::Duration;
+
+/// How long the add may run (a big repository needs time to check out its files).
+const ADD_LIMIT: Duration = Duration::from_secs(60);
+
+/// The longest folder text a machine's file system takes.
+const PARENT_MAX: usize = 4096;
+
+/// The longest branch or base name accepted.
+const REF_MAX: usize = 200;
+
+/// The first line of the answer: the folder the worktree has (or would have), as the machine spells it.
+const FOLDER_MARK: &str = "dogr-worktree:";
+
+/// Why a worktree was not made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AddError {
+    /// The branch name is not one git takes (or is "@").
+    Branch,
+    /// The base is not a name git takes.
+    Base,
+    /// The parent folder text is not acceptable (relative, a `..` step, a control character, too long).
+    Parent,
+    /// The branch name has no letter or digit to make a folder name from.
+    NoFolderName,
+    /// The folder is not a git repository on that machine.
+    NotRepository,
+    /// The parent folder does not exist there.
+    ParentMissing,
+    /// The folder would be inside the repository itself.
+    InsideRepository,
+    /// The folder exists already (the text is its path).
+    TargetExists(String),
+    /// Git refused; the text is git's own sentence.
+    Git(String),
+    /// The call failed or ran out of time: the worktree may or may not exist (the text says what went wrong).
+    Unknown(String),
+}
+
+/// Whether a text is a name git accepts for a branch or a base (the checks of Collie's `isValidWorktreeBranch` and
+/// `isValidBaseRef`, which are git's `check-ref-format` rules in the strictest form).
+///
+/// # Parameters
+/// - `name`: the text typed.
+///
+/// # Returns
+/// `true` when git would take it as a ref name.
+// TEST:worktree::tests[ref_names_follow_git]
+pub fn ref_ok(name: &str) -> bool {
+    if name.is_empty() || name == "@" || name.len() > REF_MAX {
+        return false;
+    }
+    if name.starts_with(['-', '/']) || name.ends_with(['/', '.']) || name.ends_with(".lock") {
+        return false;
+    }
+    if name.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    if ["..", "@{", "\\", "~", "^", ":", "?", "*", "[", "//"]
+        .iter()
+        .any(|bad| name.contains(bad))
+    {
+        return false;
+    }
+    // A step of the name that starts with a dot or ends with `.lock` is refused by git as well.
+    name.split('/')
+        .all(|part| !part.starts_with('.') && !part.ends_with(".lock"))
+}
+
+/// Whether a parent folder text is acceptable. It is not checked against the machine's disk here.
+///
+/// # Parameters
+/// - `parent`: the text typed; empty means "the default place" and is accepted.
+///
+/// # Returns
+/// `true` for an empty text, `~`, `~/...` and an absolute path without a `..` step or control character.
+// TEST:worktree::tests[parent_rules]
+pub fn parent_ok(parent: &str) -> bool {
+    if parent.is_empty() {
+        return true;
+    }
+    if parent.len() > PARENT_MAX || parent.chars().any(char::is_control) {
+        return false;
+    }
+    let rest = if parent == "~" {
+        ""
+    } else if let Some(rest) = parent.strip_prefix("~/") {
+        rest
+    } else if parent.starts_with('/') {
+        parent
+    } else {
+        return false;
+    };
+    !rest.split('/').any(|step| step == "..")
+}
+
+/// The folder name made of a branch name: lower case, every run of characters that are not a letter or digit becomes
+/// one `-`, and no `-` at either end (`Feat/Login Page` is `feat-login-page`).
+///
+/// # Parameters
+/// - `branch`: the branch name.
+///
+/// # Returns
+/// The slug; empty when the name has no ASCII letter or digit.
+// TEST:worktree::tests[slugs_make_folder_names]
+pub fn slug(branch: &str) -> String {
+    let mut out = String::new();
+    let mut dash = false;
+    for c in branch.chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_lowercase() || c.is_ascii_digit() {
+            if dash && !out.is_empty() {
+                out.push('-');
+            }
+            dash = false;
+            out.push(c);
+        } else {
+            dash = true;
+        }
+    }
+    out
+}
+
+/// The script the machine runs. Arguments: `$1` the main checkout, `$2` the new branch, `$3` the folder name, `$4` the
+/// base (empty: the repository's current commit), `$5` the parent folder (empty: the default place).
+///
+/// The exit code says which check failed, so the app can show its own sentence in the person's language:
+/// 11 not a repository, 12 no folder name, 13 the parent is missing, 14 the folder exists, 15 the folder would be in
+/// the repository, 16 git refused (its sentence is on the error output). The line `dogr-worktree:<folder>` is printed
+/// before git runs; the folder is spelled with every link resolved, as `git worktree list` prints it.
+const SCRIPT: &str = r#"top=$1; branch=$2; slug=$3; base=$4; parent=$5
+[ -d "$top" ] && git -C "$top" rev-parse --git-dir >/dev/null 2>&1 || exit 11
+[ -n "$slug" ] || exit 12
+if [ -z "$parent" ]; then
+  dir=$HOME/.herdr/worktrees/$(basename "$top")
+  mkdir -p "$dir" || exit 13
+else
+  case "$parent" in
+    "~") dir=$HOME ;;
+    "~/"*) dir=$HOME/${parent#"~/"} ;;
+    *) dir=$parent ;;
+  esac
+  [ -d "$dir" ] || exit 13
+fi
+dir=$(cd "$dir" && pwd -P) || exit 13
+real_top=$(cd "$top" && pwd -P)
+case "$dir/" in "$real_top"/*) exit 15 ;; esac
+target=$dir/$slug
+printf 'dogr-worktree:%s\n' "$target"
+[ -e "$target" ] && exit 14
+git -C "$top" worktree add --quiet --no-track -b "$branch" -- "$target" ${base:+"$base"} || exit 16
+"#;
+
+/// The argument list that runs [`SCRIPT`].
+///
+/// # Parameters
+/// - `top`: the main checkout of the repository.
+/// - `branch`: the new branch.
+/// - `slug`: the folder name ([`slug`]).
+/// - `base`: the commit or branch to start from; empty for the current commit.
+/// - `parent`: the parent folder; empty for the default place.
+///
+/// # Returns
+/// The argument list for `machine.exec`.
+pub fn script_argv(top: &str, branch: &str, slug: &str, base: &str, parent: &str) -> Vec<String> {
+    [
+        "sh",
+        "-c",
+        SCRIPT,
+        "dogr-worktree",
+        top,
+        branch,
+        slug,
+        base,
+        parent,
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
+/// Reads how the script ended.
+///
+/// # Parameters
+/// - `result`: what the machine returned.
+///
+/// # Returns
+/// The folder of the new worktree, or the reason it was not made.
+// TEST:worktree::tests[every_exit_code_has_its_error]
+pub fn read_outcome(result: &ExecResult) -> Result<String, AddError> {
+    let out = result.stdout_text();
+    let folder = out
+        .lines()
+        .find_map(|l| l.strip_prefix(FOLDER_MARK))
+        .unwrap_or_default()
+        .to_owned();
+    if result.timed_out {
+        return Err(AddError::Unknown(
+            "the machine did not answer in time".into(),
+        ));
+    }
+    match result.code {
+        Some(0) if !folder.is_empty() => Ok(folder),
+        Some(11) => Err(AddError::NotRepository),
+        Some(12) => Err(AddError::NoFolderName),
+        Some(13) => Err(AddError::ParentMissing),
+        Some(14) => Err(AddError::TargetExists(folder)),
+        Some(15) => Err(AddError::InsideRepository),
+        Some(16) => Err(AddError::Git(
+            String::from_utf8_lossy(&result.stderr).trim().to_owned(),
+        )),
+        other => Err(AddError::Unknown(format!(
+            "unexpected end of the script (exit {})",
+            other.map_or_else(|| "none".into(), |c| c.to_string())
+        ))),
+    }
+}
+
+/// Makes a worktree: `git worktree add --no-track -b <branch> <folder> [<base>]` on the machine that owns the
+/// repository.
+///
+/// A retry after a lost answer is safe: when the folder exists and git lists it with this branch, the earlier try had
+/// finished and the folder is returned as a success.
+///
+/// # Parameters
+/// - `core`: the connection to herdr-core.
+/// - `machine`: the machine's name; empty for this computer.
+/// - `top`: the main checkout of the repository (never a worktree folder).
+/// - `branch`: the new branch's name.
+/// - `base`: the branch or commit to start from; empty for the repository's current commit.
+/// - `parent`: the parent folder; empty for `~/.herdr/worktrees/<repository folder name>`.
+///
+/// # Returns
+/// The folder of the worktree, as the machine spells it, or why it was not made.
+pub fn add(
+    core: &Core,
+    machine: &str,
+    top: &str,
+    branch: &str,
+    base: &str,
+    parent: &str,
+) -> Result<String, AddError> {
+    if !ref_ok(branch) {
+        return Err(AddError::Branch);
+    }
+    if !base.is_empty() && !ref_ok(base) {
+        return Err(AddError::Base);
+    }
+    if !parent_ok(parent) {
+        return Err(AddError::Parent);
+    }
+    let name = slug(branch);
+    if name.is_empty() {
+        return Err(AddError::NoFolderName);
+    }
+    let argv = script_argv(top, branch, &name, base, parent);
+    let result = exec(core, machine, &argv, None, ADD_LIMIT)
+        .map_err(|e| AddError::Unknown(format!("{e:#}")))?;
+    match read_outcome(&result) {
+        Err(AddError::TargetExists(folder)) => {
+            // The folder is there: our own earlier try may have finished before its answer was lost.
+            let ours = list_worktrees(core, machine, top).is_ok_and(|trees| {
+                trees
+                    .iter()
+                    .any(|t| t.path == folder && t.branch.as_deref() == Some(branch))
+            });
+            if ours {
+                Ok(folder)
+            } else {
+                Err(AddError::TargetExists(folder))
+            }
+        }
+        other => other,
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::{AddError, SCRIPT, parent_ok, read_outcome, ref_ok, script_argv, slug};
+    use crate::exec::ExecResult;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A scratch area with a fake home and a repository, removed when dropped.
+    struct Area {
+        /// The folder everything lives in, with every link resolved (macOS `/tmp` is a link).
+        base: PathBuf,
+    }
+
+    impl Area {
+        fn new() -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let base = std::env::temp_dir().join(format!(
+                "dogr-worktree-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = std::fs::remove_dir_all(&base);
+            std::fs::create_dir_all(base.join("home")).unwrap();
+            let base = base.canonicalize().unwrap();
+            let area = Self { base };
+            std::fs::create_dir_all(area.repo()).unwrap();
+            area.git(&["init", "-q", "-b", "main"]);
+            area.git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+            area.git(&["branch", "release"]);
+            area
+        }
+
+        fn home(&self) -> PathBuf {
+            self.base.join("home")
+        }
+
+        fn repo(&self) -> PathBuf {
+            self.base.join("app")
+        }
+
+        /// Runs `git` in the repository with no user or system configuration.
+        fn git(&self, args: &[&str]) {
+            let status = Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .current_dir(self.repo())
+                .env("HOME", self.home())
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_SYSTEM", "/dev/null")
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        }
+
+        /// Runs the script as the machine would and reads the outcome.
+        fn add(
+            &self,
+            branch: &str,
+            base: &str,
+            parent: &str,
+        ) -> (ExecResult, Result<String, AddError>) {
+            let argv = script_argv(
+                self.repo().to_str().unwrap(),
+                branch,
+                &slug(branch),
+                base,
+                parent,
+            );
+            let out = Command::new(&argv[0])
+                .args(&argv[1..])
+                .env_clear()
+                .env("HOME", self.home())
+                .env("PATH", "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_SYSTEM", "/dev/null")
+                .output()
+                .unwrap();
+            let result = ExecResult {
+                code: out.status.code(),
+                stdout: out.stdout,
+                stderr: out.stderr,
+                timed_out: false,
+            };
+            let outcome = read_outcome(&result);
+            (result, outcome)
+        }
+    }
+
+    impl Drop for Area {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.base);
+        }
+    }
+
+    /// The branch a worktree folder has checked out.
+    fn branch_of(folder: &str) -> String {
+        let out = Command::new("git")
+            .args(["-C", folder, "rev-parse", "--abbrev-ref", "HEAD"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    #[test]
+    fn ref_names_follow_git() {
+        for good in ["feat/login", "fix-1", "v1.2", "a", "release/2026-11"] {
+            assert!(ref_ok(good), "{good}");
+        }
+        for bad in [
+            "",
+            "@",
+            "-x",
+            "/x",
+            "x/",
+            "x.",
+            "a..b",
+            "a b",
+            "a~b",
+            "a^b",
+            "a:b",
+            "a?b",
+            "a*b",
+            "a[b",
+            "a\\b",
+            "a@{b",
+            "a//b",
+            "x.lock",
+            "a/.hidden",
+            "a/b.lock/c",
+            "tab\tx",
+        ] {
+            assert!(!ref_ok(bad), "{bad:?}");
+        }
+        assert!(!ref_ok(&"a".repeat(201)));
+    }
+
+    #[test]
+    fn parent_rules() {
+        for good in ["", "~", "~/work", "/srv/trees", "/a b/c"] {
+            assert!(parent_ok(good), "{good:?}");
+        }
+        for bad in ["work", "./x", "~bob/x", "/a/../b", "~/../x", "/a\nb"] {
+            assert!(!parent_ok(bad), "{bad:?}");
+        }
+        assert!(!parent_ok(&format!("/{}", "a".repeat(4100))));
+    }
+
+    #[test]
+    fn slugs_make_folder_names() {
+        assert_eq!(slug("feat/login"), "feat-login");
+        assert_eq!(slug("Feat/Login Page"), "feat-login-page");
+        assert_eq!(slug("--x__y--"), "x-y");
+        assert_eq!(slug("v1.2.3"), "v1-2-3");
+        assert_eq!(slug("日本語"), "");
+    }
+
+    #[test]
+    fn every_exit_code_has_its_error() {
+        let ended = |code: i32, out: &str, err: &str| ExecResult {
+            code: Some(code),
+            stdout: out.as_bytes().to_vec(),
+            stderr: err.as_bytes().to_vec(),
+            timed_out: false,
+        };
+        assert_eq!(
+            read_outcome(&ended(0, "dogr-worktree:/w/x\n", "")),
+            Ok("/w/x".into())
+        );
+        assert_eq!(
+            read_outcome(&ended(11, "", "")),
+            Err(AddError::NotRepository)
+        );
+        assert_eq!(
+            read_outcome(&ended(12, "", "")),
+            Err(AddError::NoFolderName)
+        );
+        assert_eq!(
+            read_outcome(&ended(13, "", "")),
+            Err(AddError::ParentMissing)
+        );
+        assert_eq!(
+            read_outcome(&ended(14, "dogr-worktree:/w/x\n", "")),
+            Err(AddError::TargetExists("/w/x".into()))
+        );
+        assert_eq!(
+            read_outcome(&ended(15, "", "")),
+            Err(AddError::InsideRepository)
+        );
+        assert_eq!(
+            read_outcome(&ended(
+                16,
+                "dogr-worktree:/w/x\n",
+                "fatal: a branch named 'x' already exists\n"
+            )),
+            Err(AddError::Git(
+                "fatal: a branch named 'x' already exists".into()
+            ))
+        );
+        assert!(matches!(
+            read_outcome(&ended(7, "", "")),
+            Err(AddError::Unknown(_))
+        ));
+        // Success with no folder line is not a success we can use.
+        assert!(matches!(
+            read_outcome(&ended(0, "", "")),
+            Err(AddError::Unknown(_))
+        ));
+        let timed = ExecResult {
+            timed_out: true,
+            ..Default::default()
+        };
+        assert!(matches!(read_outcome(&timed), Err(AddError::Unknown(_))));
+    }
+
+    #[test]
+    fn a_worktree_goes_to_the_default_place() {
+        let area = Area::new();
+        let (_, outcome) = area.add("feat/login", "", "");
+        let folder = outcome.expect("added");
+        let expected = area.home().join(".herdr/worktrees/app/feat-login");
+        assert_eq!(Path::new(&folder), expected.canonicalize().unwrap());
+        assert_eq!(branch_of(&folder), "feat/login");
+    }
+
+    #[test]
+    fn a_worktree_goes_under_an_explicit_parent_and_starts_at_the_base() {
+        let area = Area::new();
+        let parent = area.base.join("trees");
+        std::fs::create_dir_all(&parent).unwrap();
+        let (_, outcome) = area.add("hotfix", "release", parent.to_str().unwrap());
+        let folder = outcome.expect("added");
+        assert_eq!(Path::new(&folder), parent.join("hotfix"));
+        assert_eq!(branch_of(&folder), "hotfix");
+        // `~` is the machine's home.
+        std::fs::create_dir_all(area.home().join("t")).unwrap();
+        let (_, outcome) = area.add("second", "", "~/t");
+        assert_eq!(
+            Path::new(&outcome.expect("added")),
+            area.home().canonicalize().unwrap().join("t/second")
+        );
+    }
+
+    #[test]
+    fn the_script_refuses_what_cannot_work() {
+        let area = Area::new();
+        // The folder exists already.
+        assert!(area.add("same", "", "").1.is_ok());
+        area.git(&["branch", "same-again"]);
+        let first = area.add("same", "", "").1;
+        assert!(matches!(first, Err(AddError::TargetExists(_))), "{first:?}");
+        // A branch that exists is git's refusal, with git's sentence.
+        let (_, exists) = area.add("same-again", "", "");
+        match exists {
+            Err(AddError::Git(why)) => assert!(why.contains("already exists"), "{why}"),
+            other => panic!("expected git's refusal, got {other:?}"),
+        }
+        // A base that is not a ref.
+        let (_, no_base) = area.add("fresh", "no-such-branch", "");
+        assert!(matches!(no_base, Err(AddError::Git(_))), "{no_base:?}");
+        // A parent that is missing, and one inside the repository.
+        let missing = area
+            .add("m", "", area.base.join("nope").to_str().unwrap())
+            .1;
+        assert_eq!(missing, Err(AddError::ParentMissing));
+        let inside = area.add("i", "", area.repo().to_str().unwrap()).1;
+        assert_eq!(inside, Err(AddError::InsideRepository));
+        // Not a repository: the plain folder.
+        let plain = area.base.join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        let argv = script_argv(plain.to_str().unwrap(), "x", "x", "", "");
+        let out = Command::new(&argv[0])
+            .args(&argv[1..])
+            .env("HOME", area.home())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(11));
+    }
+
+    #[test]
+    fn values_are_arguments_not_script() {
+        // A branch name with a quote or a dollar is refused by the name check, and even a value that reached the
+        // script would be one argument; the script text has no place a value is pasted into.
+        assert!(SCRIPT.contains("top=$1; branch=$2; slug=$3; base=$4; parent=$5"));
+        let argv = script_argv("/r", "b'; touch /tmp/dogr-never; '", "s", "", "");
+        assert_eq!(argv[4], "/r");
+        assert_eq!(argv[5], "b'; touch /tmp/dogr-never; '");
+        assert!(!argv[2].contains("dogr-never"));
+    }
+}

@@ -14,6 +14,7 @@ use dogr_hc::scratch::IsolatedSession;
 use dogr_hc::watch::{Watch, watch};
 use dogr_hc::world::{AgentStatus, Connection, World};
 use dogr_hc::{Core, Stream};
+use dogr_hc::{agents, worktree};
 use dogr_term::vt::Vt;
 use serde_json::json;
 use std::path::Path;
@@ -510,6 +511,101 @@ fn git_facts_come_from_the_machine_that_owns_the_folders() {
     // An unknown machine answers with a kind that is not a result.
     let unknown = fetch(&core, "nowhere", &folders).expect_err("no such machine");
     assert_eq!(dogr_hc::error_kind(&unknown), Some("machine_unknown"));
+
+    remove_machine(&core, "loop").expect("machine.rm");
+    drop(core);
+    assert!(
+        hc_in_session(&scratch, &other, &["server", "stop"]),
+        "stop the other scratch session"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A worktree is added on the machine that owns the repository (this computer and an added machine), at an explicit
+/// parent folder (the default place is under the machine's home, which a test must not touch); a second try after a
+/// "lost answer" finds the folder finished and succeeds, a branch that exists is git's refusal and a plain folder is
+/// "not a repository". The agent check runs the machine's own shell and answers without an error. Nothing is typed into
+/// any terminal.
+#[test]
+#[ignore = "starts isolated herdr-core sessions and needs `hc` and `git` on PATH"]
+fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
+    need_hc();
+    let scratch = IsolatedSession::new();
+    assert!(
+        scratch.hc(&["server", "start"]),
+        "the scratch core did not start"
+    );
+    let core = Core::connect(&scratch.launch()).expect("connect to the scratch core");
+    let other = format!("other-{}", std::process::id());
+    let request = AddRequest {
+        name: "loop".into(),
+        session: other.clone(),
+        via: "sh -c".into(),
+        ..Default::default()
+    };
+    add_machine(&core, &request).expect("machine.add through sh -c");
+
+    let base = std::env::temp_dir().join(format!("dogr-worktree-live-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let base = base.canonicalize().unwrap();
+    let app = base.join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    run_git(&base, &app, &["init", "-q", "-b", "main"]);
+    run_git(&base, &app, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    let plain = base.join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    let parent = base.join("trees");
+    std::fs::create_dir_all(&parent).unwrap();
+    let top = app.to_str().unwrap();
+    let parent_text = parent.to_str().unwrap();
+
+    for (machine, branch) in [("", "feat/here"), ("loop", "feat/there")] {
+        let folder = worktree::add(&core, machine, top, branch, "", parent_text)
+            .unwrap_or_else(|e| panic!("{machine:?}: {e:?}"));
+        let expected = parent.join(worktree::slug(branch));
+        assert_eq!(folder, expected.to_str().unwrap());
+        let trees = list_worktrees(&core, machine, top).expect("worktree list");
+        assert!(
+            trees
+                .iter()
+                .any(|t| t.path == folder && t.branch.as_deref() == Some(branch)),
+            "{machine:?}: the new worktree is listed"
+        );
+        // The same request again: the folder is there and git lists it with this branch, so it counts as done.
+        assert_eq!(
+            worktree::add(&core, machine, top, branch, "", parent_text),
+            Ok(folder),
+            "{machine:?}: a retry after a lost answer"
+        );
+    }
+    // A parent that is missing is refused before git runs; a branch that exists is git's refusal, in git's own words.
+    match worktree::add(
+        &core,
+        "",
+        top,
+        "feat/here",
+        "main",
+        parent.join("x").to_str().unwrap(),
+    ) {
+        Err(worktree::AddError::ParentMissing) => {}
+        other => panic!("a missing parent: {other:?}"),
+    }
+    run_git(&base, &app, &["branch", "taken"]);
+    match worktree::add(&core, "", top, "taken", "", parent_text) {
+        Err(worktree::AddError::Git(why)) => assert!(why.contains("already exists"), "{why}"),
+        other => panic!("an existing branch: {other:?}"),
+    }
+    assert_eq!(
+        worktree::add(&core, "", plain.to_str().unwrap(), "x", "", parent_text),
+        Err(worktree::AddError::NotRepository)
+    );
+
+    // The agent check works through the machine's own shell on both machines (what is installed does not matter).
+    for machine in ["", "loop"] {
+        agents::probe(&core, machine)
+            .unwrap_or_else(|e| panic!("agent check on {machine:?}: {e:#}"));
+    }
 
     remove_machine(&core, "loop").expect("machine.rm");
     drop(core);

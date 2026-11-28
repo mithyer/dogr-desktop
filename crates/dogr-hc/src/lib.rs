@@ -8,6 +8,7 @@
 pub mod hc;
 pub use hc::*;
 
+pub mod agents;
 pub mod exec;
 pub mod git;
 pub mod scratch;
@@ -15,4 +16,5 @@ pub mod scratch;
 /// Machines, spaces and panes as plain data (the grouping Collie uses).
 pub mod machines;
 pub mod watch;
+pub mod worktree;
 pub mod world;

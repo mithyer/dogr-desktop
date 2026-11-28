@@ -38,6 +38,9 @@ herdr-app (https://github.com/herdrdev/herdr-app), Apache License 2.0
     crates/dogr-hc/src/hc.rs  <-  src/hc.rs  (same; `Core::connect` takes a `Launch` instead of calling herdr-app's
       core installer, the live test uses it; changes marked `DOGR:`)
     crates/dogr-hc/distribution/core-version  <-  distribution/core-version  (the oldest core the client works with)
+    crates/dogr-hc/src/agents.rs  <-  the table of `defaults/programs.json` (names and start commands of the agents), and
+      `check`, `launch` and `in_shell` of src/remote_shell.rs and the answer format of `installed_result` of src/programs.rs
+      (same clone and commit; rewritten as documented functions with tests, same shell script text)
     crates/dogr-platform/src/spawn.rs  <-  src/spawn.rs  (same; comments added)
     crates/ghostty-sys/build.rs and src/lib.rs  <-  crates/ghostty-sys/  (same; build.rs only reformatted by rustfmt)
     crates/dogr-term/src/cell_positions.rs and cell_metrics.rs are rewrites of the HERDR patches of its GPUI copy
