@@ -666,12 +666,28 @@ impl DogrApp {
         }
         let mut column = v_flex().gap_1().child(header);
         match (&card.git_branch, chosen && !card.nested, &card.git_line) {
-            // The chosen first-level card shows its whole branch under the whole header row, wrapping when it is long.
+            // The chosen first-level card shows its branch under the whole header row: it wraps and takes two lines at
+            // most, then is cut with an ellipsis. A click opens the space's details window (the full branch is there),
+            // pointing at this line.
             (Some(branch), true, _) => {
+                let branch_key = format!("card-branch:{}:{}", context.machine, card.id);
+                let pop = InfoPop::Space {
+                    machine: context.machine.clone(),
+                    space: card.id.clone(),
+                    page: Page::Details,
+                };
+                let click_key = branch_key.clone();
                 column = column.child(
                     h_flex()
+                        .id(SharedString::from(format!("card-branch-{}", card.id)))
                         .gap_1()
                         .items_start()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            let anchor = this.trigger(&click_key, window);
+                            this.open_info(pop.clone(), anchor, window, cx);
+                        }))
+                        .child(self.track(branch_key))
                         .child(div().mt(px(2.0)).child(branch_icon(px(12.0), p.muted)))
                         .child(
                             div()
@@ -679,6 +695,8 @@ impl DogrApp {
                                 .min_w_0()
                                 .text_xs()
                                 .text_color(p.muted)
+                                .text_ellipsis()
+                                .line_clamp(2)
                                 .child(branch.clone()),
                         ),
                 );
@@ -763,20 +781,21 @@ impl DogrApp {
         }
         let outer = v_flex()
             .id(SharedString::from(format!("card-{}", card.id)))
+            .relative()
             .p_2()
             .rounded_md()
-            .border_1()
-            // A worktree card has no outline of its own: only the chosen one is outlined (its border stays, transparent,
-            // so the card does not move when it is chosen).
-            .border_color(if chosen {
-                p.accent
-            } else if card.nested {
-                transparent_black()
-            } else {
-                p.border
-            })
             .bg(if card.nested { p.raised } else { p.popover })
             .child(column);
+        // A first-level card has a 1 px border (the accent when it is the chosen space). A worktree card has none of its
+        // own: only while it is the chosen space (a pane inside it chosen, or the worktree itself) a 2 px outline is laid
+        // over its edge, so the card does not move when it is chosen.
+        let outer = if card.nested {
+            outer.children((chosen && card.nested).then(|| Self::selection_ring(p)))
+        } else {
+            outer
+                .border_1()
+                .border_color(if chosen { p.accent } else { p.border })
+        };
         // Any card of the same list can take a dropped card or tab group.
         let outer = match slot {
             Some(slot) => self.reorder_target(outer, slot, cx),
@@ -818,6 +837,7 @@ impl DogrApp {
         };
         h_flex()
             .id(SharedString::from(format!("pane-{}", row.address)))
+            .relative()
             .gap_2()
             .items_center()
             .px_2()
@@ -871,6 +891,27 @@ impl DogrApp {
                     .clone()
                     .map(|age| div().flex_none().text_xs().text_color(p.dim).child(age)),
             )
+            // The chosen pane's row is outlined (2 px, over the row's edge, so no row moves when it is chosen).
+            .children(chosen.then(|| Self::selection_ring(p)))
+    }
+
+    /// The outline of a chosen card or row: a 2 px accent border without a fill, laid over the whole box it is a child of
+    /// (that box must be `relative`). It takes no click.
+    ///
+    /// Both boxes that use it (a worktree card and a pane row) have `rounded_sm` corners, so the ring has them too.
+    ///
+    /// # Parameters
+    /// - `palette`: the colours (the accent is the line).
+    fn selection_ring(palette: &Palette) -> Div {
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .rounded_sm()
+            .border_2()
+            .border_color(palette.accent)
     }
 
     /// Finds a pane by its address, with the machine, space and tab that hold it.

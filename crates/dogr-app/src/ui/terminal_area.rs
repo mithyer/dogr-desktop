@@ -38,6 +38,9 @@ const GRAB: f32 = DIVIDER + 2.0 * GAP;
 
 /// The height in pixels of the line on top of every pane (folder and branch).
 const PANE_HEAD: f32 = 22.0;
+/// How opaque the fill of that line is: half, so the screen's own background shows through a little (the owner's
+/// choice of 2026-11-28).
+const PANE_HEAD_FILL: f32 = 0.5;
 /// How much of the screen's page colour is laid over a pane that does not have the keyboard (0 = none, 1 = hides it).
 const INACTIVE_VEIL: f32 = 0.45;
 
@@ -461,7 +464,7 @@ impl DogrApp {
                 .items_center()
                 .border_b_1()
                 .border_color(p.border)
-                .bg(p.chrome)
+                .bg(p.chrome.opacity(PANE_HEAD_FILL))
                 .text_xs()
                 .text_color(p.muted)
                 .hover(|s| s.bg(p.hover).text_color(p.foreground))
