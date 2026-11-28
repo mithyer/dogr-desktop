@@ -10,8 +10,10 @@ use crate::store::{SplitDir, SplitNode};
 /// The smallest a pane may become when a divider is dragged: width and height in pixels.
 pub const MIN_LEAF: (f32, f32) = (160.0, 80.0);
 
-/// The thickness of a divider in pixels (it is drawn between the two parts and takes room from neither).
-pub const DIVIDER: f32 = 4.0;
+/// The thickness of the line of a divider in pixels (it is drawn between the two parts and takes room from neither).
+/// It is half the width of the focus ring (`RING` in `ui/terminal_area.rs`); the part of the pointer that can grab it
+/// is wider, see `GRAB` there.
+pub const DIVIDER: f32 = 2.0;
 
 /// Which part of a split a step of a [`Path`] goes into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

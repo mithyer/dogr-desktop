@@ -20,6 +20,19 @@ use std::time::{Duration, Instant};
 /// How long a split waits for its new pane to show up in the world before it is forgotten.
 const PENDING_LIFE: Duration = Duration::from_secs(15);
 
+/// The width in pixels of the ring that wraps the focused pane on all four sides (twice the line of a divider). The
+/// ring is always laid out, in the accent colour for the focused pane and invisible for the others, so the screens do
+/// not shift when the focus moves. The engine only offers fixed border steps, so `leaf_view` writes `border_4`; the
+/// check below keeps that step, this number and the divider's line (half of it) in step.
+const RING: f32 = 4.0;
+
+// TEST:compile-time (the ring is twice the divider's line, and `border_4` is 4 px)
+const _: () = assert!(RING == 2.0 * DIVIDER && RING == 4.0);
+
+/// The width in pixels of the strip of a divider that the pointer can grab: the thin line and a little of the rings
+/// beside it (never as much as the terminal's own padding, so the text is never covered).
+const GRAB: f32 = 8.0;
+
 /// How much of the screen's page colour is laid over a pane that does not have the keyboard (0 = none, 1 = hides it).
 const INACTIVE_VEIL: f32 = 0.45;
 
@@ -472,25 +485,17 @@ impl DogrApp {
         };
         let focused = self.model.selection.pane.as_deref() == Some(address);
         let chosen = address.to_owned();
+        // The outer box carries the ring on all four sides; the inner box is what a click chooses (the ring itself
+        // takes no click, so the grab strip of a divider can lie over it without choosing a pane).
         let leaf = div()
             .id(SharedString::from(format!("leaf-{address}")))
             .size_full()
             .relative()
-            .overflow_hidden()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
-                    // The terminal view takes the keyboard itself; the window only learns which pane is chosen.
-                    if this.model.selection.pane.as_deref() != Some(chosen.as_str()) {
-                        this.model.select_pane(&chosen);
-                        cx.notify();
-                    }
-                }),
-            );
-        // The outline is always 2 px wide so that moving the focus never shifts the screen; only its colour changes:
-        // the accent for the pane that has the keyboard, nothing visible for the others.
+            .overflow_hidden();
+        // The ring is always `RING` px wide so that moving the focus never shifts the screen; only its colour
+        // changes: the accent for the pane that has the keyboard, nothing visible for the others.
         let leaf = if ring {
-            leaf.border_2().border_color(if focused {
+            leaf.border_4().border_color(if focused {
                 p.accent
             } else {
                 p.background.opacity(0.0)
@@ -498,6 +503,16 @@ impl DogrApp {
         } else {
             leaf
         };
+        let inner = div().size_full().relative().on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
+                // The terminal view takes the keyboard itself; the window only learns which pane is chosen.
+                if this.model.selection.pane.as_deref() != Some(chosen.as_str()) {
+                    this.model.select_pane(&chosen);
+                    cx.notify();
+                }
+            }),
+        );
         // A pane without the keyboard is veiled with the screen's own page colour, so the focused one stands out even
         // where the accent is pale. The veil takes no mouse events, so a click still reaches the terminal.
         let veil = (ring && !focused).then(|| {
@@ -508,9 +523,8 @@ impl DogrApp {
                 .size_full()
                 .bg(p.background.opacity(INACTIVE_VEIL))
         });
-        leaf.child(screen)
-            .children(veil)
-            .children(
+        leaf.child(
+            inner.child(screen).children(veil).children(
                 terminal
                     .and_then(|terminal| terminal.problem.clone())
                     .map(|problem| {
@@ -523,8 +537,9 @@ impl DogrApp {
                             .text_color(p.blocked)
                             .child(problem)
                     }),
-            )
-            .into_any_element()
+            ),
+        )
+        .into_any_element()
     }
 
     /// A part of the layout: a pane, or two parts with a divider between them.
@@ -581,17 +596,42 @@ impl DogrApp {
             path: here.clone(),
         };
         let key = path_key(&here);
-        let divider = div()
-            .id(SharedString::from(format!("divider-{key}")))
-            .flex_none()
+        // The divider takes `DIVIDER` px between the two parts. The strip the pointer can grab is `GRAB` px wide and
+        // centred on it, so it reaches a little into the rings beside it; the line inside it is drawn in the
+        // divider's own width and turns accent while the strip is under the pointer.
+        let name = SharedString::from(format!("divider-{key}"));
+        let overhang = (GRAB - DIVIDER) / 2.0;
+        let line = div()
+            .absolute()
             .bg(p.border)
-            .hover(|s| s.bg(p.accent));
+            .group_hover(name.clone(), |s| s.bg(p.accent));
+        let strip = div()
+            .id(name.clone())
+            .group(name)
+            .absolute()
+            .on_drag(drag.clone(), |_, _, _, cx| cx.new(|_| NoGhost));
+        let divider = div().flex_none().relative();
         let divider = if side_by_side {
-            divider.w(px(DIVIDER)).h_full().cursor_col_resize()
+            divider.w(px(DIVIDER)).h_full().child(
+                strip
+                    .top_0()
+                    .h_full()
+                    .left(px(-overhang))
+                    .w(px(GRAB))
+                    .cursor_col_resize()
+                    .child(line.top_0().h_full().left(px(overhang)).w(px(DIVIDER))),
+            )
         } else {
-            divider.h(px(DIVIDER)).w_full().cursor_row_resize()
-        }
-        .on_drag(drag.clone(), |_, _, _, cx| cx.new(|_| NoGhost));
+            divider.h(px(DIVIDER)).w_full().child(
+                strip
+                    .left_0()
+                    .w_full()
+                    .top(px(-overhang))
+                    .h(px(GRAB))
+                    .cursor_row_resize()
+                    .child(line.left_0().w_full().top(px(overhang)).h(px(DIVIDER))),
+            )
+        };
         let container = if side_by_side { h_flex() } else { v_flex() };
         container
             .id(SharedString::from(format!("split-{key}")))
