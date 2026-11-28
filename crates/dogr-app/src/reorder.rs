@@ -1,0 +1,197 @@
+//! Moving cards and tab groups by hand: what can be carried, where it may land, and what the new order is.
+//!
+//! The order is only Dogr's own (the store); herdr-core is never asked to move anything. Everything here is plain data
+//! and pure functions, so the rules are tested without a window. The drawing and the pointer handling are in
+//! `ui/spaces_area.rs`.
+
+use crate::store::Store;
+
+/// The list an item is moved inside. An item can only land in the list it came from: a tab group never leaves its card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Container {
+    /// The first-level cards of a machine (keys are space ids).
+    Machine,
+    /// The tab groups and worktrees inside one card (keys are `tab:<id>` and `worktree:<id>`); the value is the space id.
+    Card(String),
+}
+
+/// What a press-and-drag carries. It lives as long as the drag does (it is the payload of the engine's drag).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Carried {
+    /// The machine's key in the store.
+    pub machine: String,
+    /// The list the item came from.
+    pub container: Container,
+    /// The item's key in that list.
+    pub key: String,
+    /// The text of the small picture that follows the pointer.
+    pub label: String,
+}
+
+/// Where the carried item would land if it were dropped now: before or after one of its neighbours.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Over {
+    /// The list the neighbour is in.
+    pub container: Container,
+    /// The neighbour's key.
+    pub key: String,
+    /// Whether the item goes after the neighbour (the pointer is in its lower half).
+    pub after: bool,
+}
+
+/// Whether the pointer is in the lower half of a box.
+///
+/// # Parameters
+/// - `y`: the pointer's vertical position.
+/// - `top`: the box's top edge.
+/// - `height`: the box's height.
+// TEST:reorder[the_lower_half_counts_as_after]
+pub fn after_middle(y: f32, top: f32, height: f32) -> bool {
+    y >= top + height / 2.0
+}
+
+/// The order after an item is moved before or after a neighbour.
+///
+/// # Parameters
+/// - `order`: the keys as they are drawn now.
+/// - `item`: the key that is moved.
+/// - `target`: the neighbour it lands next to.
+/// - `after`: whether it lands after the neighbour (else before).
+///
+/// # Returns
+/// The new order, or `None` when nothing would change (the item is its own neighbour, a key is not in the list, or it
+/// already sits there).
+// TEST:reorder[an_item_lands_before_or_after_its_neighbour, a_move_that_changes_nothing_is_none, unknown_keys_move_nothing]
+pub fn moved(order: &[String], item: &str, target: &str, after: bool) -> Option<Vec<String>> {
+    if item == target || !order.iter().any(|k| k == item) || !order.iter().any(|k| k == target) {
+        return None;
+    }
+    let mut next: Vec<String> = order.iter().filter(|k| *k != item).cloned().collect();
+    // The neighbour is still in the list (it is not the item), so the position is found.
+    let at = next.iter().position(|k| k == target)? + usize::from(after);
+    next.insert(at, item.to_owned());
+    (next != order).then_some(next)
+}
+
+/// Whether a drop of `carried` next to a neighbour of `container` is allowed.
+///
+/// # Parameters
+/// - `carried`: what is in the air.
+/// - `machine`: the machine of the neighbour.
+/// - `container`: the list of the neighbour.
+// TEST:reorder[an_item_only_lands_in_its_own_list]
+pub fn may_land(carried: &Carried, machine: &str, container: &Container) -> bool {
+    carried.machine == machine && carried.container == *container
+}
+
+/// Saves a new order of one list.
+///
+/// # Parameters
+/// - `store`: Dogr's own storage.
+/// - `machine`: the machine's key.
+/// - `container`: the list that changed.
+/// - `order`: every key of the list in the new order.
+/// - `now`: the current time in seconds (the store keeps when a space was last touched).
+// TEST:reorder[a_saved_order_is_read_back_by_the_builder]
+pub fn save(store: &mut Store, machine: &str, container: &Container, order: Vec<String>, now: u64) {
+    match container {
+        Container::Machine => store.set_space_order(machine, order),
+        Container::Card(space) => store.set_tab_order(machine, space, order, now),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Carried, Container, after_middle, may_land, moved, save};
+    use crate::store::Store;
+    use crate::workspaces::{tab_key, worktree_key};
+
+    fn keys(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_lower_half_counts_as_after() {
+        assert!(!after_middle(10.0, 0.0, 40.0));
+        assert!(after_middle(20.0, 0.0, 40.0));
+        assert!(after_middle(39.0, 0.0, 40.0));
+    }
+
+    #[test]
+    fn an_item_lands_before_or_after_its_neighbour() {
+        let order = keys(&["a", "b", "c", "d"]);
+        assert_eq!(
+            moved(&order, "d", "b", false),
+            Some(keys(&["a", "d", "b", "c"]))
+        );
+        assert_eq!(
+            moved(&order, "a", "c", true),
+            Some(keys(&["b", "c", "a", "d"]))
+        );
+        assert_eq!(
+            moved(&order, "a", "d", true),
+            Some(keys(&["b", "c", "d", "a"]))
+        );
+        assert_eq!(
+            moved(&order, "d", "a", false),
+            Some(keys(&["d", "a", "b", "c"]))
+        );
+    }
+
+    #[test]
+    fn a_move_that_changes_nothing_is_none() {
+        let order = keys(&["a", "b", "c"]);
+        // Onto itself, just before the next one, just after the previous one.
+        assert_eq!(moved(&order, "b", "b", true), None);
+        assert_eq!(moved(&order, "a", "b", false), None);
+        assert_eq!(moved(&order, "b", "a", true), None);
+        assert_eq!(moved(&order, "c", "b", true), None);
+    }
+
+    #[test]
+    fn unknown_keys_move_nothing() {
+        let order = keys(&["a", "b"]);
+        assert_eq!(moved(&order, "x", "a", false), None);
+        assert_eq!(moved(&order, "a", "x", false), None);
+        assert_eq!(moved(&[], "a", "b", false), None);
+    }
+
+    #[test]
+    fn an_item_only_lands_in_its_own_list() {
+        let carried = Carried {
+            machine: "box".into(),
+            container: Container::Card("sp1".into()),
+            key: tab_key("t1"),
+            label: "tab".into(),
+        };
+        assert!(may_land(&carried, "box", &Container::Card("sp1".into())));
+        // Another card, the first level, or another machine are all refused.
+        assert!(!may_land(&carried, "box", &Container::Card("sp2".into())));
+        assert!(!may_land(&carried, "box", &Container::Machine));
+        assert!(!may_land(&carried, "other", &Container::Card("sp1".into())));
+    }
+
+    #[test]
+    fn a_saved_order_is_read_back_by_the_builder() {
+        let mut store = Store::default();
+        let spaces = keys(&["a", "b", "c"]);
+        let order = moved(&spaces, "c", "a", false).expect("a move");
+        save(&mut store, "box", &Container::Machine, order, 1000);
+        assert_eq!(store.space_order("box", &spaces), keys(&["c", "a", "b"]));
+
+        // Tab groups and worktrees of a card share one list, with their own keys.
+        let present = vec![tab_key("t1"), worktree_key("w1"), tab_key("t2")];
+        let order = moved(&present, &tab_key("t2"), &tab_key("t1"), false).expect("a move");
+        save(
+            &mut store,
+            "box",
+            &Container::Card("sp1".into()),
+            order,
+            1000,
+        );
+        assert_eq!(
+            store.tab_order("box", "sp1", &present),
+            vec![tab_key("t2"), tab_key("t1"), worktree_key("w1")]
+        );
+    }
+}

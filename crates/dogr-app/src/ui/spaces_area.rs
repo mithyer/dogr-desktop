@@ -6,7 +6,9 @@
 //!
 //! What a card shows is decided by the pure module [`crate::workspaces`]; this file only draws it and wires clicks.
 //! It is a child module of `ui` so that it can reach the private fields of [`DogrApp`].
+use super::drag_area::Slot;
 use super::*;
+use crate::reorder::Container;
 use crate::store::Mode;
 use dogr_hc::git;
 use dogr_hc::world::{SHELL_AGENT, Tab};
@@ -68,6 +70,8 @@ struct CardContext {
     fold: bool,
     /// The chosen space.
     chosen: Option<String>,
+    /// Whether cards and tab groups can be dragged (the tree is whole: the filter is off).
+    reorder: bool,
 }
 
 /// The current time in milliseconds since the Unix epoch (the unit of the core's status times).
@@ -374,10 +378,23 @@ impl DogrApp {
                     machine: key.to_owned(),
                     fold,
                     chosen: self.model.selection.space.clone(),
+                    // A filtered tree shows only some of the cards: moving among them would be a guess.
+                    reorder: !self.only_needs,
                 };
+                let siblings: Rc<Vec<String>> =
+                    Rc::new(cards.iter().map(|c| c.id.clone()).collect());
                 let cards: Vec<AnyElement> = cards
                     .iter()
-                    .map(|card| self.card_view(card, &context, cx))
+                    .map(|card| {
+                        let slot = context.reorder.then(|| Slot {
+                            machine: context.machine.clone(),
+                            container: Container::Machine,
+                            key: card.id.clone(),
+                            siblings: Rc::clone(&siblings),
+                            label: card.title.clone(),
+                        });
+                        self.card_view(card, &context, slot.as_ref(), cx)
+                    })
                     .collect();
                 v_flex()
                     .id("spaces-list")
@@ -507,8 +524,15 @@ impl DogrApp {
     /// # Parameters
     /// - `card`: the card.
     /// - `context`: what every card of this draw shares.
+    /// - `slot`: the card's place in its list when it can be dragged (press its name and move), else `None`.
     /// - `cx`: the view context.
-    fn card_view(&self, card: &Card, context: &CardContext, cx: &mut Context<Self>) -> AnyElement {
+    fn card_view(
+        &self,
+        card: &Card,
+        context: &CardContext,
+        slot: Option<&Slot>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = &self.palette;
         let chosen = context.chosen.as_deref() == Some(card.id.as_str());
         let holds_chosen = chosen
@@ -605,6 +629,10 @@ impl DogrApp {
                 .child(self.track(plus_key)),
             );
         }
+        // Pressing the name and moving carries the whole card.
+        if let Some(slot) = slot {
+            header = self.reorder_source(header, slot);
+        }
         let mut column = v_flex().gap_1().child(header);
         if let Some(line) = &card.git_line {
             column = column.child(
@@ -617,6 +645,17 @@ impl DogrApp {
         }
         if open {
             let mut after_tab = false;
+            // The tab groups and worktrees of this card are one list for dragging.
+            let siblings: Rc<Vec<String>> = Rc::new(card.children.iter().map(Child::key).collect());
+            let child_slot = |child: &Child, label: String| {
+                context.reorder.then(|| Slot {
+                    machine: context.machine.clone(),
+                    container: Container::Card(card.id.clone()),
+                    key: child.key(),
+                    siblings: Rc::clone(&siblings),
+                    label,
+                })
+            };
             for child in &card.children {
                 match child {
                     Child::Tab(group) => {
@@ -624,19 +663,38 @@ impl DogrApp {
                         if after_tab {
                             column = column.child(div().h(px(1.0)).mx_2().bg(p.border));
                         }
+                        // A tab group has no order inside it (that is the split layout): any of its rows carries the
+                        // whole group, named after its first row.
+                        let label = match group.rows.as_slice() {
+                            [] => group.label.clone(),
+                            [only] => only.title.clone(),
+                            [first, rest @ ..] => format!("{} +{}", first.title, rest.len()),
+                        };
+                        let group_slot = child_slot(child, label);
                         let rows: Vec<AnyElement> = group
                             .rows
                             .iter()
                             .map(|r| {
-                                self.pane_row(r, None, r.branch.clone(), cx)
-                                    .into_any_element()
+                                let row = self.pane_row(r, None, r.branch.clone(), cx);
+                                match &group_slot {
+                                    Some(slot) => self.reorder_source(row, slot),
+                                    None => row,
+                                }
+                                .into_any_element()
                             })
                             .collect();
-                        column = column.children(rows);
+                        let mut block = v_flex()
+                            .id(SharedString::from(format!("tab-group-{}", group.id)))
+                            .children(rows);
+                        if let Some(slot) = &group_slot {
+                            block = self.reorder_target(block, slot, cx);
+                        }
+                        column = column.child(block);
                         after_tab = true;
                     }
                     Child::Worktree(kid) => {
-                        column = column.child(self.card_view(kid, context, cx));
+                        let slot = child_slot(child, kid.title.clone());
+                        column = column.child(self.card_view(kid, context, slot.as_ref(), cx));
                         after_tab = false;
                     }
                 }
@@ -660,6 +718,11 @@ impl DogrApp {
             .border_color(if chosen { p.accent } else { p.border })
             .bg(if card.nested { p.raised } else { p.popover })
             .child(column);
+        // Any card of the same list can take a dropped card or tab group.
+        let outer = match slot {
+            Some(slot) => self.reorder_target(outer, slot, cx),
+            None => outer,
+        };
         // A worktree is a box inside the card of its main checkout: tighter, on a lifted background.
         if card.nested {
             outer.p_1().rounded_sm().into_any_element()

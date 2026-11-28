@@ -541,6 +541,23 @@ fn make_card(space: &Space, facts: Option<&GitFacts>, nested: bool, inputs: &Inp
     }
 }
 
+/// Puts the tab groups and worktrees of a card in the person's saved order (the ones it has not seen before go last, in
+/// the order they were found).
+///
+/// # Parameters
+/// - `card`: the card whose children are sorted.
+/// - `key`: the machine's key in the store.
+/// - `inputs`: the store is read from here.
+// TEST:workspaces[children_follow_the_saved_order, a_worktrees_tabs_follow_the_saved_order]
+fn sort_children(card: &mut Card, key: &str, inputs: &Inputs) {
+    let present: Vec<String> = card.children.iter().map(Child::key).collect();
+    let saved = inputs.store.tab_order(key, &card.id, &present);
+    card.children.sort_by_key(|c| {
+        let k = c.key();
+        saved.iter().position(|s| *s == k).unwrap_or(usize::MAX)
+    });
+}
+
 /// The cards of a machine, as the tree mode draws them.
 ///
 /// A linked worktree whose main checkout is also a space of the machine hangs inside the card of that checkout; a
@@ -611,19 +628,15 @@ pub fn build(inputs: &Inputs) -> Vec<Card> {
                 continue;
             };
             if owner.get(f.common_dir.as_str()) == Some(&space.id.as_str()) {
-                let kid = make_card(other, Some(f), true, inputs);
+                let mut kid = make_card(other, Some(f), true, inputs);
+                sort_children(&mut kid, key, inputs);
                 if !kid.children.is_empty() || !inputs.only_needs {
                     card.children.push(Child::Worktree(Box::new(kid)));
                 }
             }
         }
         // Tab groups and worktrees share one saved order.
-        let present: Vec<String> = card.children.iter().map(Child::key).collect();
-        let saved = inputs.store.tab_order(key, &space.id, &present);
-        card.children.sort_by_key(|c| {
-            let k = c.key();
-            saved.iter().position(|s| *s == k).unwrap_or(usize::MAX)
-        });
+        sort_children(&mut card, key, inputs);
         if !card.children.is_empty() {
             cards.push(card);
         }
@@ -1044,6 +1057,47 @@ mod tests {
         assert!(!cards[0].nested);
         // Alone, it names its repository.
         assert_eq!(cards[0].git_line.as_deref(), Some("repo · fix-1"));
+    }
+
+    #[test]
+    fn a_worktrees_tabs_follow_the_saved_order() {
+        let mut fix = space("fix", "/w/fix", Vec::new());
+        // Two tabs of the worktree, one pane each.
+        fix.tabs = vec![
+            tab(
+                "fix-t1",
+                vec![pane("t3", "pi", AgentStatus::Idle, "/w/fix")],
+            ),
+            tab(
+                "fix-t2",
+                vec![pane("t4", "pi", AgentStatus::Idle, "/w/fix")],
+            ),
+        ];
+        let m = machine(vec![
+            space(
+                "repo",
+                "/w/repo",
+                vec![pane("t1", "pi", AgentStatus::Idle, "/w/repo")],
+            ),
+            fix,
+        ]);
+        let mut store = Store::empty(None);
+        // The order of the worktree's own tabs is kept under the worktree's space id.
+        store.set_tab_order("", "fix", vec![tab_key("fix-t2"), tab_key("fix-t1")], 1);
+        let unseen = Unseen::new();
+        let cards = build(&Inputs {
+            machine: &m,
+            store: &store,
+            unseen: &unseen,
+            git: &repo_git,
+            now_ms: 0,
+            only_needs: false,
+        });
+        let Child::Worktree(kid) = &cards[0].children[1] else {
+            panic!("the worktree is the second child");
+        };
+        let keys: Vec<String> = kid.children.iter().map(Child::key).collect();
+        assert_eq!(keys, vec![tab_key("fix-t2"), tab_key("fix-t1")]);
     }
 
     #[test]

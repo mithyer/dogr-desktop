@@ -21,6 +21,7 @@ use crate::layout::{self, MACHINES_RANGE, SPACES_RANGE};
 use crate::model::{Model, machine_key};
 use crate::palette::{self, Palette};
 use crate::pop_window::{self, ArrowDir, PopWindow};
+use crate::reorder::Over;
 use crate::session::{self, Backend};
 use crate::settings::{self, SessionKind, Settings};
 use crate::settings_panel::{PanelState, SettingsEvent, SettingsPanel};
@@ -49,6 +50,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod drag_area;
 mod new_area;
 mod spaces_area;
 use self::new_area::{MenuPage, NewForm};
@@ -230,6 +232,8 @@ pub struct DogrApp {
     agents: AgentBook,
     /// The inputs and the state of the "new workspace" page and the "add to workspace" menu while one is open.
     new_form: Option<NewForm>,
+    /// Where the card that is being dragged would land (the neighbour and the side); `None` when nothing is carried.
+    reorder_over: Option<Over>,
     /// Keeps the timer that refreshes the git facts alive.
     _git_timer: Option<Task<()>>,
     /// The workspaces list shows only what needs the person (the header's bell switch). In memory only.
@@ -350,6 +354,7 @@ impl DogrApp {
             git: GitBook::new(),
             agents: AgentBook::new(),
             new_form: None,
+            reorder_over: None,
             _git_timer: None,
             only_needs: false,
             held: RefCell::new(Vec::new()),
@@ -1945,6 +1950,10 @@ impl Render for DogrApp {
             let focus = view.read(cx).focus_handle().clone();
             window.focus(&focus, cx);
             self.focus_pending = false;
+        }
+        // A drag that ended outside every neighbour leaves nothing behind.
+        if self.reorder_over.is_some() && !cx.has_active_drag() {
+            self.reorder_over = None;
         }
         // A pop window of a machine that was removed (here or elsewhere) has nothing left to show.
         if let Some(pop) = &self.info_pop {

@@ -110,12 +110,9 @@ pub struct SpaceData {
     /// The branch a worktree made by Dogr was made from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
-    /// The order of the tab groups inside its card (tab ids).
+    /// The order of the tab groups and the worktrees inside its card (keys `tab:<id>` and `worktree:<id>`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tab_order: Vec<String>,
-    /// The order of the worktrees nested in its card (space ids).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub worktree_order: Vec<String>,
     /// Unix seconds when the space was last seen.
     #[serde(default)]
     pub seen: u64,
@@ -633,39 +630,6 @@ impl Store {
         }
     }
 
-    /// The order of the worktrees nested in a space's card.
-    ///
-    /// # Parameters
-    /// - `machine`: the machine's name (`""` for this computer).
-    /// - `space`: the space id of the main checkout.
-    /// - `present`: the worktree space ids now, in the core's order.
-    pub fn worktree_order(&self, machine: &str, space: &str, present: &[String]) -> Vec<String> {
-        let saved = self
-            .data
-            .machines
-            .get(machine)
-            .and_then(|m| m.spaces.get(space))
-            .map(|s| s.worktree_order.as_slice())
-            .unwrap_or_default();
-        ordered(present, saved)
-    }
-
-    /// Saves the order of the worktrees nested in a space's card.
-    ///
-    /// # Parameters
-    /// - `machine`: the machine's name (`""` for this computer).
-    /// - `space`: the space id of the main checkout.
-    /// - `order`: every worktree space id in the order the person wants.
-    /// - `now`: unix seconds now.
-    pub fn set_worktree_order(&mut self, machine: &str, space: &str, order: Vec<String>, now: u64) {
-        let entry = self.space_mut(machine, space);
-        if entry.worktree_order != order {
-            entry.worktree_order = order;
-            entry.seen = now;
-            self.dirty = true;
-        }
-    }
-
     /// How the space list of a machine is arranged.
     ///
     /// # Parameters
@@ -808,9 +772,6 @@ impl Store {
                 // Copied out first: the spaces are changed in the loop below.
                 let alive: Vec<String> = machine.spaces.keys().cloned().collect();
                 machine.space_order.retain(|id| alive.contains(id));
-                for space in machine.spaces.values_mut() {
-                    space.worktree_order.retain(|id| alive.contains(id));
-                }
             }
         }
         let machines = self.data.machines.len();
@@ -946,7 +907,6 @@ mod tests {
         store.set_fold("box", true);
         store.set_space_order("box", vec!["w2".into(), "w1".into()]);
         store.set_tab_order("box", "w1", vec!["b".into(), "a".into()], 1000);
-        store.set_worktree_order("box", "w1", vec!["w9".into()], 1000);
         let tree = SplitNode::Split {
             dir: SplitDir::Right,
             ratio: 0.4,

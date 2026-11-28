@@ -11,6 +11,7 @@ pub mod menu;
 pub mod model;
 pub mod palette;
 pub mod pop_window;
+pub mod reorder;
 pub mod session;
 pub mod settings;
 pub mod settings_panel;
