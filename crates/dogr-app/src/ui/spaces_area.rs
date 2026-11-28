@@ -634,13 +634,12 @@ impl DogrApp {
                             .child(card.title.clone()),
                     ),
             );
-        // The plus adds a terminal, an agent or a worktree to that workspace. A first-level card always has it (the iOS
-        // app shows it on the chosen card only); a worktree only while it is the chosen one.
-        if (chosen || !card.nested)
-            && self
-                .model
-                .machine(&context.machine)
-                .is_some_and(MachineWorld::connected)
+        // The plus adds a terminal, an agent or a worktree to that workspace. Every card has it, a worktree card too (the
+        // iOS app shows it on the chosen card only). On a worktree the menu's two worktree rows say why they are off.
+        if self
+            .model
+            .machine(&context.machine)
+            .is_some_and(MachineWorld::connected)
         {
             let plus_key = format!("{CARD_PLUS_KEY}:{}:{}", context.machine, card.id);
             let (plus_machine, plus_space, key) =
