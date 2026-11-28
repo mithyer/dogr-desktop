@@ -13,6 +13,7 @@
 //! public API and for one view per `Entity` instead of herdr-app's shared `Rc<RefCell<Grid>>`.
 use crate::cell_metrics::{CellMetrics, measure};
 use crate::fonts;
+use crate::images::ImageCache;
 use crate::input::{
     Composition, GridSize, Shortcut, mouse_mods, scroll_delta_steps, scroll_mouse_bytes,
     selection_scroll_lines, shortcut, track_mouse_button,
@@ -50,6 +51,30 @@ pub trait TerminalIo {
     /// # Parameters
     /// - `cols`, `rows`: the new size in cells.
     fn resize(&self, cols: u16, rows: u16);
+    /// One cell is now this many device pixels. The view calls it before [`TerminalIo::resize`] whenever the cell
+    /// changes (first paint, font size, moving to a screen with another scale), so a program that asks how big a
+    /// cell is (to size a picture) gets the answer of this screen. The default does nothing.
+    ///
+    /// # Parameters
+    /// - `width`, `height`: the cell in device pixels (at least 1).
+    fn cell_size(&self, width: u32, height: u32) {
+        let _ = (width, height);
+    }
+}
+
+/// One cell in device pixels: what the program and the screen state are told, so pictures, pixel mouse reports and
+/// size queries are in the screen's real pixels (as Ghostty does).
+///
+/// # Parameters
+/// - `cell`: the cell in logical pixels.
+/// - `scale`: device pixels per logical pixel.
+///
+/// # Returns
+/// `(width, height)` in device pixels, each at least 1.
+// TEST:view::tests[the_cell_is_told_in_device_pixels]
+pub fn device_cell(cell: Size<Pixels>, scale: f32) -> (u32, u32) {
+    let device = |v: Pixels| (f32::from(v) * scale).round().max(1.0) as u32;
+    (device(cell.width), device(cell.height))
 }
 /// The GPUI view of one terminal. Put it in an `Entity` and give it output with [`TerminalView::feed`].
 pub struct TerminalView {
@@ -73,6 +98,10 @@ pub struct TerminalView {
     origin: Point<Pixels>,
     /// Device pixels per logical pixel (set at every paint).
     scale: f32,
+    /// The cell in device pixels the screen state and the program were last told (0 until the first paint).
+    cell_device: (u32, u32),
+    /// The kitty graphics pictures that are uploaded for drawing.
+    images: ImageCache,
     /// The user's scroll speed factor (1.0 = as Ghostty).
     pub scroll_speed: f32,
     /// Copy a mouse selection to the clipboard as soon as the button is released.
@@ -122,6 +151,8 @@ impl TerminalView {
             grid: (cols, rows),
             origin: Point::default(),
             scale: 1.0,
+            cell_device: (0, 0),
+            images: ImageCache::default(),
             scroll_speed: 1.0,
             copy_on_select: false,
             scrolled: Point::default(),
@@ -527,19 +558,35 @@ impl TerminalView {
         let inner = bounds.size - size(self.padding * 2., self.padding * 2.);
         let cols = ((inner.width / metrics.size.width).floor() as u16).max(2);
         let rows = ((inner.height / metrics.size.height).floor() as u16).max(1);
-        if (cols, rows) != self.grid {
+        let cell = device_cell(metrics.size, self.scale);
+        if (cols, rows) != self.grid || cell != self.cell_device {
+            // The cell first: a program woken by the new size asks for it right away.
+            if cell != self.cell_device {
+                self.cell_device = cell;
+                self.io.cell_size(cell.0, cell.1);
+            }
             self.grid = (cols, rows);
             self.io.resize(cols, rows);
-            self.vt.resize(
-                cols,
-                rows,
-                f32::from(metrics.size.width) as u32,
-                f32::from(metrics.size.height) as u32,
-            );
+            self.vt.resize(cols, rows, cell.0, cell.1);
+            // A program that asked for size reports (mode 2048) is answered by the resize itself.
+            let replies = self.vt.take_replies();
+            if !replies.is_empty() {
+                self.io.automatic_input(&replies);
+            }
         }
         let frame = self.vt.frame();
         self.painted += 1;
-        paint_frame(&frame, &metrics, &self.font, self.origin, window, cx);
+        let pictures = self.images.prepare(&self.vt, metrics.size, self.scale);
+        paint_frame(
+            &frame,
+            &pictures,
+            bounds,
+            &metrics,
+            &self.font,
+            self.origin,
+            window,
+            cx,
+        );
         // Where the cursor is, even when the program hides it: the input method's candidate list goes there.
         self.cursor_at = frame.cursor_cell.map(|(x, y)| {
             Bounds::new(
@@ -691,5 +738,20 @@ impl Render for TerminalView {
                 )
                 .size_full(),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Explicit imports: `use super::*` would also bring the toolkit's own `test` attribute, which shadows `#[test]`.
+    use super::device_cell;
+    use gpui_kit::{px, size};
+
+    #[test]
+    fn the_cell_is_told_in_device_pixels() {
+        // A 9.75 x 20.5 point cell on a 2x screen is 19.5 x 41 device pixels: rounded, never zero.
+        assert_eq!(device_cell(size(px(9.75), px(20.5)), 2.0), (20, 41));
+        assert_eq!(device_cell(size(px(9.75), px(20.5)), 1.0), (10, 21));
+        assert_eq!(device_cell(size(px(0.1), px(0.1)), 1.0), (1, 1));
     }
 }

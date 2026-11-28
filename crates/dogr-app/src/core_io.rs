@@ -22,4 +22,9 @@ impl TerminalIo for CoreIo {
     fn resize(&self, cols: u16, rows: u16) {
         self.core.resize(self.channel, cols, rows);
     }
+    fn cell_size(&self, width: u32, height: u32) {
+        // Only the cell: the core keeps the colours it was given at attach (none yet, see docs/design.md).
+        self.core
+            .facts(self.channel, &serde_json::json!({"cell": [width, height]}));
+    }
 }

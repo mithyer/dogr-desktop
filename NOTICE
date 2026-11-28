@@ -21,6 +21,10 @@ herdr-app (https://github.com/herdrdev/herdr-app), Apache License 2.0
       is a port of the behaviour, not a line by line copy; links, scrollbar, context menu, middle click and drops
       are left out for now)
     crates/dogr-term/src/paint.rs `paint_marked`  <-  the marked text drawing of src/terminal.rs (same; rewritten)
+    crates/dogr-term/src/images.rs and the picture layers of `paint_frame`  <-  the kitty image part of `paint_grid` and
+      `device_cell` / `fit` of src/terminal.rs (same clone and commit; rewritten as a cache type and a pure geometry
+      function with tests; the offset of a direct placement is divided by the scale like its size; pictures are clipped
+      to the screen)
     crates/dogr-term/src/paint.rs `row_decorations`, `paint_decorations`  <-  `row_decorations` and `RowOp::Decoration` painting of
       src/terminal.rs (same; the five underline styles and the strike-through, same shapes; split into two functions, comments
       and tests added)

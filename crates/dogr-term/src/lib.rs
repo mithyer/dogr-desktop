@@ -32,6 +32,7 @@ pub(crate) fn test_tmp() -> std::path::PathBuf {
 
 // Our own code (not copied): drawing a `vt::Frame` on gpui-fast, the pure helpers of pointer and wheel input
 // (ported from herdr-app, see the module doc) and the GPUI view that wires them to events.
+pub mod images;
 pub mod input;
 pub mod paint;
 pub mod view;

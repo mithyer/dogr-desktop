@@ -2,13 +2,15 @@
 //! block characters as shapes, underlines, strike-through and the cursor.
 //!
 //! This is the first, simple version of what herdr-app's `terminal.rs` (`paint_grid`) does with its patched GPUI:
-//! it has no kitty images, no search highlights, no icon-glyph fitting and no per-row caching yet. The pieces that
+//! it has no search highlights, no icon-glyph fitting and no per-row caching yet. Kitty graphics pictures are
+//! painted from [`crate::images`] in the order the protocol asks for (see [`paint_frame`]). The pieces that
 //! need engine support are in [`crate::cell_positions`] and [`crate::cell_metrics`]. Underlines and
 //! strike-throughs are drawn as shapes after the text (`paint_decorations`, from herdr-app's `RowOp::Decoration`),
 //! not by the text engine, so their position and style match Ghostty's.
 
 use crate::cell_metrics::{CellMetrics, cell_font};
 use crate::cell_positions::CellPositions;
+use crate::images::DrawnImage;
 use crate::sprites;
 use crate::vt::{Cell, CursorShape, Frame, Rgb, Underline};
 use gpui_kit::*;
@@ -55,17 +57,57 @@ fn text_color(c: &Cell) -> Hsla {
     hsla_of(c.fg).opacity(if c.faint { 0.6 } else { 1.0 })
 }
 
+/// Paints the pictures of one layer.
+///
+/// # Parameters
+/// - `images`: the pictures, from `ImageCache::prepare`.
+/// - `below`: which layer: the one under the text (`true`) or the one over it.
+/// - `origin`: where the first cell's top-left corner is.
+/// - `clip`: the area of the screen; a picture that is partly scrolled out must not reach over its neighbours
+///   (libghostty crops the picture to the rows that are visible, but the cells themselves may be cut by the pane).
+/// - `window`: the paint context.
+fn paint_images(
+    images: &[DrawnImage],
+    below: bool,
+    origin: Point<Pixels>,
+    clip: Bounds<Pixels>,
+    window: &mut Window,
+) {
+    window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+        for drawn in images.iter().filter(|i| i.below == below) {
+            let bounds = Bounds::new(origin + drawn.bounds.origin, drawn.bounds.size);
+            // A picture that fails to upload is simply not shown; the next frame tries again.
+            let _ = window.paint_image(
+                bounds,
+                bounds,
+                Corners::default(),
+                drawn.image.clone(),
+                0,
+                false,
+            );
+        }
+    });
+}
+
 /// Draws `frame` with its top-left corner at `origin`.
+///
+/// Order, as the kitty graphics protocol and Ghostty have it: every cell background, then the pictures that go under
+/// the text, then the text and its decorations, then the other pictures, then the cursor.
 ///
 /// # Parameters
 /// - `frame`: the screen to draw (from `Vt::frame`).
+/// - `images`: the pictures that are visible (from `ImageCache::prepare`; may be empty).
+/// - `clip`: the area the screen may paint pictures in (the view's bounds).
 /// - `metrics`: the cell size and glyph placement of the font (from `cell_metrics::measure`).
 /// - `font`: the font family and size; the family must be registered with the text system.
 /// - `origin`: where the first cell's top-left corner goes.
 /// - `window`, `cx`: the paint context.
 // TEST: none yet; checked by eye with crates/dogr-term/examples/grid.rs and crates/dogr-app/examples/live.rs
+#[allow(clippy::too_many_arguments)]
 pub fn paint_frame(
     frame: &Frame,
+    images: &[DrawnImage],
+    clip: Bounds<Pixels>,
     metrics: &CellMetrics,
     font: &GridFont,
     origin: Point<Pixels>,
@@ -73,9 +115,9 @@ pub fn paint_frame(
     cx: &mut App,
 ) {
     let (cw, ch) = (metrics.size.width, metrics.size.height);
+    // Backgrounds first, so text and sprites land on top. A wide character's background covers two cells.
     for (y, row) in frame.rows.iter().enumerate() {
         let row_y = origin.y + ch * y as f32;
-        // Backgrounds first, so text and sprites land on top. A wide character's background covers two cells.
         for (x, cell) in row.iter().enumerate() {
             if let Some(bg) = cell.bg {
                 let w = if cell.wide { cw * 2. } else { cw };
@@ -88,11 +130,17 @@ pub fn paint_frame(
                 ));
             }
         }
+    }
+    // Pictures the program put under the text sit over the backgrounds, so they show where the text is not.
+    paint_images(images, true, origin, clip, window);
+    for (y, row) in frame.rows.iter().enumerate() {
+        let row_y = origin.y + ch * y as f32;
         paint_row_text(row, row_y, origin.x, metrics, font, window, cx);
         // DOGR: herdr-app draws these after the text of the row too; blanks, box characters and the tail of a wide
         // character get them as well because they are found from the cells alone.
         paint_decorations(&row_decorations(row), row_y, origin.x, metrics, window);
     }
+    paint_images(images, false, origin, clip, window);
     if let Some(cursor) = &frame.cursor {
         let at = point(
             origin.x + cw * cursor.x as f32,

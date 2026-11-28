@@ -1387,6 +1387,7 @@ dependencies = [
  "fancy-regex",
  "ghostty-sys",
  "gpui-kit",
+ "image",
  "png 0.17.16",
  "regex",
  "serde",
