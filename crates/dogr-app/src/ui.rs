@@ -20,7 +20,7 @@ use crate::i18n::{t, tf};
 use crate::layout::{self, MACHINES_RANGE, SPACES_RANGE};
 use crate::model::{Model, machine_key};
 use crate::palette::{self, Palette};
-use crate::pop_window::{self, PopWindow};
+use crate::pop_window::{self, ArrowDir, PopWindow};
 use crate::session::{self, Backend};
 use crate::settings::{self, SessionKind, Settings};
 use crate::settings_panel::{PanelState, SettingsEvent, SettingsPanel};
@@ -53,6 +53,15 @@ use self::spaces_area::Page;
 
 /// Height of the thin bar at the top of each column, in logical pixels.
 const BAR_HEIGHT: f32 = 36.0;
+
+/// The key under which the gear button's bounds are noted for the pop window (see [`DogrApp::track`]).
+const GEAR_KEY: &str = "gear";
+
+/// The key under which the machines column's `+` button's bounds are noted.
+const ADD_KEY: &str = "add-machine";
+
+/// How many noted bounds the map may hold before it is emptied (the elements note themselves again while painted).
+const ANCHOR_LIMIT: usize = 512;
 /// Space around a terminal's screen, in logical pixels.
 const PADDING: f32 = 8.0;
 
@@ -203,14 +212,13 @@ pub struct DogrApp {
     settings_panel: Option<Entity<SettingsPanel>>,
     /// The small pop window of a machine card while it is open (its details, or why it is offline).
     info_pop: Option<InfoPop>,
-    /// The place the open pop window points at (window coordinates).
-    pop_anchor: Point<Pixels>,
+    /// The element the open pop window belongs to (window coordinates); its arrow points at the middle of it.
+    pop_anchor: Bounds<Pixels>,
     /// The focus of the pop window: the keyboard goes here when it opens, and Esc closes it while the focus is inside.
     pop_focus: FocusHandle,
-    /// Where the gear button was last drawn (the shortcut opens the settings pointing at it).
-    gear_bounds: Rc<Cell<Bounds<Pixels>>>,
-    /// Where the "add a machine" button was last drawn.
-    add_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Where the elements a pop window can point at were last drawn, by key (see [`DogrApp::track`]). A click handler
+    /// cannot ask its element for its bounds, so the elements note them here while they are painted.
+    anchors: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     /// Which agent panes finished while nobody looked (the "ready" level of the dots and the urgency list).
     unseen: Unseen,
     /// The git facts of the folders on screen, by machine (refreshed by `_git_timer`).
@@ -301,11 +309,10 @@ impl DogrApp {
             store: startup.store,
             rename_input: None,
             settings_panel: None,
-            pop_anchor: Point::default(),
+            pop_anchor: Bounds::default(),
             info_pop: None,
             pop_focus: cx.focus_handle(),
-            gear_bounds: Rc::new(Cell::new(Bounds::default())),
-            add_bounds: Rc::new(Cell::new(Bounds::default())),
+            anchors: Rc::new(RefCell::new(HashMap::new())),
             unseen: Unseen::new(),
             git: GitBook::new(),
             _git_timer: None,
@@ -774,12 +781,12 @@ impl DogrApp {
     /// Opens the settings panel (also closes the "add a machine" panel: only one panel is open at a time).
     ///
     /// # Parameters
-    /// - `anchor`: the place the pop window points at, in window coordinates.
+    /// - `anchor`: the element the pop window belongs to, in window coordinates ([`DogrApp::trigger`]).
     /// - `window`: the window (the panel's drop-downs need it).
     /// - `cx`: the view context.
     fn open_settings(
         &mut self,
-        anchor: Point<Pixels>,
+        anchor: Bounds<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -935,10 +942,10 @@ impl DogrApp {
     /// Opens the "add a machine" panel.
     ///
     /// # Parameters
-    /// - `anchor`: the place the pop window points at, in window coordinates.
+    /// - `anchor`: the element the pop window belongs to, in window coordinates ([`DogrApp::trigger`]).
     /// - `window`: the window (the panel's inputs need it).
     /// - `cx`: the view context.
-    fn open_add(&mut self, anchor: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_add(&mut self, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(core) = self.core.clone() else {
             return;
         };
@@ -997,18 +1004,18 @@ impl DogrApp {
         self.add.is_some() || self.settings_panel.is_some() || self.info_pop.is_some()
     }
 
-    /// Opens a small pop window of a machine card, pointing at the place that was clicked. Another pop window that is
-    /// open closes: only one is open at a time.
+    /// Opens a small pop window of a machine, workspace or pane, pointing at the middle of the element that was used
+    /// (not at the exact spot of the click). Another pop window that is open closes: only one is open at a time.
     ///
     /// # Parameters
     /// - `pop`: what to show.
-    /// - `anchor`: the place to point at, in window coordinates.
+    /// - `anchor`: the element to point at, in window coordinates ([`DogrApp::trigger`]).
     /// - `window`: the window (the keyboard goes to the pop window, so Esc works).
     /// - `cx`: the view context.
     fn open_info(
         &mut self,
         pop: InfoPop,
-        anchor: Point<Pixels>,
+        anchor: Bounds<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1029,14 +1036,18 @@ impl DogrApp {
     /// # Returns
     /// The element to put over the screen, or `None` when no panel is open.
     fn pop_window(&self, cx: &mut Context<Self>) -> Option<PopWindow> {
-        let (content, width) = if let Some(add) = &self.add {
-            (add.clone().into_any_element(), 480.0)
+        // The header buttons open their page below themselves (the window flips it above when it does not fit). The
+        // details of a machine, workspace or pane open to the RIGHT of the card or row that was used: those are tall
+        // pages, and under a card in the left columns there is rarely room, so a panel pushed back over its own
+        // trigger would lose the arrow.
+        let (content, width, side) = if let Some(add) = &self.add {
+            (add.clone().into_any_element(), 480.0, ArrowDir::Auto)
         } else if let Some(settings) = &self.settings_panel {
-            (settings.clone().into_any_element(), 520.0)
+            (settings.clone().into_any_element(), 520.0, ArrowDir::Auto)
         } else {
-            // A machine card's small pop window; `?` ends the function when none is open.
+            // A small pop window of a card or row; `?` ends the function when none is open.
             let info = self.info_pop.clone()?;
-            (self.info_content(&info, cx), 340.0)
+            (self.info_content(&info, cx), 340.0, ArrowDir::Left)
         };
         let app = cx.entity();
         Some(
@@ -1047,32 +1058,43 @@ impl DogrApp {
                 move |_, cx| app.update(cx, |this, cx| this.close_pop(cx)),
                 content,
             )
-            .width(width),
+            .width(width)
+            .arrow(side),
         )
     }
 
-    /// A canvas that notes where the element around it is drawn, so a pop window can point at it.
+    /// A canvas that notes where the element around it is drawn, so a pop window can point at its middle. Put it among
+    /// the children of the element (it is absolute and covers its parent, and takes no part in the layout or the clicks).
     ///
     /// # Parameters
-    /// - `cell`: where to write the bounds (window coordinates).
-    fn track_bounds(cell: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
-        canvas(move |bounds, _, _| cell.set(bounds), |_, (), _, _| {})
-            .absolute()
-            .size_full()
+    /// - `key`: the name the click handler asks for ([`DogrApp::trigger`]); unique among what is on screen.
+    fn track(&self, key: impl Into<String>) -> impl IntoElement {
+        let anchors = self.anchors.clone();
+        let key = key.into();
+        canvas(
+            move |bounds, _, _| {
+                anchors.borrow_mut().insert(key.clone(), bounds);
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .size_full()
     }
 
-    /// The place a pop window points at when it belongs to a button: the middle of the button's lower edge, a little
-    /// below it.
+    /// Where a tracked element was last drawn: the trigger a pop window points at.
     ///
     /// # Parameters
-    /// - `bounds`: where the button was last drawn (empty when it is not on screen: its column is folded away).
+    /// - `key`: the name given to [`DogrApp::track`].
     /// - `window`: the window (the fallback is under its top bar, in the middle).
-    fn below(bounds: &Cell<Bounds<Pixels>>, window: &Window) -> Point<Pixels> {
-        let b = bounds.get();
-        if b.size.width <= px(0.0) {
-            return point(window.viewport_size().width / 2.0, px(BAR_HEIGHT));
+    ///
+    /// # Returns
+    /// The element's bounds; a one-pixel place under the top bar when it is not on screen (its column is folded away),
+    /// so the panel still opens somewhere sensible.
+    fn trigger(&self, key: &str, window: &Window) -> Bounds<Pixels> {
+        match self.anchors.borrow().get(key) {
+            Some(b) if b.size.width > px(0.0) => *b,
+            _ => pop_window::around(point(window.viewport_size().width / 2.0, px(BAR_HEIGHT))),
         }
-        point(b.origin.x + b.size.width / 2.0, b.bottom() + px(2.0))
     }
 
     /// The thin bar at the top of a column.
@@ -1170,12 +1192,12 @@ impl DogrApp {
                 "add-machine",
                 "+",
                 |this, window, cx| {
-                    let anchor = Self::below(&this.add_bounds, window);
+                    let anchor = this.trigger(ADD_KEY, window);
                     this.open_add(anchor, window, cx);
                 },
                 cx,
             )
-            .child(Self::track_bounds(self.add_bounds.clone()));
+            .child(self.track(ADD_KEY));
         // The gear opens the settings panel (also Cmd+, / Ctrl+,).
         let gear = div()
             .id("open-settings")
@@ -1189,11 +1211,11 @@ impl DogrApp {
             .hover(|s| s.bg(p.hover).text_color(p.foreground))
             .cursor_pointer()
             .on_click(cx.listener(|this, _, window, cx| {
-                let anchor = Self::below(&this.gear_bounds, window);
+                let anchor = this.trigger(GEAR_KEY, window);
                 this.open_settings(anchor, window, cx);
             }))
             .child(Icon::new(IconName::Settings).size_4())
-            .child(Self::track_bounds(self.gear_bounds.clone()));
+            .child(self.track(GEAR_KEY));
         // No machine at all: say so and offer the one thing to do about it.
         let body: AnyElement = if cards.is_empty() {
             v_flex()
@@ -1214,7 +1236,9 @@ impl DogrApp {
                         .primary()
                         .label(t("machines.empty.action"))
                         .on_click(cx.listener(|this, _, window, cx| {
-                            let anchor = Self::below(&this.add_bounds, window);
+                            // The empty list has no `+` to point at when the column is the only thing on screen; the
+                            // header's `+` is still drawn, so the arrow points at it.
+                            let anchor = this.trigger(ADD_KEY, window);
                             this.open_add(anchor, window, cx);
                         })),
                 )
@@ -1388,14 +1412,16 @@ impl DogrApp {
                 .text_color(p.blocked)
                 .cursor_pointer()
                 .hover(|s| s.bg(p.hover))
-                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     cx.stop_propagation();
                     let pop = InfoPop::Why {
                         key: why_key.clone(),
                     };
-                    this.open_info(pop, event.position(), window, cx);
+                    let anchor = this.trigger(&format!("machine-why:{why_key}"), window);
+                    this.open_info(pop, anchor, window, cx);
                 }))
                 .child("?")
+                .child(self.track(format!("machine-why:{key}")))
         });
         let info_button = div()
             .id(("machine-info", index))
@@ -1408,16 +1434,18 @@ impl DogrApp {
             .text_color(p.muted)
             .hover(|s| s.bg(p.hover).text_color(p.foreground))
             .cursor_pointer()
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 // The card below the button must not take the click as its own.
                 cx.stop_propagation();
                 let pop = InfoPop::Details {
                     key: info_key.clone(),
                     removing: false,
                 };
-                this.open_info(pop, event.position(), window, cx);
+                let anchor = this.trigger(&format!("machine-info:{info_key}"), window);
+                this.open_info(pop, anchor, window, cx);
             }))
-            .child(Icon::new(IconName::Info).size_4());
+            .child(Icon::new(IconName::Info).size_4())
+            .child(self.track(format!("machine-info:{key}")));
         v_flex()
             .id(("machine", index))
             .gap_1()
@@ -1438,14 +1466,17 @@ impl DogrApp {
             }))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                     let pop = InfoPop::Details {
                         key: menu_key.clone(),
                         removing: false,
                     };
-                    this.open_info(pop, event.position, window, cx);
+                    // A right click anywhere on the card points at the middle of the whole card.
+                    let anchor = this.trigger(&format!("machine-card:{menu_key}"), window);
+                    this.open_info(pop, anchor, window, cx);
                 }),
             )
+            .child(self.track(format!("machine-card:{key}")))
             .child(
                 h_flex()
                     .gap_2()
@@ -1874,8 +1905,13 @@ impl Render for DogrApp {
         let columns = layout::columns(f32::from(window.viewport_size().width));
         // A folded machines column draws no buttons: forget where they were so a pop window does not point at the air.
         if columns.machines.is_none() {
-            self.gear_bounds.set(Bounds::default());
-            self.add_bounds.set(Bounds::default());
+            let mut anchors = self.anchors.borrow_mut();
+            anchors.remove(GEAR_KEY);
+            anchors.remove(ADD_KEY);
+        }
+        // Keys of cards and rows that are gone stay in the map until now; a long session must not grow it for ever.
+        if self.anchors.borrow().len() > ANCHOR_LIMIT {
+            self.anchors.borrow_mut().clear();
         }
         let p = self.palette.clone();
         div()
@@ -1883,7 +1919,7 @@ impl Render for DogrApp {
             .relative()
             .key_context("DogrApp")
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
-                let anchor = Self::below(&this.gear_bounds, window);
+                let anchor = this.trigger(GEAR_KEY, window);
                 this.open_settings(anchor, window, cx);
             }))
             .on_action(cx.listener(|this, _: &FontLarger, window, cx| {

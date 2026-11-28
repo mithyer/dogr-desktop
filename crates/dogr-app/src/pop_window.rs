@@ -1,6 +1,6 @@
-//! The pop window: a panel that opens at the place where the person asked for it, with a small arrow that points back
-//! at that place. The settings page and the "add a machine" page live in one; later the details of a machine or a
-//! space do too.
+//! The pop window: a panel that opens next to the element the person used to ask for it (the trigger), with a small
+//! arrow that points at the middle of that element, not at the exact spot of the click. The settings page, the "add a
+//! machine" page and the details of a machine, a workspace or a pane live in one.
 //!
 //! The window never covers the whole screen. A click anywhere outside it closes it and is swallowed (nothing below
 //! reacts to that click), and Esc closes it too.
@@ -50,24 +50,24 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("escape", ClosePop, Some(CONTEXT))]);
 }
 
-/// Which way the arrow points, which also says on which side of the click the panel opens.
+/// Which way the arrow points, which also says on which side of the trigger the panel opens.
 // TEST:pop_window[side_and_arrow_agree]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArrowDir {
-    /// The arrow points up: the panel is below the click.
+    /// The arrow points up: the panel is below the trigger.
     Up,
-    /// The arrow points down: the panel is above the click.
+    /// The arrow points down: the panel is above the trigger.
     Down,
-    /// The arrow points left: the panel is to the right of the click.
+    /// The arrow points left: the panel is to the right of the trigger.
     Left,
-    /// The arrow points right: the panel is to the left of the click.
+    /// The arrow points right: the panel is to the left of the trigger.
     Right,
     /// The window decides: below if it fits, else above, else the side with more room.
     Auto,
 }
 
 impl ArrowDir {
-    /// The side of the click the panel prefers.
+    /// The side of the trigger the panel prefers.
     ///
     /// # Returns
     /// The placement to ask the positioner for; `Auto` asks for "below".
@@ -83,7 +83,7 @@ impl ArrowDir {
     /// The arrow that belongs to the side the panel really got.
     ///
     /// # Parameters
-    /// - `side`: the side of the click the panel was put on.
+    /// - `side`: the side of the trigger the panel was put on.
     ///
     /// # Returns
     /// The direction the arrow must point (never `Auto`).
@@ -110,11 +110,12 @@ pub struct Rect {
     pub h: f32,
 }
 
-/// Where along the panel's edge the arrow sits: under the click, but never closer to a corner than the corner's radius
+/// Where along the panel's edge the arrow sits: under the target, but never closer to a corner than the corner's radius
 /// plus half of the arrow's base.
 ///
 /// # Parameters
-/// - `click`: the click's coordinate along the edge (x for a top or bottom edge, y for a left or right one).
+/// - `click`: the target's coordinate along the edge (x for a top or bottom edge, y for a left or right one); the
+///   caller passes the middle of the trigger ([`trigger_middle`]).
 /// - `start`: the edge's first coordinate on the same axis.
 /// - `length`: the edge's length.
 ///
@@ -130,27 +131,43 @@ pub fn arrow_offset(click: f32, start: f32, length: f32) -> f32 {
     (click - start).clamp(reach, length - reach)
 }
 
-/// Whether the arrow still points at the click after the positioner moved the panel.
+/// The coordinate, along the panel's edge, of the middle of the trigger: the point the arrow must sit under.
 ///
-/// When the panel is taller than the room on either side of the click, the positioner pushes it back into the window
-/// and it may end up over the click; an arrow at its edge would then point at nothing, so the caller leaves it out.
+/// # Parameters
+/// - `trigger`: the trigger's bounds in window coordinates.
+/// - `dir`: which way the arrow points (`Auto` is treated like `Up`).
+///
+/// # Returns
+/// The trigger's middle x for an arrow on a top or bottom edge, its middle y for one on a left or right edge.
+// TEST:pop_window[the_arrow_aims_at_the_middle_of_the_trigger]
+pub fn trigger_middle(trigger: Rect, dir: ArrowDir) -> f32 {
+    match dir {
+        ArrowDir::Left | ArrowDir::Right => trigger.y + trigger.h / 2.0,
+        _ => trigger.x + trigger.w / 2.0,
+    }
+}
+
+/// Whether the arrow still points at the trigger after the positioner moved the panel.
+///
+/// When the panel is taller than the room on either side of the trigger, the positioner pushes it back into the window
+/// and it may end up over the trigger; an arrow at its edge would then point at nothing, so the caller leaves it out.
 ///
 /// # Parameters
 /// - `panel`: the panel's bounds.
 /// - `dir`: which way the arrow points (`Auto` is treated like `Up`).
-/// - `click`: the place the arrow must point at, in window coordinates.
+/// - `trigger`: the trigger's bounds, in window coordinates.
 ///
 /// # Returns
-/// `true` when the panel's edge that carries the arrow is no farther from the click than the arrow is long (and the
-/// click is not inside the panel).
-// TEST:pop_window[arrow_is_left_out_when_the_panel_covers_the_click, arrow_stays_when_the_panel_is_where_it_was_asked]
-pub fn arrow_points_at_click(panel: Rect, dir: ArrowDir, click: (f32, f32)) -> bool {
-    // How far the click is from the arrow's edge, measured out of the panel: positive means outside it.
+/// `true` when the panel's edge that carries the arrow is no farther from the trigger's near edge than the arrow is
+/// long (and the trigger is not under the panel).
+// TEST:pop_window[arrow_is_left_out_when_the_panel_covers_the_trigger, arrow_stays_when_the_panel_is_where_it_was_asked]
+pub fn arrow_points_at_trigger(panel: Rect, dir: ArrowDir, trigger: Rect) -> bool {
+    // How far the trigger's near edge is from the arrow's edge, measured out of the panel: positive means outside it.
     let gap = match dir {
-        ArrowDir::Up | ArrowDir::Auto => panel.y - click.1,
-        ArrowDir::Down => click.1 - (panel.y + panel.h),
-        ArrowDir::Left => panel.x - click.0,
-        ArrowDir::Right => click.0 - (panel.x + panel.w),
+        ArrowDir::Up | ArrowDir::Auto => panel.y - (trigger.y + trigger.h),
+        ArrowDir::Down => trigger.y - (panel.y + panel.h),
+        ArrowDir::Left => panel.x - (trigger.x + trigger.w),
+        ArrowDir::Right => trigger.x - (panel.x + panel.w),
     };
     // A little slack: the positioner keeps the gap it was given, which is the arrow's length.
     (0.0..=ARROW_HEIGHT + 4.0).contains(&gap)
@@ -193,13 +210,13 @@ pub fn arrow_triangle(panel: Rect, dir: ArrowDir, offset: f32, inset: f32) -> [(
 /// # Parameters
 /// - `window`: the window (the paint phase only).
 /// - `resolved`: where the positioner put the panel and on which side.
-/// - `click`: the place the arrow must point at.
+/// - `trigger`: the element the arrow must point at.
 /// - `border`: the colour of the outline.
 /// - `fill`: the colour of the panel.
 fn paint_arrow(
     window: &mut Window,
     resolved: ResolvedPosition,
-    click: Point<Pixels>,
+    trigger: Bounds<Pixels>,
     border: Hsla,
     fill: Hsla,
 ) {
@@ -215,12 +232,21 @@ fn paint_arrow(
         w: f32::from(bounds.size.width),
         h: f32::from(bounds.size.height),
     };
-    if !arrow_points_at_click(panel, dir, (f32::from(click.x), f32::from(click.y))) {
+    let target = Rect {
+        x: f32::from(trigger.origin.x),
+        y: f32::from(trigger.origin.y),
+        w: f32::from(trigger.size.width),
+        h: f32::from(trigger.size.height),
+    };
+    if !arrow_points_at_trigger(panel, dir, target) {
         return;
     }
+    // The arrow sits under the middle of the trigger, wherever in it the click was.
     let offset = match dir {
-        ArrowDir::Left | ArrowDir::Right => arrow_offset(f32::from(click.y), panel.y, panel.h),
-        _ => arrow_offset(f32::from(click.x), panel.x, panel.w),
+        ArrowDir::Left | ArrowDir::Right => {
+            arrow_offset(trigger_middle(target, dir), panel.y, panel.h)
+        }
+        _ => arrow_offset(trigger_middle(target, dir), panel.x, panel.w),
     };
     for (inset, colour) in [(0.0, border), (BORDER, fill)] {
         let [a, b, tip] = arrow_triangle(panel, dir, offset, inset);
@@ -244,8 +270,8 @@ type CloseHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 /// behind the panel that swallows the click that closes it.
 #[derive(IntoElement)]
 pub struct PopWindow {
-    /// The place the arrow points at, in window coordinates (the click, or the middle of a button's lower edge).
-    anchor: Point<Pixels>,
+    /// The element the panel belongs to (the trigger), in window coordinates; the arrow points at its middle.
+    anchor: Bounds<Pixels>,
     /// Which way the arrow points; decides the side the panel prefers.
     dir: ArrowDir,
     /// The wanted width of the panel (made smaller when the window is narrower).
@@ -262,11 +288,26 @@ pub struct PopWindow {
     content: AnyElement,
 }
 
+/// A trigger that is only a place (a click on empty space, or an element that is not on screen).
+///
+/// # Parameters
+/// - `at`: the place, in window coordinates.
+///
+/// # Returns
+/// A bounds one pixel wide and high at that place.
+pub fn around(at: Point<Pixels>) -> Bounds<Pixels> {
+    Bounds {
+        origin: at,
+        size: size(px(1.0), px(1.0)),
+    }
+}
+
 impl PopWindow {
     /// Makes a pop window.
     ///
     /// # Parameters
-    /// - `anchor`: the place the arrow points at, in window coordinates.
+    /// - `anchor`: the bounds of the element the person used (button, card, row), in window coordinates. The panel
+    ///   opens next to it and the arrow points at its middle. For a place without an element use [`around`].
     /// - `palette`: the theme's colours.
     /// - `focus`: the panel's focus handle (the caller moves the keyboard into it when the panel opens).
     /// - `on_close`: what to do when the person clicks outside or presses Esc.
@@ -275,7 +316,7 @@ impl PopWindow {
     /// # Returns
     /// The pop window, 480 pixels wide, up to 640 high, arrow chosen by the window.
     pub fn new(
-        anchor: Point<Pixels>,
+        anchor: Bounds<Pixels>,
         palette: Palette,
         focus: FocusHandle,
         on_close: impl Fn(&mut Window, &mut App) + 'static,
@@ -368,18 +409,15 @@ impl RenderOnce for PopWindow {
             .on_action(move |_: &ClosePop, window, cx| close(window, cx))
             .child(panel)
             .child(arrow);
-        let positioned = Positioner::side(Bounds {
-            origin: anchor,
-            size: size(px(1.0), px(1.0)),
-        })
-        .placement(self.dir.preferred_side())
-        .align(Align::Center)
-        // The gap is the arrow: its tip touches the anchor, its base the panel.
-        .offset(px(ARROW_HEIGHT))
-        .margin(px(WINDOW_MARGIN))
-        .occlude()
-        .on_position(move |position| resolved.set(Some(position)))
-        .child(shell);
+        let positioned = Positioner::side(anchor)
+            .placement(self.dir.preferred_side())
+            .align(Align::Center)
+            // The gap is the arrow: its tip touches the trigger, its base the panel.
+            .offset(px(ARROW_HEIGHT))
+            .margin(px(WINDOW_MARGIN))
+            .occlude()
+            .on_position(move |position| resolved.set(Some(position)))
+            .child(shell);
 
         // A transparent layer under the panel and over everything else: a click on it closes the pop window and goes
         // no further (nothing below reacts to it).
@@ -406,7 +444,7 @@ mod tests {
     // Named imports, not `super::*`: the glob would bring in gpui's own `test` macro and shadow `#[test]`.
     use super::{
         ARROW_BASE, ARROW_HEIGHT, ArrowDir, BORDER, CORNER_RADIUS, Placement, Rect, arrow_offset,
-        arrow_points_at_click, arrow_triangle,
+        arrow_points_at_trigger, arrow_triangle, trigger_middle,
     };
 
     /// A panel 300 wide and 200 high whose top-left corner is at (100, 50).
@@ -446,35 +484,79 @@ mod tests {
         assert_eq!(arrow_offset(900.0, 100.0, 300.0), 300.0 - reach);
     }
 
+    /// A button 20 wide and high with its top-left corner at (80, 80).
+    const BUTTON: Rect = Rect {
+        x: 80.0,
+        y: 80.0,
+        w: 20.0,
+        h: 20.0,
+    };
+
     #[test]
     fn arrow_stays_when_the_panel_is_where_it_was_asked() {
-        let panel = Rect {
-            x: 50.0,
-            y: 111.0,
+        // The button's lower edge is at 100; a panel whose top edge is 10 below it (the arrow's length) is where the
+        // positioner puts it.
+        let below = Rect {
+            x: 0.0,
+            y: 110.0,
             w: 300.0,
             h: 200.0,
         };
-        // Click 11 px above the panel's top edge: the arrow up there points at it.
-        assert!(arrow_points_at_click(panel, ArrowDir::Up, (100.0, 100.0)));
-        // Panel above the click: the arrow points down.
-        let above = Rect { y: 0.0, ..panel };
-        assert!(arrow_points_at_click(above, ArrowDir::Down, (100.0, 211.0)));
-        // Panel at the right of the click: the arrow points left.
-        assert!(arrow_points_at_click(panel, ArrowDir::Left, (40.0, 150.0)));
+        assert!(arrow_points_at_trigger(below, ArrowDir::Up, BUTTON));
+        // Panel above the button (its top edge is at 80): the arrow points down.
+        let above = Rect {
+            y: 80.0 - ARROW_HEIGHT - 200.0,
+            ..below
+        };
+        assert!(arrow_points_at_trigger(above, ArrowDir::Down, BUTTON));
+        // Panel at the right of the button: the arrow points left.
+        let right = Rect {
+            x: 100.0 + ARROW_HEIGHT,
+            y: 0.0,
+            ..below
+        };
+        assert!(arrow_points_at_trigger(right, ArrowDir::Left, BUTTON));
+        // Panel at the left of the button: the arrow points right.
+        let left = Rect {
+            x: 80.0 - ARROW_HEIGHT - 300.0,
+            y: 0.0,
+            ..below
+        };
+        assert!(arrow_points_at_trigger(left, ArrowDir::Right, BUTTON));
     }
 
     #[test]
-    fn arrow_is_left_out_when_the_panel_covers_the_click() {
-        let panel = Rect {
-            x: 50.0,
+    fn arrow_is_left_out_when_the_panel_covers_the_trigger() {
+        // The positioner pushed a tall panel up: the button is now inside it.
+        let covering = Rect {
+            x: 0.0,
             y: 20.0,
             w: 300.0,
             h: 500.0,
         };
-        // The positioner pushed a tall panel up: the click is now inside it.
-        assert!(!arrow_points_at_click(panel, ArrowDir::Up, (100.0, 180.0)));
+        assert!(!arrow_points_at_trigger(covering, ArrowDir::Up, BUTTON));
         // Or far away from the edge that carries the arrow.
-        assert!(!arrow_points_at_click(panel, ArrowDir::Up, (100.0, -40.0)));
+        let far = Rect {
+            y: 300.0,
+            ..covering
+        };
+        assert!(!arrow_points_at_trigger(far, ArrowDir::Up, BUTTON));
+    }
+
+    #[test]
+    fn the_arrow_aims_at_the_middle_of_the_trigger() {
+        // A wide row: the arrow of a panel below or above sits under its horizontal middle, not under the click.
+        let row = Rect {
+            x: 231.0,
+            y: 300.0,
+            w: 181.0,
+            h: 50.0,
+        };
+        assert_eq!(trigger_middle(row, ArrowDir::Up), 231.0 + 90.5);
+        assert_eq!(trigger_middle(row, ArrowDir::Down), 231.0 + 90.5);
+        // A panel at the side points at the vertical middle.
+        assert_eq!(trigger_middle(row, ArrowDir::Left), 325.0);
+        assert_eq!(trigger_middle(row, ArrowDir::Right), 325.0);
     }
 
     #[test]

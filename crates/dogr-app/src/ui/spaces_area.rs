@@ -508,19 +508,23 @@ impl DogrApp {
         let machine = context.machine.clone();
         let target = card.most_urgent().map(|r| r.address.clone());
         let menu = (machine.clone(), space.clone());
+        // The header is the trigger of the details pop-up: its arrow points at the middle of the header.
+        let title_key = format!("card-title:{machine}:{space}");
+        let menu_title_key = title_key.clone();
         let header = h_flex()
             .id(SharedString::from(format!("card-title-{}", card.id)))
             .gap_2()
             .items_center()
             .cursor_pointer()
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 if chosen {
                     let pop = InfoPop::Space {
                         machine: machine.clone(),
                         space: space.clone(),
                         page: Page::Details,
                     };
-                    this.open_info(pop, event.position(), window, cx);
+                    let anchor = this.trigger(&title_key, window);
+                    this.open_info(pop, anchor, window, cx);
                 } else {
                     match target.as_deref() {
                         Some(address) => this.model.select_pane(address),
@@ -534,15 +538,17 @@ impl DogrApp {
             }))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                     let pop = InfoPop::Space {
                         machine: menu.0.clone(),
                         space: menu.1.clone(),
                         page: Page::Details,
                     };
-                    this.open_info(pop, event.position, window, cx);
+                    let anchor = this.trigger(&menu_title_key, window);
+                    this.open_info(pop, anchor, window, cx);
                 }),
             )
+            .child(self.track(format!("card-title:{}:{}", context.machine, card.id)))
             .child(self.avatar(
                 card.slot,
                 &card.initial,
@@ -637,6 +643,9 @@ impl DogrApp {
         let chosen = self.model.selection.pane.as_deref() == Some(row.address.as_str());
         let address = row.address.clone();
         let menu_address = row.address.clone();
+        // The row is the trigger of the pane's details pop-up: its arrow points at the middle of the row.
+        let row_key = format!("pane-row:{}", row.address);
+        let menu_row_key = row_key.clone();
         let dot = if row.failed {
             p.blocked
         } else {
@@ -665,14 +674,16 @@ impl DogrApp {
             }))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                     let pop = InfoPop::Pane {
                         address: menu_address.clone(),
                         page: Page::Details,
                     };
-                    this.open_info(pop, event.position, window, cx);
+                    let anchor = this.trigger(&menu_row_key, window);
+                    this.open_info(pop, anchor, window, cx);
                 }),
             )
+            .child(self.track(row_key))
             .children(mark.map(|(slot, initial)| self.avatar(slot, initial, 14.0)))
             .child(Self::dot(dot))
             .child(
