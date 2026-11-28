@@ -7,6 +7,7 @@ pub mod agent_dots;
 pub mod core_io;
 pub mod i18n;
 pub mod layout;
+pub mod menu;
 pub mod model;
 pub mod palette;
 pub mod pop_window;

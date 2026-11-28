@@ -19,6 +19,12 @@ const GIT_TICK: Duration = Duration::from_secs(2);
 /// Dots on the folded card of a workspace: one row, this many.
 const FOLD_DOTS: usize = 16;
 
+/// The anchor key of the plus in the column's header (the pop-up of a new workspace points at it).
+const NEW_SPACE_KEY: &str = "new-space";
+
+/// The start of the anchor key of the plus on a workspace card (`card-plus:<machine>:<space>`).
+const CARD_PLUS_KEY: &str = "card-plus";
+
 /// The page a workspace or pane pop window shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Page {
@@ -244,12 +250,20 @@ impl DogrApp {
             }
         }
         if can_make {
-            right = right.child(self.glyph_button(
-                "new-space",
-                "+",
-                |this, _, cx| this.new_space(cx),
-                cx,
-            ));
+            // The page opens below the plus and asks for a folder.
+            let new_key = key.clone();
+            right = right.child(
+                self.glyph_button(
+                    "new-space",
+                    "+",
+                    move |this, window, cx| {
+                        let anchor = this.trigger(NEW_SPACE_KEY, window);
+                        this.open_new_space(new_key.clone(), anchor, window, cx);
+                    },
+                    cx,
+                )
+                .child(self.track(NEW_SPACE_KEY)),
+            );
         }
         v_flex()
             .size_full()
@@ -511,7 +525,7 @@ impl DogrApp {
         // The header is the trigger of the details pop-up: its arrow points at the middle of the header.
         let title_key = format!("card-title:{machine}:{space}");
         let menu_title_key = title_key.clone();
-        let header = h_flex()
+        let mut header = h_flex()
             .id(SharedString::from(format!("card-title-{}", card.id)))
             .gap_2()
             .items_center()
@@ -562,6 +576,35 @@ impl DogrApp {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(card.title.clone()),
             );
+        // The plus of the chosen card adds a terminal, an agent or a worktree to that workspace.
+        if chosen
+            && self
+                .model
+                .machine(&context.machine)
+                .is_some_and(MachineWorld::connected)
+        {
+            let plus_key = format!("{CARD_PLUS_KEY}:{}:{}", context.machine, card.id);
+            let (plus_machine, plus_space, key) =
+                (context.machine.clone(), card.id.clone(), plus_key.clone());
+            header = header.child(
+                self.glyph_button(
+                    SharedString::from(format!("card-plus-{}", card.id)),
+                    "+",
+                    move |this, window, cx| {
+                        let anchor = this.trigger(&key, window);
+                        this.open_card_menu(
+                            plus_machine.clone(),
+                            plus_space.clone(),
+                            anchor,
+                            window,
+                            cx,
+                        );
+                    },
+                    cx,
+                )
+                .child(self.track(plus_key)),
+            );
+        }
         let mut column = v_flex().gap_1().child(header);
         if let Some(line) = &card.git_line {
             column = column.child(
@@ -728,6 +771,11 @@ impl DogrApp {
                 .machine(machine)
                 .is_some_and(|m| m.spaces.iter().any(|s| s.id == *space)),
             InfoPop::Pane { address, .. } => self.find_pane(address).is_some(),
+            InfoPop::Menu { machine, space, .. } => self
+                .model
+                .machine(machine)
+                .is_some_and(|m| m.spaces.iter().any(|s| s.id == *space)),
+            InfoPop::NewSpace { machine } => self.model.machine(machine).is_some(),
             _ => true,
         }
     }

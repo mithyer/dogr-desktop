@@ -106,12 +106,30 @@ pub fn fresh_id(prefix: &str) -> String {
 /// The labels of a terminal that opens a new space with one tab; herdr-app and Collie read the same labels, so such a
 /// space looks the same everywhere.
 pub fn new_space_labels() -> Value {
-    json!({ SPACE_LABEL: fresh_id("sp"), TAB_LABEL: fresh_id("tb") })
+    labels_in(&fresh_id("sp"), &fresh_id("tb"))
+}
+
+/// The labels of a terminal in a given space and tab: a new tab of a space that exists, or the first tab of a space
+/// whose id the caller made (it needs the id to remember things about the space, such as a worktree's base branch).
+///
+/// # Parameters
+/// - `space`: the space id.
+/// - `tab`: the tab id (made with [`fresh_id`] for a new tab).
+// TEST:session::tests[labels_name_the_space_and_the_tab]
+pub fn labels_in(space: &str, tab: &str) -> Value {
+    json!({ SPACE_LABEL: space, TAB_LABEL: tab })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn labels_name_the_space_and_the_tab() {
+        let labels = labels_in("sp-1", "tb-9");
+        assert_eq!(labels[SPACE_LABEL], "sp-1");
+        assert_eq!(labels[TAB_LABEL], "tb-9");
+    }
 
     #[test]
     fn a_new_space_gets_its_own_space_and_tab_ids() {

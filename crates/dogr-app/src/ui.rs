@@ -27,6 +27,7 @@ use crate::settings_panel::{PanelState, SettingsEvent, SettingsPanel};
 use crate::store::{self, Store};
 use crate::unseen::Unseen;
 use crate::workspaces::{self, Card, Child, Inputs, PaneRow, UrgentRow};
+use dogr_hc::agents::AgentBook;
 use dogr_hc::git::GitBook;
 use dogr_hc::machines::remove_machine;
 use dogr_hc::watch::Watch;
@@ -48,7 +49,9 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod new_area;
 mod spaces_area;
+use self::new_area::{MenuPage, NewForm};
 use self::spaces_area::Page;
 
 /// Height of the thin bar at the top of each column, in logical pixels.
@@ -223,6 +226,10 @@ pub struct DogrApp {
     unseen: Unseen,
     /// The git facts of the folders on screen, by machine (refreshed by `_git_timer`).
     git: GitBook,
+    /// Which coding agents each machine has (asked when a workspace's "add" menu opens, kept for a minute).
+    agents: AgentBook,
+    /// The inputs and the state of the "new workspace" page and the "add to workspace" menu while one is open.
+    new_form: Option<NewForm>,
     /// Keeps the timer that refreshes the git facts alive.
     _git_timer: Option<Task<()>>,
     /// The workspaces list shows only what needs the person (the header's bell switch). In memory only.
@@ -232,6 +239,18 @@ pub struct DogrApp {
     held: RefCell<Vec<String>>,
     /// Whether the pointer is over the urgency list (set while drawing, read by the next draw).
     list_hover: Rc<Cell<bool>>,
+}
+
+/// What to start in a new terminal ([`DogrApp::launch_terminal`]).
+struct Launch {
+    /// The machine's key (empty for the one the core runs on).
+    machine: String,
+    /// The program and its arguments; empty means the machine's own shell.
+    argv: Vec<String>,
+    /// The folder to start in; `None`: the machine's home.
+    cwd: Option<String>,
+    /// The labels that put the terminal in a space and a tab ([`session::labels_in`]).
+    labels: serde_json::Value,
 }
 
 /// The terminal program every machine of this build runs (the core). The capsule on a card and the details show it.
@@ -272,6 +291,20 @@ enum InfoPop {
         address: String,
         /// The page that is shown.
         page: Page,
+    },
+    /// The page of the workspaces header's plus: a new workspace in a folder, see [`new_area`].
+    NewSpace {
+        /// The machine's key (see [`machine_key`]).
+        machine: String,
+    },
+    /// The menu of a workspace card's plus: a terminal, an agent or a worktree for this workspace, see [`new_area`].
+    Menu {
+        /// The machine's key (see [`machine_key`]).
+        machine: String,
+        /// The space's id.
+        space: String,
+        /// The page that is shown.
+        page: MenuPage,
     },
 }
 
@@ -315,6 +348,8 @@ impl DogrApp {
             anchors: Rc::new(RefCell::new(HashMap::new())),
             unseen: Unseen::new(),
             git: GitBook::new(),
+            agents: AgentBook::new(),
+            new_form: None,
             _git_timer: None,
             only_needs: false,
             held: RefCell::new(Vec::new()),
@@ -347,7 +382,8 @@ impl DogrApp {
                 // A scratch core starts empty: give the window a first shell so it never opens blank. The owner's own
                 // core is never given a terminal unasked.
                 if app.scratch && app.model.world.machines.iter().all(|m| m.pane_count() == 0) {
-                    app.new_space(cx);
+                    let argv = session::shell_argv(app.scratch, false);
+                    app.start_terminal(String::new(), argv, cx);
                 }
             }
             Err(why) => app.status = why,
@@ -552,46 +588,65 @@ impl DogrApp {
     /// - `argv`: the program; empty means the machine's own shell.
     /// - `cx`: the view context.
     fn start_terminal(&mut self, machine: String, argv: Vec<String>, cx: &mut Context<Self>) {
+        let launch = Launch {
+            machine,
+            argv,
+            cwd: None,
+            labels: session::new_space_labels(),
+        };
+        // A failure of this plain start has no page to show it on: it goes to the status line.
+        self.launch_terminal(launch, cx, |app, result, cx| {
+            if let Err(why) = result {
+                app.set_status(format!("new space: {why}"), cx);
+            }
+        });
+    }
+
+    /// Starts a terminal and chooses it when it shows up in the world; tells the caller how the start ended.
+    ///
+    /// # Parameters
+    /// - `launch`: what to start and where.
+    /// - `cx`: the view context.
+    /// - `done`: called on the window's thread when the core has answered, with the new pane's address or the core's
+    ///   words; the terminal is already on its way to be chosen when it runs.
+    fn launch_terminal(
+        &mut self,
+        launch: Launch,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, Result<String, String>, &mut Context<Self>) + 'static,
+    ) {
         let Some(core) = self.core.clone() else {
+            done(self, Err("no connection to the core".into()), cx);
             return;
         };
+        let machine = launch.machine.clone();
         let on = (!machine.is_empty()).then(|| machine.clone());
-        let labels = session::new_space_labels();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
                     core.run(
-                        argv,
-                        None,
-                        labels,
+                        launch.argv,
+                        launch.cwd,
+                        launch.labels,
                         on.as_deref(),
                         Some(session::START_SIZE),
                         json!({}),
                     )
-                    .map_err(|e| e.to_string())
+                    // The whole chain of reasons: the outer words alone are only the name of the call.
+                    .map_err(|e| format!("{e:#}"))
                 })
                 .await;
-            let _ = this.update(cx, |app, cx| match result {
-                Ok(address) => {
-                    app.pending_select = Some((machine, address));
+            let _ = this.update(cx, |app, cx| {
+                if let Ok(address) = &result {
+                    app.pending_select = Some((machine, address.clone()));
                     // The world may already show it.
                     app.resolve_pending(cx);
                 }
-                Err(why) => app.set_status(format!("new space: {why}"), cx),
+                done(app, result, cx);
             });
         })
         .detach();
-    }
-
-    /// Starts a shell in a new space on the chosen machine.
-    ///
-    /// # Parameters
-    /// - `cx`: the view context.
-    fn new_space(&mut self, cx: &mut Context<Self>) {
-        let machine = self.model.selection.machine.clone().unwrap_or_default();
-        let argv = session::shell_argv(self.scratch, !machine.is_empty());
-        self.start_terminal(machine, argv, cx);
     }
 
     /// Ends a pane's program (the core kills the terminal; the world then loses the pane).
@@ -995,6 +1050,7 @@ impl DogrApp {
         self.settings_panel = None;
         self.info_pop = None;
         self.rename_input = None;
+        self.new_form = None;
         self.focus_pending = true;
         cx.notify();
     }
@@ -1022,6 +1078,7 @@ impl DogrApp {
         self.add = None;
         self.settings_panel = None;
         self.rename_input = None;
+        self.new_form = None;
         self.info_pop = Some(pop);
         self.pop_anchor = anchor;
         window.focus(&self.pop_focus, cx);
@@ -1552,6 +1609,8 @@ impl DogrApp {
             InfoPop::Details { key, .. } | InfoPop::Why { key } | InfoPop::Rename { key } => key,
             // The windows of workspaces and panes are drawn by the workspaces column's own module.
             InfoPop::Space { .. } | InfoPop::Pane { .. } => return self.workspace_pop(pop, cx),
+            // The pages of the two "new" windows are drawn by their own module.
+            InfoPop::NewSpace { .. } | InfoPop::Menu { .. } => return self.new_pop(pop, cx),
         };
         let Some(machine) = self.model.machine(key) else {
             return div().into_any_element();
@@ -1565,8 +1624,11 @@ impl DogrApp {
         };
         let panel = v_flex().gap_3().p_4();
         match pop {
-            // Handled above (their own module draws them).
-            InfoPop::Space { .. } | InfoPop::Pane { .. } => div().into_any_element(),
+            // Handled above (their own modules draw them).
+            InfoPop::Space { .. }
+            | InfoPop::Pane { .. }
+            | InfoPop::NewSpace { .. }
+            | InfoPop::Menu { .. } => div().into_any_element(),
             InfoPop::Why { .. } => {
                 // The core's own words come first, as they are; then the usual causes.
                 let why = machine
@@ -1895,6 +1957,7 @@ impl Render for DogrApp {
             if !alive {
                 self.info_pop = None;
                 self.rename_input = None;
+                self.new_form = None;
                 self.focus_pending = true;
             }
         }
