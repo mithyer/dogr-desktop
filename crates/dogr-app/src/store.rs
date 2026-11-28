@@ -1,0 +1,1221 @@
+//! What Dogr keeps for itself, apart from herdr-core: local names, colours, the order of the cards, the split layout of
+//! tabs and the base branch of worktrees. One small JSON file, `workspace.json`, in the settings folder.
+//!
+//! herdr-core owns the terminals, spaces and tabs; none of this is sent to it. A name given here is a local alias (the
+//! original stays visible next to it), so another computer or the iOS app never sees it. The file is written like
+//! `settings.json`: whole under another name, then renamed. A file that cannot be read gives the defaults and is kept
+//! as `workspace.json.broken` (the settings page tells the person). This module is plain data (no GPUI) and is tested
+//! on its own.
+//!
+//! Keys: a machine is its name (`""` is this computer), a space or tab is its id (the `herdr.space` / `herdr.tab`
+//! label, local to its machine), a pane is its terminal address (`t7` here, `box/t7` on another machine). Terminal
+//! numbers may repeat after a core restart, so every entry records when it was last seen and an entry not seen for
+//! [`LIFE_SECONDS`] is deleted: a stale alias must not stick to a new terminal.
+// TEST:store::tests (this file)
+use dogr_hc::world::MachineWorld;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// The file name inside the settings folder.
+pub const FILE: &str = "workspace.json";
+
+/// The format version this build writes; a file with a larger one was written by a newer build and is kept aside.
+pub const VERSION: u32 = 1;
+
+/// The time now in unix seconds (0 when the clock is before 1970), the `now` that the store's functions take.
+pub fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// How long an entry that is not seen again is kept: seven days.
+pub const LIFE_SECONDS: u64 = 7 * 24 * 3600;
+
+/// `seen` is refreshed only when it is this old (one hour), so a refresh of the world does not write the file.
+const TOUCH_SECONDS: u64 = 3600;
+
+/// How many colours a space can have (herdr-app's list uses six: the theme's ansi 6, 3, 4, 5, 2, 1).
+pub const COLOUR_SLOTS: usize = 6;
+
+/// The longest alias that is kept, in characters.
+pub const ALIAS_LIMIT: usize = 120;
+
+/// The name the core and herdr-app give the home space; it takes no colour of its own.
+const HOME_SPACE: &str = "~";
+
+/// How the space list is arranged.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// Cards in the person's order, with tab groups and worktrees inside.
+    #[default]
+    Tree,
+    /// The cards that need a person first, in the order they began to wait.
+    Urgency,
+}
+
+/// Which way a split divides its area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SplitDir {
+    /// The two parts are side by side (a new pane at the right).
+    Right,
+    /// The two parts are one above the other (a new pane below).
+    Down,
+}
+
+/// The split layout of one tab: panes at the leaves.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum SplitNode {
+    /// One pane, by terminal address.
+    Leaf {
+        /// The terminal address (`t7`, `box/t7`).
+        pane: String,
+    },
+    /// Two parts.
+    Split {
+        /// Which way the area is divided.
+        dir: SplitDir,
+        /// The share of the first part, between 0 and 1.
+        ratio: f32,
+        /// The left or upper part.
+        first: Box<SplitNode>,
+        /// The right or lower part.
+        second: Box<SplitNode>,
+    },
+}
+
+/// The split layout of a tab and when it was last seen.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TabSplits {
+    /// The tree.
+    pub tree: SplitNode,
+    /// Unix seconds when the tab was last seen.
+    #[serde(default)]
+    pub seen: u64,
+}
+
+/// What is kept about one space.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SpaceData {
+    /// The person's own name for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    /// Its colour slot, `0..COLOUR_SLOTS`; none for the home space and for a space that is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colour: Option<u8>,
+    /// The branch a worktree made by Dogr was made from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// The order of the tab groups inside its card (tab ids).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tab_order: Vec<String>,
+    /// The order of the worktrees nested in its card (space ids).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worktree_order: Vec<String>,
+    /// Unix seconds when the space was last seen.
+    #[serde(default)]
+    pub seen: u64,
+}
+
+/// What is kept about one machine.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MachineData {
+    /// The person's own name for the machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    /// How its space list is arranged.
+    #[serde(default)]
+    pub mode: Mode,
+    /// Whether the cards are folded to one line each.
+    #[serde(default)]
+    pub fold: bool,
+    /// The order of the space cards (space ids).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub space_order: Vec<String>,
+    /// Its spaces by id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub spaces: BTreeMap<String, SpaceData>,
+    /// The split layout of its tabs by tab id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub splits: BTreeMap<String, TabSplits>,
+}
+
+/// What is kept about one pane.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PaneData {
+    /// The person's own name for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    /// Unix seconds when the pane was last seen.
+    #[serde(default)]
+    pub seen: u64,
+}
+
+/// The whole file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Data {
+    /// The format version, first in the file.
+    pub version: u32,
+    /// The machines by name (`""` is this computer).
+    #[serde(default)]
+    pub machines: BTreeMap<String, MachineData>,
+    /// The panes by terminal address.
+    #[serde(default)]
+    pub panes: BTreeMap<String, PaneData>,
+}
+
+impl Default for Data {
+    fn default() -> Data {
+        Data {
+            version: VERSION,
+            machines: BTreeMap::new(),
+            panes: BTreeMap::new(),
+        }
+    }
+}
+
+/// The data of a folder and what went wrong while reading it.
+#[derive(Debug)]
+pub struct Loaded {
+    /// The store (empty when there is no usable file).
+    pub store: Store,
+    /// Set when a file existed but could not be used: the reason. The file was kept as `workspace.json.broken`.
+    pub problem: Option<String>,
+}
+
+/// The data and the folder it is written to.
+#[derive(Debug, Default)]
+pub struct Store {
+    /// What is kept.
+    data: Data,
+    /// The settings folder; `None` when the system gives no place for it (then nothing is written).
+    dir: Option<PathBuf>,
+    /// Whether `data` has changes that are not written yet.
+    dirty: bool,
+}
+
+/// Keeps an alias: trimmed, cut to [`ALIAS_LIMIT`] characters, and none when nothing is left.
+///
+/// # Parameters
+/// - `text`: what the person typed.
+// TEST:store::tests[an_alias_is_trimmed_cut_and_cleared]
+fn clean_alias(text: &str) -> Option<String> {
+    let text: String = text.trim().chars().take(ALIAS_LIMIT).collect();
+    let text = text.trim_end().to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+/// The key of a machine in the file (`""` for this computer).
+///
+/// # Parameters
+/// - `machine`: the machine.
+fn key(machine: &MachineWorld) -> &str {
+    machine.name.as_deref().unwrap_or_default()
+}
+
+/// Puts the ids that are still present in the saved order, then the ones that are new in the order the core lists them.
+///
+/// # Parameters
+/// - `present`: the ids now, in the core's order.
+/// - `saved`: the order the person made (may hold ids that are gone).
+///
+/// # Returns
+/// Every present id once. A new space shows up at the end until it is moved.
+// TEST:store::tests[a_saved_order_keeps_what_is_present_and_adds_what_is_new]
+pub fn ordered(present: &[String], saved: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(present.len());
+    for id in saved {
+        if present.contains(id) && !out.contains(id) {
+            out.push(id.clone());
+        }
+    }
+    for id in present {
+        if !out.contains(id) {
+            out.push(id.clone());
+        }
+    }
+    out
+}
+
+impl Store {
+    /// An empty store that writes to a folder.
+    ///
+    /// # Parameters
+    /// - `dir`: the settings folder, or `None` to keep everything in memory.
+    pub fn empty(dir: Option<PathBuf>) -> Store {
+        Store {
+            data: Data::default(),
+            dir,
+            dirty: false,
+        }
+    }
+
+    /// Reads the file of a folder and drops entries that were not seen for [`LIFE_SECONDS`].
+    ///
+    /// # Parameters
+    /// - `dir`: the settings folder; a missing file gives an empty store without a problem; `None` keeps everything in
+    ///   memory.
+    /// - `now`: unix seconds now.
+    ///
+    /// # Returns
+    /// The store, and a problem text when the file could not be read or parsed or was written by a newer build (it is
+    /// then copied to `workspace.json.broken` and the store starts empty).
+    // TEST:store::tests[a_missing_file_gives_an_empty_store, a_broken_file_is_kept_and_an_empty_store_is_used, a_newer_file_is_kept_aside, old_entries_are_deleted_when_the_file_is_read]
+    pub fn load(dir: Option<&Path>, now: u64) -> Loaded {
+        let Some(dir) = dir else {
+            return Loaded {
+                store: Store::empty(None),
+                problem: None,
+            };
+        };
+        let path = dir.join(FILE);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Loaded {
+                    store: Store::empty(Some(dir.to_owned())),
+                    problem: None,
+                };
+            }
+            Err(e) => return Self::broken(dir, format!("cannot read the file ({e})")),
+        };
+        match serde_json::from_str::<Data>(&text) {
+            Ok(data) if data.version > VERSION => Self::broken(
+                dir,
+                format!("written by a newer version (format {})", data.version),
+            ),
+            Ok(data) => {
+                let mut store = Store {
+                    data,
+                    dir: Some(dir.to_owned()),
+                    dirty: false,
+                };
+                store.gc(now);
+                Loaded {
+                    store,
+                    problem: None,
+                }
+            }
+            Err(e) => Self::broken(dir, e.to_string()),
+        }
+    }
+
+    /// An empty store, after keeping an unusable file as `workspace.json.broken`.
+    ///
+    /// # Parameters
+    /// - `dir`: the settings folder.
+    /// - `reason`: why the file cannot be used.
+    fn broken(dir: &Path, reason: String) -> Loaded {
+        // A failed copy is not worth stopping for: the empty store is used either way.
+        let _ = std::fs::copy(dir.join(FILE), dir.join(format!("{FILE}.broken")));
+        Loaded {
+            store: Store::empty(Some(dir.to_owned())),
+            problem: Some(reason),
+        }
+    }
+
+    /// What is kept, for reading.
+    pub fn data(&self) -> &Data {
+        &self.data
+    }
+
+    /// Whether something changed since the last [`Store::flush`].
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    /// Writes the file when something changed (the folder is made if it is missing).
+    ///
+    /// # Returns
+    /// `Ok(())` when nothing had to be written or the write worked; an error when the folder or file cannot be
+    /// written. The file is written whole under another name and then renamed, so a crash cannot leave half a file.
+    // TEST:store::tests[save_then_load_gives_the_same_data, nothing_is_written_when_nothing_changed]
+    pub fn flush(&mut self) -> std::io::Result<()> {
+        if !self.dirty {
+            return Ok(());
+        }
+        let Some(dir) = &self.dir else {
+            self.dirty = false;
+            return Ok(());
+        };
+        std::fs::create_dir_all(dir)?;
+        let mut text = serde_json::to_string_pretty(&self.data).map_err(std::io::Error::other)?;
+        text.push('\n');
+        let target = dir.join(FILE);
+        let temporary = dir.join(format!("{FILE}.{}.tmp", std::process::id()));
+        std::fs::write(&temporary, text)?;
+        std::fs::rename(&temporary, &target).inspect_err(|_| {
+            let _ = std::fs::remove_file(&temporary);
+        })?;
+        self.dirty = false;
+        Ok(())
+    }
+
+    /// The data of a machine, made if it is missing.
+    fn machine_mut(&mut self, machine: &str) -> &mut MachineData {
+        self.data.machines.entry(machine.to_owned()).or_default()
+    }
+
+    /// The data of a space, made if it is missing.
+    fn space_mut(&mut self, machine: &str, space: &str) -> &mut SpaceData {
+        self.machine_mut(machine)
+            .spaces
+            .entry(space.to_owned())
+            .or_default()
+    }
+
+    // ----- aliases -------------------------------------------------------------------------------------------------
+
+    /// The person's name for a machine.
+    ///
+    /// # Parameters
+    /// - `machine`: its name (`""` for this computer).
+    pub fn machine_alias(&self, machine: &str) -> Option<&str> {
+        self.data.machines.get(machine)?.alias.as_deref()
+    }
+
+    /// Gives a machine a local name; empty text takes it away.
+    ///
+    /// # Parameters
+    /// - `machine`: its name (`""` for this computer).
+    /// - `alias`: what the person typed.
+    // TEST:store::tests[an_alias_is_trimmed_cut_and_cleared, aliases_are_kept_per_entry]
+    pub fn set_machine_alias(&mut self, machine: &str, alias: &str) {
+        let alias = clean_alias(alias);
+        if self.machine_alias(machine).map(str::to_owned) != alias {
+            self.machine_mut(machine).alias = alias;
+            self.dirty = true;
+        }
+    }
+
+    /// The person's name for a space.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `space`: the space id.
+    pub fn space_alias(&self, machine: &str, space: &str) -> Option<&str> {
+        self.data
+            .machines
+            .get(machine)?
+            .spaces
+            .get(space)?
+            .alias
+            .as_deref()
+    }
+
+    /// Gives a space a local name; empty text takes it away.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `space`: the space id.
+    /// - `alias`: what the person typed.
+    /// - `now`: unix seconds now (the entry counts as seen).
+    pub fn set_space_alias(&mut self, machine: &str, space: &str, alias: &str, now: u64) {
+        let alias = clean_alias(alias);
+        if self.space_alias(machine, space).map(str::to_owned) != alias {
+            let entry = self.space_mut(machine, space);
+            entry.alias = alias;
+            entry.seen = now;
+            self.dirty = true;
+        }
+    }
+
+    /// The person's name for a pane.
+    ///
+    /// # Parameters
+    /// - `address`: the terminal address (`t7`, `box/t7`).
+    pub fn pane_alias(&self, address: &str) -> Option<&str> {
+        self.data.panes.get(address)?.alias.as_deref()
+    }
+
+    /// Gives a pane a local name; empty text takes it away (and the entry with it).
+    ///
+    /// # Parameters
+    /// - `address`: the terminal address (`t7`, `box/t7`).
+    /// - `alias`: what the person typed.
+    /// - `now`: unix seconds now (the entry counts as seen).
+    pub fn set_pane_alias(&mut self, address: &str, alias: &str, now: u64) {
+        match clean_alias(alias) {
+            Some(alias) => {
+                if self.pane_alias(address) != Some(alias.as_str()) {
+                    self.data.panes.insert(
+                        address.to_owned(),
+                        PaneData {
+                            alias: Some(alias),
+                            seen: now,
+                        },
+                    );
+                    self.dirty = true;
+                }
+            }
+            None => {
+                if self.data.panes.remove(address).is_some() {
+                    self.dirty = true;
+                }
+            }
+        }
+    }
+
+    // ----- colours and the other things a refresh of the world keeps up -------------------------------------------
+
+    /// Keeps the entries of what the world shows up to date: every space of the machine has an entry that counts as
+    /// seen, new spaces get a colour, spaces that are gone give theirs back, and panes and tabs that have entries count
+    /// as seen. An empty list of spaces changes nothing: a failed read lists no spaces, and forgetting every colour then
+    /// would hand them out again in a different order on the next good read.
+    ///
+    /// herdr-app's rule for colours: a new space takes the least used colour, the first one on a tie; the home space
+    /// `~` takes none.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine as the world lists it.
+    /// - `now`: unix seconds now.
+    ///
+    /// # Returns
+    /// `true` when something changed (the caller flushes).
+    // TEST:store::tests[the_first_six_spaces_take_the_six_colours_in_order, a_colour_stays_when_the_list_changes_around_it, a_vanished_space_frees_its_colour, an_empty_list_changes_nothing, the_home_space_takes_no_colour, a_refresh_writes_seen_only_when_it_is_old]
+    pub fn sync(&mut self, machine: &MachineWorld, now: u64) -> bool {
+        if machine.spaces.is_empty() {
+            return false;
+        }
+        let name = key(machine);
+        let before_dirty = self.dirty;
+        let mut changed = false;
+
+        // Spaces: an entry for each, and `seen`.
+        for space in &machine.spaces {
+            let known = self
+                .data
+                .machines
+                .get(name)
+                .is_some_and(|m| m.spaces.contains_key(&space.id));
+            let entry = self.space_mut(name, &space.id);
+            if !known {
+                changed = true;
+            }
+            if now.saturating_sub(entry.seen) >= TOUCH_SECONDS {
+                entry.seen = now;
+                changed = true;
+            }
+        }
+        // Colours: spaces that are gone give theirs back.
+        let present: Vec<&str> = machine.spaces.iter().map(|s| s.id.as_str()).collect();
+        let data = self.machine_mut(name);
+        for (id, entry) in data.spaces.iter_mut() {
+            if entry.colour.is_some() && !present.contains(&id.as_str()) {
+                entry.colour = None;
+                changed = true;
+            }
+        }
+        // New spaces take the least used colour, the first one on a tie.
+        for space in &machine.spaces {
+            let has = data
+                .spaces
+                .get(&space.id)
+                .is_some_and(|e| e.colour.is_some());
+            if has || space.label == HOME_SPACE {
+                continue;
+            }
+            let mut uses = [0usize; COLOUR_SLOTS];
+            for entry in data.spaces.values() {
+                if let Some(slot) = entry.colour.map(usize::from).filter(|s| *s < COLOUR_SLOTS) {
+                    uses[slot] += 1;
+                }
+            }
+            // `min_by_key` keeps the first of equal keys, which is the tie rule.
+            let slot = (0..COLOUR_SLOTS).min_by_key(|s| uses[*s]).unwrap_or(0);
+            if let Some(entry) = data.spaces.get_mut(&space.id) {
+                entry.colour = u8::try_from(slot).ok();
+                changed = true;
+            }
+        }
+        // Tabs with a split layout and panes with an alias count as seen.
+        for tab in machine.spaces.iter().flat_map(|s| s.tabs.iter()) {
+            if let Some(splits) = data.splits.get_mut(&tab.id)
+                && now.saturating_sub(splits.seen) >= TOUCH_SECONDS
+            {
+                splits.seen = now;
+                changed = true;
+            }
+        }
+        for pane in machine.spaces.iter().flat_map(|s| s.panes()) {
+            if let Some(entry) = self.data.panes.get_mut(&pane.address)
+                && now.saturating_sub(entry.seen) >= TOUCH_SECONDS
+            {
+                entry.seen = now;
+                changed = true;
+            }
+        }
+        self.dirty = before_dirty || changed;
+        changed
+    }
+
+    /// The colour slot of a space.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `space`: the space id.
+    ///
+    /// # Returns
+    /// A number from 0 to `COLOUR_SLOTS - 1`; 0 for the home space and for a space not known yet.
+    pub fn colour_slot(&self, machine: &str, space: &str) -> usize {
+        self.data
+            .machines
+            .get(machine)
+            .and_then(|m| m.spaces.get(space))
+            .and_then(|s| s.colour)
+            .map_or(0, usize::from)
+            .min(COLOUR_SLOTS - 1)
+    }
+
+    // ----- order, mode, fold ---------------------------------------------------------------------------------------
+
+    /// The order of the space cards of a machine.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `present`: the space ids now, in the core's order.
+    pub fn space_order(&self, machine: &str, present: &[String]) -> Vec<String> {
+        let saved = self
+            .data
+            .machines
+            .get(machine)
+            .map(|m| m.space_order.as_slice())
+            .unwrap_or_default();
+        ordered(present, saved)
+    }
+
+    /// Saves the order of the space cards of a machine.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `order`: every space id in the order the person wants.
+    pub fn set_space_order(&mut self, machine: &str, order: Vec<String>) {
+        if self.machine_mut(machine).space_order != order {
+            self.machine_mut(machine).space_order = order;
+            self.dirty = true;
+        }
+    }
+
+    /// The order of the tab groups inside a space's card.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `space`: the space id.
+    /// - `present`: the tab ids now, in the core's order.
+    pub fn tab_order(&self, machine: &str, space: &str, present: &[String]) -> Vec<String> {
+        let saved = self
+            .data
+            .machines
+            .get(machine)
+            .and_then(|m| m.spaces.get(space))
+            .map(|s| s.tab_order.as_slice())
+            .unwrap_or_default();
+        ordered(present, saved)
+    }
+
+    /// Saves the order of the tab groups inside a space's card.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `space`: the space id.
+    /// - `order`: every tab id in the order the person wants.
+    /// - `now`: unix seconds now.
+    pub fn set_tab_order(&mut self, machine: &str, space: &str, order: Vec<String>, now: u64) {
+        let entry = self.space_mut(machine, space);
+        if entry.tab_order != order {
+            entry.tab_order = order;
+            entry.seen = now;
+            self.dirty = true;
+        }
+    }
+
+    /// The order of the worktrees nested in a space's card.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `space`: the space id of the main checkout.
+    /// - `present`: the worktree space ids now, in the core's order.
+    pub fn worktree_order(&self, machine: &str, space: &str, present: &[String]) -> Vec<String> {
+        let saved = self
+            .data
+            .machines
+            .get(machine)
+            .and_then(|m| m.spaces.get(space))
+            .map(|s| s.worktree_order.as_slice())
+            .unwrap_or_default();
+        ordered(present, saved)
+    }
+
+    /// Saves the order of the worktrees nested in a space's card.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `space`: the space id of the main checkout.
+    /// - `order`: every worktree space id in the order the person wants.
+    /// - `now`: unix seconds now.
+    pub fn set_worktree_order(&mut self, machine: &str, space: &str, order: Vec<String>, now: u64) {
+        let entry = self.space_mut(machine, space);
+        if entry.worktree_order != order {
+            entry.worktree_order = order;
+            entry.seen = now;
+            self.dirty = true;
+        }
+    }
+
+    /// How the space list of a machine is arranged.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's name (`""` for this computer).
+    pub fn mode(&self, machine: &str) -> Mode {
+        self.data
+            .machines
+            .get(machine)
+            .map_or(Mode::Tree, |m| m.mode)
+    }
+
+    /// Chooses how the space list of a machine is arranged.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `mode`: the arrangement.
+    pub fn set_mode(&mut self, machine: &str, mode: Mode) {
+        if self.mode(machine) != mode {
+            self.machine_mut(machine).mode = mode;
+            self.dirty = true;
+        }
+    }
+
+    /// Whether the cards of a machine are folded.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's name (`""` for this computer).
+    pub fn fold(&self, machine: &str) -> bool {
+        self.data.machines.get(machine).is_some_and(|m| m.fold)
+    }
+
+    /// Folds or unfolds the cards of a machine.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `fold`: whether the cards are folded.
+    pub fn set_fold(&mut self, machine: &str, fold: bool) {
+        if self.fold(machine) != fold {
+            self.machine_mut(machine).fold = fold;
+            self.dirty = true;
+        }
+    }
+
+    // ----- worktree base, split layout -----------------------------------------------------------------------------
+
+    /// The branch a worktree made by Dogr was made from.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `space`: the worktree's space id.
+    pub fn base(&self, machine: &str, space: &str) -> Option<&str> {
+        self.data
+            .machines
+            .get(machine)?
+            .spaces
+            .get(space)?
+            .base
+            .as_deref()
+    }
+
+    /// Remembers the branch a worktree was made from.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `space`: the worktree's space id.
+    /// - `base`: the branch name.
+    /// - `now`: unix seconds now.
+    pub fn set_base(&mut self, machine: &str, space: &str, base: &str, now: u64) {
+        let base = base.trim().to_owned();
+        if self.base(machine, space) != Some(base.as_str()) {
+            let entry = self.space_mut(machine, space);
+            entry.base = (!base.is_empty()).then_some(base);
+            entry.seen = now;
+            self.dirty = true;
+        }
+    }
+
+    /// The split layout of a tab.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `tab`: the tab id.
+    pub fn splits(&self, machine: &str, tab: &str) -> Option<&SplitNode> {
+        self.data
+            .machines
+            .get(machine)?
+            .splits
+            .get(tab)
+            .map(|s| &s.tree)
+    }
+
+    /// Saves the split layout of a tab; `None` removes it (the tab is a single pane again).
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `tab`: the tab id.
+    /// - `tree`: the layout, or `None`.
+    /// - `now`: unix seconds now.
+    pub fn set_splits(&mut self, machine: &str, tab: &str, tree: Option<SplitNode>, now: u64) {
+        match tree {
+            Some(tree) => {
+                if self.splits(machine, tab) != Some(&tree) {
+                    self.machine_mut(machine)
+                        .splits
+                        .insert(tab.to_owned(), TabSplits { tree, seen: now });
+                    self.dirty = true;
+                }
+            }
+            None => {
+                if self.machine_mut(machine).splits.remove(tab).is_some() {
+                    self.dirty = true;
+                }
+            }
+        }
+    }
+
+    // ----- cleaning ------------------------------------------------------------------------------------------------
+
+    /// Deletes what was not seen for [`LIFE_SECONDS`]: spaces, split layouts and panes, and the ids of deleted spaces in
+    /// the order lists. A machine left with nothing is deleted too.
+    ///
+    /// # Parameters
+    /// - `now`: unix seconds now.
+    ///
+    /// # Returns
+    /// `true` when something was deleted.
+    // TEST:store::tests[old_entries_are_deleted_when_the_file_is_read, a_machine_left_with_nothing_is_deleted]
+    pub fn gc(&mut self, now: u64) -> bool {
+        let stale = |seen: u64| now.saturating_sub(seen) > LIFE_SECONDS;
+        let mut changed = false;
+        let panes = self.data.panes.len();
+        self.data.panes.retain(|_, p| !stale(p.seen));
+        changed |= panes != self.data.panes.len();
+        for machine in self.data.machines.values_mut() {
+            let (spaces, splits) = (machine.spaces.len(), machine.splits.len());
+            machine.spaces.retain(|_, s| !stale(s.seen));
+            machine.splits.retain(|_, s| !stale(s.seen));
+            if spaces != machine.spaces.len() || splits != machine.splits.len() {
+                changed = true;
+                // Copied out first: the spaces are changed in the loop below.
+                let alive: Vec<String> = machine.spaces.keys().cloned().collect();
+                machine.space_order.retain(|id| alive.contains(id));
+                for space in machine.spaces.values_mut() {
+                    space.worktree_order.retain(|id| alive.contains(id));
+                }
+            }
+        }
+        let machines = self.data.machines.len();
+        self.data
+            .machines
+            .retain(|_, m| *m != MachineData::default());
+        changed |= machines != self.data.machines.len();
+        if changed {
+            self.dirty = true;
+        }
+        changed
+    }
+
+    /// Forgets everything kept for a machine that was removed.
+    ///
+    /// # Parameters
+    /// - `machine`: its name (`""` is this computer, which cannot be removed; nothing happens then).
+    pub fn forget_machine(&mut self, machine: &str) {
+        if machine.is_empty() {
+            return;
+        }
+        let prefix = format!("{machine}/");
+        let panes = self.data.panes.len();
+        self.data
+            .panes
+            .retain(|address, _| !address.starts_with(&prefix));
+        let removed = self.data.machines.remove(machine).is_some();
+        if removed || panes != self.data.panes.len() {
+            self.dirty = true;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        ALIAS_LIMIT, FILE, LIFE_SECONDS, Mode, SplitDir, SplitNode, Store, VERSION, ordered,
+    };
+    use dogr_hc::world::{MachineWorld, Pane, Space, Tab};
+    use std::path::PathBuf;
+
+    /// A scratch folder that removes itself.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        /// Makes an empty folder with a name no other test uses.
+        fn new(name: &str) -> Scratch {
+            let dir =
+                std::env::temp_dir().join(format!("dogr-store-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Scratch(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Seven days and a second more than `LIFE_SECONDS` after time 1000.
+    const LATE: u64 = 1000 + LIFE_SECONDS + 1;
+
+    /// A pane with an address.
+    fn pane(address: &str) -> Pane {
+        Pane {
+            address: address.to_owned(),
+            agent: "shell",
+            status: dogr_hc::world::AgentStatus::Unknown,
+            failed: false,
+            cwd: "/x".to_owned(),
+            name: String::new(),
+            title: String::new(),
+            command: String::new(),
+        }
+    }
+
+    /// A machine whose spaces have the given ids and names; each space has one tab `<id>-t` with one pane `t<n>`.
+    fn machine(name: Option<&str>, spaces: &[(&str, &str)]) -> MachineWorld {
+        MachineWorld {
+            name: name.map(str::to_owned),
+            display: name.unwrap_or("this").to_owned(),
+            info: None,
+            spaces: spaces
+                .iter()
+                .enumerate()
+                .map(|(n, (id, label))| Space {
+                    id: (*id).to_owned(),
+                    label: (*label).to_owned(),
+                    named: false,
+                    folder: String::new(),
+                    tabs: vec![Tab {
+                        id: format!("{id}-t"),
+                        label: "1".to_owned(),
+                        named: false,
+                        panes: vec![pane(&format!("t{n}"))],
+                    }],
+                })
+                .collect(),
+        }
+    }
+
+    /// The colour slots of the spaces in order.
+    fn colours(store: &Store, ids: &[&str]) -> Vec<usize> {
+        ids.iter().map(|id| store.colour_slot("", id)).collect()
+    }
+
+    #[test]
+    fn a_missing_file_gives_an_empty_store() {
+        let dir = Scratch::new("missing");
+        let loaded = Store::load(Some(&dir.0), 1000);
+        assert!(loaded.problem.is_none());
+        assert_eq!(loaded.store.data().version, VERSION);
+        assert!(loaded.store.data().machines.is_empty());
+        assert!(!loaded.store.is_dirty());
+        // No folder at all keeps everything in memory.
+        let mut memory = Store::load(None, 1000).store;
+        memory.set_machine_alias("", "Home");
+        assert!(memory.flush().is_ok());
+    }
+
+    #[test]
+    fn save_then_load_gives_the_same_data() {
+        let dir = Scratch::new("round");
+        let mut store = Store::empty(Some(dir.0.clone()));
+        store.set_machine_alias("box", "Build box");
+        store.set_space_alias("box", "w1", "API", 1000);
+        store.set_pane_alias("box/t3", "tests", 1000);
+        store.set_base("", "w2", "main", 1000);
+        store.set_mode("box", Mode::Urgency);
+        store.set_fold("box", true);
+        store.set_space_order("box", vec!["w2".into(), "w1".into()]);
+        store.set_tab_order("box", "w1", vec!["b".into(), "a".into()], 1000);
+        store.set_worktree_order("box", "w1", vec!["w9".into()], 1000);
+        let tree = SplitNode::Split {
+            dir: SplitDir::Right,
+            ratio: 0.4,
+            first: Box::new(SplitNode::Leaf { pane: "t1".into() }),
+            second: Box::new(SplitNode::Split {
+                dir: SplitDir::Down,
+                ratio: 0.5,
+                first: Box::new(SplitNode::Leaf { pane: "t2".into() }),
+                second: Box::new(SplitNode::Leaf { pane: "t3".into() }),
+            }),
+        };
+        store.set_splits("box", "tab-1", Some(tree), 1000);
+        assert!(store.is_dirty());
+        store.flush().unwrap();
+        assert!(!store.is_dirty());
+        // The file starts with the version and leaves no temporary file behind.
+        let text = std::fs::read_to_string(dir.0.join(FILE)).unwrap();
+        assert!(
+            text.trim_start().starts_with("{\n  \"version\": 1"),
+            "{text}"
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(&dir.0)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(leftovers, vec![FILE.to_owned()]);
+        let loaded = Store::load(Some(&dir.0), 1000);
+        assert!(loaded.problem.is_none());
+        assert_eq!(loaded.store.data(), store.data());
+        assert_eq!(loaded.store.machine_alias("box"), Some("Build box"));
+        assert_eq!(loaded.store.pane_alias("box/t3"), Some("tests"));
+        assert_eq!(loaded.store.mode("box"), Mode::Urgency);
+        assert!(loaded.store.fold("box"));
+        assert_eq!(loaded.store.base("", "w2"), Some("main"));
+    }
+
+    #[test]
+    fn nothing_is_written_when_nothing_changed() {
+        let dir = Scratch::new("quiet");
+        let mut store = Store::empty(Some(dir.0.clone()));
+        store.flush().unwrap();
+        assert!(
+            !dir.0.join(FILE).exists(),
+            "an unchanged store writes no file"
+        );
+        store.set_machine_alias("box", "A");
+        store.flush().unwrap();
+        // The same values again are not changes.
+        store.set_machine_alias("box", "A");
+        store.set_mode("box", Mode::Tree);
+        store.set_fold("box", false);
+        store.set_pane_alias("t9", "", 1000);
+        assert!(!store.is_dirty());
+    }
+
+    #[test]
+    fn a_broken_file_is_kept_and_an_empty_store_is_used() {
+        let dir = Scratch::new("broken");
+        std::fs::write(dir.0.join(FILE), "{ not json").unwrap();
+        let loaded = Store::load(Some(&dir.0), 1000);
+        assert!(loaded.problem.is_some());
+        assert!(loaded.store.data().machines.is_empty());
+        let kept = std::fs::read_to_string(dir.0.join(format!("{FILE}.broken"))).unwrap();
+        assert_eq!(kept, "{ not json");
+    }
+
+    #[test]
+    fn a_newer_file_is_kept_aside() {
+        let dir = Scratch::new("newer");
+        std::fs::write(dir.0.join(FILE), r#"{"version": 99, "machines": {}}"#).unwrap();
+        let loaded = Store::load(Some(&dir.0), 1000);
+        assert!(loaded.problem.as_deref().unwrap().contains("newer"));
+        assert!(dir.0.join(format!("{FILE}.broken")).exists());
+    }
+
+    #[test]
+    fn unknown_and_missing_keys_are_tolerated() {
+        let dir = Scratch::new("tolerant");
+        std::fs::write(
+            dir.0.join(FILE),
+            r#"{"version": 1, "future": true, "machines": {"box": {"alias": "B", "extra": 1}}}"#,
+        )
+        .unwrap();
+        let loaded = Store::load(Some(&dir.0), 1000);
+        assert!(loaded.problem.is_none());
+        assert_eq!(loaded.store.machine_alias("box"), Some("B"));
+        assert_eq!(loaded.store.mode("box"), Mode::Tree);
+    }
+
+    #[test]
+    fn an_alias_is_trimmed_cut_and_cleared() {
+        let mut store = Store::empty(None);
+        store.set_machine_alias("", "  Office Mac  ");
+        assert_eq!(store.machine_alias(""), Some("Office Mac"));
+        store.set_machine_alias("", &"x".repeat(ALIAS_LIMIT + 50));
+        assert_eq!(
+            store.machine_alias("").map(|a| a.chars().count()),
+            Some(ALIAS_LIMIT)
+        );
+        store.set_machine_alias("", "   ");
+        assert_eq!(store.machine_alias(""), None);
+    }
+
+    #[test]
+    fn aliases_are_kept_per_entry() {
+        let mut store = Store::empty(None);
+        store.set_space_alias("box", "w1", "API", 1000);
+        store.set_space_alias("box", "w2", "Web", 1000);
+        store.set_pane_alias("t1", "local", 1000);
+        store.set_pane_alias("box/t1", "remote", 1000);
+        assert_eq!(store.space_alias("box", "w1"), Some("API"));
+        assert_eq!(
+            store.space_alias("", "w1"),
+            None,
+            "another machine has its own spaces"
+        );
+        assert_eq!(store.pane_alias("t1"), Some("local"));
+        assert_eq!(store.pane_alias("box/t1"), Some("remote"));
+        // An empty alias removes the pane entry altogether.
+        store.set_pane_alias("t1", "", 1000);
+        assert!(!store.data().panes.contains_key("t1"));
+    }
+
+    #[test]
+    fn the_first_six_spaces_take_the_six_colours_in_order() {
+        let mut store = Store::empty(None);
+        let ids = ["a", "b", "c", "d", "e", "f", "g"];
+        let spaces: Vec<(&str, &str)> = ids.iter().map(|i| (*i, *i)).collect();
+        assert!(store.sync(&machine(None, &spaces), 1000));
+        // The seventh starts over with the first colour (all six are used once).
+        assert_eq!(colours(&store, &ids), [0, 1, 2, 3, 4, 5, 0]);
+    }
+
+    #[test]
+    fn a_colour_stays_when_the_list_changes_around_it() {
+        let mut store = Store::empty(None);
+        store.sync(&machine(None, &[("a", "a"), ("b", "b")]), 1000);
+        // The same list again changes nothing.
+        assert!(!store.sync(&machine(None, &[("a", "a"), ("b", "b")]), 1001));
+        store.sync(&machine(None, &[("b", "b"), ("c", "c"), ("a", "a")]), 1002);
+        assert_eq!(colours(&store, &["a", "b", "c"]), [0, 1, 2]);
+    }
+
+    #[test]
+    fn a_vanished_space_frees_its_colour() {
+        let mut store = Store::empty(None);
+        store.sync(&machine(None, &[("a", "a"), ("b", "b"), ("c", "c")]), 1000);
+        // `a` (colour 0) is gone, so the next new space takes colour 0 again.
+        store.sync(&machine(None, &[("b", "b"), ("c", "c"), ("d", "d")]), 1001);
+        assert_eq!(store.colour_slot("", "d"), 0);
+        assert_eq!(store.data().machines[""].spaces["a"].colour, None);
+    }
+
+    #[test]
+    fn an_empty_list_changes_nothing() {
+        // A failed read lists no spaces; forgetting every colour then would reshuffle them on the next good read.
+        let mut store = Store::empty(None);
+        store.sync(&machine(None, &[("a", "a"), ("b", "b")]), 1000);
+        assert!(!store.sync(&machine(None, &[]), 1001));
+        assert_eq!(store.colour_slot("", "b"), 1);
+    }
+
+    #[test]
+    fn the_home_space_takes_no_colour() {
+        let mut store = Store::empty(None);
+        store.sync(&machine(None, &[("home", "~"), ("a", "a")]), 1000);
+        assert_eq!(store.data().machines[""].spaces["home"].colour, None);
+        // It still draws with the first colour, and it does not use one up.
+        assert_eq!(store.colour_slot("", "home"), 0);
+        assert_eq!(store.colour_slot("", "a"), 0);
+    }
+
+    #[test]
+    fn a_refresh_writes_seen_only_when_it_is_old() {
+        let mut store = Store::empty(None);
+        store.sync(&machine(None, &[("a", "a")]), 1000);
+        store.set_pane_alias("t0", "x", 1000);
+        store.flush().unwrap();
+        // Ten minutes later: nothing to write.
+        assert!(!store.sync(&machine(None, &[("a", "a")]), 1600));
+        assert!(!store.is_dirty());
+        // Two hours later the entries count as seen again, once.
+        assert!(store.sync(&machine(None, &[("a", "a")]), 1000 + 7200));
+        assert_eq!(store.data().machines[""].spaces["a"].seen, 8200);
+        assert_eq!(store.data().panes["t0"].seen, 8200);
+        assert!(store.is_dirty());
+    }
+
+    #[test]
+    fn a_saved_order_keeps_what_is_present_and_adds_what_is_new() {
+        let ids = |l: &[&str]| l.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        // `x` is gone, `c` is new: the person's order stays and `c` goes to the end.
+        assert_eq!(
+            ordered(&ids(&["a", "b", "c"]), &ids(&["b", "x", "a"])),
+            ids(&["b", "a", "c"])
+        );
+        assert_eq!(ordered(&ids(&["a", "b"]), &[]), ids(&["a", "b"]));
+        assert_eq!(ordered(&[], &ids(&["a"])), Vec::<String>::new());
+        // A repeated id is shown once.
+        assert_eq!(ordered(&ids(&["a"]), &ids(&["a", "a"])), ids(&["a"]));
+        let mut store = Store::empty(None);
+        store.set_space_order("", ids(&["b", "a"]));
+        assert_eq!(
+            store.space_order("", &ids(&["a", "b", "c"])),
+            ids(&["b", "a", "c"])
+        );
+    }
+
+    #[test]
+    fn old_entries_are_deleted_when_the_file_is_read() {
+        let dir = Scratch::new("old");
+        let mut store = Store::empty(Some(dir.0.clone()));
+        store.set_space_alias("box", "old", "Old", 1000);
+        store.set_space_alias("box", "new", "New", LATE - 10);
+        store.set_space_order("box", vec!["old".into(), "new".into()]);
+        store.set_pane_alias("box/t1", "old pane", 1000);
+        store.set_pane_alias("box/t2", "new pane", LATE - 10);
+        store.set_splits(
+            "box",
+            "tab-old",
+            Some(SplitNode::Leaf { pane: "t1".into() }),
+            1000,
+        );
+        store.flush().unwrap();
+        let loaded = Store::load(Some(&dir.0), LATE);
+        let store = loaded.store;
+        assert_eq!(store.space_alias("box", "old"), None);
+        assert_eq!(store.space_alias("box", "new"), Some("New"));
+        assert_eq!(store.pane_alias("box/t1"), None);
+        assert_eq!(store.pane_alias("box/t2"), Some("new pane"));
+        assert!(store.splits("box", "tab-old").is_none());
+        // The deleted space is also gone from the order list.
+        assert_eq!(
+            store.data().machines["box"].space_order,
+            vec!["new".to_owned()]
+        );
+        assert!(
+            store.is_dirty(),
+            "the clean-up is written at the next flush"
+        );
+    }
+
+    #[test]
+    fn a_machine_left_with_nothing_is_deleted() {
+        let mut store = Store::empty(None);
+        store.set_space_alias("box", "w", "X", 1000);
+        assert!(store.gc(LATE));
+        assert!(store.data().machines.is_empty());
+        // A machine with an alias stays however old: the alias has no `seen`.
+        store.set_machine_alias("box", "Build box");
+        assert!(!store.gc(LATE * 2));
+        assert_eq!(store.machine_alias("box"), Some("Build box"));
+    }
+
+    #[test]
+    fn forgetting_a_machine_drops_its_panes_too() {
+        let mut store = Store::empty(None);
+        store.set_machine_alias("box", "B");
+        store.set_pane_alias("box/t1", "x", 1000);
+        store.set_pane_alias("boxer/t1", "other machine", 1000);
+        store.set_pane_alias("t1", "local", 1000);
+        store.forget_machine("box");
+        assert_eq!(store.machine_alias("box"), None);
+        assert_eq!(store.pane_alias("box/t1"), None);
+        assert_eq!(store.pane_alias("boxer/t1"), Some("other machine"));
+        assert_eq!(store.pane_alias("t1"), Some("local"));
+        // This computer cannot be forgotten.
+        store.set_machine_alias("", "Mine");
+        store.forget_machine("");
+        assert_eq!(store.machine_alias(""), Some("Mine"));
+    }
+}

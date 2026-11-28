@@ -24,6 +24,7 @@ use crate::pop_window::{self, PopWindow};
 use crate::session::{self, Backend};
 use crate::settings::{self, SessionKind, Settings};
 use crate::settings_panel::{PanelState, SettingsEvent, SettingsPanel};
+use crate::store::{self, Store};
 use dogr_hc::machines::remove_machine;
 use dogr_hc::watch::Watch;
 use dogr_hc::world::{AgentStatus, Connection, MachineWorld, Pane, Space, World};
@@ -34,6 +35,7 @@ use dogr_term::view::TerminalView;
 use dogr_term::vt::{OptionAsAlt, Theme as TerminalTheme, Vt};
 use dogr_theme::catalog::Catalog;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel};
 use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::*;
@@ -104,6 +106,10 @@ pub struct Startup {
     pub config_dir: Option<std::path::PathBuf>,
     /// Set when the settings file could not be read (it was kept as `settings.json.broken`).
     pub settings_broken: bool,
+    /// Dogr's own names, order and splits, read from `workspace.json`.
+    pub store: Store,
+    /// Set when `workspace.json` could not be read (it was kept as `workspace.json.broken`).
+    pub store_broken: bool,
     /// The themes to choose from.
     pub catalog: Catalog,
     /// The colours of the theme in use at the start (the environment can name another than the saved one).
@@ -181,6 +187,12 @@ pub struct DogrApp {
     session_in_use: SessionKind,
     /// A sentence about the settings file for the settings panel.
     notice: Option<Notice>,
+    /// Whether `workspace.json` was unreadable at the start (the settings panel says so).
+    store_broken: bool,
+    /// Dogr's own names, order and splits; written to `workspace.json` after a change.
+    store: Store,
+    /// The name field of the rename page while it is open.
+    rename_input: Option<Entity<InputState>>,
     /// The settings panel while it is open.
     settings_panel: Option<Entity<SettingsPanel>>,
     /// The small pop window of a machine card while it is open (its details, or why it is offline).
@@ -210,6 +222,11 @@ enum InfoPop {
     },
     /// Why a machine cannot be reached (the red question mark on its card).
     Why {
+        /// The machine's key (see [`machine_key`]).
+        key: String,
+    },
+    /// The page that renames a machine (a local alias, see [`crate::store`]); the field is [`DogrApp::rename_input`].
+    Rename {
         /// The machine's key (see [`machine_key`]).
         key: String,
     },
@@ -245,6 +262,9 @@ impl DogrApp {
             catalog: startup.catalog,
             session_in_use: startup.session_in_use,
             notice: startup.settings_broken.then_some(Notice::Broken),
+            store_broken: startup.store_broken,
+            store: startup.store,
+            rename_input: None,
             settings_panel: None,
             pop_anchor: Point::default(),
             info_pop: None,
@@ -304,6 +324,12 @@ impl DogrApp {
     /// - `cx`: the view context.
     fn apply_world(&mut self, world: World, cx: &mut Context<Self>) {
         self.model.apply(world);
+        // Dogr's own entries follow what exists now (colours for new spaces, `seen` times); written only on a change.
+        let now = store::now_secs();
+        for machine in &self.model.world.machines {
+            self.store.sync(machine, now);
+        }
+        self.flush_store();
         self.resolve_pending(cx);
         // With no pane chosen (the first world, or the chosen pane was closed) the window shows a terminal at once.
         self.model.select_first_pane();
@@ -529,6 +555,109 @@ impl DogrApp {
             .detach();
     }
 
+    /// Writes `workspace.json` when something changed; a failure is shown in the settings panel instead of being lost.
+    fn flush_store(&mut self) {
+        match self.store.flush() {
+            Ok(()) => {
+                if matches!(self.notice, Some(Notice::SaveFailed(_))) {
+                    self.notice = None;
+                }
+            }
+            Err(why) => self.notice = Some(Notice::SaveFailed(why.to_string())),
+        }
+    }
+
+    /// The name a machine is shown under: the person's own name for it, else the name the core gives it.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine.
+    ///
+    /// # Returns
+    /// The name to show.
+    // TEST:store::tests[a_machine_alias_is_kept_and_cleared]
+    fn machine_title(&self, machine: &MachineWorld) -> String {
+        self.store
+            .machine_alias(machine_key(machine))
+            .map_or_else(|| machine.display.clone(), str::to_owned)
+    }
+
+    /// Opens the rename page of a machine inside the open details pop window, with the field filled with the current
+    /// alias and the keyboard in it.
+    ///
+    /// # Parameters
+    /// - `key`: the machine's key (see [`machine_key`]).
+    /// - `window`: the window (the input needs it).
+    /// - `cx`: the view context.
+    fn open_rename(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self
+            .store
+            .machine_alias(&key)
+            .unwrap_or_default()
+            .to_owned();
+        let placeholder = self
+            .model
+            .machine(&key)
+            .map(|m| m.display.clone())
+            .unwrap_or_default();
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder(placeholder);
+            state.set_value(current, window, cx);
+            state
+        });
+        // Enter saves, like the Save button.
+        let enter_key = key.clone();
+        cx.subscribe_in(
+            &input,
+            window,
+            move |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.save_rename(&enter_key, window, cx);
+                }
+            },
+        )
+        .detach();
+        let focus = input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        self.rename_input = Some(input);
+        self.info_pop = Some(InfoPop::Rename { key });
+        cx.notify();
+    }
+
+    /// Keeps the name typed in the rename page as the machine's alias (an empty field gives the core's name back) and
+    /// returns to the details.
+    ///
+    /// # Parameters
+    /// - `key`: the machine's key (see [`machine_key`]).
+    /// - `window`: the window (the keyboard goes back to the pop window).
+    /// - `cx`: the view context.
+    fn save_rename(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self
+            .rename_input
+            .as_ref()
+            .map(|i| i.read(cx).value().to_string())
+            .unwrap_or_default();
+        self.store.set_machine_alias(key, &text);
+        self.flush_store();
+        self.close_rename(key, window, cx);
+    }
+
+    /// Leaves the rename page for the details of the same machine.
+    ///
+    /// # Parameters
+    /// - `key`: the machine's key (see [`machine_key`]).
+    /// - `window`: the window (the keyboard goes back to the pop window, so that Esc still closes it).
+    /// - `cx`: the view context.
+    fn close_rename(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.rename_input = None;
+        window.focus(&self.pop_focus, cx);
+        self.info_pop = Some(InfoPop::Details {
+            key: key.to_owned(),
+            removing: false,
+        });
+        self.focus_pending = true;
+        cx.notify();
+    }
+
     /// Makes the core forget a machine (its terminals keep running there) and reads the machines again.
     ///
     /// # Parameters
@@ -538,6 +667,7 @@ impl DogrApp {
         let Some(core) = self.core.clone() else {
             return;
         };
+        let forgotten = name.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -546,6 +676,9 @@ impl DogrApp {
             let _ = this.update(cx, |app, cx| {
                 match result {
                     Ok(()) => {
+                        // Its local names, order and splits go with it.
+                        app.store.forget_machine(&forgotten);
+                        app.flush_store();
                         if let Some(watch) = &app.watch {
                             watch.refresh();
                         }
@@ -560,10 +693,18 @@ impl DogrApp {
 
     /// What the settings panel shows now.
     fn panel_state(&self) -> PanelState {
-        let notice = self.notice.as_ref().map(|n| match n {
-            Notice::Broken => t("desktop.settings.broken").to_string(),
-            Notice::SaveFailed(why) => tf("desktop.settings.saveFailed", &[why]).to_string(),
-        });
+        let mut notices: Vec<String> = self
+            .notice
+            .iter()
+            .map(|n| match n {
+                Notice::Broken => t("desktop.settings.broken").to_string(),
+                Notice::SaveFailed(why) => tf("desktop.settings.saveFailed", &[why]).to_string(),
+            })
+            .collect();
+        if self.store_broken {
+            notices.push(t("desktop.settings.workspaceBroken").to_string());
+        }
+        let notice = (!notices.is_empty()).then(|| notices.join("\n"));
         PanelState {
             settings: self.settings.clone(),
             session_in_use: self.session_in_use,
@@ -797,6 +938,7 @@ impl DogrApp {
         self.add = None;
         self.settings_panel = None;
         self.info_pop = None;
+        self.rename_input = None;
         self.focus_pending = true;
         cx.notify();
     }
@@ -823,6 +965,7 @@ impl DogrApp {
     ) {
         self.add = None;
         self.settings_panel = None;
+        self.rename_input = None;
         self.info_pop = Some(pop);
         self.pop_anchor = anchor;
         window.focus(&self.pop_focus, cx);
@@ -1186,6 +1329,13 @@ impl DogrApp {
             Some(info) if info.target.is_empty() => Self::machine_route(machine),
             Some(info) => SharedString::from(info.target.clone()),
         };
+        // A machine with a name of the person's own keeps the core's name beside the address, in brackets.
+        let title = self.machine_title(machine);
+        let address = if title == machine.display {
+            address
+        } else {
+            SharedString::from(format!("{address} ({})", machine.display))
+        };
         let route_icon = if machine.info.is_none() {
             IconName::HardDrive
         } else {
@@ -1288,7 +1438,7 @@ impl DogrApp {
                             .min_w_0()
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(machine.display.clone()),
+                            .child(title),
                     )
                     .child(info_button),
             )
@@ -1350,7 +1500,7 @@ impl DogrApp {
     fn info_content(&self, pop: &InfoPop, cx: &mut Context<Self>) -> AnyElement {
         let p = &self.palette;
         let key = match pop {
-            InfoPop::Details { key, .. } | InfoPop::Why { key } => key,
+            InfoPop::Details { key, .. } | InfoPop::Why { key } | InfoPop::Rename { key } => key,
         };
         let Some(machine) = self.model.machine(key) else {
             return div().into_any_element();
@@ -1379,6 +1529,67 @@ impl DogrApp {
                     )
                     .children(why.map(|why| div().text_color(p.blocked).child(why)))
                     .child(div().text_color(p.muted).child(t("offline.asleep")))
+                    .into_any_element()
+            }
+            InfoPop::Rename { .. } => {
+                // The core's own name stays visible: it is what "use the core's name" gives back.
+                let host = machine.display.clone();
+                let save_key = key.clone();
+                let host_key = key.clone();
+                let back_key = key.clone();
+                panel
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(t("machines.rename.title")),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(p.muted)
+                                    .child(t("machines.rename.field")),
+                            )
+                            .children(self.rename_input.as_ref().map(Input::new)),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(p.muted)
+                            .child(t("machines.rename.hint")),
+                    )
+                    .child(
+                        Button::new("machine-rename-host")
+                            .ghost()
+                            .label(tf("machines.rename.useHost %@", &[&host]))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.store.set_machine_alias(&host_key, "");
+                                this.flush_store();
+                                this.close_rename(&host_key, window, cx);
+                            })),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .justify_end()
+                            .child(
+                                Button::new("machine-rename-cancel")
+                                    .label(t("common.cancel"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.close_rename(&back_key, window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("machine-rename-save")
+                                    .primary()
+                                    .label(t("machines.rename.save"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.save_rename(&save_key, window, cx);
+                                    })),
+                            ),
+                    )
                     .into_any_element()
             }
             InfoPop::Details { removing: true, .. } => {
@@ -1472,12 +1683,28 @@ impl DogrApp {
                             cx.notify();
                         }))
                 });
+                let rename_key = key.clone();
                 panel
                     .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .truncate()
-                            .child(machine.display.clone()),
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate()
+                                    .child(self.machine_title(machine)),
+                            )
+                            .child(
+                                Button::new("machine-rename")
+                                    .ghost()
+                                    .label(t("machines.rename"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.open_rename(rename_key.clone(), window, cx);
+                                    })),
+                            ),
                     )
                     .children(rows)
                     .child(div().text_xs().text_color(p.muted).child(counts))
@@ -1641,9 +1868,14 @@ impl DogrApp {
             pane,
         ) {
             (Some(m), Some(s), Some(pn)) => {
-                format!("{} / {} \u{b7} {}", m.display, s.label, pn.agent)
+                format!(
+                    "{} / {} \u{b7} {}",
+                    self.machine_title(m),
+                    s.label,
+                    pn.agent
+                )
             }
-            (Some(m), _, _) => m.display.clone(),
+            (Some(m), _, _) => self.machine_title(m),
             _ => String::new(),
         };
         // The screen / chat switch: only the screen exists in version 1, the chat is kept for later.
@@ -1740,7 +1972,8 @@ impl Render for DogrApp {
             self.focus_pending = false;
         }
         // A pop window of a machine that was removed (here or elsewhere) has nothing left to show.
-        if let Some(InfoPop::Details { key, .. } | InfoPop::Why { key }) = &self.info_pop
+        if let Some(InfoPop::Details { key, .. } | InfoPop::Why { key } | InfoPop::Rename { key }) =
+            &self.info_pop
             && self.model.machine(key).is_none()
         {
             self.info_pop = None;

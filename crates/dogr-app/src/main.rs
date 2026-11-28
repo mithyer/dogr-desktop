@@ -66,6 +66,14 @@ fn main() {
         eprintln!("the settings file could not be read ({problem}); using the defaults");
     }
     let settings = loaded.map(|l| l.settings).unwrap_or_default();
+    // Dogr's own names, order and splits (workspace.json); a broken file starts empty and the settings page says so.
+    let workspace =
+        dogr_app::store::Store::load(config_dir.as_deref(), dogr_app::store::now_secs());
+    let store_broken = workspace.problem.is_some();
+    if let Some(problem) = &workspace.problem {
+        eprintln!("the workspace file could not be read ({problem}); starting empty");
+    }
+    let store = workspace.store;
     i18n::set_language(i18n::detect_with(Some(&settings.language)));
     let catalog = Catalog::new(config_dir.as_ref().map(|d| d.join("themes")).as_deref());
     let tokens = chosen_theme(&catalog, &settings);
@@ -116,6 +124,8 @@ fn main() {
                             settings,
                             config_dir,
                             settings_broken,
+                            store,
+                            store_broken,
                             catalog,
                             tokens,
                             session_in_use: kind,

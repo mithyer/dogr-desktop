@@ -36,7 +36,7 @@ Cargo.toml, rust-toolchain.toml   # one workspace; Rust 1.98.1; Zig 0.16.0 build
 vendor/ghostty/                   # git submodule (ghostty-org/ghostty, shallow, same commit as herdr-app); clone with --recursive
 docs/design.md                    # design, decisions, verification results, cleanup rules, rollback and risks (English; keep it current, see rule 11)
 tools/                            # clean-target.sh (+ test): cleanup of build output, run by the post-commit hook, see rule 10
-crates/dogr-app/                  # the binary: window, three-column screen (machines, spaces, terminal), settings page (settings.rs, settings_panel.rs), the pop-up control every panel opens in (pop_window.rs), the plan of the agent dots on a machine card (agent_dots.rs); texts from strings.csv
+crates/dogr-app/                  # the binary: window, three-column screen (machines, spaces, terminal), settings page (settings.rs, settings_panel.rs), the pop-up control every panel opens in (pop_window.rs), the plan of the agent dots on a machine card (agent_dots.rs); Dogr's own names, order and splits in `workspace.json` (store.rs); texts from strings.csv
 crates/ghostty-sys/               # generated bindings to libghostty-vt (build.rs runs Zig on vendor/ghostty; from herdr-app)
 crates/dogr-theme/                # themes: herdr-app's colour code (from herdr-app), the named colours, and the catalog of the shipped themes (embedded by build.rs, no GPUI)
 crates/dogr-term/                 # terminal screen state (vt.rs, links.rs) and its drawing (from herdr-app, see NOTICE)
