@@ -238,6 +238,17 @@ pub fn ordered(present: &[String], saved: &[String]) -> Vec<String> {
     out
 }
 
+/// The key a tab's split layout is kept under: the space's id and the tab's id. The tab id alone is not enough, because
+/// the core only promises that tab ids are unique inside a space.
+///
+/// # Parameters
+/// - `space`: the space id.
+/// - `tab`: the tab id.
+// TEST:store::tests[a_splits_key_names_the_space_and_the_tab]
+pub fn splits_key(space: &str, tab: &str) -> String {
+    format!("{space}/{tab}")
+}
+
 impl Store {
     /// An empty store that writes to a folder.
     ///
@@ -530,8 +541,12 @@ impl Store {
             }
         }
         // Tabs with a split layout and panes with an alias count as seen.
-        for tab in machine.spaces.iter().flat_map(|s| s.tabs.iter()) {
-            if let Some(splits) = data.splits.get_mut(&tab.id)
+        for (space, tab) in machine
+            .spaces
+            .iter()
+            .flat_map(|s| s.tabs.iter().map(move |t| (s, t)))
+        {
+            if let Some(splits) = data.splits.get_mut(&splits_key(&space.id, &tab.id))
                 && now.saturating_sub(splits.seen) >= TOUCH_SECONDS
             {
                 splits.seen = now;
@@ -711,7 +726,7 @@ impl Store {
     ///
     /// # Parameters
     /// - `machine`: the machine's name (`""` for this computer).
-    /// - `tab`: the tab id.
+    /// - `tab`: the tab's key, see [`splits_key`].
     pub fn splits(&self, machine: &str, tab: &str) -> Option<&SplitNode> {
         self.data
             .machines
@@ -725,7 +740,7 @@ impl Store {
     ///
     /// # Parameters
     /// - `machine`: the machine's name (`""` for this computer).
-    /// - `tab`: the tab id.
+    /// - `tab`: the tab's key, see [`splits_key`].
     /// - `tree`: the layout, or `None`.
     /// - `now`: unix seconds now.
     pub fn set_splits(&mut self, machine: &str, tab: &str, tree: Option<SplitNode>, now: u64) {
@@ -809,6 +824,7 @@ impl Store {
 mod tests {
     use super::{
         ALIAS_LIMIT, FILE, LIFE_SECONDS, Mode, SplitDir, SplitNode, Store, VERSION, ordered,
+        splits_key,
     };
     use dogr_hc::world::{MachineWorld, Pane, Space, Tab};
     use std::path::PathBuf;
@@ -1094,6 +1110,13 @@ mod tests {
         assert_eq!(store.data().machines[""].spaces["a"].seen, 8200);
         assert_eq!(store.data().panes["t0"].seen, 8200);
         assert!(store.is_dirty());
+    }
+
+    #[test]
+    fn a_splits_key_names_the_space_and_the_tab() {
+        assert_eq!(splits_key("sp1", "tb2"), "sp1/tb2");
+        // Two spaces may both have a tab "1": their layouts must not meet.
+        assert_ne!(splits_key("sp1", "1"), splits_key("sp2", "1"));
     }
 
     #[test]

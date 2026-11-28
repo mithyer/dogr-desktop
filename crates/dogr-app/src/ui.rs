@@ -25,6 +25,7 @@ use crate::reorder::Over;
 use crate::session::{self, Backend};
 use crate::settings::{self, SessionKind, Settings};
 use crate::settings_panel::{PanelState, SettingsEvent, SettingsPanel};
+use crate::split;
 use crate::store::{self, Store};
 use crate::unseen::Unseen;
 use crate::workspaces::{self, Card, Child, Inputs, PaneRow, UrgentRow};
@@ -53,8 +54,10 @@ use std::sync::Arc;
 mod drag_area;
 mod new_area;
 mod spaces_area;
+mod terminal_area;
 use self::new_area::{MenuPage, NewForm};
 use self::spaces_area::Page;
+use self::terminal_area::PendingSplit;
 
 /// Height of the thin bar at the top of each column, in logical pixels.
 const BAR_HEIGHT: f32 = 36.0;
@@ -193,6 +196,10 @@ pub struct DogrApp {
     pending_select: Option<(String, String)>,
     /// Give the chosen terminal the keyboard focus at the next frame (a hidden view lost it).
     focus_pending: bool,
+    /// Splits the person asked for whose new pane the core has not listed yet (see `terminal_area`).
+    pending_splits: Vec<PendingSplit>,
+    /// A divider drag changed a layout that is not written yet; the frame writes it when the drag is over.
+    divider_dirty: bool,
     /// The "add a machine" panel while it is open.
     add: Option<Entity<AddPanel>>,
     /// A problem to show over the terminal column (a failed call or a lost connection); empty while fine.
@@ -335,6 +342,8 @@ impl DogrApp {
             attaching: HashSet::new(),
             pending_select: None,
             focus_pending: true,
+            pending_splits: Vec::new(),
+            divider_dirty: false,
             add: None,
             status: String::new(),
             settings: startup.settings,
@@ -413,12 +422,36 @@ impl DogrApp {
     /// - `world`: the newest world.
     /// - `cx`: the view context.
     fn apply_world(&mut self, world: World, cx: &mut Context<Self>) {
+        // The chosen pane and the panes of its tab group before the change: when the pane is closed, the keyboard goes
+        // to one of its neighbours instead of jumping to the first pane of the machine.
+        let before = self
+            .model
+            .selection
+            .pane
+            .clone()
+            .zip(self.model.selected_tab().map(|t| {
+                t.panes
+                    .iter()
+                    .map(|p| p.address.clone())
+                    .collect::<Vec<_>>()
+            }));
         self.model.apply(world);
+        if let Some((gone, order)) = before
+            && self.model.selection.pane.is_none()
+        {
+            let alive: HashSet<&str> = self.model.addresses().into_iter().collect();
+            if let Some(next) = split::neighbour(&order, &gone, &alive) {
+                self.model.select_pane(&next);
+                self.focus_pending = true;
+            }
+        }
         // Dogr's own entries follow what exists now (colours for new spaces, `seen` times); written only on a change.
         let now = store::now_secs();
         for machine in &self.model.world.machines {
             self.store.sync(machine, now);
         }
+        // The split layouts follow the panes (a closed pane leaves its tree, a pane made elsewhere joins it).
+        self.settle_splits();
         self.flush_store();
         // Which agent panes finished while nobody looked (the chosen pane is looked at).
         self.unseen.update(
@@ -466,33 +499,36 @@ impl DogrApp {
         cx.notify();
     }
 
-    /// Attaches the chosen pane's terminal when it is not attached yet. The call waits on the core, so it runs on the
-    /// background executor; the view is built when the answer is back.
+    /// Attaches the terminals of the shown tab group that are not attached yet: every pane that is drawn needs its
+    /// screen. The call waits on the core, so it runs on the background executor; the view is built when the answer is
+    /// back.
     ///
     /// # Parameters
     /// - `cx`: the view context.
     fn ensure_attached(&mut self, cx: &mut Context<Self>) {
-        let (Some(core), Some(address)) = (self.core.clone(), self.model.selection.pane.clone())
-        else {
+        let Some(core) = self.core.clone() else {
             return;
         };
-        if self.panes.contains_key(&address) || !self.attaching.insert(address.clone()) {
-            return;
+        for address in self.shown_panes() {
+            if self.panes.contains_key(&address) || !self.attaching.insert(address.clone()) {
+                continue;
+            }
+            let core = core.clone();
+            cx.spawn(async move |this, cx| {
+                let (size_core, target) = (core.clone(), address.clone());
+                let result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let (cols, rows) = session::START_SIZE;
+                        size_core
+                            .attach(&target, cols, rows, json!({}))
+                            .map_err(|e| e.to_string())
+                    })
+                    .await;
+                let _ = this.update(cx, |app, cx| app.attached(address, core, result, cx));
+            })
+            .detach();
         }
-        cx.spawn(async move |this, cx| {
-            let (size_core, target) = (core.clone(), address.clone());
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    let (cols, rows) = session::START_SIZE;
-                    size_core
-                        .attach(&target, cols, rows, json!({}))
-                        .map_err(|e| e.to_string())
-                })
-                .await;
-            let _ = this.update(cx, |app, cx| app.attached(address, core, result, cx));
-        })
-        .detach();
     }
 
     /// The answer of an attach: builds the terminal view and starts feeding it.
@@ -1834,94 +1870,6 @@ impl DogrApp {
         }
     }
 
-    /// The terminal column: a bar with the pane's place and the view switch, and the terminal below.
-    ///
-    /// # Parameters
-    /// - `_cx`: the view context.
-    fn terminal_column(&self, _cx: &mut Context<Self>) -> AnyElement {
-        let p = &self.palette;
-        let pane = self.model.selected_pane();
-        // Where the pane is: data, not language, so it is shown as it is.
-        let place: String = match (
-            self.model.selected_machine(),
-            self.model.selected_space(),
-            pane,
-        ) {
-            (Some(m), Some(s), Some(pn)) => {
-                format!(
-                    "{} / {} \u{b7} {}",
-                    self.machine_title(m),
-                    s.label,
-                    pn.agent
-                )
-            }
-            (Some(m), _, _) => self.machine_title(m),
-            _ => String::new(),
-        };
-        // The screen / chat switch: only the screen exists in version 1, the chat is kept for later.
-        let switch = h_flex()
-            .gap_1()
-            .child(
-                div()
-                    .px_2()
-                    .rounded_sm()
-                    .bg(p.selected)
-                    .text_xs()
-                    .child(t("pane.mode.screen")),
-            )
-            .child(
-                div()
-                    .px_2()
-                    .rounded_sm()
-                    .text_xs()
-                    .text_color(p.dim)
-                    .child(t("pane.mode.chat")),
-            )
-            .into_any_element();
-        let attached = pane.and_then(|pane| self.panes.get(&pane.address));
-        let content: AnyElement = match (pane, attached) {
-            (Some(_), Some(terminal)) => div()
-                .size_full()
-                .child(terminal.view.clone())
-                .into_any_element(),
-            (Some(_), None) => self.blank(t("common.loading")),
-            (None, _) if self.model.selection.machine.is_none() => {
-                self.blank(t("blank.terminal.machine"))
-            }
-            (None, _) => self.blank(t("blank.terminal.pane")),
-        };
-        // A problem of this terminal, or else of the whole connection.
-        let problem = attached
-            .and_then(|terminal| terminal.problem.clone())
-            .or_else(|| (!self.status.is_empty()).then(|| self.status.clone()));
-        v_flex()
-            .size_full()
-            .bg(p.background)
-            .child(self.bar(
-                div().flex_1().truncate().text_color(p.muted).child(place),
-                pane.map(|_| switch),
-            ))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .relative()
-                    .child(content)
-                    // A problem, in the corner, over the screen.
-                    .children(problem.map(|problem| {
-                        div()
-                            .absolute()
-                            .top_0()
-                            .right_0()
-                            .p_1()
-                            .text_xs()
-                            .text_color(p.blocked)
-                            .child(problem)
-                    })),
-            )
-            .into_any_element()
-    }
-
     /// A centred hint for an empty column.
     ///
     /// # Parameters
@@ -1970,9 +1918,13 @@ impl Render for DogrApp {
                 self.focus_pending = true;
             }
         }
-        // A pane that is chosen counts as seen: a finished turn there is no longer news.
-        if let Some(address) = self.model.selection.pane.clone() {
+        // A pane that is drawn counts as seen: a finished turn there is no longer news.
+        for address in self.shown_panes() {
             self.unseen.see(&address);
+        }
+        // A divider that was dragged is written once the pointer is let go.
+        if !cx.has_active_drag() {
+            self.finish_divider_drag();
         }
         let columns = layout::columns(f32::from(window.viewport_size().width));
         // A folded machines column draws no buttons: forget where they were so a pop window does not point at the air.

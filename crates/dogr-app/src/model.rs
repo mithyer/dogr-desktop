@@ -5,7 +5,7 @@
 //! (workspaces) and a space has panes (the agents and shells). Choosing another machine forgets the chosen space and
 //! pane; choosing a pane also chooses its space. When the world changes, whatever is still there stays chosen.
 
-use dogr_hc::world::{AgentStatus, MachineWorld, Pane, Space, World};
+use dogr_hc::world::{AgentStatus, MachineWorld, Pane, Space, Tab, World};
 
 /// A machine's key: its name, or the empty string for the machine the core runs on.
 pub type MachineKey = String;
@@ -132,6 +132,18 @@ impl Model {
             .iter()
             .flat_map(Space::panes)
             .find(|p| p.address == address)
+    }
+
+    /// The tab group of the chosen pane: the panes that share the terminal column (several panes are drawn as a split
+    /// layout, see [`crate::split`]).
+    ///
+    /// TEST:model::tests[the_chosen_tab_is_the_one_holding_the_chosen_pane]
+    pub fn selected_tab(&self) -> Option<&Tab> {
+        let address = self.selection.pane.as_deref()?;
+        self.selected_space()?
+            .tabs
+            .iter()
+            .find(|t| t.panes.iter().any(|p| p.address == address))
     }
 
     /// Chooses a machine. Choosing another one forgets the chosen space and pane; choosing the same one changes nothing.
@@ -341,6 +353,19 @@ mod tests {
         // A pane of another machine is ignored.
         model.select_pane("box/t1");
         assert_eq!(model.selection.pane.as_deref(), Some("t3"));
+    }
+
+    #[test]
+    fn the_chosen_tab_is_the_one_holding_the_chosen_pane() {
+        let mut model = Model::new(world());
+        assert!(model.selected_tab().is_none());
+        model.select_pane("t2");
+        let tab = model.selected_tab().expect("the tab of t2");
+        assert_eq!(tab.id, "sp1-tab");
+        assert_eq!(tab.panes.len(), 2);
+        // Choosing a space that does not hold the pane leaves no pane and so no tab.
+        model.select_space("sp2");
+        assert!(model.selected_tab().is_none());
     }
 
     #[test]
