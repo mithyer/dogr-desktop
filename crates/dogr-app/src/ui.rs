@@ -14,6 +14,7 @@
 //! from the core or from a program (names, folders, titles, why a machine is unreachable) are shown as they are.
 // TEST:model::tests, session::tests, add_panel::tests (the logic here is thin; the behaviour was checked live)
 use crate::add_panel::{AddEvent, AddPanel};
+use crate::agent_dots::{self, DOTS_PER_ROW, DotPlan, Level, MAX_ROWS};
 use crate::core_io::CoreIo;
 use crate::i18n::{t, tf};
 use crate::layout::{self, MACHINES_RANGE, SPACES_RANGE};
@@ -32,6 +33,7 @@ use dogr_term::paint::GridFont;
 use dogr_term::view::TerminalView;
 use dogr_term::vt::{OptionAsAlt, Theme as TerminalTheme, Vt};
 use dogr_theme::catalog::Catalog;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel};
 use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::*;
@@ -181,6 +183,8 @@ pub struct DogrApp {
     notice: Option<Notice>,
     /// The settings panel while it is open.
     settings_panel: Option<Entity<SettingsPanel>>,
+    /// The small pop window of a machine card while it is open (its details, or why it is offline).
+    info_pop: Option<InfoPop>,
     /// The place the open pop window points at (window coordinates).
     pop_anchor: Point<Pixels>,
     /// The focus of the pop window: the keyboard goes here when it opens, and Esc closes it while the focus is inside.
@@ -189,6 +193,26 @@ pub struct DogrApp {
     gear_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Where the "add a machine" button was last drawn.
     add_bounds: Rc<Cell<Bounds<Pixels>>>,
+}
+
+/// The terminal program every machine of this build runs (the core). The capsule on a card and the details show it.
+const MUX_NAME: &str = "herdr-core";
+
+/// The small pop windows that belong to a machine card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum InfoPop {
+    /// The details of a machine. `removing` is true while the page asks "Remove this machine?".
+    Details {
+        /// The machine's key (see [`machine_key`]).
+        key: String,
+        /// Whether the page shows the question before the machine is removed.
+        removing: bool,
+    },
+    /// Why a machine cannot be reached (the red question mark on its card).
+    Why {
+        /// The machine's key (see [`machine_key`]).
+        key: String,
+    },
 }
 
 impl DogrApp {
@@ -223,6 +247,7 @@ impl DogrApp {
             notice: startup.settings_broken.then_some(Notice::Broken),
             settings_panel: None,
             pop_anchor: Point::default(),
+            info_pop: None,
             pop_focus: cx.focus_handle(),
             gear_bounds: Rc::new(Cell::new(Bounds::default())),
             add_bounds: Rc::new(Cell::new(Bounds::default())),
@@ -572,6 +597,7 @@ impl DogrApp {
             return;
         }
         self.add = None;
+        self.info_pop = None;
         self.pop_anchor = anchor;
         // The settings page has no input of its own that takes the keyboard, so the pop window does (Esc works then).
         window.focus(&self.pop_focus, cx);
@@ -730,6 +756,7 @@ impl DogrApp {
             return;
         }
         self.settings_panel = None;
+        self.info_pop = None;
         self.pop_anchor = anchor;
         let palette = self.palette.clone();
         let panel = cx.new(|cx| AddPanel::new(core, palette, window, cx));
@@ -769,7 +796,36 @@ impl DogrApp {
     fn close_pop(&mut self, cx: &mut Context<Self>) {
         self.add = None;
         self.settings_panel = None;
+        self.info_pop = None;
         self.focus_pending = true;
+        cx.notify();
+    }
+
+    /// Whether a pop window is open (the terminal does not take the keyboard back while one is).
+    fn pop_open(&self) -> bool {
+        self.add.is_some() || self.settings_panel.is_some() || self.info_pop.is_some()
+    }
+
+    /// Opens a small pop window of a machine card, pointing at the place that was clicked. Another pop window that is
+    /// open closes: only one is open at a time.
+    ///
+    /// # Parameters
+    /// - `pop`: what to show.
+    /// - `anchor`: the place to point at, in window coordinates.
+    /// - `window`: the window (the keyboard goes to the pop window, so Esc works).
+    /// - `cx`: the view context.
+    fn open_info(
+        &mut self,
+        pop: InfoPop,
+        anchor: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.add = None;
+        self.settings_panel = None;
+        self.info_pop = Some(pop);
+        self.pop_anchor = anchor;
+        window.focus(&self.pop_focus, cx);
         cx.notify();
     }
 
@@ -786,7 +842,9 @@ impl DogrApp {
         } else if let Some(settings) = &self.settings_panel {
             (settings.clone().into_any_element(), 520.0)
         } else {
-            return None;
+            // A machine card's small pop window; `?` ends the function when none is open.
+            let info = self.info_pop.clone()?;
+            (self.info_content(&info, cx), 340.0)
         };
         let app = cx.entity();
         Some(
@@ -944,6 +1002,42 @@ impl DogrApp {
             }))
             .child(Icon::new(IconName::Settings).size_4())
             .child(Self::track_bounds(self.gear_bounds.clone()));
+        // No machine at all: say so and offer the one thing to do about it.
+        let body: AnyElement = if cards.is_empty() {
+            v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .p_4()
+                .text_center()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(t("machines.empty.title")),
+                )
+                .child(div().text_color(p.muted).child(t("machines.empty.detail")))
+                .child(
+                    Button::new("empty-add")
+                        .primary()
+                        .label(t("machines.empty.action"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let anchor = Self::below(&this.add_bounds, window);
+                            this.open_add(anchor, window, cx);
+                        })),
+                )
+                .into_any_element()
+        } else {
+            v_flex()
+                .id("machines-list")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p_2()
+                .gap_2()
+                .children(cards)
+                .into_any_element()
+        };
         v_flex()
             .size_full()
             .bg(p.popover)
@@ -961,23 +1055,116 @@ impl DogrApp {
                                 .text_color(p.muted)
                                 .child(self.model.world.machines.len().to_string()),
                         ),
-                    Some(h_flex().gap_1().child(gear).child(add).into_any_element()),
+                    Some(h_flex().gap_1().child(add).child(gear).into_any_element()),
                 ),
             )
-            .child(
-                v_flex()
-                    .id("machines-list")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .p_2()
-                    .gap_2()
-                    .children(cards),
-            )
+            .child(body)
             .into_any_element()
     }
 
-    /// One machine's card: its name, how far it can be reached, and its counts.
+    /// The state of a machine's line as a picture, a word and a colour (the same on its card and in its details).
+    ///
+    /// # Parameters
+    /// - `machine`: the machine. The one the core runs on has no connection line: it is always here.
+    ///
+    /// # Returns
+    /// The picture, the word (a translated text) and the theme colour of the state.
+    fn machine_state(&self, machine: &MachineWorld) -> (IconName, SharedString, Hsla) {
+        let p = &self.palette;
+        match machine.info.as_ref().map(|i| &i.connection) {
+            None | Some(Connection::Connected) => {
+                (IconName::CircleCheck, t("machines.state.online"), p.accent)
+            }
+            Some(Connection::Connecting) => {
+                (IconName::Loader, t("machines.state.connecting"), p.working)
+            }
+            Some(Connection::NeedsLogin) => (
+                IconName::CircleAlert,
+                t("desktop.machines.state.needsLogin"),
+                p.blocked,
+            ),
+            Some(Connection::Unreachable | Connection::Other(_)) => {
+                (IconName::CircleX, t("machines.state.offline"), p.idle)
+            }
+        }
+    }
+
+    /// How a machine is reached, in words of the screens: "This computer", "SSH" or "Command".
+    ///
+    /// # Parameters
+    /// - `machine`: the machine.
+    fn machine_route(machine: &MachineWorld) -> SharedString {
+        match machine.info.as_ref() {
+            None => t("desktop.machines.route.local"),
+            Some(info) if info.via => t("desktop.machines.route.command"),
+            Some(_) => t("add.method.ssh"),
+        }
+    }
+
+    /// The theme colour of an agent level (a dot on a machine card).
+    ///
+    /// # Parameters
+    /// - `level`: how urgent the agent is.
+    fn level_colour(&self, level: Level) -> Hsla {
+        let p = &self.palette;
+        match level {
+            Level::Needs => p.blocked,
+            Level::Ready => p.done,
+            Level::Working => p.working,
+            Level::Recent => p.idle,
+        }
+    }
+
+    /// The dots of a machine's agents: one per agent while there are few, else one count per level.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine.
+    ///
+    /// # Returns
+    /// The element, or `None` when the machine has no agent.
+    ///
+    /// TEST:agent_dots[nine_dots_are_five_and_four, a_full_plan_turns_into_counts]
+    fn agent_dots(&self, machine: &MachineWorld) -> Option<AnyElement> {
+        let levels = agent_dots::levels(machine);
+        if levels.is_empty() {
+            return None;
+        }
+        let p = &self.palette;
+        Some(match agent_dots::plan(&levels, DOTS_PER_ROW, MAX_ROWS) {
+            DotPlan::Dots(rows) => v_flex()
+                .gap_1()
+                .items_end()
+                .children(rows.into_iter().map(|row| {
+                    h_flex()
+                        .gap_1()
+                        .children(row.into_iter().map(|l| Self::dot(self.level_colour(l))))
+                }))
+                .into_any_element(),
+            DotPlan::Counts(counts) => h_flex()
+                .gap_2()
+                .flex_wrap()
+                .justify_end()
+                .children(counts.into_iter().map(|(level, count)| {
+                    h_flex()
+                        .gap_1()
+                        .items_center()
+                        .child(Self::dot(self.level_colour(level)))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(p.muted)
+                                .child(format!("\u{d7}{count}")),
+                        )
+                }))
+                .into_any_element(),
+        })
+    }
+
+    /// One machine's card: its name and route, how far it can be reached, and what runs on it.
+    ///
+    /// A click chooses the machine (and, on a machine that was not chosen, its first space and pane); the info button
+    /// or a right click opens its details at the place that was clicked; the red question mark of an offline machine
+    /// says why it cannot be reached.
     ///
     /// # Parameters
     /// - `index`: the card's place in the column (for the element id).
@@ -992,34 +1179,77 @@ impl DogrApp {
         let p = &self.palette;
         let key = machine_key(machine).to_owned();
         let chosen = self.model.selection.machine.as_deref() == Some(key.as_str());
-        // The machine the core runs on has no connection line: it is always here.
-        let (state_text, state_colour) = match machine.info.as_ref().map(|i| &i.connection) {
-            None | Some(Connection::Connected) => (t("machines.state.online"), p.accent),
-            Some(Connection::Connecting) => (t("machines.state.connecting"), p.working),
-            Some(Connection::NeedsLogin) => (t("desktop.machines.state.needsLogin"), p.blocked),
-            Some(Connection::Unreachable | Connection::Other(_)) => {
-                (t("machines.state.offline"), p.idle)
-            }
+        let (state_icon, state_text, state_colour) = self.machine_state(machine);
+        // Where it is: nothing to say for this computer beyond its name; an added machine shows how it is reached.
+        let address = match machine.info.as_ref() {
+            None => t("desktop.machines.route.local"),
+            Some(info) if info.target.is_empty() => Self::machine_route(machine),
+            Some(info) => SharedString::from(info.target.clone()),
         };
-        // How to reach it and why it cannot be reached: words of the core, shown as they are.
-        let target = machine
+        let route_icon = if machine.info.is_none() {
+            IconName::HardDrive
+        } else {
+            IconName::Globe
+        };
+        // The question mark is for a machine that cannot be reached; a machine that is still dialling has nothing to explain.
+        let why_key = machine
             .info
             .as_ref()
-            .map(|i| i.target.clone())
-            .filter(|s| !s.is_empty());
-        let why = machine
-            .info
-            .as_ref()
-            .filter(|i| !matches!(i.connection, Connection::Connected))
-            .map(|i| i.why.clone())
-            .filter(|s| !s.is_empty());
+            .filter(|i| !matches!(i.connection, Connection::Connected | Connection::Connecting))
+            .map(|_| key.clone());
         let counts = tf(
             "machines.counts %lld %lld",
             &[&machine.spaces.len(), &machine.pane_count()],
         );
-        let attention = crate::model::attention_count(machine);
-        let removable = chosen.then(|| machine.name.clone()).flatten();
+        let dots = self.agent_dots(machine);
         let select_key = key.clone();
+        let info_key = key.clone();
+        let menu_key = key.clone();
+        let why_button = why_key.map(|why_key| {
+            div()
+                .id(("machine-why", index))
+                .size(px(16.0))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .border_1()
+                .border_color(p.blocked)
+                .text_xs()
+                .text_color(p.blocked)
+                .cursor_pointer()
+                .hover(|s| s.bg(p.hover))
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    let pop = InfoPop::Why {
+                        key: why_key.clone(),
+                    };
+                    this.open_info(pop, event.position(), window, cx);
+                }))
+                .child("?")
+        });
+        let info_button = div()
+            .id(("machine-info", index))
+            .size(px(20.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_sm()
+            .text_color(p.muted)
+            .hover(|s| s.bg(p.hover).text_color(p.foreground))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                // The card below the button must not take the click as its own.
+                cx.stop_propagation();
+                let pop = InfoPop::Details {
+                    key: info_key.clone(),
+                    removing: false,
+                };
+                this.open_info(pop, event.position(), window, cx);
+            }))
+            .child(Icon::new(IconName::Info).size_4());
         v_flex()
             .id(("machine", index))
             .gap_1()
@@ -1031,56 +1261,230 @@ impl DogrApp {
             .hover(|s| s.bg(p.hover))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
+                // Choosing another machine takes its first space and pane; the chosen one stays as it is.
                 this.model.select_machine(&select_key);
                 this.model.select_first_pane();
                 this.focus_pending = true;
                 this.ensure_attached(cx);
                 cx.notify();
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    let pop = InfoPop::Details {
+                        key: menu_key.clone(),
+                        removing: false,
+                    };
+                    this.open_info(pop, event.position, window, cx);
+                }),
+            )
             .child(
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .child(Self::dot(state_colour))
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(machine.display.clone()),
-                    ),
+                    )
+                    .child(info_button),
+            )
+            // The way in: a picture of it and where it leads.
+            .child(
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .text_color(p.muted)
+                    .child(Icon::new(route_icon).size_3().flex_none())
+                    .child(div().min_w_0().text_xs().truncate().child(address)),
             )
             .child(
-                div()
-                    .text_xs()
-                    .text_color(p.muted)
-                    .truncate()
-                    .child(state_text),
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .child(Icon::new(state_icon).size_3().text_color(state_colour))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(state_colour)
+                            .truncate()
+                            .child(state_text),
+                    )
+                    .children(why_button),
             )
-            .children(
-                target.map(|target| div().text_xs().text_color(p.muted).truncate().child(target)),
-            )
-            .children(why.map(|why| div().text_xs().text_color(p.blocked).child(why)))
             .child(div().text_xs().text_color(p.muted).truncate().child(counts))
-            .children((attention > 0).then(|| {
-                div()
-                    .text_xs()
-                    .text_color(p.blocked)
-                    .child(tf("machines.attention %lld", &[&attention]))
-            }))
-            .children(removable.map(|name| {
-                div()
-                    .id(("remove-machine", index))
-                    .text_xs()
-                    .text_color(p.muted)
-                    .underline()
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.remove_machine(name.clone(), cx);
+            // The terminal program (of a machine that answers; this build only knows herdr-core) and the agent dots. The
+            // column is narrow, so the two wrap onto two lines when they do not fit side by side.
+            .children((machine.connected() || dots.is_some()).then(|| {
+                h_flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_1()
+                    .children(machine.connected().then(|| {
+                        div()
+                            .flex_none()
+                            .px_2()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(p.border)
+                            .text_xs()
+                            .text_color(p.muted)
+                            .child(MUX_NAME)
                     }))
-                    .child(t("machines.forget"))
+                    .children(dots)
             }))
+    }
+
+    /// The content of a machine card's pop window.
+    ///
+    /// # Parameters
+    /// - `pop`: what to show.
+    /// - `cx`: the view context (the button handlers).
+    ///
+    /// # Returns
+    /// The content; empty when the machine is gone (the window closes it at the next frame).
+    fn info_content(&self, pop: &InfoPop, cx: &mut Context<Self>) -> AnyElement {
+        let p = &self.palette;
+        let key = match pop {
+            InfoPop::Details { key, .. } | InfoPop::Why { key } => key,
+        };
+        let Some(machine) = self.model.machine(key) else {
+            return div().into_any_element();
+        };
+        // A small block: a quiet label above its value.
+        let row = |label: SharedString, value: AnyElement| {
+            v_flex()
+                .gap_0p5()
+                .child(div().text_xs().text_color(p.muted).child(label))
+                .child(div().child(value))
+        };
+        let panel = v_flex().gap_3().p_4();
+        match pop {
+            InfoPop::Why { .. } => {
+                // The core's own words come first, as they are; then the usual causes.
+                let why = machine
+                    .info
+                    .as_ref()
+                    .map(|i| i.why.clone())
+                    .filter(|w| !w.is_empty());
+                panel
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(t("offline.why")),
+                    )
+                    .children(why.map(|why| div().text_color(p.blocked).child(why)))
+                    .child(div().text_color(p.muted).child(t("offline.asleep")))
+                    .into_any_element()
+            }
+            InfoPop::Details { removing: true, .. } => {
+                let name = machine.name.clone().unwrap_or_default();
+                let back = key.clone();
+                panel
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(t("machines.forget.confirm.title")),
+                    )
+                    .child(
+                        div()
+                            .text_color(p.muted)
+                            .child(t("desktop.machines.forget.message")),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .justify_end()
+                            .child(
+                                Button::new("machine-forget-cancel")
+                                    .label(t("common.cancel"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.info_pop = Some(InfoPop::Details {
+                                            key: back.clone(),
+                                            removing: false,
+                                        });
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("machine-forget-confirm")
+                                    .danger()
+                                    .label(t("common.remove"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.close_pop(cx);
+                                        this.remove_machine(name.clone(), cx);
+                                    })),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            InfoPop::Details { .. } => {
+                let (state_icon, state_text, state_colour) = self.machine_state(machine);
+                let info = machine.info.as_ref();
+                let state = h_flex()
+                    .gap_1()
+                    .items_center()
+                    .text_color(state_colour)
+                    .child(Icon::new(state_icon).size_4())
+                    .child(state_text);
+                let mux = match info.map(|i| i.version.as_str()).filter(|v| !v.is_empty()) {
+                    Some(version) => format!("{MUX_NAME} {version}"),
+                    None => MUX_NAME.to_owned(),
+                };
+                let counts = tf(
+                    "machines.counts %lld %lld",
+                    &[&machine.spaces.len(), &machine.pane_count()],
+                );
+                let mut rows = vec![row(t("pane.details.status"), state.into_any_element())];
+                // What the other core calls itself and the address are words of the service: shown as they are.
+                if let Some(info) = info.filter(|i| !i.host.is_empty()) {
+                    rows.push(row(
+                        t("machine.details.host"),
+                        info.host.clone().into_any_element(),
+                    ));
+                }
+                rows.push(row(
+                    t("machine.details.connection"),
+                    Self::machine_route(machine).into_any_element(),
+                ));
+                if let Some(info) = info.filter(|i| !i.target.is_empty()) {
+                    rows.push(row(
+                        t("machine.details.address"),
+                        info.target.clone().into_any_element(),
+                    ));
+                }
+                rows.push(row(t("machine.details.mux"), mux.into_any_element()));
+                // Only an added machine can be removed; the one the core runs on is always there.
+                let forget = machine.name.is_some().then(|| {
+                    let key = key.clone();
+                    Button::new("machine-forget")
+                        .danger()
+                        .label(t("machines.forget"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.info_pop = Some(InfoPop::Details {
+                                key: key.clone(),
+                                removing: true,
+                            });
+                            cx.notify();
+                        }))
+                });
+                panel
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate()
+                            .child(machine.display.clone()),
+                    )
+                    .children(rows)
+                    .child(div().text_xs().text_color(p.muted).child(counts))
+                    .children(forget.map(|b| h_flex().justify_end().child(b)))
+                    .into_any_element()
+            }
+        }
     }
 
     /// The spaces column: the chosen machine's spaces with their panes.
@@ -1328,13 +1732,19 @@ impl Render for DogrApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Give the chosen terminal the keyboard once it exists; while the add panel is open its inputs keep it.
         if self.focus_pending
-            && self.add.is_none()
-            && self.settings_panel.is_none()
+            && !self.pop_open()
             && let Some(view) = self.chosen_view()
         {
             let focus = view.read(cx).focus_handle().clone();
             window.focus(&focus, cx);
             self.focus_pending = false;
+        }
+        // A pop window of a machine that was removed (here or elsewhere) has nothing left to show.
+        if let Some(InfoPop::Details { key, .. } | InfoPop::Why { key }) = &self.info_pop
+            && self.model.machine(key).is_none()
+        {
+            self.info_pop = None;
+            self.focus_pending = true;
         }
         let columns = layout::columns(f32::from(window.viewport_size().width));
         // A folded machines column draws no buttons: forget where they were so a pop window does not point at the air.

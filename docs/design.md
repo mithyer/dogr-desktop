@@ -10,7 +10,7 @@
 | Item | State |
 | --- | --- |
 | Phase | The small verification steps are mostly done: window, drawing cells, a real terminal, the keyboard, frame rate and idle CPU were all measured on this machine (see "Verification results"). Mouse, scrolling, selecting and copying, pasting, and composing text with a Chinese input method (2d) were also verified in a real window. A side-by-side comparison with the release build of herdr-app was done (2e: same screen, idle, flooding output). The positions of underline and strikethrough and the five underline styles are complete (2f). The three-column skeleton (machine column, space column, terminal column, theme switching, texts in twelve languages) was built and verified in a real window (C). Machines, spaces and panes are connected to real data, and adding and removing machines (this computer and SSH) works (D); it was verified in a real window against a temporary `sshd`. The settings page (theme, language, terminal font size, which terminal session to use, settings saved to disk, keyboard shortcuts) was also built and verified in a real window (E). Not done yet: a Retina screen, a window check of Shift plus drag, a check against the owner's real `default` session, renaming and ordering of panes |
-| Next work | Step G (UI restructure after the iOS app) is confirmed and is being built item by item (see "UI restructure, step G"). Done: G1 (`PopWindow`, 2026-11-28). Next: G2 (machine area) |
+| Next work | Step G (UI restructure after the iOS app) is confirmed and is being built item by item (see "UI restructure, step G"). Done: G1 (`PopWindow`) and G2 (machine area), both 2026-11-28. Next: G3 (git through hc) |
 | Repository | `mithyer/dogr-desktop` (private), placed as a submodule at `dogr-desktop/` of the parent repository `herdogr-v2`; its `AGENTS.md` is entirely English |
 | Platform | macOS first (Apple silicon); the code leaves room for Linux and Windows from the start |
 | Scope of version 1 | This computer and SSH machines, native terminal; **the chat view is only reserved, not built** (no web content, no Collie code) |
@@ -171,6 +171,20 @@ Follows iOS `MachinesRegion.swift`.
 | Details | The info button, or a right click on the card, opens a `PopWindow` at the click point: rename (pencil; the name is a local alias, assumption A2, the original name is shown under it), status, host name, connection method, address, multiplexer and version, number of spaces and panes. For a remote machine the red button "Remove machine" (`machines.forget`) changes the panel into a question "Remove?" with Cancel / Remove; the removal runs `machine.rm` and the terminals on that machine keep running. The "Remove machine" link under the selected card goes away | Details pop-up, `askToForget` |
 | Left out | The "Update Collie on the computer" row (needs Collie), the demo machine, the "added on" date (hc does not record it), the narrow rail of icons (the column keeps today's rule of hiding first when the window is narrow) | |
 
+As built in G2 (2026-11-28), where it differs from the table:
+
+| Point | What was built | Why |
+| --- | --- | --- |
+| Card rows | Row 1 name and info button; row 2 route icon and address; row 3 state mark, state word and (offline only) the red "?"; row 4 counts; row 5 the `herdr-core` capsule (only while connected) and the agent dots at the right | The column is only 150 to 220 px wide, so the iOS single line of route, name and state does not fit |
+| "?" pop-up | Title `offline.why`, the words herdr-core gives in the blocked colour, then `offline.asleep` | Same texts as iOS |
+| Details | Name, status, computer name and address (remote only), connection, `herdr-core <version>`, counts; the red "Remove machine" button only for machines that were added. It asks "Remove this machine?" with Cancel and Remove | The rename line waits for G4 (local alias store, assumption A2) |
+| Opening | Info button, or a right click anywhere on the card; the pop-up points at the click | As specified |
+| Agent dots | `agent_dots.rs`, a port of `AgentDotPlan`: 8 per row, 2 rows, 9 dots split 5 and 4, more than 16 become one "dot x n" per state; shells are not counted; a pane whose program reports no state counts as "recent" | Same rule as iOS |
+| Arrow | A tall pop-up that the positioner has to push over the click shows no arrow (`arrow_points_at_click`) | An arrow that points at nothing misleads |
+| Texts | Three new rows in the shared table: `desktop.machines.route.local`, `desktop.machines.route.command`, `desktop.machines.forget.message` | Nothing in iOS's table said these |
+
+Checked in a real window (scratch core, 2026-11-28): the new card, the "?" pop-up of an offline machine (a machine added through a `--via` script that is then made unreachable), the details pop-up opened by a right click (tall, so no arrow), the removal question with its arrow, and the removal itself (the machine disappears and the pop-up closes); nine agents show as two rows of 5 and 4 dots, and eighteen as "dot x 18". Not checked: the empty list (this computer always exists), and the working, ready and needs-you dot colours (a plain program reports no state, so only the "recent" colour was seen).
+
 ### Workspace area
 
 Follows iOS `WorkspacesRegion.swift`. "Workspace" is the iOS word for a space.
@@ -246,7 +260,7 @@ Each item ends with the checks of `AGENTS.md` (`cargo fmt --check`, `cargo clipp
 | Item | Content | Tests |
 | --- | --- | --- |
 | G1 (done 2026-11-28) | `PopWindow`: spike for options A and B (arrow drawing, one-frame flicker, focus), then the control; settings and add machine moved into it. Result: option B, see "How it is built" | Unit tests of the arrow geometry (six); window check of arrow, Esc, outside click, focus, drop-down inside, narrow window |
-| G2 | Machine area: header, cards, details pop-up, remove through the pop-up, empty state | Pure counts and agent-dot plan; window check |
+| G2 (done 2026-11-28) | Machine area: header, cards, details pop-up, remove through the pop-up, empty state. The rename in the pop-up waits for G4 (the alias store); see "As built in G2" | Agent-dot plan (`agent_dots.rs`, 9 tests) and the arrow rule (`arrow_points_at_click`, 2 tests); window check |
 | G3 | Git through `hc`: `machine_exec`, the script and its parser, the cache and refresh rules | Parser unit tests; ignored live test with a temporary repository and worktree |
 | G4 | Dogr's local storage (`workspace.json`) and the stores on it: aliases, colours, order | Round trip, broken file, garbage collection of pane keys |
 | G5 | Workspace area: header with `+` and the three switches, cards, pane rows, tab dividers, worktree nesting, git line, details pop-ups, fold, urgency mode with held order, notices | Urgency ranking, fold dots, held order, child ordering as unit tests; window check |

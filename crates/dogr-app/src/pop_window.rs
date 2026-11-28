@@ -130,6 +130,32 @@ pub fn arrow_offset(click: f32, start: f32, length: f32) -> f32 {
     (click - start).clamp(reach, length - reach)
 }
 
+/// Whether the arrow still points at the click after the positioner moved the panel.
+///
+/// When the panel is taller than the room on either side of the click, the positioner pushes it back into the window
+/// and it may end up over the click; an arrow at its edge would then point at nothing, so the caller leaves it out.
+///
+/// # Parameters
+/// - `panel`: the panel's bounds.
+/// - `dir`: which way the arrow points (`Auto` is treated like `Up`).
+/// - `click`: the place the arrow must point at, in window coordinates.
+///
+/// # Returns
+/// `true` when the panel's edge that carries the arrow is no farther from the click than the arrow is long (and the
+/// click is not inside the panel).
+// TEST:pop_window[arrow_is_left_out_when_the_panel_covers_the_click, arrow_stays_when_the_panel_is_where_it_was_asked]
+pub fn arrow_points_at_click(panel: Rect, dir: ArrowDir, click: (f32, f32)) -> bool {
+    // How far the click is from the arrow's edge, measured out of the panel: positive means outside it.
+    let gap = match dir {
+        ArrowDir::Up | ArrowDir::Auto => panel.y - click.1,
+        ArrowDir::Down => click.1 - (panel.y + panel.h),
+        ArrowDir::Left => panel.x - click.0,
+        ArrowDir::Right => click.0 - (panel.x + panel.w),
+    };
+    // A little slack: the positioner keeps the gap it was given, which is the arrow's length.
+    (0.0..=ARROW_HEIGHT + 4.0).contains(&gap)
+}
+
 /// The three corners of the arrow.
 ///
 /// The arrow is drawn twice: once in the border colour (`inset` 0) and once, smaller, in the panel's colour
@@ -189,6 +215,9 @@ fn paint_arrow(
         w: f32::from(bounds.size.width),
         h: f32::from(bounds.size.height),
     };
+    if !arrow_points_at_click(panel, dir, (f32::from(click.x), f32::from(click.y))) {
+        return;
+    }
     let offset = match dir {
         ArrowDir::Left | ArrowDir::Right => arrow_offset(f32::from(click.y), panel.y, panel.h),
         _ => arrow_offset(f32::from(click.x), panel.x, panel.w),
@@ -377,7 +406,7 @@ mod tests {
     // Named imports, not `super::*`: the glob would bring in gpui's own `test` macro and shadow `#[test]`.
     use super::{
         ARROW_BASE, ARROW_HEIGHT, ArrowDir, BORDER, CORNER_RADIUS, Placement, Rect, arrow_offset,
-        arrow_triangle,
+        arrow_points_at_click, arrow_triangle,
     };
 
     /// A panel 300 wide and 200 high whose top-left corner is at (100, 50).
@@ -415,6 +444,37 @@ mod tests {
         assert_eq!(arrow_offset(-50.0, 100.0, 300.0), reach);
         assert_eq!(arrow_offset(100.0, 100.0, 300.0), reach);
         assert_eq!(arrow_offset(900.0, 100.0, 300.0), 300.0 - reach);
+    }
+
+    #[test]
+    fn arrow_stays_when_the_panel_is_where_it_was_asked() {
+        let panel = Rect {
+            x: 50.0,
+            y: 111.0,
+            w: 300.0,
+            h: 200.0,
+        };
+        // Click 11 px above the panel's top edge: the arrow up there points at it.
+        assert!(arrow_points_at_click(panel, ArrowDir::Up, (100.0, 100.0)));
+        // Panel above the click: the arrow points down.
+        let above = Rect { y: 0.0, ..panel };
+        assert!(arrow_points_at_click(above, ArrowDir::Down, (100.0, 211.0)));
+        // Panel at the right of the click: the arrow points left.
+        assert!(arrow_points_at_click(panel, ArrowDir::Left, (40.0, 150.0)));
+    }
+
+    #[test]
+    fn arrow_is_left_out_when_the_panel_covers_the_click() {
+        let panel = Rect {
+            x: 50.0,
+            y: 20.0,
+            w: 300.0,
+            h: 500.0,
+        };
+        // The positioner pushed a tall panel up: the click is now inside it.
+        assert!(!arrow_points_at_click(panel, ArrowDir::Up, (100.0, 180.0)));
+        // Or far away from the edge that carries the arrow.
+        assert!(!arrow_points_at_click(panel, ArrowDir::Up, (100.0, -40.0)));
     }
 
     #[test]

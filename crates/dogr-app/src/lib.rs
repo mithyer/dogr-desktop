@@ -3,6 +3,7 @@
 //!
 //! The binary is `main.rs`; the examples in `examples/` use the same library.
 pub mod add_panel;
+pub mod agent_dots;
 pub mod core_io;
 pub mod i18n;
 pub mod layout;
