@@ -1208,7 +1208,8 @@ impl DogrApp {
                         h_flex()
                             .gap_2()
                             .items_center()
-                            .child(div().flex_1().min_w_0().truncate().child(folder.clone()))
+                            // The whole folder: it wraps (a long name breaks between characters) and is never cut.
+                            .child(div().flex_1().min_w_0().child(folder.clone()))
                             .child(
                                 Button::new("space-copy-folder")
                                     .ghost()
@@ -1268,7 +1269,6 @@ impl DogrApp {
                                     .flex_1()
                                     .min_w_0()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .truncate()
                                     .child(title),
                             )
                             .child(
@@ -1356,7 +1356,8 @@ impl DogrApp {
                     rows.push(info_row(
                         p,
                         t("pane.details.path"),
-                        div().truncate().child(pane.cwd.clone()).into_any_element(),
+                        // The whole folder, wrapped: the details window is where the full text is read.
+                        div().child(pane.cwd.clone()).into_any_element(),
                     ));
                 }
                 if let Some(facts) = facts {
@@ -1411,7 +1412,6 @@ impl DogrApp {
                                     .flex_1()
                                     .min_w_0()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .truncate()
                                     .child(title),
                             )
                             .child(

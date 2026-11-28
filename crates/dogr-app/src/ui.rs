@@ -1863,7 +1863,6 @@ impl DogrApp {
                                     .flex_1()
                                     .min_w_0()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .truncate()
                                     .child(self.machine_title(machine)),
                             )
                             .child(
