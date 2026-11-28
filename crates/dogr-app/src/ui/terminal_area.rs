@@ -20,6 +20,9 @@ use std::time::{Duration, Instant};
 /// How long a split waits for its new pane to show up in the world before it is forgotten.
 const PENDING_LIFE: Duration = Duration::from_secs(15);
 
+/// How much of the screen's page colour is laid over a pane that does not have the keyboard (0 = none, 1 = hides it).
+const INACTIVE_VEIL: f32 = 0.45;
+
 /// A divider while the pointer carries it.
 #[derive(Clone)]
 pub(super) struct DividerDrag {
@@ -484,13 +487,29 @@ impl DogrApp {
                     }
                 }),
             );
+        // The outline is always 2 px wide so that moving the focus never shifts the screen; only its colour changes:
+        // the accent for the pane that has the keyboard, nothing visible for the others.
         let leaf = if ring {
-            leaf.border_1()
-                .border_color(if focused { p.accent } else { p.border })
+            leaf.border_2().border_color(if focused {
+                p.accent
+            } else {
+                p.background.opacity(0.0)
+            })
         } else {
             leaf
         };
+        // A pane without the keyboard is veiled with the screen's own page colour, so the focused one stands out even
+        // where the accent is pale. The veil takes no mouse events, so a click still reaches the terminal.
+        let veil = (ring && !focused).then(|| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .bg(p.background.opacity(INACTIVE_VEIL))
+        });
         leaf.child(screen)
+            .children(veil)
             .children(
                 terminal
                     .and_then(|terminal| terminal.problem.clone())
