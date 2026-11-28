@@ -14,7 +14,6 @@ use super::*;
 use crate::split::{self, DIVIDER, Path, Side};
 use crate::store::{SplitDir, SplitNode};
 use dogr_hc::git;
-use gpui_kit::component::tooltip::Tooltip;
 use std::time::{Duration, Instant};
 
 /// How long a split waits for its new pane to show up in the world before it is forgotten.
@@ -350,7 +349,7 @@ impl DogrApp {
             .items_center()
             .justify_center()
             .rounded_sm()
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx));
+            .tip(self, cx, id, tip);
         if enabled {
             base.text_color(p.muted)
                 .hover(|s| s.bg(p.hover).text_color(p.foreground))
@@ -662,7 +661,7 @@ impl DogrApp {
                 .justify_center()
                 .rounded_sm()
                 .cursor_pointer()
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .tip(self, cx, format!("pane-more-{address}"), tip)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     let pop = InfoPop::PaneMore {

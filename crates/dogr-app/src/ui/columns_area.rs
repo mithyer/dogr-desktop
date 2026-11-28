@@ -11,7 +11,6 @@
 use super::terminal_area::NoGhost;
 use super::*;
 use crate::layout::{Columns, Divider, Folded};
-use gpui_kit::component::tooltip::Tooltip;
 
 /// The width of the strip the pointer can grab at a divider, centred on the boundary of two columns.
 const GRAB: f32 = 8.0;
@@ -277,7 +276,7 @@ impl DogrApp {
             .cursor_pointer()
             // The strip of a divider or a card may lie under the button: without this a press would reach it.
             .occlude()
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .tip(self, cx, id, tip)
             .on_click(cx.listener(move |this, _, _window, cx| {
                 this.folded = match kind {
                     Corner::Fold => this.folded.fold(),

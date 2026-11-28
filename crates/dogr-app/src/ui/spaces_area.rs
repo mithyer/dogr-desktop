@@ -12,7 +12,6 @@ use crate::reorder::Container;
 use crate::store::Mode;
 use dogr_hc::git;
 use dogr_hc::world::{SHELL_AGENT, Tab};
-use gpui_kit::component::tooltip::Tooltip;
 use std::time::{Duration, Instant};
 
 /// How often the git facts are looked at (a fact is only fetched again when it is older than [`git::LIFE`]).
@@ -264,6 +263,7 @@ impl DogrApp {
             self.icon_button(
                 "new-space",
                 IconName::Plus,
+                t("manage.newSpace"),
                 move |this, window, cx| {
                     let anchor = this.trigger(NEW_SPACE_KEY, window);
                     this.open_new_space(new_key.clone(), anchor, window, cx);
@@ -342,7 +342,7 @@ impl DogrApp {
             base.text_color(p.muted)
         };
         base.hover(|s| s.bg(p.hover))
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .tip(self, cx, id, tip)
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 action(this, window, cx);
@@ -649,6 +649,7 @@ impl DogrApp {
                 self.icon_button(
                     SharedString::from(format!("card-plus-{}", card.id)),
                     IconName::Plus,
+                    t("manage.workspaceMenu.title"),
                     move |this, window, cx| {
                         let anchor = this.trigger(&key, window);
                         this.open_card_menu(

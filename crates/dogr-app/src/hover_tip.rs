@@ -1,0 +1,81 @@
+//! The look and the timing of the hover hint: when the pointer rests on a first-level button of the main window for a
+//! moment, a small translucent dark bubble with light text and an arrow that points at the button says what the button
+//! does.
+//!
+//! "First-level" means the buttons drawn straight in the window (the bars, the corner buttons, the pane's top line);
+//! the buttons inside a pop window or a dialog are not given one, because the page they live on already explains them.
+//!
+//! The bubble is always dark with light text, on a light theme and on a dark one. Every colour still comes from the
+//! theme (project rule 5): [`bubble_colours`] takes the darker of the theme's background and foreground colours for the
+//! fill and the lighter one for the text, so no colour is written here as a literal.
+//!
+//! This file holds only the pure part (the colours and the delay). The bubble itself is `pop_window::Hint::hover` (the
+//! same arrow as every pop window), and the wiring (which button is hovered, the timer, the drawing) lives in
+//! `ui/hover_area.rs`.
+
+use gpui_kit::Hsla;
+use std::time::Duration;
+
+/// How long the pointer must rest on a button before its hint shows. Half a second pops up while the pointer is only
+/// passing over; a second feels deliberate.
+pub const SHOW_DELAY: Duration = Duration::from_millis(1000);
+
+/// How opaque the fill is (the window shows through a little).
+pub const FILL: f32 = 0.85;
+
+/// How strong the thin edge line is, as a share of the text colour; it keeps the bubble readable on a dark theme, where
+/// its fill is close to the window's own.
+pub const EDGE: f32 = 0.3;
+
+/// The colours of the bubble: the fill (translucent) and the text.
+///
+/// The darker of the two theme colours is the fill and the lighter one the text, so the bubble is dark with light text
+/// whatever the theme is. When both are equally light the background is the fill.
+///
+/// # Parameters
+/// - `background`: the theme's background colour.
+/// - `foreground`: the theme's text colour.
+///
+/// # Returns
+/// `(fill, ink)`: the fill with its see-through alpha applied, and the full-strength text colour.
+// TEST:hover_tip::tests[the_bubble_is_dark_with_light_text_on_either_theme]
+pub fn bubble_colours(background: Hsla, foreground: Hsla) -> (Hsla, Hsla) {
+    let (dark, light) = if foreground.l < background.l {
+        (foreground, background)
+    } else {
+        (background, foreground)
+    };
+    (dark.opacity(FILL), light)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FILL, bubble_colours};
+    use gpui_kit::hsla;
+
+    /// A light theme (dark text on a light background) and a dark one both get a dark fill and light text.
+    // TEST:hover_tip[bubble_colours]
+    #[test]
+    fn the_bubble_is_dark_with_light_text_on_either_theme() {
+        let light_bg = hsla(0.0, 0.0, 0.95, 1.0);
+        let dark_fg = hsla(0.0, 0.0, 0.1, 1.0);
+        // Light theme: the text colour of the theme is the dark one.
+        let (fill, ink) = bubble_colours(light_bg, dark_fg);
+        assert!((fill.l - 0.1).abs() < 1e-6 && (ink.l - 0.95).abs() < 1e-6);
+        assert!((fill.a - FILL).abs() < 1e-6, "the fill is see-through");
+        assert!((ink.a - 1.0).abs() < 1e-6, "the text is solid");
+        // Dark theme: the background is the dark one.
+        let (fill, ink) = bubble_colours(dark_fg, light_bg);
+        assert!((fill.l - 0.1).abs() < 1e-6 && (ink.l - 0.95).abs() < 1e-6);
+    }
+
+    /// Two equally light colours still give a fill and a text (the background is the fill).
+    // TEST:hover_tip[bubble_colours]
+    #[test]
+    fn equal_lightness_uses_the_background_as_the_fill() {
+        let a = hsla(0.1, 0.5, 0.5, 1.0);
+        let b = hsla(0.6, 0.5, 0.5, 1.0);
+        let (fill, ink) = bubble_colours(a, b);
+        assert!((fill.h - a.h).abs() < 1e-6 && (ink.h - b.h).abs() < 1e-6);
+    }
+}

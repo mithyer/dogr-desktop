@@ -55,9 +55,11 @@ use std::sync::Arc;
 
 mod columns_area;
 mod drag_area;
+mod hover_area;
 mod new_area;
 mod spaces_area;
 mod terminal_area;
+use self::hover_area::{AppTip as _, HoverState};
 use self::new_area::{MenuPage, NewForm};
 use self::spaces_area::Page;
 use self::terminal_area::PendingSplit;
@@ -289,6 +291,10 @@ pub struct DogrApp {
     held: RefCell<Vec<String>>,
     /// Whether the pointer is over the urgency list (set while drawing, read by the next draw).
     list_hover: Rc<Cell<bool>>,
+    /// The button the pointer rests on and whose hint waits or shows (see `ui/hover_area.rs`).
+    hover: Option<HoverState>,
+    /// The wait before the hint shows; dropping it cancels the wait.
+    hover_task: Option<Task<()>>,
 }
 
 /// What to start in a new terminal ([`DogrApp::launch_terminal`]).
@@ -435,6 +441,8 @@ impl DogrApp {
             only_needs: false,
             held: RefCell::new(Vec::new()),
             list_hover: Rc::new(Cell::new(false)),
+            hover: None,
+            hover_task: None,
         };
         match backend {
             Ok(backend) => {
@@ -1387,16 +1395,20 @@ impl DogrApp {
     /// # Parameters
     /// - `id`: the element's id.
     /// - `icon`: the picture.
+    /// - `tip`: what the button does, shown as a hover hint.
     /// - `action`: what a click does.
     /// - `cx`: the view context (the click handler).
     fn icon_button(
         &self,
         id: impl Into<ElementId>,
         icon: IconName,
+        tip: SharedString,
         action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = &self.palette;
+        let id = id.into();
+        let key = id.to_string();
         div()
             .id(id)
             .size(self.ui(22.0))
@@ -1408,6 +1420,7 @@ impl DogrApp {
             .text_color(p.muted)
             .hover(|s| s.bg(p.hover).text_color(p.foreground))
             .cursor_pointer()
+            .tip(self, cx, key, tip)
             .on_click(cx.listener(move |this, _, window, cx| {
                 // The card below a button must not take the click as its own.
                 cx.stop_propagation();
@@ -1456,6 +1469,7 @@ impl DogrApp {
             .icon_button(
                 "add-machine",
                 IconName::Plus,
+                t("machines.empty.action"),
                 |this, window, cx| {
                     let anchor = this.trigger(ADD_KEY, window);
                     this.open_add(anchor, window, cx);
@@ -1475,6 +1489,7 @@ impl DogrApp {
             .text_color(p.muted)
             .hover(|s| s.bg(p.hover).text_color(p.foreground))
             .cursor_pointer()
+            .tip(self, cx, "open-settings", t("settings.title"))
             .on_click(cx.listener(|this, _, window, cx| {
                 let anchor = this.trigger(GEAR_KEY, window);
                 this.open_settings(anchor, window, cx);
@@ -1686,6 +1701,7 @@ impl DogrApp {
                 .text_color(p.blocked)
                 .cursor_pointer()
                 .hover(|s| s.bg(p.hover))
+                .tip(self, cx, format!("machine-why-{index}"), t("offline.why"))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     cx.stop_propagation();
                     let pop = InfoPop::Why {
@@ -1708,6 +1724,12 @@ impl DogrApp {
             .text_color(p.muted)
             .hover(|s| s.bg(p.hover).text_color(p.foreground))
             .cursor_pointer()
+            .tip(
+                self,
+                cx,
+                format!("machine-info-{index}"),
+                t("machine.details.openHint"),
+            )
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 // The card below the button must not take the click as its own.
                 cx.stop_propagation();
@@ -2142,11 +2164,17 @@ impl Render for DogrApp {
             // click goes on to whatever it hit, as the wait only shows a hint and blocks nothing outside the panes.
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, _, cx| this.cancel_swap(cx)),
+                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    this.cancel_swap(cx);
+                    this.clear_hover(cx);
+                }),
             )
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(|this, _: &MouseDownEvent, _, cx| this.cancel_swap(cx)),
+                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    this.cancel_swap(cx);
+                    this.clear_hover(cx);
+                }),
             )
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 let anchor = this.trigger(GEAR_KEY, window);
@@ -2169,6 +2197,7 @@ impl Render for DogrApp {
             .text_sm()
             .child(self.columns_view(&columns, window, cx))
             .children(self.swap_hint())
+            .children(self.hover_hint())
             .children(self.pop_window(cx))
     }
 }

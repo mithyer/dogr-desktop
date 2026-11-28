@@ -306,10 +306,16 @@ fn paint_arrow(
 pub struct Hint {
     /// The element the arrow points at, in window coordinates.
     anchor: Bounds<Pixels>,
-    /// The theme's colours.
-    palette: Palette,
     /// The text of the bubble.
     text: SharedString,
+    /// The fill of the bubble and of the arrow.
+    fill: Hsla,
+    /// The colour of the text.
+    ink: Hsla,
+    /// The colour of the edge line of the bubble and of the arrow.
+    edge: Hsla,
+    /// Whether the bubble is small (the hover hint) instead of roomy (the swap hint).
+    compact: bool,
 }
 
 impl Hint {
@@ -328,19 +334,44 @@ impl Hint {
     pub fn new(anchor: Bounds<Pixels>, palette: Palette, text: SharedString) -> Self {
         Hint {
             anchor,
-            palette,
+            fill: palette.popover,
+            ink: palette.foreground,
+            edge: palette.border,
             text,
+            compact: false,
+        }
+    }
+
+    /// Makes the small dark hint of a hovered button: translucent dark fill, light text, a thin light edge, a tighter
+    /// padding. The colours come from the theme, see `hover_tip::bubble_colours`.
+    ///
+    /// # Parameters
+    /// - `anchor`: the bounds of the button to point at.
+    /// - `palette`: the theme's colours.
+    /// - `text`: what the button does.
+    ///
+    /// # Returns
+    /// The hint.
+    // TEST:hover_tip::tests[the_bubble_is_dark_with_light_text_on_either_theme]
+    pub fn hover(anchor: Bounds<Pixels>, palette: Palette, text: SharedString) -> Self {
+        let (fill, ink) = crate::hover_tip::bubble_colours(palette.background, palette.foreground);
+        Hint {
+            anchor,
+            fill,
+            ink,
+            edge: ink.opacity(crate::hover_tip::EDGE),
+            text,
+            compact: true,
         }
     }
 }
 
 impl RenderOnce for Hint {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let p = self.palette;
         // The positioner reports where it put the bubble before the children paint; the arrow reads it from here.
         let resolved: Rc<Cell<Option<ResolvedPosition>>> = Rc::new(Cell::new(None));
         let anchor = self.anchor;
-        let (border, fill) = (p.border, p.popover);
+        let (border, fill) = (self.edge, self.fill);
         let arrow = canvas(|_, _, _| (), {
             let resolved = resolved.clone();
             move |_, (), window, _| {
@@ -352,16 +383,19 @@ impl RenderOnce for Hint {
         .absolute()
         .size_0();
         // No id, no handler and no scrolling: the bubble has no hit area, so the mouse reaches what is below.
-        let bubble = div()
-            .max_w(px(Self::MAX_WIDTH))
-            .px_3()
-            .py_1p5()
+        let bubble = div().max_w(px(Self::MAX_WIDTH));
+        let bubble = if self.compact {
+            bubble.px_2().py_1()
+        } else {
+            bubble.px_3().py_1p5()
+        };
+        let bubble = bubble
             .rounded(px(CORNER_RADIUS))
             .border_1()
-            .border_color(p.border)
-            .bg(p.popover)
+            .border_color(self.edge)
+            .bg(self.fill)
             .text_sm()
-            .text_color(p.foreground)
+            .text_color(self.ink)
             .child(self.text);
         let positioned = Positioner::side(anchor)
             .placement(Placement::Bottom)
