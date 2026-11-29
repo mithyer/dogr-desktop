@@ -27,8 +27,13 @@ const NEW_SPACE_KEY: &str = "new-space";
 /// its top.
 const HEADER_LINE: f32 = 22.0;
 
-/// The gap a tagged first-level card leaves above its header so that the tag in its corner does not cover the header.
-const TAG_SPACER: f32 = 6.0;
+/// The gap a tagged first-level card leaves above its header so that the tag in its corner does not cover the header and
+/// the top of the card does not look squeezed (the tag is about 18 px high, the card's own padding is 8 px).
+const TAG_SPACER: f32 = 16.0;
+
+/// The side of the two marks at the left of a pane row of a merged urgency list (the machine's round one over the space's
+/// square one).
+const ROW_MARKS: f32 = 16.0;
 
 /// How strong the card or row of a machine that cannot be reached is drawn (its last facts, faded).
 const AWAY_OPACITY: f32 = 0.5;
@@ -918,9 +923,10 @@ impl DogrApp {
     ///
     /// # Parameters
     /// - `row`: the pane.
-    /// - `mark`: the workspace's colour slot and letter, shown before the dot in the urgency list; `None` in a card.
+    /// - `mark`: the workspace's colour slot and letter, shown at the left in the urgency list; `None` in a card.
     /// - `second`: the text of the second line.
-    /// - `tag`: the machine of the row, shown as a chip on the second line in the merged list of a group; `None` otherwise.
+    /// - `tag`: the machine of the row in the merged list of a group; `None` otherwise. The machine's round mark then sits
+    ///   at the left above the workspace's square mark, and the rest of the row is to their right.
     /// - `cx`: the view context (the click handlers).
     pub(super) fn pane_row(
         &self,
@@ -976,7 +982,22 @@ impl DogrApp {
                 }),
             )
             .child(self.track(row_key))
-            .children(mark.map(|(slot, initial)| self.avatar(slot, initial, self.scaled(14.0))))
+            .children(mark.map(|(slot, initial)| {
+                match &tag {
+                    // A merged list: two marks in a column at the left, the machine's (round) on top and the workspace's
+                    // (square) under it; everything else of the row is on their right.
+                    Some(tag) => v_flex()
+                        .flex_none()
+                        .items_center()
+                        .gap_1()
+                        .child(self.machine_badge(tag.machine, self.scaled(ROW_MARKS)))
+                        .child(self.avatar(slot, initial, self.scaled(ROW_MARKS)))
+                        .into_any_element(),
+                    None => self
+                        .avatar(slot, initial, self.scaled(14.0))
+                        .into_any_element(),
+                }
+            }))
             // The program's picture on top and the status dot under it (a column, not side by side).
             .child(
                 v_flex()
@@ -996,22 +1017,12 @@ impl DogrApp {
                     .min_w_0()
                     .child(div().truncate().child(row.title.clone()))
                     .child(
-                        h_flex()
-                            .gap_1()
-                            .items_center()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_xs()
-                                    .text_color(p.muted)
-                                    .truncate()
-                                    .child(second),
-                            )
-                            .children(
-                                tag.as_ref()
-                                    .map(|tag| self.machine_chip(tag.machine).flex_none()),
-                            ),
+                        div()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(p.muted)
+                            .truncate()
+                            .child(second),
                     ),
             )
             .children(

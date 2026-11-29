@@ -5,10 +5,12 @@
 //! follow the iOS app (`MachineBadge.swift`): an emoji sits on a quiet disc, the automatic mark is a circle in one of the
 //! six space colours with the first letter of the name.
 
+use super::drag_area::Slot;
 use super::spaces_area::{CardContext, RowTag, info_row};
 use super::*;
 use crate::groups::{self, EMOJI, Group, Source};
 use crate::model::{self, Pick};
+use crate::reorder::Container;
 use crate::store::Mode;
 use crate::workspaces::Card;
 use gpui_kit::component::Disableable;
@@ -891,15 +893,11 @@ impl DogrApp {
     }
 }
 
-/// The side of the machine mark in a pane row's chip.
-const CHIP_MARK: f32 = 13.0;
-/// The size of the machine name in a pane row's chip.
-const CHIP_TEXT: f32 = 9.5;
 /// The side of the machine mark in a card's corner tag.
 const TAG_MARK: f32 = 14.0;
 /// The size of the machine name in a card's corner tag.
 const TAG_TEXT: f32 = 10.5;
-/// How strong the fill of a tag or chip is: the text colour at this opacity over the card.
+/// How strong the fill of a tag is: the text colour at this opacity over the card.
 const TAG_FILL: f32 = 0.08;
 /// The most of its card's width the name in a corner tag may take (the rest of the tag is the mark).
 const TAG_WIDTH_SHARE: f32 = 0.8;
@@ -1007,6 +1005,11 @@ impl DogrApp {
         }
         match mode {
             Mode::Tree => {
+                // Every first-level card can be carried to any place of the list, also between machines: the group keeps
+                // its own order. The list is named by the group's id and a card by its machine and space together,
+                // because space ids repeat between machines.
+                let siblings: Rc<Vec<String>> =
+                    Rc::new(cards.iter().map(|gc| gc.key.token()).collect());
                 let items: Vec<AnyElement> = cards
                     .iter()
                     .map(|gc| {
@@ -1019,13 +1022,20 @@ impl DogrApp {
                             chosen: on_chosen_machine
                                 .then(|| self.model.selection.space.clone())
                                 .flatten(),
-                            // Cards can not be dragged here yet; what is inside a card still can (it is the machine's own
-                            // order).
+                            // What is inside a card is still ordered by its own machine.
                             reorder: !self.only_needs,
                             tagged: true,
                             away: gc.away,
                         };
-                        self.card_view(gc.card, &context, None, cx)
+                        // A filtered list shows only some of the cards: moving among them would be a guess.
+                        let slot = context.reorder.then(|| Slot {
+                            machine: group.id.clone(),
+                            container: Container::Group(group.id.clone()),
+                            key: gc.key.token(),
+                            siblings: Rc::clone(&siblings),
+                            label: gc.card.title.clone(),
+                        });
+                        self.card_view(gc.card, &context, slot.as_ref(), cx)
                     })
                     .collect();
                 Self::tree_list(away.into_iter().chain(items).collect())
@@ -1160,34 +1170,6 @@ impl DogrApp {
             });
         })
         .detach();
-    }
-
-    /// The small chip of a pane row in a merged list: the machine's mark and name in a capsule.
-    ///
-    /// # Parameters
-    /// - `machine`: the machine.
-    ///
-    /// # Returns
-    /// The chip.
-    pub(super) fn machine_chip(&self, machine: &MachineWorld) -> Div {
-        let p = &self.palette;
-        h_flex()
-            .gap_1()
-            .items_center()
-            .max_w(relative(0.5))
-            .pl_0p5()
-            .pr_1p5()
-            .rounded_full()
-            .bg(p.foreground.opacity(TAG_FILL))
-            .child(self.machine_badge(machine, self.scaled(CHIP_MARK)))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(self.ui(CHIP_TEXT))
-                    .text_color(p.muted)
-                    .child(self.machine_title(machine)),
-            )
     }
 
     /// The tag in the top-left corner of a first-level card of a merged list: the machine's mark and name, on a fill that

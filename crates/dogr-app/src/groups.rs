@@ -94,7 +94,32 @@ impl SpaceKey {
             space: space.to_owned(),
         }
     }
+
+    /// The key as one piece of text, for the places that name a card with a single string (the drag and drop of cards:
+    /// [`crate::reorder::Container::Group`]). The two parts are joined by the unit separator, which no machine name or
+    /// space id contains.
+    // TEST:groups::tests[a_space_key_survives_being_a_token]
+    pub fn token(&self) -> String {
+        format!("{}{TOKEN_SEPARATOR}{}", self.machine, self.space)
+    }
+
+    /// The key a [`SpaceKey::token`] was made from.
+    ///
+    /// # Parameters
+    /// - `token`: the text.
+    ///
+    /// # Returns
+    /// The key, or `None` when the text has no separator.
+    // TEST:groups::tests[a_space_key_survives_being_a_token]
+    pub fn from_token(token: &str) -> Option<SpaceKey> {
+        token
+            .split_once(TOKEN_SEPARATOR)
+            .map(|(machine, space)| SpaceKey::new(machine, space))
+    }
 }
+
+/// Joins the two parts of a [`SpaceKey::token`] (the ASCII unit separator).
+const TOKEN_SEPARATOR: char = '\u{1f}';
 
 /// How a group shows its spaces: the list kind, the fold switch and the person's own order of the first-level cards.
 ///
@@ -151,16 +176,31 @@ impl GroupListing {
         if moved == cards {
             return false;
         }
+        self.place(moved);
+        true
+    }
+
+    /// Takes the order the cards are drawn in as the person's own order.
+    ///
+    /// # Parameters
+    /// - `drawn`: the cards in the new order, as they are drawn now.
+    ///
+    /// # Returns
+    /// `true` when the saved order changed.
+    // TEST:groups::tests[a_card_moves_across_machines_and_the_order_is_kept, a_drawn_order_is_saved_and_unseen_cards_keep_their_place]
+    pub fn place(&mut self, drawn: Vec<SpaceKey>) -> bool {
+        let mut order = drawn;
         // Cards that are not shown now (a machine that is away, a list that failed to read) keep their old place at the end.
         let rest: Vec<SpaceKey> = self
             .order
             .iter()
-            .filter(|k| !moved.contains(k))
+            .filter(|k| !order.contains(k))
             .cloned()
             .collect();
-        moved.extend(rest);
-        self.order = moved;
-        true
+        order.extend(rest);
+        let changed = order != self.order;
+        self.order = order;
+        changed
     }
 
     /// Forgets the places of the cards of machines that are not in the group any more.
@@ -534,6 +574,33 @@ mod tests {
         };
         assert!(kept.move_card(&b, &a, false, &[a.clone(), b.clone()]));
         assert_eq!(kept.order, vec![b, a, away]);
+    }
+
+    #[test]
+    fn a_space_key_survives_being_a_token() {
+        for key in [SpaceKey::new("", "sp1"), SpaceKey::new("box", "sp 2")] {
+            assert_eq!(SpaceKey::from_token(&key.token()), Some(key));
+        }
+        // This computer has an empty machine key: the token still tells the two parts apart.
+        assert_ne!(
+            SpaceKey::new("", "a").token(),
+            SpaceKey::new("a", "").token()
+        );
+        assert_eq!(SpaceKey::from_token("no separator"), None);
+    }
+
+    #[test]
+    fn a_drawn_order_is_saved_and_unseen_cards_keep_their_place() {
+        let (a, b) = (SpaceKey::new("", "a"), SpaceKey::new("box", "b"));
+        let away = SpaceKey::new("far", "z");
+        let mut listing = GroupListing {
+            order: vec![a.clone(), away.clone()],
+            ..GroupListing::default()
+        };
+        // The same order again changes nothing.
+        assert!(!listing.place(vec![a.clone()]));
+        assert!(listing.place(vec![b.clone(), a.clone()]));
+        assert_eq!(listing.order, vec![b, a, away]);
     }
 
     #[test]

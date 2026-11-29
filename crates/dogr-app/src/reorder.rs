@@ -4,6 +4,7 @@
 //! and pure functions, so the rules are tested without a window. The drawing and the pointer handling are in
 //! `ui/spaces_area.rs`.
 
+use crate::groups::SpaceKey;
 use crate::store::Store;
 
 /// The list an item is moved inside. An item can only land in the list it came from: a tab group never leaves its card.
@@ -11,6 +12,10 @@ use crate::store::Store;
 pub enum Container {
     /// The first-level cards of a machine (keys are space ids).
     Machine,
+    /// The first-level cards of a group of machines, across all of them (keys are [`SpaceKey::token`] texts, because space
+    /// ids repeat between machines; the value is the group's id, which also stands in for the machine in [`Carried`] and
+    /// [`may_land`]).
+    Group(String),
     /// The tab groups and worktrees inside one card (keys are `tab:<id>` and `worktree:<id>`); the value is the space id.
     Card(String),
 }
@@ -96,6 +101,14 @@ pub fn may_land(carried: &Carried, machine: &str, container: &Container) -> bool
 pub fn save(store: &mut Store, machine: &str, container: &Container, order: Vec<String>, now: u64) {
     match container {
         Container::Machine => store.set_space_order(machine, order),
+        // The drawn order of the whole group; cards of machines that are not shown keep their old place at the end.
+        Container::Group(id) => {
+            let drawn: Vec<SpaceKey> = order
+                .iter()
+                .filter_map(|t| SpaceKey::from_token(t))
+                .collect();
+            store.change_listing(id, |listing| listing.place(drawn));
+        }
         Container::Card(space) => store.set_tab_order(machine, space, order, now),
     }
 }
@@ -103,6 +116,7 @@ pub fn save(store: &mut Store, machine: &str, container: &Container, order: Vec<
 #[cfg(test)]
 mod tests {
     use super::{Carried, Container, after_middle, may_land, moved, save};
+    use crate::groups::{ALL_ID, SpaceKey};
     use crate::store::Store;
     use crate::workspaces::{tab_key, worktree_key};
 
@@ -169,6 +183,33 @@ mod tests {
         assert!(!may_land(&carried, "box", &Container::Card("sp2".into())));
         assert!(!may_land(&carried, "box", &Container::Machine));
         assert!(!may_land(&carried, "other", &Container::Card("sp1".into())));
+    }
+
+    #[test]
+    fn cards_of_a_group_are_moved_across_machines_by_their_tokens() {
+        let mut store = Store::default();
+        // The same space id on two machines: the token tells them apart.
+        let (here, there) = (SpaceKey::new("", "sp1"), SpaceKey::new("box", "sp1"));
+        let drawn = keys(&[&here.token(), &there.token()]);
+        let order = moved(&drawn, &there.token(), &here.token(), false).expect("a move");
+        let container = Container::Group(ALL_ID.into());
+        save(&mut store, ALL_ID, &container, order, 1000);
+        assert_eq!(store.listing(ALL_ID).order, vec![there.clone(), here]);
+
+        // A card of a group lands only in that group's list, never on a machine's own first level.
+        let carried = Carried {
+            machine: ALL_ID.into(),
+            container: container.clone(),
+            key: there.token(),
+            label: "card".into(),
+        };
+        assert!(may_land(&carried, ALL_ID, &container));
+        assert!(!may_land(&carried, ALL_ID, &Container::Machine));
+        assert!(!may_land(
+            &carried,
+            "other",
+            &Container::Group("other".into())
+        ));
     }
 
     #[test]
