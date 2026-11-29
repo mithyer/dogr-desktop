@@ -55,6 +55,7 @@ use std::sync::Arc;
 
 mod columns_area;
 mod drag_area;
+mod groups_area;
 mod hover_area;
 mod new_area;
 mod spaces_area;
@@ -66,6 +67,9 @@ use self::terminal_area::PendingSplit;
 
 /// Height of the thin bar at the top of each column, in logical pixels.
 const BAR_HEIGHT: f32 = 36.0;
+
+/// The diameter of a machine's round mark on its card, in logical pixels at a scale of 100 %.
+const MACHINE_BADGE: f32 = 18.0;
 
 /// The height a pop window may take at a scale of 100 %, in logical pixels; the settings page, now with the scale
 /// section, is about 770 high.
@@ -261,6 +265,8 @@ pub struct DogrApp {
     store: Store,
     /// The name field of the rename page while it is open.
     rename_input: Option<Entity<InputState>>,
+    /// The mark picked on the rename page while it is open (`None` is the automatic mark); the Save button keeps it.
+    rename_emoji: Option<&'static str>,
     /// The settings panel while it is open.
     settings_panel: Option<Entity<SettingsPanel>>,
     /// The small pop window of a machine card while it is open (its details, or why it is offline).
@@ -427,6 +433,7 @@ impl DogrApp {
             store_broken: startup.store_broken,
             store: startup.store,
             rename_input: None,
+            rename_emoji: None,
             settings_panel: None,
             pop_anchor: Bounds::default(),
             info_pop: None,
@@ -851,6 +858,7 @@ impl DogrApp {
         let focus = input.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
         self.rename_input = Some(input);
+        self.rename_emoji = self.store.emoji(&key);
         self.info_pop = Some(InfoPop::Rename { key });
         cx.notify();
     }
@@ -869,6 +877,7 @@ impl DogrApp {
             .map(|i| i.read(cx).value().to_string())
             .unwrap_or_default();
         self.store.set_machine_alias(key, &text);
+        self.store.set_emoji(key, self.rename_emoji);
         self.flush_store();
         self.close_rename(key, window, cx);
     }
@@ -1781,6 +1790,8 @@ impl DogrApp {
                 h_flex()
                     .gap_2()
                     .items_center()
+                    // The round mark of the machine (its emoji, or a coloured circle with its first letter).
+                    .child(self.machine_badge(machine, MACHINE_BADGE))
                     // The name takes two lines at most, then is cut with an ellipsis.
                     .child(
                         div()
@@ -1936,6 +1947,24 @@ impl DogrApp {
                                 this.flush_store();
                                 this.close_rename(&host_key, window, cx);
                             })),
+                    )
+                    // The mark of the machine in groups: one of a few emoji, or the automatic coloured circle.
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(p.muted)
+                                    .child(t("machines.emoji.title")),
+                            )
+                            .child(self.emoji_picker(machine, cx))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(p.muted)
+                                    .child(t("machines.emoji.hint")),
+                            ),
                     )
                     .child(
                         h_flex()
