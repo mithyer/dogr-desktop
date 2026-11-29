@@ -764,8 +764,38 @@ pub struct UrgentRow {
 /// The rows, each with its space.
 // TEST:workspaces[the_urgency_list_puts_what_needs_you_first, resting_agents_go_newest_first, a_held_order_keeps_the_list_still]
 pub fn urgent(cards: &[Card], held: Option<&[String]>) -> Vec<UrgentRow> {
+    let all = tree_rows(cards);
+    match held {
+        Some(held) => {
+            let place: HashMap<&str, usize> = held
+                .iter()
+                .enumerate()
+                .map(|(i, a)| (a.as_str(), i))
+                .rev()
+                .collect();
+            let (mut known, unknown): (Vec<_>, Vec<_>) = all
+                .into_iter()
+                .partition(|r| place.contains_key(r.row.address.as_str()));
+            known.sort_by_key(|r| place[r.row.address.as_str()]);
+            known.extend(sorted_by_urgency(unknown));
+            known
+        }
+        None => sorted_by_urgency(all),
+    }
+}
+
+/// Every pane row of the cards in the order the tree draws them, each with its space (nothing sorted).
+///
+/// A card's own tabs come before its worktrees, whatever the saved order of the children says.
+///
+/// # Parameters
+/// - `cards`: the first-level cards in the order they are drawn.
+///
+/// # Returns
+/// The rows.
+// TEST:workspaces[the_urgency_list_puts_what_needs_you_first]
+pub fn tree_rows(cards: &[Card]) -> Vec<UrgentRow> {
     fn walk(card: &Card, out: &mut Vec<UrgentRow>) {
-        // A card's own tabs come before its worktrees in the list, whatever the saved order of the children says.
         for child in &card.children {
             if let Child::Tab(tab) = child {
                 for row in &tab.rows {
@@ -789,38 +819,31 @@ pub fn urgent(cards: &[Card], held: Option<&[String]>) -> Vec<UrgentRow> {
     for card in cards {
         walk(card, &mut all);
     }
-    match held {
-        Some(held) => {
-            let place: HashMap<&str, usize> = held
-                .iter()
-                .enumerate()
-                .map(|(i, a)| (a.as_str(), i))
-                .rev()
-                .collect();
-            let (mut known, unknown): (Vec<_>, Vec<_>) = all
-                .into_iter()
-                .partition(|r| place.contains_key(r.row.address.as_str()));
-            known.sort_by_key(|r| place[r.row.address.as_str()]);
-            known.extend(sorted_by_urgency(unknown));
-            known
-        }
-        None => sorted_by_urgency(all),
+    all
+}
+
+/// The urgency rule between two rows: what needs a person first, then finished turns nobody saw, then working agents, then
+/// resting ones (the one that changed last first), then plain shells. Rows that tie compare equal, so a stable sort keeps
+/// their order.
+///
+/// # Parameters
+/// - `a`, `b`: the rows to compare.
+// TEST:workspaces[the_urgency_list_puts_what_needs_you_first, resting_agents_go_newest_first]
+pub fn urgency_cmp(a: &UrgentRow, b: &UrgentRow) -> std::cmp::Ordering {
+    let (ra, rb) = (rank(&a.row), rank(&b.row));
+    if ra != rb {
+        return rb.cmp(&ra);
     }
+    // Resting agents: the one that changed last first; a row with no time goes after the ones that have one.
+    if ra == Level::Recent as i32 {
+        return b.row.since_ms.cmp(&a.row.since_ms);
+    }
+    std::cmp::Ordering::Equal
 }
 
 /// Sorts rows by urgency; the sort is stable, so ties keep the tree order.
 fn sorted_by_urgency(mut rows: Vec<UrgentRow>) -> Vec<UrgentRow> {
-    rows.sort_by(|a, b| {
-        let (ra, rb) = (rank(&a.row), rank(&b.row));
-        if ra != rb {
-            return rb.cmp(&ra);
-        }
-        // Resting agents: the one that changed last first; a row with no time goes after the ones that have one.
-        if ra == Level::Recent as i32 {
-            return b.row.since_ms.cmp(&a.row.since_ms);
-        }
-        std::cmp::Ordering::Equal
-    });
+    rows.sort_by(urgency_cmp);
     rows
 }
 

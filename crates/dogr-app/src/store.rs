@@ -12,6 +12,7 @@
 //! numbers may repeat after a core restart, so every entry records when it was last seen and an entry not seen for
 //! [`LIFE_SECONDS`] is deleted: a stale alias must not stick to a new terminal.
 // TEST:store::tests (this file)
+use crate::groups::{ALL_ID, Group, GroupListing, normalized_emoji};
 use dogr_hc::world::MachineWorld;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -124,6 +125,9 @@ pub struct MachineData {
     /// The person's own name for the machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
+    /// The picture the machine wears (one of `groups::EMOJI`); none means the automatic round badge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emoji: Option<String>,
     /// How its space list is arranged.
     #[serde(default)]
     pub mode: Mode,
@@ -163,6 +167,17 @@ pub struct Data {
     /// The panes by terminal address.
     #[serde(default)]
     pub panes: BTreeMap<String, PaneData>,
+    /// The groups of machines the person made, in their order (the built-in group of all machines is not in this list).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<Group>,
+    /// The listing of the built-in group of all machines (list kind, fold switch, order of cards), kept apart from the groups.
+    #[serde(default, skip_serializing_if = "is_default_listing")]
+    pub all_listing: GroupListing,
+}
+
+/// Serde helper: a listing nobody changed is left out of the file.
+fn is_default_listing(listing: &GroupListing) -> bool {
+    *listing == GroupListing::default()
 }
 
 impl Default for Data {
@@ -171,6 +186,8 @@ impl Default for Data {
             version: VERSION,
             machines: BTreeMap::new(),
             panes: BTreeMap::new(),
+            groups: Vec::new(),
+            all_listing: GroupListing::default(),
         }
     }
 }
@@ -204,6 +221,20 @@ fn clean_alias(text: &str) -> Option<String> {
     let text: String = text.trim().chars().take(ALIAS_LIMIT).collect();
     let text = text.trim_end().to_owned();
     (!text.is_empty()).then_some(text)
+}
+
+/// The keys once each, in the order given.
+///
+/// # Parameters
+/// - `machines`: machine keys that may repeat.
+fn unique(machines: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(machines.len());
+    for machine in machines {
+        if !out.contains(machine) {
+            out.push(machine.clone());
+        }
+    }
+    out
 }
 
 /// The key of a machine in the file (`""` for this computer).
@@ -688,6 +719,208 @@ impl Store {
         }
     }
 
+    // ----- machine pictures and groups -----------------------------------------------------------------------------
+
+    /// The picture a machine wears.
+    ///
+    /// # Parameters
+    /// - `machine`: its key (`""` for this computer).
+    ///
+    /// # Returns
+    /// One of `groups::EMOJI`, or `None` for the automatic round badge (also for a hand-edited value that is not listed).
+    pub fn emoji(&self, machine: &str) -> Option<&'static str> {
+        normalized_emoji(self.data.machines.get(machine)?.emoji.as_deref()?)
+    }
+
+    /// Gives a machine a picture, or takes it away.
+    ///
+    /// # Parameters
+    /// - `machine`: its key (`""` for this computer).
+    /// - `emoji`: one of `groups::EMOJI`, or `None` (or anything else) for the automatic badge.
+    // TEST:store::tests[a_machine_picture_is_kept_only_when_listed]
+    pub fn set_emoji(&mut self, machine: &str, emoji: Option<&str>) {
+        let emoji = emoji.and_then(normalized_emoji);
+        if self.emoji(machine) != emoji {
+            self.machine_mut(machine).emoji = emoji.map(str::to_owned);
+            self.dirty = true;
+        }
+    }
+
+    /// The groups the person made, in their order (without the built-in group).
+    pub fn groups(&self) -> &[Group] {
+        &self.data.groups
+    }
+
+    /// One group, the built-in one included.
+    ///
+    /// # Parameters
+    /// - `id`: the group's id.
+    ///
+    /// # Returns
+    /// The group; the built-in group has no members here (they are the machine list, see [`Store::visible_groups`]).
+    pub fn group(&self, id: &str) -> Option<Group> {
+        if id == ALL_ID {
+            return Some(Group::all(Vec::new(), self.data.all_listing.clone()));
+        }
+        self.data.groups.iter().find(|g| g.id == id).cloned()
+    }
+
+    /// The groups to show: the built-in group of all machines first (as soon as there is a machine), then the person's own
+    /// groups in their order. A group shows only the machines that are present now, and a group none of whose machines is
+    /// present is left out of the picture (it is kept in the file, because the world can be empty for a moment).
+    ///
+    /// # Parameters
+    /// - `present`: the keys of the machines of the world now, in the machine list's order.
+    // TEST:store::tests[the_built_in_group_comes_first_and_a_group_shows_only_present_machines]
+    pub fn visible_groups(&self, present: &[String]) -> Vec<Group> {
+        let mut out = Vec::new();
+        if !present.is_empty() {
+            out.push(Group::all(present.to_vec(), self.data.all_listing.clone()));
+        }
+        for group in &self.data.groups {
+            let machines: Vec<String> = group
+                .machines
+                .iter()
+                .filter(|m| present.contains(m))
+                .cloned()
+                .collect();
+            if !machines.is_empty() {
+                out.push(Group {
+                    machines,
+                    ..group.clone()
+                });
+            }
+        }
+        out
+    }
+
+    /// Makes a group.
+    ///
+    /// # Parameters
+    /// - `name`: what the person typed (trimmed and cut like an alias).
+    /// - `machines`: the keys of its machines, in the order chosen; repeated keys are kept once.
+    ///
+    /// # Returns
+    /// The new group's id, or `None` when the name is empty or no machine is given (a group needs both).
+    // TEST:store::tests[a_group_needs_a_name_and_a_machine, groups_are_added_edited_and_removed]
+    pub fn add_group(&mut self, name: &str, machines: &[String]) -> Option<String> {
+        let name = clean_alias(name)?;
+        let machines = unique(machines);
+        if machines.is_empty() {
+            return None;
+        }
+        // One more than the highest number in use, so the id never clashes with a group that exists.
+        let next = self
+            .data
+            .groups
+            .iter()
+            .filter_map(|g| g.id.strip_prefix('g')?.parse::<u64>().ok())
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let id = format!("g{next}");
+        self.data.groups.push(Group {
+            id: id.clone(),
+            name,
+            machines,
+            listing: GroupListing::default(),
+        });
+        self.dirty = true;
+        Some(id)
+    }
+
+    /// Changes a group's name and machines. The places of the cards of machines that left the group are forgotten.
+    ///
+    /// # Parameters
+    /// - `id`: the group's id (the built-in group cannot be edited).
+    /// - `name`: the new name.
+    /// - `machines`: the new machines, in the order chosen.
+    ///
+    /// # Returns
+    /// `true` when the group exists and the new name and machines are valid (the group is then as given).
+    pub fn edit_group(&mut self, id: &str, name: &str, machines: &[String]) -> bool {
+        let (Some(name), machines) = (clean_alias(name), unique(machines)) else {
+            return false;
+        };
+        if machines.is_empty() {
+            return false;
+        }
+        let Some(group) = self.data.groups.iter_mut().find(|g| g.id == id) else {
+            return false;
+        };
+        let changed = group.name != name || group.machines != machines;
+        group.name = name;
+        group.machines = machines;
+        let dropped = group.listing.keep_only(&group.machines);
+        if changed || dropped {
+            self.dirty = true;
+        }
+        true
+    }
+
+    /// Deletes a group (the machines in it stay).
+    ///
+    /// # Parameters
+    /// - `id`: the group's id (the built-in group cannot be deleted).
+    ///
+    /// # Returns
+    /// `true` when a group was deleted.
+    pub fn remove_group(&mut self, id: &str) -> bool {
+        let before = self.data.groups.len();
+        self.data.groups.retain(|g| g.id != id);
+        let removed = before != self.data.groups.len();
+        if removed {
+            self.dirty = true;
+        }
+        removed
+    }
+
+    /// How a group lists its spaces (the built-in group keeps its own listing).
+    ///
+    /// # Parameters
+    /// - `id`: the group's id.
+    pub fn listing(&self, id: &str) -> GroupListing {
+        if id == ALL_ID {
+            return self.data.all_listing.clone();
+        }
+        self.data
+            .groups
+            .iter()
+            .find(|g| g.id == id)
+            .map(|g| g.listing.clone())
+            .unwrap_or_default()
+    }
+
+    /// Changes a group's listing through a closure (list kind, fold switch, order of cards); marks the file changed when it did.
+    ///
+    /// # Parameters
+    /// - `id`: the group's id.
+    /// - `change`: what to do with the listing; returns `true` when it changed something.
+    ///
+    /// # Returns
+    /// `true` when the listing changed.
+    // TEST:store::tests[a_groups_listing_is_kept_apart_from_the_machines_and_the_built_in_one_has_its_own]
+    pub fn change_listing(
+        &mut self,
+        id: &str,
+        change: impl FnOnce(&mut GroupListing) -> bool,
+    ) -> bool {
+        let listing = if id == ALL_ID {
+            Some(&mut self.data.all_listing)
+        } else {
+            self.data
+                .groups
+                .iter_mut()
+                .find(|g| g.id == id)
+                .map(|g| &mut g.listing)
+        };
+        let changed = listing.is_some_and(change);
+        if changed {
+            self.dirty = true;
+        }
+        changed
+    }
+
     // ----- worktree base, split layout -----------------------------------------------------------------------------
 
     /// The branch a worktree made by Dogr was made from.
@@ -814,7 +1047,18 @@ impl Store {
             .panes
             .retain(|address, _| !address.starts_with(&prefix));
         let removed = self.data.machines.remove(machine).is_some();
-        if removed || panes != self.data.panes.len() {
+        // The machine leaves every group, a group left with no machine is deleted, and the places of its cards are forgotten.
+        let mut grouped = self.data.all_listing.forget(machine);
+        for group in &mut self.data.groups {
+            let members = group.machines.len();
+            group.machines.retain(|m| m != machine);
+            grouped |= members != group.machines.len();
+            grouped |= group.listing.forget(machine);
+        }
+        let groups = self.data.groups.len();
+        self.data.groups.retain(|g| !g.machines.is_empty());
+        grouped |= groups != self.data.groups.len();
+        if removed || grouped || panes != self.data.panes.len() {
             self.dirty = true;
         }
     }
@@ -1201,5 +1445,153 @@ mod tests {
         store.set_machine_alias("", "Mine");
         store.forget_machine("");
         assert_eq!(store.machine_alias(""), Some("Mine"));
+    }
+
+    #[test]
+    fn a_machine_picture_is_kept_only_when_listed() {
+        let mut store = Store::empty(None);
+        store.set_emoji("box", Some("🦊"));
+        assert_eq!(store.emoji("box"), Some("🦊"));
+        // A picture that is not on the list takes the picture away (the automatic badge comes back).
+        store.set_emoji("box", Some("🐶"));
+        assert_eq!(store.emoji("box"), None);
+        store.set_emoji("box", Some("🍎"));
+        store.set_emoji("box", None);
+        assert_eq!(store.emoji("box"), None);
+        assert_eq!(store.emoji("never"), None);
+    }
+
+    #[test]
+    fn a_group_needs_a_name_and_a_machine() {
+        let mut store = Store::empty(None);
+        assert_eq!(store.add_group("  ", &["box".to_owned()]), None);
+        assert_eq!(store.add_group("Work", &[]), None);
+        assert!(store.groups().is_empty());
+        // Repeated machines are kept once, in the order given.
+        let id = store
+            .add_group(" Work ", &["b".to_owned(), "a".to_owned(), "b".to_owned()])
+            .unwrap();
+        let group = store.group(&id).unwrap();
+        assert_eq!(group.name, "Work");
+        assert_eq!(group.machines, ["b", "a"]);
+        // An edit that would leave the group with no name or no machine is refused and changes nothing.
+        assert!(!store.edit_group(&id, "", &["a".to_owned()]));
+        assert!(!store.edit_group(&id, "Work", &[]));
+        assert_eq!(store.group(&id).unwrap().machines, ["b", "a"]);
+    }
+
+    #[test]
+    fn groups_are_added_edited_and_removed() {
+        let dir = Scratch::new("groups");
+        let mut store = Store::empty(Some(dir.0.clone()));
+        let first = store
+            .add_group("One", &["".to_owned(), "box".to_owned()])
+            .unwrap();
+        let second = store.add_group("Two", &["box".to_owned()]).unwrap();
+        assert_ne!(first, second);
+        // A card order of the first group is dropped for a machine that leaves it.
+        store.change_listing(&first, |l| {
+            l.order = vec![
+                crate::groups::SpaceKey::new("", "a"),
+                crate::groups::SpaceKey::new("box", "b"),
+            ];
+            true
+        });
+        assert!(store.edit_group(&first, "Mine", &["".to_owned()]));
+        assert_eq!(store.group(&first).unwrap().name, "Mine");
+        assert_eq!(
+            store.listing(&first).order,
+            vec![crate::groups::SpaceKey::new("", "a")]
+        );
+        // The file keeps them.
+        store.flush().unwrap();
+        let again = Store::load(Some(&dir.0), 1000).store;
+        assert_eq!(again.groups().len(), 2);
+        // A removed group is gone, and a new group never takes the id of one that exists.
+        assert!(store.remove_group(&first));
+        assert!(!store.remove_group(&first));
+        let third = store.add_group("Three", &["".to_owned()]).unwrap();
+        assert_ne!(third, second);
+        assert_eq!(store.groups().len(), 2);
+    }
+
+    #[test]
+    fn the_built_in_group_comes_first_and_a_group_shows_only_present_machines() {
+        let mut store = Store::empty(None);
+        assert!(store.visible_groups(&[]).is_empty());
+        let id = store
+            .add_group(
+                "Pair",
+                &["".to_owned(), "gone".to_owned(), "box".to_owned()],
+            )
+            .unwrap();
+        store.add_group("Away", &["gone".to_owned()]).unwrap();
+        let present = vec!["".to_owned(), "box".to_owned()];
+        let shown = store.visible_groups(&present);
+        // The built-in group (all machines), then the group with its present machines; the group with none present is left out.
+        assert_eq!(
+            shown.iter().map(|g| g.id.as_str()).collect::<Vec<_>>(),
+            [crate::groups::ALL_ID, id.as_str()]
+        );
+        assert_eq!(shown[0].machines, present);
+        assert_eq!(shown[1].machines, ["", "box"]);
+        // The file still keeps the absent machine: the world may be empty for a moment.
+        assert_eq!(store.group(&id).unwrap().machines, ["", "gone", "box"]);
+        // With only this computer the built-in group is there too.
+        assert_eq!(
+            store.visible_groups(&["".to_owned()])[0].id,
+            crate::groups::ALL_ID
+        );
+    }
+
+    #[test]
+    fn a_groups_listing_is_kept_apart_from_the_machines_and_the_built_in_one_has_its_own() {
+        let dir = Scratch::new("listing");
+        let mut store = Store::empty(Some(dir.0.clone()));
+        let id = store
+            .add_group("G", &["".to_owned(), "box".to_owned()])
+            .unwrap();
+        assert!(store.change_listing(&id, |l| {
+            l.mode = Mode::Urgency;
+            true
+        }));
+        assert!(store.change_listing(crate::groups::ALL_ID, |l| {
+            l.fold = true;
+            true
+        }));
+        // A change that says "nothing changed" does not dirty the file; an unknown group is not changed.
+        store.flush().unwrap();
+        assert!(!store.change_listing(&id, |_| false));
+        assert!(!store.is_dirty());
+        assert!(!store.change_listing("nope", |_| true));
+        // The machine's own settings did not move.
+        assert_eq!(store.mode(""), Mode::Tree);
+        assert!(!store.fold(""));
+        let again = Store::load(Some(&dir.0), 1000).store;
+        assert_eq!(again.listing(&id).mode, Mode::Urgency);
+        assert!(again.listing(crate::groups::ALL_ID).fold);
+        assert_eq!(
+            again.listing("nope"),
+            crate::groups::GroupListing::default()
+        );
+    }
+
+    #[test]
+    fn forgetting_a_machine_takes_it_out_of_the_groups() {
+        let mut store = Store::empty(None);
+        let pair = store
+            .add_group("Pair", &["".to_owned(), "box".to_owned()])
+            .unwrap();
+        let only = store.add_group("Only box", &["box".to_owned()]).unwrap();
+        store.change_listing(crate::groups::ALL_ID, |l| {
+            l.order = vec![crate::groups::SpaceKey::new("box", "c")];
+            true
+        });
+        store.forget_machine("box");
+        // The group that had other machines stays with them; the group left with none is deleted; the places are forgotten.
+        assert_eq!(store.group(&pair).unwrap().machines, [""]);
+        assert!(store.group(&only).is_none());
+        assert!(store.listing(crate::groups::ALL_ID).order.is_empty());
+        assert!(store.is_dirty());
     }
 }
