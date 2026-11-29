@@ -5,16 +5,21 @@
 //! A button asks for a hint with [`AppTip::tip`] in its builder chain; nothing else is needed. The hint shows after the
 //! pointer has rested on the button for [`SHOW_DELAY`] and goes away when the pointer leaves it or anything is pressed.
 //! Buttons inside pop windows and dialogs do not ask for one.
+//!
+//! A text that is cut with an ellipsis asks for the same hint through [`DogrApp::clipped`]: the hint shows the whole
+//! text, and, when a click on the text does something, a second line says what. A text that fits shows nothing.
 
 use super::*;
-use crate::hover_tip::SHOW_DELAY;
+use crate::hover_tip::{self, SHOW_DELAY};
 
 /// The button the pointer is on (and, once the wait is over, whose hint is on screen).
 pub(super) struct HoverState {
     /// The name of the button's tracked place (see `DogrApp::track`), where the arrow points.
     key: String,
-    /// What the button does.
+    /// What the button does (or, for a cut text, the whole text).
     text: SharedString,
+    /// What a click does, shown as a second line (only a cut text that can be clicked has one).
+    note: Option<SharedString>,
     /// Whether the wait is over and the hint is drawn.
     shown: bool,
 }
@@ -41,7 +46,7 @@ pub(super) trait AppTip: StatefulInteractiveElement + ParentElement + Sized {
         let key = format!("tip:{}", key.into());
         self.child(app.track(key.clone())).on_hover(cx.listener(
             move |this, hovered: &bool, _window, cx| {
-                this.hover_changed(&key, &text, *hovered, cx);
+                this.hover_changed(&key, &text, None, *hovered, cx);
             },
         ))
     }
@@ -55,13 +60,15 @@ impl DogrApp {
     ///
     /// # Parameters
     /// - `key`: the button's name (as made by [`AppTip::tip`]).
-    /// - `text`: what the button does.
+    /// - `text`: what the button does (the whole text of a cut text).
+    /// - `note`: what a click does, if it needs saying.
     /// - `hovered`: `true` when the pointer came onto the button, `false` when it left.
     /// - `cx`: the view context (the timer, the redraw).
     fn hover_changed(
         &mut self,
         key: &str,
         text: &SharedString,
+        note: Option<&SharedString>,
         hovered: bool,
         cx: &mut Context<Self>,
     ) {
@@ -72,6 +79,7 @@ impl DogrApp {
             self.hover = Some(HoverState {
                 key: key.to_owned(),
                 text: text.clone(),
+                note: note.cloned(),
                 shown: false,
             });
             let waiting = key.to_owned();
@@ -111,7 +119,56 @@ impl DogrApp {
     pub(super) fn hover_hint(&self) -> Option<Hint> {
         let hover = self.hover.as_ref().filter(|h| h.shown)?;
         let anchor = *self.anchors.borrow().get(&hover.key)?;
-        (anchor.size.width > px(0.0))
-            .then(|| Hint::hover(anchor, self.palette.clone(), hover.text.clone()))
+        (anchor.size.width > px(0.0)).then(|| {
+            Hint::hover(anchor, self.palette.clone(), hover.text.clone())
+                .with_note(hover.note.clone())
+        })
+    }
+
+    /// A text that is cut with an ellipsis when it does not fit its place, and that shows its whole content (and, when
+    /// a click on it does something, what that is) in a hover hint while it is cut. A text that fits shows no hint.
+    ///
+    /// The element has the width its parent gives it (`min_w_0`), keeps one line or at most `lines` lines, and is a
+    /// plain `Div`: the caller adds the size, the colour and the weight of the text and a flexible width.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context (the hover handler).
+    /// - `key`: a name that is unique among what is on screen (the hint's arrow points at the place of this name).
+    /// - `text`: the whole text.
+    /// - `lines`: how many lines the text may take before it is cut (1 keeps it on one line).
+    /// - `note`: what a click on the text does, as a second line of the hint, or `None` when a click does nothing.
+    ///
+    /// # Returns
+    /// The element.
+    // TEST:hover_tip::tests[a_text_is_cut_when_the_drawn_text_differs]
+    pub(super) fn clipped(
+        &self,
+        cx: &mut Context<Self>,
+        key: impl Into<String>,
+        text: impl Into<SharedString>,
+        lines: usize,
+        note: Option<SharedString>,
+    ) -> Stateful<Div> {
+        let text: SharedString = text.into();
+        let key = format!("tip:clip:{}", key.into());
+        // The engine shapes the text and, when it does not fit, replaces it with the cut one (with the ellipsis); the
+        // layout is shared, so the hover handler reads what was drawn.
+        let styled = StyledText::new(text.clone());
+        let layout = styled.layout().clone();
+        let place = div().id(SharedString::from(key.clone())).min_w_0();
+        let place = if lines > 1 {
+            place.text_ellipsis().line_clamp(lines)
+        } else {
+            place.truncate()
+        };
+        place
+            .child(styled)
+            .child(self.track(key.clone()))
+            .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
+                if *hovered && !hover_tip::is_cut(&text, &layout.text()) {
+                    return;
+                }
+                this.hover_changed(&key, &text, note.as_ref(), *hovered, cx);
+            }))
     }
 }

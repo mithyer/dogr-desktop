@@ -316,6 +316,8 @@ pub struct Hint {
     edge: Hsla,
     /// Whether the bubble is small (the hover hint) instead of roomy (the swap hint).
     compact: bool,
+    /// A second, smaller line under the text (what a click on the thing does), if any.
+    note: Option<SharedString>,
 }
 
 impl Hint {
@@ -339,7 +341,20 @@ impl Hint {
             edge: palette.border,
             text,
             compact: false,
+            note: None,
         }
+    }
+
+    /// Adds a second, smaller and dimmer line under the text of the bubble.
+    ///
+    /// # Parameters
+    /// - `note`: the line, or `None` for a bubble with the text alone.
+    ///
+    /// # Returns
+    /// The hint, with the line.
+    pub fn with_note(mut self, note: Option<SharedString>) -> Self {
+        self.note = note;
+        self
     }
 
     /// Makes the small dark hint of a hovered button: translucent dark fill, light text, a thin light edge, a tighter
@@ -362,6 +377,7 @@ impl Hint {
             edge: ink.opacity(crate::hover_tip::EDGE),
             text,
             compact: true,
+            note: None,
         }
     }
 }
@@ -396,7 +412,15 @@ impl RenderOnce for Hint {
             .bg(self.fill)
             .text_sm()
             .text_color(self.ink)
-            .child(self.text);
+            .child(self.text)
+            // The line that says what a click does: smaller and dimmer than the text it belongs to.
+            .children(self.note.map(|note| {
+                div()
+                    .mt_1()
+                    .text_xs()
+                    .text_color(self.ink.opacity(0.7))
+                    .child(note)
+            }));
         let positioned = Positioner::side(anchor)
             .placement(Placement::Bottom)
             .align(Align::Center)

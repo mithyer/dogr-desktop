@@ -1577,7 +1577,7 @@ impl DogrApp {
             // The groups come first, then the label of the machines with the plus that adds one (as on the phone).
             let mut items = self.groups_block(&groups, cx);
             items.push(
-                self.section_label(t("stage.machines"), add)
+                self.section_label(t("stage.machines"), add, cx)
                     .into_any_element(),
             );
             items.extend(cards.into_iter().map(IntoElement::into_any_element));
@@ -1608,12 +1608,9 @@ impl DogrApp {
             .bg(p.popover)
             .child(
                 self.bar(
-                    div()
+                    self.clipped(cx, "machines-counts", counts, 1, None)
                         .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(counts),
+                        .font_weight(FontWeight::SEMIBOLD),
                     Some(h_flex().gap_1().child(gear).into_any_element()),
                 ),
             )
@@ -1739,6 +1736,8 @@ impl DogrApp {
             &[&machine.spaces.len(), &machine.pane_count()],
         );
         let dots = self.agent_dots(machine);
+        // What a click on the card does, for the hint of a text that is cut (the card is one click target).
+        let open_note = || Some(t("desktop.hint.openMachine"));
         let select_key = key.clone();
         let info_key = key.clone();
         let menu_key = key.clone();
@@ -1837,13 +1836,9 @@ impl DogrApp {
                     .child(self.machine_badge(machine, MACHINE_BADGE))
                     // The name takes two lines at most, then is cut with an ellipsis.
                     .child(
-                        div()
+                        self.clipped(cx, format!("machine-title:{key}"), title, 2, open_note())
                             .flex_1()
-                            .min_w_0()
-                            .text_ellipsis()
-                            .line_clamp(2)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
+                            .font_weight(FontWeight::SEMIBOLD),
                     )
                     .child(info_button),
             )
@@ -1854,7 +1849,16 @@ impl DogrApp {
                     .items_center()
                     .text_color(p.muted)
                     .child(Icon::new(route_icon).size_3().flex_none())
-                    .child(div().min_w_0().text_xs().truncate().child(address)),
+                    .child(
+                        self.clipped(
+                            cx,
+                            format!("machine-address:{key}"),
+                            address,
+                            1,
+                            open_note(),
+                        )
+                        .text_xs(),
+                    ),
             )
             // The state, and right after it the terminal program (of a machine that answers; this build only knows
             // herdr-core). The column is narrow: the tag is small, and it wraps to the next line when it still does not
@@ -1871,11 +1875,15 @@ impl DogrApp {
                             .items_center()
                             .child(Icon::new(state_icon).size_3().text_color(state_colour))
                             .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(state_colour)
-                                    .truncate()
-                                    .child(state_text),
+                                self.clipped(
+                                    cx,
+                                    format!("machine-state:{key}"),
+                                    state_text,
+                                    1,
+                                    open_note(),
+                                )
+                                .text_xs()
+                                .text_color(state_colour),
                             )
                             .children(why_button),
                     )
@@ -1891,7 +1899,11 @@ impl DogrApp {
                             .child(MUX_NAME)
                     })),
             )
-            .child(div().text_xs().text_color(p.muted).truncate().child(counts))
+            .child(
+                self.clipped(cx, format!("machine-counts:{key}"), counts, 1, open_note())
+                    .text_xs()
+                    .text_color(p.muted),
+            )
             // The agent dots, alone on the bottom: at most two rows, then one count per level (as on iOS).
             .children(dots)
     }

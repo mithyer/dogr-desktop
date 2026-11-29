@@ -325,10 +325,16 @@ impl DogrApp {
     /// # Parameters
     /// - `title`: the word (already translated; it is drawn in capitals).
     /// - `plus`: the plus button.
+    /// - `cx`: the view context (the hover hint of a word that is cut).
     ///
     /// # Returns
     /// The row.
-    pub(super) fn section_label(&self, title: SharedString, plus: Stateful<Div>) -> Div {
+    pub(super) fn section_label(
+        &self,
+        title: SharedString,
+        plus: Stateful<Div>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let p = &self.palette;
         h_flex()
             .h(self.ui(SECTION_LINE))
@@ -337,12 +343,16 @@ impl DogrApp {
             .justify_between()
             .px_0p5()
             .child(
-                div()
-                    .truncate()
-                    .text_size(px(self.scaled(SECTION_TEXT)))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.muted)
-                    .child(title.to_uppercase()),
+                self.clipped(
+                    cx,
+                    format!("section-{title}"),
+                    title.to_uppercase(),
+                    1,
+                    None,
+                )
+                .text_size(px(self.scaled(SECTION_TEXT)))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.muted),
             )
             .child(plus)
     }
@@ -372,7 +382,7 @@ impl DogrApp {
             )
             .child(self.track(NEW_GROUP_KEY));
         let mut items = vec![
-            self.section_label(t("machines.groups.title"), plus)
+            self.section_label(t("machines.groups.title"), plus, cx)
                 .into_any_element(),
         ];
         items.extend(
@@ -507,13 +517,15 @@ impl DogrApp {
                     .items_center()
                     // The name takes two lines at most, then is cut with an ellipsis.
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_ellipsis()
-                            .line_clamp(2)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.group_name(group)),
+                        self.clipped(
+                            cx,
+                            format!("group-name:{id}"),
+                            self.group_name(group),
+                            2,
+                            Some(t("desktop.hint.openGroup")),
+                        )
+                        .flex_1()
+                        .font_weight(FontWeight::SEMIBOLD),
                     )
                     .child(info_button),
             )
@@ -523,13 +535,16 @@ impl DogrApp {
                     .items_center()
                     .child(self.group_stack(&members, ground))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_xs()
-                            .truncate()
-                            .text_color(p.muted)
-                            .child(tf("machines.group.count %lld", &[&group.machines.len()])),
+                        self.clipped(
+                            cx,
+                            format!("group-count:{id}"),
+                            tf("machines.group.count %lld", &[&group.machines.len()]),
+                            1,
+                            Some(t("desktop.hint.openGroup")),
+                        )
+                        .flex_1()
+                        .text_xs()
+                        .text_color(p.muted),
                     )
                     // Panes that wait for the person, over all machines of the group.
                     .children((attention > 0).then(|| {
@@ -1110,12 +1125,15 @@ impl DogrApp {
                             .items_center()
                             .child(self.machine_badge(machine, self.scaled(MACHINE_BADGE)))
                             .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(self.machine_title(machine)),
+                                self.clipped(
+                                    cx,
+                                    format!("away-name:{name}"),
+                                    self.machine_title(machine),
+                                    1,
+                                    None,
+                                )
+                                .flex_1()
+                                .font_weight(FontWeight::SEMIBOLD),
                             ),
                     )
                     .child(
@@ -1178,10 +1196,11 @@ impl DogrApp {
     ///
     /// # Parameters
     /// - `machine`: the machine.
+    /// - `cx`: the view context (the hover hint of a name that is cut).
     ///
     /// # Returns
     /// The tag (an absolutely placed element; its card must be `relative`).
-    pub(super) fn corner_tag(&self, machine: &MachineWorld) -> Div {
+    pub(super) fn corner_tag(&self, machine: &MachineWorld, cx: &mut Context<Self>) -> Div {
         let p = &self.palette;
         h_flex()
             .absolute()
@@ -1199,13 +1218,16 @@ impl DogrApp {
             .bg(p.foreground.opacity(TAG_FILL))
             .child(self.machine_badge(machine, self.scaled(TAG_MARK)))
             .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(self.ui(TAG_TEXT))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.muted)
-                    .child(self.machine_title(machine)),
+                self.clipped(
+                    cx,
+                    format!("tag-name:{}", machine_key(machine)),
+                    self.machine_title(machine),
+                    1,
+                    None,
+                )
+                .text_size(self.ui(TAG_TEXT))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(p.muted),
             )
     }
 }

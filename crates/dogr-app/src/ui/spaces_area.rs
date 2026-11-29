@@ -342,10 +342,8 @@ impl DogrApp {
                         .min_w_0()
                         .overflow_hidden()
                         .child(
-                            div()
-                                .truncate()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(t("desktop.stage.spaces")),
+                            self.clipped(cx, "spaces-title", t("desktop.stage.spaces"), 1, None)
+                                .font_weight(FontWeight::SEMIBOLD),
                         )
                         .child(
                             h_flex()
@@ -716,12 +714,19 @@ impl DogrApp {
                     .flex()
                     .items_center()
                     .child(
-                        div()
-                            .min_w_0()
-                            .text_ellipsis()
-                            .line_clamp(2)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(card.title.clone()),
+                        // A click on the chosen card's header opens its details, on another card it opens the card.
+                        self.clipped(
+                            cx,
+                            format!("card-name:{}:{}", context.machine, card.id),
+                            card.title.clone(),
+                            2,
+                            Some(if chosen {
+                                t("space.details.openHint")
+                            } else {
+                                t("desktop.hint.openSpace")
+                            }),
+                        )
+                        .font_weight(FontWeight::SEMIBOLD),
                     ),
             );
         // The plus adds a terminal, an agent or a worktree to that workspace. Every card has it, a worktree card too (the
@@ -793,24 +798,30 @@ impl DogrApp {
                         .child(self.track(branch_key))
                         .child(div().mt(px(2.0)).child(branch_icon(self.ui(12.0), p.muted)))
                         .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_xs()
-                                .text_color(p.muted)
-                                .text_ellipsis()
-                                .line_clamp(2)
-                                .child(branch.clone()),
+                            self.clipped(
+                                cx,
+                                format!("card-branch-text:{}:{}", context.machine, card.id),
+                                branch.clone(),
+                                2,
+                                Some(t("space.details.openHint")),
+                            )
+                            .flex_1()
+                            .text_xs()
+                            .text_color(p.muted),
                         ),
                 );
             }
             (_, _, Some(line)) => {
                 column = column.child(
-                    div()
-                        .text_xs()
-                        .text_color(p.muted)
-                        .truncate()
-                        .child(line.clone()),
+                    self.clipped(
+                        cx,
+                        format!("card-git:{}:{}", context.machine, card.id),
+                        line.clone(),
+                        1,
+                        None,
+                    )
+                    .text_xs()
+                    .text_color(p.muted),
                 );
             }
             _ => {}
@@ -889,7 +900,7 @@ impl DogrApp {
             .rounded_md()
             .bg(if card.nested { p.raised } else { p.popover })
             .child(column)
-            .children(tag.map(|machine| self.corner_tag(machine)));
+            .children(tag.map(|machine| self.corner_tag(machine, cx)));
         // A machine that cannot be reached shows its last facts faded (it can still be chosen).
         let outer = if context.away {
             outer.opacity(AWAY_OPACITY)
@@ -1015,7 +1026,16 @@ impl DogrApp {
                                 self.ui(f32::from(ROW_SIDE)),
                                 p.foreground,
                             )))
-                            .child(div().flex_1().min_w_0().truncate().child(row.title.clone()))
+                            .child(
+                                self.clipped(
+                                    cx,
+                                    format!("pane-title:{}", row.address),
+                                    row.title.clone(),
+                                    1,
+                                    Some(t("desktop.hint.openPane")),
+                                )
+                                .flex_1(),
+                            )
                             .child(div().flex_none().child(Self::dot(dot))),
                     )
                     .child(
@@ -1023,13 +1043,16 @@ impl DogrApp {
                             .gap_2()
                             .items_center()
                             .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_xs()
-                                    .text_color(p.muted)
-                                    .truncate()
-                                    .child(second),
+                                self.clipped(
+                                    cx,
+                                    format!("pane-second:{}", row.address),
+                                    second,
+                                    1,
+                                    Some(t("desktop.hint.openPane")),
+                                )
+                                .flex_1()
+                                .text_xs()
+                                .text_color(p.muted),
                             )
                             .children(row.age.clone().map(|age| {
                                 div().flex_none().text_xs().text_color(p.dim).child(age)

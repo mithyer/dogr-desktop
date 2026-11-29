@@ -9,7 +9,7 @@
 //! theme (project rule 5): [`bubble_colours`] takes the darker of the theme's background and foreground colours for the
 //! fill and the lighter one for the text, so no colour is written here as a literal.
 //!
-//! This file holds only the pure part (the colours and the delay). The bubble itself is `pop_window::Hint::hover` (the
+//! This file holds only the pure part (the colours, the delay and the test for a cut text). The bubble itself is `pop_window::Hint::hover` (the
 //! same arrow as every pop window), and the wiring (which button is hovered, the timer, the drawing) lives in
 //! `ui/hover_area.rs`.
 
@@ -48,9 +48,23 @@ pub fn bubble_colours(background: Hsla, foreground: Hsla) -> (Hsla, Hsla) {
     (dark.opacity(FILL), light)
 }
 
+/// Whether a text is cut: the engine draws a text that does not fit as a shorter one that ends with an ellipsis, so a
+/// text that is drawn differently from how it was given has been cut.
+///
+/// # Parameters
+/// - `given`: the text as it was given to the element.
+/// - `drawn`: the text as the engine shaped it (`TextLayout::text`).
+///
+/// # Returns
+/// `true` when the drawn text is not the whole given text.
+// TEST:hover_tip::tests[a_text_is_cut_when_the_drawn_text_differs]
+pub fn is_cut(given: &str, drawn: &str) -> bool {
+    given != drawn
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{FILL, bubble_colours};
+    use super::{FILL, bubble_colours, is_cut};
     use gpui_kit::hsla;
 
     /// A light theme (dark text on a light background) and a dark one both get a dark fill and light text.
@@ -67,6 +81,15 @@ mod tests {
         // Dark theme: the background is the dark one.
         let (fill, ink) = bubble_colours(dark_fg, light_bg);
         assert!((fill.l - 0.1).abs() < 1e-6 && (ink.l - 0.95).abs() < 1e-6);
+    }
+
+    /// A text drawn as given is whole; one drawn shorter, with the ellipsis, is cut.
+    // TEST:hover_tip[is_cut]
+    #[test]
+    fn a_text_is_cut_when_the_drawn_text_differs() {
+        assert!(!is_cut("a whole name", "a whole name"));
+        assert!(is_cut("a name that is far too long", "a name that is…"));
+        assert!(!is_cut("", ""));
     }
 
     /// Two equally light colours still give a fill and a text (the background is the fill).

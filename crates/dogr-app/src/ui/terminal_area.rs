@@ -715,9 +715,23 @@ impl DogrApp {
                         .min_w_0()
                         .gap_1()
                         .items_center()
-                        .child(div().min_w_0().truncate().child(path))
+                        .child(self.clipped(
+                            cx,
+                            format!("pane-path:{address}"),
+                            path,
+                            1,
+                            Some(t("pane.details.openHint")),
+                        ))
                         .children(branch.as_ref().map(|_| div().flex_none().child("\u{b7}")))
-                        .children(branch.map(|b| div().min_w_0().truncate().child(b))),
+                        .children(branch.map(|b| {
+                            self.clipped(
+                                cx,
+                                format!("pane-branch:{address}"),
+                                b,
+                                1,
+                                Some(t("pane.details.openHint")),
+                            )
+                        })),
                 )
                 .child(more_button)
                 .into_any_element(),
