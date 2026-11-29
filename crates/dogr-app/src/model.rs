@@ -4,6 +4,11 @@
 //! this module adds the selection and its rules, which follow the iPad app (`herdogr-app.md`): a machine has spaces
 //! (workspaces) and a space has panes (the agents and shells). Choosing another machine forgets the chosen space and
 //! pane; choosing a pane also chooses its space. When the world changes, whatever is still there stays chosen.
+//!
+//! A group of machines (see [`crate::groups`]) may be chosen as well. While a group is chosen the list of spaces shows the
+//! machines of the group together; the chosen machine, space and pane still name ONE pane of ONE machine (space ids repeat
+//! between machines, so a space is always chosen together with its machine). The rules follow the iOS app's stage navigator
+//! (`StageNavigator.swift`) and its tests (`StageGroupTests`).
 
 use dogr_hc::world::{AgentStatus, MachineWorld, Pane, Space, Tab, World};
 
@@ -35,10 +40,26 @@ pub fn attention_count(machine: &MachineWorld) -> usize {
         .count()
 }
 
+/// What a group opens with: a space of a machine and, when it has one, its first pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pick {
+    /// The machine of the space.
+    pub machine: MachineKey,
+    /// The space.
+    pub space: SpaceId,
+    /// The pane to choose in it, if the space has one.
+    pub pane: Option<PaneKey>,
+}
+
 /// What is chosen in each column.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Selection {
-    /// The chosen machine.
+    /// The chosen group of machines (its id), or `None` when the list shows one machine.
+    pub group: Option<String>,
+    /// The machines of the chosen group now, in its order (empty while no group is chosen); kept up to date by
+    /// [`Model::group_changed`].
+    pub group_machines: Vec<MachineKey>,
+    /// The chosen machine: the one of the chosen pane. With a group of several machines chosen it may be `None`.
     pub machine: Option<MachineKey>,
     /// The chosen space of that machine.
     pub space: Option<SpaceId>,
@@ -84,15 +105,23 @@ impl Model {
             .machine
             .as_deref()
             .is_some_and(|k| self.machine(k).is_some());
+        // A chosen group may have no machine chosen (nothing below it is chosen yet): that is not a missing machine.
+        if self.selection.machine.is_none() && self.selection.group.is_some() {
+            self.selection.space = None;
+            self.selection.pane = None;
+            return;
+        }
         if !machine_ok {
-            self.selection = Selection {
-                machine: self
-                    .world
+            // The machine is gone. A chosen group stays (it shows the other machines); with no group the first machine is chosen.
+            self.selection.space = None;
+            self.selection.pane = None;
+            self.selection.machine = if self.selection.group.is_some() {
+                None
+            } else {
+                self.world
                     .machines
                     .first()
-                    .map(|m| machine_key(m).to_owned()),
-                space: None,
-                pane: None,
+                    .map(|m| machine_key(m).to_owned())
             };
             return;
         }
@@ -146,21 +175,153 @@ impl Model {
             .find(|t| t.panes.iter().any(|p| p.address == address))
     }
 
-    /// Chooses a machine. Choosing another one forgets the chosen space and pane; choosing the same one changes nothing.
+    /// Chooses a machine on its own: a chosen group is left (the pane of this very machine stays chosen). Choosing another
+    /// machine forgets the chosen space and pane; choosing the same one changes nothing else.
     ///
     /// # Parameters
     /// - `key`: the machine to choose; an unknown key is ignored.
     ///
-    /// TEST:model::tests[choosing_another_machine_forgets_space_and_pane]
+    /// TEST:model::tests[choosing_another_machine_forgets_space_and_pane, tapping_a_machine_leaves_the_group]
     pub fn select_machine(&mut self, key: &str) {
-        if self.selection.machine.as_deref() == Some(key) || self.machine(key).is_none() {
+        if self.machine(key).is_none() {
             return;
         }
-        self.selection = Selection {
-            machine: Some(key.to_owned()),
-            space: None,
-            pane: None,
+        self.selection.group = None;
+        self.selection.group_machines.clear();
+        if self.selection.machine.as_deref() == Some(key) {
+            return;
+        }
+        self.selection.machine = Some(key.to_owned());
+        self.selection.space = None;
+        self.selection.pane = None;
+    }
+
+    /// The machines a space or a pane may be chosen in now: the machines of the chosen group, else the chosen machine.
+    fn scope(&self) -> Vec<&MachineWorld> {
+        if self.selection.group.is_some() {
+            self.selection
+                .group_machines
+                .iter()
+                .filter_map(|k| self.machine(k))
+                .collect()
+        } else {
+            self.selected_machine().into_iter().collect()
+        }
+    }
+
+    /// Chooses a group of machines.
+    ///
+    /// A group of one machine behaves as that machine (its pane stays chosen when it is that machine's). With several machines the
+    /// list shows them all; the chosen pane stays chosen when its machine is one of them, otherwise nothing is chosen. A group
+    /// that was not the chosen one and has nothing chosen below it takes `default`.
+    ///
+    /// # Parameters
+    /// - `id`: the group's id.
+    /// - `members`: the machines of the group now, in its order.
+    /// - `default`: what the group opens with (the first space of its list and that space's first pane).
+    ///
+    /// TEST:model::tests[tapping_a_group_chooses_it_and_keeps_a_pane_of_its_machines, tapping_a_group_with_one_machine_chooses_that_machine, a_group_takes_the_default_pane_once]
+    pub fn select_group(&mut self, id: &str, members: &[MachineKey], default: Option<Pick>) {
+        let is_new = self.selection.group.as_deref() != Some(id);
+        self.selection.group = Some(id.to_owned());
+        self.selection.group_machines = members.to_vec();
+        if let [only] = members {
+            // One machine: the group is that machine, so it is the chosen machine at once.
+            if self.selection.machine.as_deref() != Some(only.as_str()) {
+                self.selection.space = None;
+                self.selection.pane = None;
+            }
+            self.selection.machine = Some(only.clone());
+        } else if self
+            .selection
+            .machine
+            .as_deref()
+            .is_some_and(|m| !members.iter().any(|k| k == m))
+        {
+            // The chosen pane lives on a machine that is not in this group.
+            self.selection.machine = None;
+            self.selection.space = None;
+            self.selection.pane = None;
+        }
+        if is_new
+            && self.selection.space.is_none()
+            && let Some(pick) = default
+        {
+            self.selection.machine = Some(pick.machine);
+            self.selection.space = Some(pick.space);
+            self.selection.pane = pick.pane;
+        }
+    }
+
+    /// The chosen group changed (a group was deleted, or its machines were edited): brings the choice back in line.
+    ///
+    /// A deleted group that was chosen is left (the pane of its machine, if one is chosen, stays as a pane of that machine). A
+    /// chosen pane whose machine left the group is forgotten. A group that shrank to the machine of the pane keeps its choice.
+    ///
+    /// # Parameters
+    /// - `id`: the group's id; nothing happens when it is not the chosen one.
+    /// - `members`: the group's machines now, or `None` when the group is gone.
+    ///
+    /// TEST:model::tests[a_deleted_group_is_left_and_its_pane_stays, a_machine_that_left_the_group_takes_its_pane_away, a_group_that_shrank_to_the_machine_of_the_pane_keeps_it]
+    pub fn group_changed(&mut self, id: &str, members: Option<&[MachineKey]>) {
+        if self.selection.group.as_deref() != Some(id) {
+            return;
+        }
+        let Some(members) = members else {
+            self.selection.group = None;
+            self.selection.group_machines.clear();
+            if self.selection.machine.is_none() {
+                // Nothing below the group was chosen: the window goes back to a machine, as it does at the start.
+                self.selection.machine = self
+                    .world
+                    .machines
+                    .first()
+                    .map(|m| machine_key(m).to_owned());
+            }
+            return;
         };
+        if self.selection.group_machines != members {
+            self.selection.group_machines = members.to_vec();
+        }
+        if self
+            .selection
+            .machine
+            .as_deref()
+            .is_some_and(|m| !members.iter().any(|k| k == m))
+        {
+            self.selection.machine = None;
+            self.selection.space = None;
+            self.selection.pane = None;
+        }
+    }
+
+    /// Chooses a space of a machine of the scope (see [`Model::select_space`]); space ids repeat between machines, so the
+    /// machine is part of the choice. The chosen pane stays only if it is in that space of that machine.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine of the space.
+    /// - `id`: the space to choose; one that is not in the machine, or a machine outside the scope, is ignored.
+    ///
+    /// TEST:model::tests[choosing_a_space_keeps_only_its_own_pane, a_space_of_a_group_is_chosen_with_its_machine]
+    pub fn select_space_in(&mut self, machine: &str, id: &str) {
+        let Some(space) = self
+            .scope()
+            .into_iter()
+            .find(|m| machine_key(m) == machine)
+            .and_then(|m| m.spaces.iter().find(|s| s.id == id))
+        else {
+            return;
+        };
+        let same_machine = self.selection.machine.as_deref() == Some(machine);
+        let keep = self
+            .selection
+            .pane
+            .as_deref()
+            .filter(|p| same_machine && space.panes().any(|q| q.address == *p))
+            .map(str::to_owned);
+        self.selection.machine = Some(machine.to_owned());
+        self.selection.space = Some(id.to_owned());
+        self.selection.pane = keep;
     }
 
     /// Chooses a space of the chosen machine. The chosen pane stays only if it is in that space.
@@ -170,37 +331,29 @@ impl Model {
     ///
     /// TEST:model::tests[choosing_a_space_keeps_only_its_own_pane]
     pub fn select_space(&mut self, id: &str) {
-        let Some(space) = self
-            .selected_machine()
-            .and_then(|m| m.spaces.iter().find(|s| s.id == id))
-        else {
-            return;
-        };
-        let keep = self
-            .selection
-            .pane
-            .as_deref()
-            .filter(|p| space.panes().any(|q| q.address == *p))
-            .map(str::to_owned);
-        self.selection.space = Some(id.to_owned());
-        self.selection.pane = keep;
+        if let Some(machine) = self.selection.machine.clone() {
+            self.select_space_in(&machine, id);
+        }
     }
 
-    /// Chooses a pane of the chosen machine; its space is chosen with it.
+    /// Chooses a pane; its space and machine are chosen with it. Pane addresses are unique across machines. The pane has to be
+    /// on a machine of the scope: the chosen machine, or any machine of the chosen group.
     ///
     /// # Parameters
-    /// - `address`: the pane to choose; one that is not in the chosen machine is ignored.
+    /// - `address`: the pane to choose; one that is not in the scope is ignored.
     ///
-    /// TEST:model::tests[choosing_a_pane_chooses_its_space]
+    /// TEST:model::tests[choosing_a_pane_chooses_its_space, choosing_a_pane_of_a_group_sets_its_machine]
     pub fn select_pane(&mut self, address: &str) {
-        let Some(space) = self.selected_machine().and_then(|m| {
+        let Some((machine, space)) = self.scope().into_iter().find_map(|m| {
             m.spaces
                 .iter()
                 .find(|s| s.panes().any(|p| p.address == address))
+                .map(|s| (machine_key(m).to_owned(), s.id.clone()))
         }) else {
             return;
         };
-        self.selection.space = Some(space.id.clone());
+        self.selection.machine = Some(machine);
+        self.selection.space = Some(space);
         self.selection.pane = Some(address.to_owned());
     }
 
@@ -431,5 +584,202 @@ mod tests {
         assert_eq!(attention_count(&model.world.machines[0]), 1);
         assert_eq!(attention_count(&model.world.machines[1]), 0);
         assert_eq!(model.addresses(), vec!["t1", "t2", "t3", "box/t1"]);
+    }
+
+    /// Both machines have a space `sp1` holding a pane, so the same ids live on two machines.
+    fn twin_world() -> World {
+        World {
+            machines: vec![
+                machine(
+                    None,
+                    vec![space("sp1", vec![pane("t1", AgentStatus::Working)])],
+                ),
+                machine(
+                    Some("box"),
+                    vec![space("sp1", vec![pane("box/t1", AgentStatus::Done)])],
+                ),
+            ],
+        }
+    }
+
+    /// The machine keys as the group functions take them.
+    fn keys(list: &[&str]) -> Vec<MachineKey> {
+        list.iter().map(|k| (*k).to_owned()).collect()
+    }
+
+    #[test]
+    fn tapping_a_group_chooses_it_and_keeps_a_pane_of_its_machines() {
+        let mut model = Model::new(world());
+        model.select_pane("t2");
+        model.select_group("g", &keys(&["", "box"]), None);
+        assert_eq!(model.selection.group.as_deref(), Some("g"));
+        // The pane lives on a machine of the group, so it stays chosen.
+        assert_eq!(model.selection.machine.as_deref(), Some(""));
+        assert_eq!(model.selection.pane.as_deref(), Some("t2"));
+        // A group that does not hold the pane's machine leaves nothing chosen.
+        model.select_group("h", &keys(&["box", "far"]), None);
+        assert_eq!(model.selection.group.as_deref(), Some("h"));
+        assert!(model.selection.machine.is_none());
+        assert!(model.selection.space.is_none() && model.selection.pane.is_none());
+        // Nothing chosen below a group is not a missing machine: the next world keeps the group and does not pick a machine.
+        model.apply(world());
+        assert_eq!(model.selection.group.as_deref(), Some("h"));
+        assert!(model.selection.machine.is_none());
+    }
+
+    #[test]
+    fn tapping_a_group_with_one_machine_chooses_that_machine() {
+        let mut model = Model::new(world());
+        model.select_pane("t2");
+        model.select_group("g", &keys(&["box"]), None);
+        assert_eq!(model.selection.machine.as_deref(), Some("box"));
+        assert!(model.selection.space.is_none() && model.selection.pane.is_none());
+        // The pane of that machine does stay.
+        model.select_pane("box/t1");
+        model.select_group("g", &keys(&["box"]), None);
+        assert_eq!(model.selection.pane.as_deref(), Some("box/t1"));
+    }
+
+    #[test]
+    fn a_group_takes_the_default_pane_once() {
+        let pick = || {
+            Some(Pick {
+                machine: "box".to_owned(),
+                space: "spb".to_owned(),
+                pane: Some("box/t1".to_owned()),
+            })
+        };
+        // A new group with no space chosen takes what it opens with.
+        let mut model = Model::new(world());
+        model.select_group("g", &keys(&["", "box"]), pick());
+        assert_eq!(model.selection.machine.as_deref(), Some("box"));
+        assert_eq!(model.selection.pane.as_deref(), Some("box/t1"));
+        // The same group again does not change what is chosen.
+        model.select_pane("t3");
+        model.select_group(
+            "g",
+            &keys(&["", "box"]),
+            Some(Pick {
+                machine: "box".to_owned(),
+                space: "spb".to_owned(),
+                pane: Some("box/t1".to_owned()),
+            }),
+        );
+        assert_eq!(model.selection.machine.as_deref(), Some(""));
+        assert_eq!(model.selection.pane.as_deref(), Some("t3"));
+        // A group with something chosen below it does not take it either.
+        let mut chosen = Model::new(world());
+        chosen.select_pane("t3");
+        chosen.select_group("h", &keys(&["", "box"]), pick());
+        assert_eq!(chosen.selection.pane.as_deref(), Some("t3"));
+    }
+
+    #[test]
+    fn tapping_a_machine_leaves_the_group() {
+        let mut model = Model::new(world());
+        model.select_group("g", &keys(&["", "box"]), None);
+        model.select_machine("box");
+        assert!(model.selection.group.is_none() && model.selection.group_machines.is_empty());
+        assert_eq!(model.selection.machine.as_deref(), Some("box"));
+        // The pane of the very same machine stays chosen when the group is left.
+        model.select_pane("box/t1");
+        model.select_group("g", &keys(&["", "box"]), None);
+        model.select_machine("box");
+        assert_eq!(model.selection.pane.as_deref(), Some("box/t1"));
+    }
+
+    #[test]
+    fn choosing_a_pane_of_a_group_sets_its_machine() {
+        let mut model = Model::new(world());
+        model.select_group("g", &keys(&["", "box"]), None);
+        model.select_pane("box/t1");
+        assert_eq!(model.selection.machine.as_deref(), Some("box"));
+        assert_eq!(model.selection.space.as_deref(), Some("spb"));
+        model.select_pane("t3");
+        assert_eq!(model.selection.machine.as_deref(), Some(""));
+        // A pane of a machine that is not in the group is ignored.
+        model.select_group("h", &keys(&[""]), None);
+        model.select_pane("box/t1");
+        assert_eq!(model.selection.pane.as_deref(), Some("t3"));
+    }
+
+    #[test]
+    fn a_space_of_a_group_is_chosen_with_its_machine() {
+        let mut model = Model::new(twin_world());
+        model.select_group("g", &keys(&["", "box"]), None);
+        model.select_pane("t1");
+        // The same space id on the other machine is another space: the pane of the first one does not stay.
+        model.select_space_in("box", "sp1");
+        assert_eq!(model.selection.machine.as_deref(), Some("box"));
+        assert_eq!(model.selection.space.as_deref(), Some("sp1"));
+        assert!(model.selection.pane.is_none());
+        // A machine outside the scope is ignored.
+        model.select_group("h", &keys(&[""]), None);
+        model.select_space_in("box", "sp1");
+        assert_eq!(model.selection.machine.as_deref(), Some(""));
+        model.select_space_in("far", "sp1");
+        assert_eq!(model.selection.machine.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn a_deleted_group_is_left_and_its_pane_stays() {
+        let mut model = Model::new(world());
+        model.select_pane("t2");
+        model.select_group("g", &keys(&["", "box"]), None);
+        model.group_changed("g", None);
+        assert!(model.selection.group.is_none() && model.selection.group_machines.is_empty());
+        // The pane stays, now as a pane of its machine.
+        assert_eq!(model.selection.machine.as_deref(), Some(""));
+        assert_eq!(model.selection.pane.as_deref(), Some("t2"));
+        // With nothing chosen below the group the window goes back to the first machine.
+        model.select_group("h", &keys(&["box", "far"]), None);
+        assert!(model.selection.machine.is_none());
+        model.group_changed("h", None);
+        assert!(model.selection.group.is_none());
+        assert_eq!(model.selection.machine.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn a_machine_that_left_the_group_takes_its_pane_away() {
+        let mut model = Model::new(world());
+        model.select_pane("t2");
+        model.select_group("g", &keys(&["", "box"]), None);
+        model.group_changed("g", Some(&keys(&["box", "far"])));
+        assert_eq!(model.selection.group.as_deref(), Some("g"));
+        assert!(model.selection.machine.is_none());
+        assert!(model.selection.space.is_none() && model.selection.pane.is_none());
+        assert_eq!(model.selection.group_machines, keys(&["box", "far"]));
+    }
+
+    #[test]
+    fn a_group_that_shrank_to_the_machine_of_the_pane_keeps_it() {
+        let mut model = Model::new(world());
+        model.select_pane("t2");
+        model.select_group("g", &keys(&["", "box"]), None);
+        model.group_changed("g", Some(&keys(&[""])));
+        assert_eq!(model.selection.group.as_deref(), Some("g"));
+        assert_eq!(model.selection.pane.as_deref(), Some("t2"));
+    }
+
+    #[test]
+    fn another_group_changing_does_nothing() {
+        let mut model = Model::new(world());
+        model.select_pane("t2");
+        model.select_group("g", &keys(&["", "box"]), None);
+        model.group_changed("other", None);
+        assert_eq!(model.selection.group.as_deref(), Some("g"));
+        assert_eq!(model.selection.pane.as_deref(), Some("t2"));
+    }
+
+    #[test]
+    fn a_lost_machine_keeps_the_group() {
+        let mut model = Model::new(world());
+        model.select_group("g", &keys(&["", "box"]), None);
+        model.select_pane("box/t1");
+        model.apply(World {
+            machines: vec![machine(None, vec![])],
+        });
+        assert_eq!(model.selection.group.as_deref(), Some("g"));
+        assert!(model.selection.machine.is_none() && model.selection.pane.is_none());
     }
 }
