@@ -26,7 +26,7 @@ use crate::pop_window::{self, ArrowDir, Hint, PopWindow};
 use crate::reorder::Over;
 use crate::session::{self, Backend};
 use crate::settings::{self, SessionKind, Settings};
-use crate::settings_panel::{PanelState, SettingsEvent, SettingsPanel};
+use crate::settings_panel::{PanelState, SettingsEvent, SettingsPanel, ThemeRow};
 use crate::split;
 use crate::store::{self, Store};
 use crate::unseen::Unseen;
@@ -945,7 +945,11 @@ impl DogrApp {
                 .catalog
                 .entries()
                 .iter()
-                .map(|e| e.id.clone())
+                .map(|e| ThemeRow {
+                    name: e.id.clone(),
+                    preview: e.preview,
+                    light: e.light,
+                })
                 .collect(),
             problems: self.catalog.problems().to_vec(),
             themes_dir: self.catalog.user_dir().map(|d| d.display().to_string()),

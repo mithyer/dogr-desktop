@@ -1637,7 +1637,7 @@ impl Vt {
         let result = unsafe { ghostty_search_get(search, GHOSTTY_SEARCH_DATA_VIEWPORT_MATCHES, &mut buffer as *mut _ as *mut c_void) };
         let mut matches = Vec::new();
         if result == GHOSTTY_OUT_OF_SPACE && buffer.len > 0 {
-            matches = std::iter::repeat_with(|| GhosttySelection::default())
+            matches = std::iter::repeat_with(GhosttySelection::default)
                 .take(buffer.len)
                 .collect();
             buffer.ptr = matches.as_mut_ptr();

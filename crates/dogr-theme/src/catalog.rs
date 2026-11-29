@@ -43,6 +43,55 @@ pub struct Entry {
     pub origin: Origin,
     /// How light its terminal background is, from 0 (black) to 1 (white); the list is ordered by it.
     pub lightness: f32,
+    /// Whether the app treats it as a light theme (the same test that picks the toolkit's light or dark mode).
+    pub light: bool,
+    /// The few colours the settings list draws before its name.
+    pub preview: Preview,
+}
+
+/// The tokens a preview shows as thin bars after the three areas: the accent and ANSI red, green, yellow, blue, magenta
+/// and cyan (ANSI 1 to 6), in this order.
+pub const PREVIEW_TOKENS: [&str; PREVIEW_COLOURS] = [
+    "accent", "ansi1", "ansi2", "ansi3", "ansi4", "ansi5", "ansi6",
+];
+
+/// How many bars a [`Preview`] shows after the three areas.
+pub const PREVIEW_COLOURS: usize = 7;
+
+/// The basic colours of a theme, for the picture before its name in the settings list: the three areas of the window
+/// (two narrow, one wide, like the columns), the terminal text on the wide one, and a bar for each of a few colours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Preview {
+    /// The machines column's colour (the `popover` token), `[red, green, blue]`.
+    pub machines: [u8; 3],
+    /// The spaces column's colour (the `chrome` token).
+    pub spaces: [u8; 3],
+    /// The terminal's page colour (the `background` token).
+    pub pane: [u8; 3],
+    /// The terminal's text colour (the `terminal_foreground` token), drawn as a small piece in the middle of the pane.
+    pub text: [u8; 3],
+    /// The bars, in the order of [`PREVIEW_TOKENS`].
+    pub colours: [[u8; 3]; PREVIEW_COLOURS],
+}
+
+/// The preview of a theme.
+///
+/// # Parameters
+/// - `theme`: the resolved tokens.
+///
+/// # Returns
+/// The colours of the tokens; a missing or unreadable token is magenta, like everywhere else, so a mistake shows.
+/// TEST:dogr-theme::catalog::tests[a_preview_holds_the_three_areas_the_text_and_seven_colours_in_order]
+pub fn preview(theme: &Theme) -> Preview {
+    let read =
+        |token: &str| rgba(theme, token).map_or([0xff, 0x00, 0xff], |[r, g, b, _]| [r, g, b]);
+    Preview {
+        machines: read("popover"),
+        spaces: read("chrome"),
+        pane: read("background"),
+        text: read("terminal_foreground"),
+        colours: PREVIEW_TOKENS.map(read),
+    }
 }
 
 /// A theme file that could not be used.
@@ -116,6 +165,8 @@ impl Catalog {
                     id: name.to_owned(),
                     origin: Origin::Shipped,
                     lightness: lightness(&theme),
+                    light: crate::is_light_theme(&theme),
+                    preview: preview(&theme),
                 },
             );
         }
@@ -180,6 +231,8 @@ impl Catalog {
                             id: stem.clone(),
                             origin: Origin::User,
                             lightness: lightness(&theme),
+                            light: crate::is_light_theme(&theme),
+                            preview: preview(&theme),
                         },
                     );
                     self.user.insert(stem, theme);
@@ -218,7 +271,7 @@ impl Catalog {
 
 #[cfg(test)]
 mod tests {
-    use super::{Catalog, Origin, SHIPPED, lightness};
+    use super::{Catalog, Origin, PREVIEW_TOKENS, SHIPPED, lightness, preview};
     use crate::{DEFAULT_NAME, PRESETS, by_name, rgba};
 
     /// A scratch folder that removes itself.
@@ -324,6 +377,49 @@ mod tests {
         let white = by_name("paper").expect("paper");
         let dark = by_name("ink").expect("ink");
         assert!(lightness(&white) > 0.5 && lightness(&dark) < 0.5);
+    }
+
+    #[test]
+    fn a_preview_holds_the_three_areas_the_text_and_seven_colours_in_order() {
+        let theme = by_name("dogr").expect("dogr");
+        let p = preview(&theme);
+        let byte = |token: &str| {
+            let [r, g, b, _] = rgba(&theme, token).expect(token);
+            [r, g, b]
+        };
+        // The areas are the columns' own colours: machines, spaces, terminal; the text sits on the terminal.
+        assert_eq!(p.machines, byte("popover"));
+        assert_eq!(p.spaces, byte("chrome"));
+        assert_eq!(p.pane, byte("background"));
+        assert_eq!(p.text, byte("terminal_foreground"));
+        assert_eq!(p.colours.len(), PREVIEW_TOKENS.len());
+        for (colour, token) in p.colours.iter().zip(PREVIEW_TOKENS) {
+            assert_eq!(*colour, byte(token), "{token}");
+        }
+        // The first bar is the accent and the second is ANSI red: the order the settings list relies on.
+        assert_eq!(p.colours[0], byte("accent"));
+        assert_eq!(p.colours[1], byte("ansi1"));
+        // Every entry of the catalog carries its own preview.
+        let catalog = Catalog::new(None);
+        let entry = catalog
+            .entries()
+            .iter()
+            .find(|e| e.id == "dogr")
+            .expect("dogr listed");
+        assert_eq!(entry.preview, p);
+    }
+
+    #[test]
+    fn every_entry_says_whether_it_is_light_the_way_the_app_does() {
+        let catalog = Catalog::new(None);
+        assert!(catalog.entries().iter().any(|e| e.light));
+        assert!(catalog.entries().iter().any(|e| !e.light));
+        for entry in catalog.entries() {
+            let theme = catalog.theme(&entry.id).expect("listed theme");
+            assert_eq!(entry.light, crate::is_light_theme(&theme), "{}", entry.id);
+            // The list runs from light to dark, so the flag agrees with the order's own measure.
+            assert_eq!(entry.light, entry.lightness > 0.5, "{}", entry.id);
+        }
     }
 
     /// Every shipped theme file parses, and gives every colour the app reads (when a themes folder is embedded).
