@@ -1,12 +1,16 @@
 //! Machine groups in the window: the round mark of a machine (an emoji or a coloured circle with a letter), the picker
-//! that chooses it, and (in later steps) the groups section of the machines column.
+//! that chooses it, the groups section of the machines column, and the windows that make, show, edit and delete a group.
 //!
 //! The data and the rules live in [`crate::groups`] and [`crate::store`]; this file only draws and wires them. The marks
 //! follow the iOS app (`MachineBadge.swift`): an emoji sits on a quiet disc, the automatic mark is a circle in one of the
 //! six space colours with the first letter of the name.
 
+use super::spaces_area::info_row;
 use super::*;
-use crate::groups::{self, EMOJI};
+use crate::groups::{self, EMOJI, Group, Source};
+use crate::model::{self, Pick};
+use crate::workspaces::Card;
+use gpui_kit::component::Disableable;
 
 /// Side of one cell of the emoji picker, in logical pixels at a scale of 100 %.
 const PICKER_CELL: f32 = 32.0;
@@ -22,6 +26,44 @@ const LETTER_SHARE: f32 = 0.55;
 
 /// How strongly the quiet disc behind an emoji shows (the text colour at this opacity).
 const DISC_OPACITY: f32 = 0.1;
+
+/// Height of the label row above a block of the machines column ("GROUPS", "MACHINES"), at a scale of 100 %.
+const SECTION_LINE: f32 = 22.0;
+
+/// Text size of those labels, at a scale of 100 %.
+const SECTION_TEXT: f32 = 10.0;
+
+/// Diameter of one mark in the stack on a group card, at a scale of 100 %.
+const STACK_MARK: f32 = 18.0;
+
+/// How many marks the stack on a group card shows at most.
+const STACK_LIMIT: usize = 3;
+
+/// How far the next mark of the stack starts, as a share of a mark's diameter (the marks overlap).
+const STACK_STEP: f32 = 0.6;
+
+/// Width of the ring in the card's colour around each mark of a stack, which separates the overlapping marks.
+const STACK_RING: f32 = 2.0;
+
+/// Side of the info button on a group card, at a scale of 100 %.
+const GROUP_INFO: f32 = 20.0;
+
+/// Height of a machine row in the group dialog, at a scale of 100 %.
+const PICK_ROW: f32 = 34.0;
+
+/// The anchor key of the plus that makes a group.
+const NEW_GROUP_KEY: &str = "new-group";
+
+/// What the dialog that makes or edits a group holds while it is open. Dropped whenever a pop window closes or changes
+/// page, so a field never keeps text from an earlier visit.
+pub(super) struct GroupForm {
+    /// The group being edited; `None` while a new one is made.
+    id: Option<String>,
+    /// The name field.
+    name: Entity<InputState>,
+    /// The ticked machines (keys), in the order they were ticked; an existing group keeps its order and new ones go to the end.
+    picked: Vec<String>,
+}
 
 impl DogrApp {
     /// The round mark of a machine: its emoji on a quiet disc, or a circle with the first letter of its name in a colour
@@ -130,6 +172,719 @@ impl DogrApp {
                     }))
                     .child(self.badge(&key, &name, emoji, PICKER_MARK))
             }))
+            .into_any_element()
+    }
+}
+
+impl DogrApp {
+    /// The groups to show now: the built-in group of all machines first (as soon as there is a machine), then the person's
+    /// own groups, each with the machines that are in the world now.
+    ///
+    /// # Returns
+    /// The groups, in the order of the column.
+    // TEST:store::tests[the_built_in_group_comes_first_and_a_group_shows_only_present_machines]
+    pub(super) fn visible_groups(&self) -> Vec<Group> {
+        let present: Vec<String> = self
+            .model
+            .world
+            .machines
+            .iter()
+            .map(|m| machine_key(m).to_owned())
+            .collect();
+        self.store.visible_groups(&present)
+    }
+
+    /// The name a group is shown under: the person's own name, or the translated name of the built-in group.
+    ///
+    /// # Parameters
+    /// - `group`: the group.
+    ///
+    /// # Returns
+    /// The name to show.
+    pub(super) fn group_name(&self, group: &Group) -> SharedString {
+        if group.is_built_in() {
+            t("machines.group.all")
+        } else {
+            SharedString::from(group.name.clone())
+        }
+    }
+
+    /// The first-level cards of one machine, as its list draws them (the machine's own order, the git facts the app knows).
+    ///
+    /// # Parameters
+    /// - `machine`: the machine.
+    /// - `only_needs`: whether the rows are cut down to the panes that need the person.
+    ///
+    /// # Returns
+    /// The cards.
+    pub(super) fn machine_cards(&self, machine: &MachineWorld, only_needs: bool) -> Vec<Card> {
+        let key = machine_key(machine);
+        let facts = |folder: &str| self.git.get(key, folder).cloned();
+        workspaces::build(&workspaces::Inputs {
+            machine,
+            store: &self.store,
+            unseen: &self.unseen,
+            git: &facts,
+            now_ms: super::spaces_area::now_ms(),
+            only_needs,
+        })
+    }
+
+    /// The data of a group's machines for a merged list: each machine's cards and whether it can be reached.
+    ///
+    /// # Parameters
+    /// - `members`: the machines' keys, in the group's order.
+    /// - `only_needs`: whether each machine's rows are cut down to the panes that need the person.
+    ///
+    /// # Returns
+    /// One source for each machine that is in the world.
+    pub(super) fn group_sources(&self, members: &[String], only_needs: bool) -> Vec<Source> {
+        members
+            .iter()
+            .filter_map(|key| self.model.machine(key))
+            .map(|machine| Source {
+                machine: machine_key(machine).to_owned(),
+                cards: self.machine_cards(machine, only_needs),
+                away: groups::is_away(machine),
+            })
+            .collect()
+    }
+
+    /// What a group opens with: the first card of its merged list and that space's first pane. A group of one machine opens
+    /// as the machine does (the caller takes that machine's first pane), so it has no default here.
+    ///
+    /// # Parameters
+    /// - `group`: the group.
+    ///
+    /// # Returns
+    /// The space (and pane) to choose, or `None` when there is nothing to open.
+    // TEST:groups::tests[the_tree_follows_the_groups_own_order_and_new_cards_go_to_the_end]
+    fn group_default(&self, group: &Group) -> Option<Pick> {
+        if !group.is_merged() {
+            return None;
+        }
+        let sources = self.group_sources(&group.machines, false);
+        let listing = self.store.listing(&group.id);
+        let cards = groups::merged_cards(&sources, &listing);
+        let first = cards.first()?;
+        let rows = workspaces::tree_rows(std::slice::from_ref(first.card));
+        Some(match rows.first() {
+            Some(r) => Pick {
+                machine: first.key.machine.clone(),
+                space: r.space.clone(),
+                pane: Some(r.row.address.clone()),
+            },
+            None => Pick {
+                machine: first.key.machine.clone(),
+                space: first.card.id.clone(),
+                pane: None,
+            },
+        })
+    }
+
+    /// Chooses a group: the list shows its machines, and its first space and pane open.
+    ///
+    /// # Parameters
+    /// - `id`: the group's id.
+    /// - `cx`: the view context.
+    // TEST:model::tests[tapping_a_group_chooses_it_and_keeps_a_pane_of_its_machines, tapping_a_group_with_one_machine_chooses_that_machine]
+    fn open_group(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(group) = self.visible_groups().into_iter().find(|g| g.id == id) else {
+            return;
+        };
+        let default = self.group_default(&group);
+        self.model.select_group(&group.id, &group.machines, default);
+        // A group of one machine opens as the machine does: its first pane.
+        self.model.select_first_pane();
+        self.focus_pending = true;
+        self.ensure_attached(cx);
+        cx.notify();
+    }
+
+    /// Brings the choice of a group in line with the groups that exist now: a group that is gone is left, and a group whose
+    /// machines changed (one was added, removed or taken out) passes the news on. Called at every frame; it does nothing
+    /// while no group is chosen.
+    // TEST:model::tests[a_deleted_group_is_left_and_its_pane_stays, a_machine_that_left_the_group_takes_its_pane_away]
+    pub(super) fn sync_group_selection(&mut self) {
+        let Some(id) = self.model.selection.group.clone() else {
+            return;
+        };
+        let members = self
+            .visible_groups()
+            .into_iter()
+            .find(|g| g.id == id)
+            .map(|g| g.machines);
+        self.model.group_changed(&id, members.as_deref());
+    }
+
+    /// The label row above a block of the machines column: a small upper-case word and the plus of the block.
+    ///
+    /// # Parameters
+    /// - `title`: the word (already translated; it is drawn in capitals).
+    /// - `plus`: the plus button.
+    ///
+    /// # Returns
+    /// The row.
+    pub(super) fn section_label(&self, title: SharedString, plus: Stateful<Div>) -> Div {
+        let p = &self.palette;
+        h_flex()
+            .h(self.ui(SECTION_LINE))
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .px_0p5()
+            .child(
+                div()
+                    .truncate()
+                    .text_size(px(self.scaled(SECTION_TEXT)))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.muted)
+                    .child(title.to_uppercase()),
+            )
+            .child(plus)
+    }
+
+    /// The "GROUPS" block of the machines column: its label with the plus that makes a group, and one card for each group.
+    ///
+    /// # Parameters
+    /// - `groups`: the groups to show (none: the block is left out).
+    /// - `cx`: the view context.
+    ///
+    /// # Returns
+    /// The elements to put in the list, in order.
+    pub(super) fn groups_block(&self, groups: &[Group], cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if groups.is_empty() {
+            return Vec::new();
+        }
+        let plus = self
+            .icon_button(
+                "new-group",
+                IconName::Plus,
+                t("machines.group.new"),
+                |this, window, cx| {
+                    let anchor = this.trigger(NEW_GROUP_KEY, window);
+                    this.open_group_form(None, anchor, window, cx);
+                },
+                cx,
+            )
+            .child(self.track(NEW_GROUP_KEY));
+        let mut items = vec![
+            self.section_label(t("machines.groups.title"), plus)
+                .into_any_element(),
+        ];
+        items.extend(
+            groups
+                .iter()
+                .enumerate()
+                .map(|(index, group)| self.group_card(index, group, cx).into_any_element()),
+        );
+        items
+    }
+
+    /// The stack of marks of a group: the marks of its first machines, overlapping, the first one on top.
+    ///
+    /// # Parameters
+    /// - `members`: the machines of the group, in its order; only the first few are drawn.
+    /// - `ring`: the colour of the card the stack is on (the ring that separates the marks).
+    ///
+    /// # Returns
+    /// The element.
+    fn group_stack(&self, members: &[&MachineWorld], ring: Hsla) -> Div {
+        let shown: Vec<&&MachineWorld> = members.iter().take(STACK_LIMIT).collect();
+        let step = STACK_MARK * STACK_STEP;
+        let full = STACK_MARK + 2.0 * STACK_RING;
+        let width = full + step * shown.len().saturating_sub(1) as f32;
+        let mut stack = div()
+            .relative()
+            .flex_none()
+            .w(self.ui(width))
+            .h(self.ui(full));
+        // The last mark is added first, so the first one is painted over the others.
+        for (index, machine) in shown.iter().enumerate().rev() {
+            stack = stack.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(self.ui(step * index as f32))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(ring)
+                    .child(self.machine_badge(machine, STACK_MARK)),
+            );
+        }
+        stack
+    }
+
+    /// One group's card: its name, how many machines it has, how many panes of them need the person, and the stack of
+    /// their marks. A click chooses the group; the info button or a right click opens its window.
+    ///
+    /// # Parameters
+    /// - `index`: the card's place in the block (for the element id).
+    /// - `group`: the group.
+    /// - `cx`: the view context.
+    ///
+    /// # Returns
+    /// The card.
+    fn group_card(&self, index: usize, group: &Group, cx: &mut Context<Self>) -> Stateful<Div> {
+        let p = &self.palette;
+        let id = group.id.clone();
+        let chosen = self.model.selection.group.as_deref() == Some(id.as_str());
+        let members: Vec<&MachineWorld> = group
+            .machines
+            .iter()
+            .filter_map(|key| self.model.machine(key))
+            .collect();
+        let attention: usize = members.iter().map(|m| model::attention_count(m)).sum();
+        let ground = if chosen { p.selected } else { p.raised };
+        let open_id = id.clone();
+        let menu_id = id.clone();
+        let info_id = id.clone();
+        let info_button = div()
+            .id(("group-info", index))
+            .size(self.ui(GROUP_INFO))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_sm()
+            .text_color(p.muted)
+            .hover(|s| s.bg(p.hover).text_color(p.foreground))
+            .cursor_pointer()
+            .tip(
+                self,
+                cx,
+                format!("group-info-{index}"),
+                t("machines.group.details.title"),
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                // The card below the button must not take the click as its own.
+                cx.stop_propagation();
+                let anchor = this.trigger(&format!("group-info:{info_id}"), window);
+                this.open_info(
+                    InfoPop::Group {
+                        id: info_id.clone(),
+                    },
+                    anchor,
+                    window,
+                    cx,
+                );
+            }))
+            .child(Icon::new(IconName::Info).size_4())
+            .child(self.track(format!("group-info:{id}")));
+        v_flex()
+            .id(("group", index))
+            .gap_1()
+            .p_2()
+            .rounded_md()
+            .border_1()
+            .border_color(if chosen { p.accent } else { p.border })
+            .bg(ground)
+            .hover(|s| s.bg(p.hover))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| this.open_group(&open_id, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                    // A right click anywhere on the card points at the middle of the whole card.
+                    let anchor = this.trigger(&format!("group-card:{menu_id}"), window);
+                    this.open_info(
+                        InfoPop::Group {
+                            id: menu_id.clone(),
+                        },
+                        anchor,
+                        window,
+                        cx,
+                    );
+                }),
+            )
+            .child(self.track(format!("group-card:{id}")))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    // The name takes two lines at most, then is cut with an ellipsis.
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_ellipsis()
+                            .line_clamp(2)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.group_name(group)),
+                    )
+                    .child(info_button),
+            )
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .items_center()
+                    .child(self.group_stack(&members, ground))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .truncate()
+                            .text_color(p.muted)
+                            .child(tf("machines.group.count %lld", &[&group.machines.len()])),
+                    )
+                    // Panes that wait for the person, over all machines of the group.
+                    .children((attention > 0).then(|| {
+                        h_flex()
+                            .flex_none()
+                            .gap_0p5()
+                            .items_center()
+                            .text_xs()
+                            .text_color(p.blocked)
+                            .child(Icon::new(IconName::Bell).size_3())
+                            .child(attention.to_string())
+                    })),
+            )
+    }
+
+    /// Opens the dialog that makes a group (`id` is `None`) or edits one.
+    ///
+    /// # Parameters
+    /// - `id`: the group to edit, or `None` for a new one.
+    /// - `anchor`: what the click was on (the dialog is in the middle of the window; this only keeps the call alike the others).
+    /// - `window`: the window (the input needs it).
+    /// - `cx`: the view context.
+    // TEST:store::tests[a_group_needs_a_name_and_a_machine, groups_are_added_edited_and_removed]
+    fn open_group_form(
+        &mut self,
+        id: Option<String>,
+        anchor: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (name, picked) = match id.as_deref().and_then(|i| self.store.group(i)) {
+            Some(group) => (group.name, group.machines),
+            None => (String::new(), Vec::new()),
+        };
+        // Opening a window closes the forms of the one before, so the form is made after it.
+        self.open_info(InfoPop::GroupEdit, anchor, window, cx);
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder(t("machines.group.name"));
+            state.set_value(name, window, cx);
+            state
+        });
+        cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                // Enter saves, like the Save button; every change may switch the button on or off.
+                InputEvent::PressEnter { .. } => this.save_group(window, cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            },
+        )
+        .detach();
+        let focus = input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        self.group_form = Some(GroupForm {
+            id,
+            name: input,
+            picked,
+        });
+        cx.notify();
+    }
+
+    /// Whether the group dialog can save: it has a name and at least one machine.
+    ///
+    /// # Parameters
+    /// - `form`: the open dialog.
+    /// - `cx`: the view context (the name is read from the field).
+    fn group_form_valid(form: &GroupForm, cx: &App) -> bool {
+        !form.name.read(cx).value().trim().is_empty() && !form.picked.is_empty()
+    }
+
+    /// Keeps the group of the dialog (a new one is added, an existing one changed) and closes it.
+    ///
+    /// # Parameters
+    /// - `window`: the window (unused by the store; kept so the Enter key and the button call it the same way).
+    /// - `cx`: the view context.
+    fn save_group(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &self.group_form else {
+            return;
+        };
+        if !Self::group_form_valid(form, cx) {
+            return;
+        }
+        let name = form.name.read(cx).value().to_string();
+        let picked = form.picked.clone();
+        let id = form.id.clone();
+        match &id {
+            Some(id) => {
+                if self.store.edit_group(id, &name, &picked) {
+                    // A chosen group that lost machines takes its choice away from them.
+                    self.model.group_changed(id, Some(&picked));
+                }
+            }
+            None => {
+                self.store.add_group(&name, &picked);
+            }
+        }
+        self.flush_store();
+        self.close_pop(cx);
+    }
+
+    /// Deletes a group (its machines stay) and leaves it when it was the chosen one.
+    ///
+    /// # Parameters
+    /// - `id`: the group's id.
+    /// - `cx`: the view context.
+    fn delete_group(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.store.remove_group(id) {
+            self.model.group_changed(id, None);
+            // The window goes back to a terminal of a machine when nothing was chosen below the group.
+            self.model.select_first_pane();
+            self.ensure_attached(cx);
+        }
+        self.flush_store();
+        self.close_pop(cx);
+    }
+
+    /// The content of the windows of a group: its details, the dialog that makes or edits it, and the question before it goes.
+    ///
+    /// # Parameters
+    /// - `pop`: the open window (one of the group variants).
+    /// - `cx`: the view context.
+    ///
+    /// # Returns
+    /// The content; empty when the group is gone (the window closes it at the next frame).
+    pub(super) fn group_pop(&self, pop: &InfoPop, cx: &mut Context<Self>) -> AnyElement {
+        let p = &self.palette;
+        let panel = v_flex().gap_3().p_4();
+        match pop {
+            InfoPop::Group { id } => {
+                let Some(group) = self.visible_groups().into_iter().find(|g| g.id == *id) else {
+                    return div().into_any_element();
+                };
+                let names: Vec<String> = group
+                    .machines
+                    .iter()
+                    .filter_map(|key| self.model.machine(key))
+                    .map(|m| self.machine_title(m))
+                    .collect();
+                let built_in = group.is_built_in();
+                let delete_id = id.clone();
+                let edit_id = id.clone();
+                panel
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(t("machines.group.details.title")),
+                    )
+                    // The group of all machines can be neither edited nor deleted: the window only says so.
+                    .children(built_in.then(|| {
+                        div()
+                            .text_xs()
+                            .text_color(p.muted)
+                            .child(t("machines.group.all.notice"))
+                    }))
+                    .child(info_row(
+                        p,
+                        t("machines.group.name"),
+                        div().child(self.group_name(&group)).into_any_element(),
+                    ))
+                    .child(info_row(
+                        p,
+                        t("machines.group.members"),
+                        div().child(names.join(", ")).into_any_element(),
+                    ))
+                    .children((!built_in).then(|| {
+                        h_flex()
+                            .gap_2()
+                            .justify_end()
+                            .child(
+                                Button::new("group-delete")
+                                    .danger()
+                                    .label(t("machines.group.delete"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.info_pop = Some(InfoPop::GroupDelete {
+                                            id: delete_id.clone(),
+                                        });
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("group-edit")
+                                    .outline()
+                                    .icon(pencil_icon())
+                                    .label(t("machines.group.edit.title"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        let anchor = this.pop_anchor;
+                                        this.open_group_form(
+                                            Some(edit_id.clone()),
+                                            anchor,
+                                            window,
+                                            cx,
+                                        );
+                                    })),
+                            )
+                    }))
+                    .into_any_element()
+            }
+            InfoPop::GroupDelete { id } => {
+                let id = id.clone();
+                let back = id.clone();
+                panel
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(t("machines.group.delete.title")),
+                    )
+                    .child(
+                        div()
+                            .text_color(p.muted)
+                            .child(t("machines.group.delete.message")),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .justify_end()
+                            .child(
+                                Button::new("group-delete-cancel")
+                                    .label(t("common.cancel"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.info_pop = Some(InfoPop::Group { id: back.clone() });
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("group-delete-confirm")
+                                    .danger()
+                                    .label(t("machines.group.delete"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.delete_group(&id, cx);
+                                    })),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            InfoPop::GroupEdit => self.group_form_pop(cx),
+            _ => div().into_any_element(),
+        }
+    }
+
+    /// The dialog that makes or edits a group: its name and the machines it holds.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    ///
+    /// # Returns
+    /// The content; empty when no form is open.
+    fn group_form_pop(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = &self.palette;
+        let Some(form) = &self.group_form else {
+            return div().into_any_element();
+        };
+        let valid = Self::group_form_valid(form, cx);
+        let rows: Vec<AnyElement> = self
+            .model
+            .world
+            .machines
+            .iter()
+            .enumerate()
+            .map(|(index, machine)| {
+                let key = machine_key(machine).to_owned();
+                let picked = form.picked.contains(&key);
+                h_flex()
+                    .id(("group-pick", index))
+                    .w_full()
+                    .h(self.ui(PICK_ROW))
+                    .gap_2()
+                    .items_center()
+                    .px_2p5()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(if picked { p.accent } else { p.border })
+                    .bg(if picked { p.selected } else { p.raised })
+                    .hover(|s| s.bg(p.hover))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if let Some(form) = this.group_form.as_mut() {
+                            // Unticking removes it; ticking puts it at the end, so the order is the order of the ticks.
+                            match form.picked.iter().position(|k| *k == key) {
+                                Some(at) => {
+                                    form.picked.remove(at);
+                                }
+                                None => form.picked.push(key.clone()),
+                            }
+                        }
+                        cx.notify();
+                    }))
+                    .child(self.machine_badge(machine, 22.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(self.machine_title(machine)),
+                    )
+                    .child(if picked {
+                        Icon::new(IconName::CircleCheck)
+                            .size_4()
+                            .text_color(p.accent)
+                            .into_any_element()
+                    } else {
+                        // Keeps the rows alike: an empty place where the tick would be.
+                        div().size(self.ui(16.0)).into_any_element()
+                    })
+                    .into_any_element()
+            })
+            .collect();
+        v_flex()
+            .gap_3()
+            .p_4()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(t(if form.id.is_some() {
+                        "machines.group.edit.title"
+                    } else {
+                        "machines.group.new"
+                    })),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(p.muted)
+                    .child(t("machines.group.hint")),
+            )
+            .child(Input::new(&form.name))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(p.muted)
+                    .child(t("machines.group.pickMachines").to_uppercase()),
+            )
+            .child(v_flex().gap_1p5().children(rows))
+            .children(form.picked.is_empty().then(|| {
+                div()
+                    .text_xs()
+                    .text_color(p.blocked)
+                    .child(t("machines.group.needMachine"))
+            }))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new("group-cancel")
+                            .label(t("common.cancel"))
+                            .on_click(cx.listener(|this, _, _, cx| this.close_pop(cx))),
+                    )
+                    .child(
+                        Button::new("group-save")
+                            .primary()
+                            .disabled(!valid)
+                            .label(t("machines.group.save"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.save_group(window, cx);
+                            })),
+                    ),
+            )
             .into_any_element()
     }
 }

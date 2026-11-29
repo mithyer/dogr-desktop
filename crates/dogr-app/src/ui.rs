@@ -71,6 +71,9 @@ const BAR_HEIGHT: f32 = 36.0;
 /// The diameter of a machine's round mark on its card, in logical pixels at a scale of 100 %.
 const MACHINE_BADGE: f32 = 18.0;
 
+/// The machines column's width from which the header counts are said in words ("Groups 1 · Machines 2") instead of letters.
+const WIDE_MACHINES: f32 = 200.0;
+
 /// The height a pop window may take at a scale of 100 %, in logical pixels; the settings page, now with the scale
 /// section, is about 770 high.
 const POP_MAX_HEIGHT: f32 = 800.0;
@@ -286,6 +289,8 @@ pub struct DogrApp {
     agents: AgentBook,
     /// The inputs and the state of the "new workspace" page and the "add to workspace" menu while one is open.
     new_form: Option<NewForm>,
+    /// The fields of the dialog that makes or edits a machine group while one is open (see `ui/groups_area.rs`).
+    group_form: Option<groups_area::GroupForm>,
     /// Where the card that is being dragged would land (the neighbour and the side); `None` when nothing is carried.
     reorder_over: Option<Over>,
     /// Keeps the timer that refreshes the git facts alive.
@@ -373,6 +378,18 @@ enum InfoPop {
         /// The page that is shown.
         page: MenuPage,
     },
+    /// The details of a machine group (name, members, edit and delete), see [`groups_area`].
+    Group {
+        /// The group's id.
+        id: String,
+    },
+    /// The dialog that makes a group or edits one; its fields are [`DogrApp::group_form`], see [`groups_area`].
+    GroupEdit,
+    /// The question before a group is deleted, see [`groups_area`].
+    GroupDelete {
+        /// The group's id.
+        id: String,
+    },
 }
 
 /// Whether a small pop window is a dialog in the middle of the window (see [`DogrApp::pop_centered`] for the rule).
@@ -385,13 +402,17 @@ enum InfoPop {
 // TEST:ui[pop_windows_are_centred_by_what_they_ask]
 fn info_pop_is_centered(pop: Option<&InfoPop>) -> bool {
     match pop {
-        Some(InfoPop::NewSpace { .. }) => true,
+        Some(InfoPop::NewSpace { .. } | InfoPop::GroupEdit | InfoPop::GroupDelete { .. }) => true,
         Some(InfoPop::Menu { page, .. }) => *page != MenuPage::Start,
         Some(InfoPop::Details { removing, .. }) => *removing,
         Some(InfoPop::Space { page, .. } | InfoPop::Pane { page, .. }) => *page == Page::Remove,
-        Some(InfoPop::Why { .. } | InfoPop::Rename { .. } | InfoPop::PaneMore { .. }) | None => {
-            false
-        }
+        Some(
+            InfoPop::Why { .. }
+            | InfoPop::Rename { .. }
+            | InfoPop::PaneMore { .. }
+            | InfoPop::Group { .. },
+        )
+        | None => false,
     }
 }
 
@@ -443,6 +464,7 @@ impl DogrApp {
             git: GitBook::new(),
             agents: AgentBook::new(),
             new_form: None,
+            group_form: None,
             reorder_over: None,
             _git_timer: None,
             only_needs: false,
@@ -1207,6 +1229,7 @@ impl DogrApp {
         self.info_pop = None;
         self.rename_input = None;
         self.new_form = None;
+        self.group_form = None;
         self.focus_pending = true;
         cx.notify();
     }
@@ -1254,6 +1277,7 @@ impl DogrApp {
         self.settings_panel = None;
         self.rename_input = None;
         self.new_form = None;
+        self.group_form = None;
         self.info_pop = Some(pop);
         self.pop_anchor = anchor;
         window.focus(&self.pop_focus, cx);
@@ -1295,7 +1319,9 @@ impl DogrApp {
                     (self.scaled(terminal_area::PANE_MENU_WIDTH), ArrowDir::Auto)
                 }
                 // A form is wider than a question; neither has an arrow (see `pop_centered`).
-                InfoPop::NewSpace { .. } | InfoPop::Menu { .. } if self.pop_centered() => {
+                InfoPop::NewSpace { .. } | InfoPop::Menu { .. } | InfoPop::GroupEdit
+                    if self.pop_centered() =>
+                {
                     (self.scaled(FORM_WIDTH), ArrowDir::Auto)
                 }
                 _ if self.pop_centered() => (self.scaled(QUESTION_WIDTH), ArrowDir::Auto),
@@ -1509,6 +1535,7 @@ impl DogrApp {
             }))
             .child(Icon::new(IconName::Settings).size_4())
             .child(self.track(GEAR_KEY));
+        let groups = self.visible_groups();
         // No machine at all: say so and offer the one thing to do about it.
         let body: AnyElement = if cards.is_empty() {
             v_flex()
@@ -1525,18 +1552,29 @@ impl DogrApp {
                 )
                 .child(div().text_color(p.muted).child(t("machines.empty.detail")))
                 .child(
-                    Button::new("empty-add")
-                        .primary()
-                        .label(t("machines.empty.action"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            // The empty list has no `+` to point at when the column is the only thing on screen; the
-                            // header's `+` is still drawn, so the arrow points at it.
-                            let anchor = this.trigger(ADD_KEY, window);
-                            this.open_add(anchor, window, cx);
-                        })),
+                    // The button is also what the "add a machine" window points at: the list has no plus of its own now.
+                    div()
+                        .relative()
+                        .child(
+                            Button::new("empty-add")
+                                .primary()
+                                .label(t("machines.empty.action"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    let anchor = this.trigger(ADD_KEY, window);
+                                    this.open_add(anchor, window, cx);
+                                })),
+                        )
+                        .child(self.track(ADD_KEY)),
                 )
                 .into_any_element()
         } else {
+            // The groups come first, then the label of the machines with the plus that adds one (as on the phone).
+            let mut items = self.groups_block(&groups, cx);
+            items.push(
+                self.section_label(t("stage.machines"), add)
+                    .into_any_element(),
+            );
+            items.extend(cards.into_iter().map(IntoElement::into_any_element));
             v_flex()
                 .id("machines-list")
                 .flex_1()
@@ -1546,33 +1584,30 @@ impl DogrApp {
                 // Room under the last card for the corner buttons.
                 .pb(px(columns_area::CORNER_ROOM))
                 .gap_2()
-                .children(cards)
+                .children(items)
                 .into_any_element()
+        };
+        // The counts of groups and machines stand where the title was; a narrow column says them in letters.
+        let (group_count, machine_count) = (groups.len(), self.model.world.machines.len());
+        let counts = if self.side_widths.machines >= WIDE_MACHINES * self.side_widths.scale {
+            tf(
+                "machines.headerCounts %lld %lld",
+                &[&group_count, &machine_count],
+            )
+        } else {
+            SharedString::from(format!("G{group_count}·M{machine_count}"))
         };
         v_flex()
             .size_full()
             .bg(p.popover)
             .child(
                 self.bar(
-                    h_flex()
-                        .gap_2()
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(t("stage.machines")),
-                        )
-                        // The plus sits right after the count, not at the far end of the bar.
-                        .child(
-                            h_flex()
-                                .gap_1()
-                                .items_center()
-                                .child(
-                                    div()
-                                        .text_color(p.muted)
-                                        .child(self.model.world.machines.len().to_string()),
-                                )
-                                .child(add),
-                        ),
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(counts),
                     Some(h_flex().gap_1().child(gear).into_any_element()),
                 ),
             )
@@ -1665,7 +1700,9 @@ impl DogrApp {
     ) -> Stateful<Div> {
         let p = &self.palette;
         let key = machine_key(machine).to_owned();
-        let chosen = self.model.selection.machine.as_deref() == Some(key.as_str());
+        // A chosen group lights only the group's card, not the machine that happens to be inside it (as on the phone).
+        let chosen = self.model.selection.group.is_none()
+            && self.model.selection.machine.as_deref() == Some(key.as_str());
         let (state_icon, state_text, state_colour) = self.machine_state(machine);
         // Where it is: nothing to say for this computer beyond its name; an added machine shows how it is reached.
         let address = match machine.info.as_ref() {
@@ -1869,6 +1906,9 @@ impl DogrApp {
             InfoPop::Space { .. } | InfoPop::Pane { .. } => return self.workspace_pop(pop, cx),
             // The pages of the two "new" windows are drawn by their own module.
             InfoPop::NewSpace { .. } | InfoPop::Menu { .. } => return self.new_pop(pop, cx),
+            InfoPop::Group { .. } | InfoPop::GroupEdit | InfoPop::GroupDelete { .. } => {
+                return self.group_pop(pop, cx);
+            }
             // The small window of a pane's "more" button is drawn by the terminal column's module.
             InfoPop::PaneMore { .. } => return self.pane_more_pop(pop, cx),
         };
@@ -1889,6 +1929,9 @@ impl DogrApp {
             | InfoPop::Pane { .. }
             | InfoPop::NewSpace { .. }
             | InfoPop::Menu { .. }
+            | InfoPop::Group { .. }
+            | InfoPop::GroupEdit
+            | InfoPop::GroupDelete { .. }
             | InfoPop::PaneMore { .. } => div().into_any_element(),
             InfoPop::Why { .. } => {
                 // The core's own words come first, as they are; then the usual causes.
@@ -2151,6 +2194,8 @@ impl Render for DogrApp {
         if self.reorder_over.is_some() && !cx.has_active_drag() {
             self.reorder_over = None;
         }
+        // The choice of a group follows the groups that exist now (one deleted, or a machine taken out of it).
+        self.sync_group_selection();
         // A pop window of a machine that was removed (here or elsewhere) has nothing left to show.
         if let Some(pop) = &self.info_pop {
             let alive = match pop {
@@ -2163,6 +2208,7 @@ impl Render for DogrApp {
                 self.info_pop = None;
                 self.rename_input = None;
                 self.new_form = None;
+                self.group_form = None;
                 self.focus_pending = true;
             }
         }
@@ -2271,6 +2317,14 @@ mod tests {
         assert!(info_pop_is_centered(Some(&InfoPop::Pane {
             address: "a".to_owned(),
             page: Page::Remove,
+        })));
+        // The group's form and its "delete it?" question are dialogs too; its details keep the arrow.
+        assert!(info_pop_is_centered(Some(&InfoPop::GroupEdit)));
+        assert!(info_pop_is_centered(Some(&InfoPop::GroupDelete {
+            id: "g1".to_owned()
+        })));
+        assert!(!info_pop_is_centered(Some(&InfoPop::Group {
+            id: "g1".to_owned()
         })));
         // Quick actions and explanations keep their arrow.
         assert!(!info_pop_is_centered(Some(&menu(MenuPage::Start))));

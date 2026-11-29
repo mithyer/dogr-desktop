@@ -78,7 +78,7 @@ struct CardContext {
 }
 
 /// The current time in milliseconds since the Unix epoch (the unit of the core's status times).
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
@@ -90,7 +90,7 @@ fn now_ms() -> u64 {
 /// - `palette`: the colours.
 /// - `label`: what the fact is.
 /// - `value`: the fact.
-fn info_row(palette: &Palette, label: SharedString, value: AnyElement) -> Div {
+pub(super) fn info_row(palette: &Palette, label: SharedString, value: AnyElement) -> Div {
     v_flex()
         .gap_0p5()
         .child(div().text_xs().text_color(palette.muted).child(label))
@@ -955,6 +955,9 @@ impl DogrApp {
                 .machine(machine)
                 .is_some_and(|m| m.spaces.iter().any(|s| s.id == *space)),
             InfoPop::NewSpace { machine } => self.model.machine(machine).is_some(),
+            InfoPop::Group { id } | InfoPop::GroupDelete { id } => {
+                self.visible_groups().iter().any(|g| g.id == *id)
+            }
             _ => true,
         }
     }
