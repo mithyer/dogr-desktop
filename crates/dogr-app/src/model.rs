@@ -196,6 +196,28 @@ impl Model {
         self.selection.pane = None;
     }
 
+    /// Makes a machine the one that work happens on (a new space or terminal was just made there) without leaving the
+    /// chosen group when the machine is one of its members; otherwise it is the same as [`Model::select_machine`].
+    ///
+    /// # Parameters
+    /// - `key`: the machine; an unknown key is ignored.
+    ///
+    /// TEST:model::tests[working_on_a_member_machine_keeps_the_group]
+    pub fn reach_machine(&mut self, key: &str) {
+        if self.machine(key).is_none() {
+            return;
+        }
+        let member = self.selection.group.is_some()
+            && self.selection.group_machines.iter().any(|k| k == key);
+        if !member {
+            self.select_machine(key);
+        } else if self.selection.machine.as_deref() != Some(key) {
+            self.selection.machine = Some(key.to_owned());
+            self.selection.space = None;
+            self.selection.pane = None;
+        }
+    }
+
     /// The machines a space or a pane may be chosen in now: the machines of the chosen group, else the chosen machine.
     fn scope(&self) -> Vec<&MachineWorld> {
         if self.selection.group.is_some() {
@@ -686,6 +708,20 @@ mod tests {
         model.select_group("g", &keys(&["", "box"]), None);
         model.select_machine("box");
         assert_eq!(model.selection.pane.as_deref(), Some("box/t1"));
+    }
+
+    #[test]
+    fn working_on_a_member_machine_keeps_the_group() {
+        let mut model = Model::new(world());
+        model.select_group("g", &keys(&["", "box"]), None);
+        model.reach_machine("box");
+        assert_eq!(model.selection.group.as_deref(), Some("g"));
+        assert_eq!(model.selection.machine.as_deref(), Some("box"));
+        // A machine outside the group is chosen on its own, like a tap on its card.
+        model.select_group("h", &keys(&[""]), None);
+        model.reach_machine("box");
+        assert!(model.selection.group.is_none());
+        assert_eq!(model.selection.machine.as_deref(), Some("box"));
     }
 
     #[test]

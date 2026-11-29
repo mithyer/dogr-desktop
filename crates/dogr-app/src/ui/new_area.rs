@@ -650,7 +650,7 @@ impl DogrApp {
             .and_then(|m| menu::space_in(&m.spaces, &path))
             .map(|s| s.id.clone());
         if let Some(id) = existing {
-            self.model.select_machine(machine);
+            self.model.reach_machine(machine);
             self.model.select_space(&id);
             self.close_pop(cx);
             self.ensure_attached(cx);

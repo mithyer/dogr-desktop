@@ -5,10 +5,11 @@
 //! follow the iOS app (`MachineBadge.swift`): an emoji sits on a quiet disc, the automatic mark is a circle in one of the
 //! six space colours with the first letter of the name.
 
-use super::spaces_area::info_row;
+use super::spaces_area::{CardContext, RowTag, info_row};
 use super::*;
 use crate::groups::{self, EMOJI, Group, Source};
 use crate::model::{self, Pick};
+use crate::store::Mode;
 use crate::workspaces::Card;
 use gpui_kit::component::Disableable;
 
@@ -763,6 +764,7 @@ impl DogrApp {
                     .into_any_element()
             }
             InfoPop::GroupEdit => self.group_form_pop(cx),
+            InfoPop::GroupMachine => self.group_machine_pop(cx),
             _ => div().into_any_element(),
         }
     }
@@ -885,6 +887,451 @@ impl DogrApp {
                             })),
                     ),
             )
+            .into_any_element()
+    }
+}
+
+/// The side of the machine mark in a pane row's chip.
+const CHIP_MARK: f32 = 13.0;
+/// The size of the machine name in a pane row's chip.
+const CHIP_TEXT: f32 = 9.5;
+/// The side of the machine mark in a card's corner tag.
+const TAG_MARK: f32 = 14.0;
+/// The size of the machine name in a card's corner tag.
+const TAG_TEXT: f32 = 10.5;
+/// How strong the fill of a tag or chip is: the text colour at this opacity over the card.
+const TAG_FILL: f32 = 0.08;
+/// The most of its card's width the name in a corner tag may take (the rest of the tag is the mark).
+const TAG_WIDTH_SHARE: f32 = 0.8;
+
+impl DogrApp {
+    /// The chosen group when it holds several machines (so the workspaces column is one merged list); `None` for no
+    /// group, for a group of one machine (that machine's own list) and for a group that is gone.
+    ///
+    /// # Returns
+    /// The group.
+    // TEST:groups::tests[the_tree_follows_the_groups_own_order_and_new_cards_go_to_the_end]
+    pub(super) fn merged_group(&self) -> Option<Group> {
+        let id = self.model.selection.group.as_deref()?;
+        self.visible_groups()
+            .into_iter()
+            .find(|g| g.id == id && g.is_merged())
+    }
+
+    /// The mode and the fold of the list the workspaces column shows: the group's own listing, or the machine's.
+    ///
+    /// # Parameters
+    /// - `group`: the merged group's id, or `None` for a machine's list.
+    /// - `machine`: the machine's key (used without a group).
+    ///
+    /// # Returns
+    /// `(mode, fold)`.
+    pub(super) fn scope_listing(&self, group: Option<&str>, machine: &str) -> (Mode, bool) {
+        match group {
+            Some(id) => {
+                let listing = self.store.listing(id);
+                (listing.mode, listing.fold)
+            }
+            None => (self.store.mode(machine), self.store.fold(machine)),
+        }
+    }
+
+    /// Sets the mode of the list the workspaces column shows (see [`DogrApp::scope_listing`]).
+    ///
+    /// # Parameters
+    /// - `group`: the merged group's id, or `None` for a machine's list.
+    /// - `machine`: the machine's key (used without a group).
+    /// - `mode`: the new mode.
+    pub(super) fn set_scope_mode(&mut self, group: Option<&str>, machine: &str, mode: Mode) {
+        match group {
+            Some(id) => {
+                self.store.change_listing(id, |l| {
+                    l.mode = mode;
+                    true
+                });
+            }
+            None => self.store.set_mode(machine, mode),
+        }
+    }
+
+    /// Sets the fold of the list the workspaces column shows (see [`DogrApp::scope_listing`]).
+    ///
+    /// # Parameters
+    /// - `group`: the merged group's id, or `None` for a machine's list.
+    /// - `machine`: the machine's key (used without a group).
+    /// - `fold`: whether cards that are not chosen fold.
+    pub(super) fn set_scope_fold(&mut self, group: Option<&str>, machine: &str, fold: bool) {
+        match group {
+            Some(id) => {
+                self.store.change_listing(id, |l| {
+                    l.fold = fold;
+                    true
+                });
+            }
+            None => self.store.set_fold(machine, fold),
+        }
+    }
+
+    /// The list of a merged group: the first-level cards of all its machines in the group's own order (a card nobody
+    /// placed yet goes to the end, machine by machine), or the flat urgency list over all of them. Every card or row
+    /// says which machine it is on.
+    ///
+    /// # Parameters
+    /// - `group`: the group (several machines).
+    /// - `mode`: the order the person chose.
+    /// - `fold`: whether cards that are not chosen fold.
+    /// - `cx`: the view context.
+    ///
+    /// # Returns
+    /// The list, or a blank notice when there is nothing to list.
+    // TEST:groups::tests[the_tree_follows_the_groups_own_order_and_new_cards_go_to_the_end, the_urgency_list_puts_unreachable_machines_last]
+    pub(super) fn group_body(
+        &self,
+        group: &Group,
+        mode: Mode,
+        fold: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let sources = self.group_sources(&group.machines, self.only_needs);
+        let listing = self.store.listing(&group.id);
+        let cards = groups::merged_cards(&sources, &listing);
+        // A machine that cannot be reached has no spaces to list: the core forgets what ran there, so a row at the top
+        // says so (the iOS app does the same for a machine it never got data from).
+        let away = self.away_rows(group, cx);
+        if cards.is_empty() && away.is_empty() {
+            return self.blank(t(if self.only_needs {
+                "overview.empty.needsYou"
+            } else {
+                "overview.empty.title"
+            }));
+        }
+        match mode {
+            Mode::Tree => {
+                let items: Vec<AnyElement> = cards
+                    .iter()
+                    .map(|gc| {
+                        // Ids repeat between machines: a card is the chosen one only on the machine that holds it.
+                        let on_chosen_machine = self.model.selection.machine.as_deref()
+                            == Some(gc.key.machine.as_str());
+                        let context = CardContext {
+                            machine: gc.key.machine.clone(),
+                            fold,
+                            chosen: on_chosen_machine
+                                .then(|| self.model.selection.space.clone())
+                                .flatten(),
+                            // Cards can not be dragged here yet; what is inside a card still can (it is the machine's own
+                            // order).
+                            reorder: !self.only_needs,
+                            tagged: true,
+                            away: gc.away,
+                        };
+                        self.card_view(gc.card, &context, None, cx)
+                    })
+                    .collect();
+                Self::tree_list(away.into_iter().chain(items).collect())
+            }
+            Mode::Urgency => {
+                let held = self.held_order();
+                let rows = groups::merged_urgent(&sources, held.as_deref());
+                *self.held.borrow_mut() = rows.iter().map(|r| r.row.row.address.clone()).collect();
+                let items: Vec<AnyElement> = rows
+                    .iter()
+                    .filter_map(|r| {
+                        let machine = self.model.machine(&r.machine)?;
+                        let second = format!("{} \u{b7} {}", r.row.space_title, r.row.row.branch);
+                        Some(
+                            self.pane_row(
+                                &r.row.row,
+                                Some((r.row.slot, r.row.initial.as_str())),
+                                second,
+                                Some(RowTag {
+                                    machine,
+                                    away: r.away,
+                                }),
+                                cx,
+                            )
+                            .into_any_element(),
+                        )
+                    })
+                    .collect();
+                self.urgency_list(away.into_iter().chain(items).collect(), cx)
+            }
+        }
+    }
+
+    /// The rows of the machines of a group that cannot be reached and have nothing to list: the machine's mark and name,
+    /// the state in a word, and (when asking again can help) a button that dials the machine now.
+    ///
+    /// # Parameters
+    /// - `group`: the group.
+    /// - `cx`: the view context.
+    ///
+    /// # Returns
+    /// One row for each such machine, in the group's order (none when every machine answers or has data).
+    // TEST:groups::tests[only_an_offline_or_unpaired_machine_is_away]
+    fn away_rows(&self, group: &Group, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let p = &self.palette;
+        group
+            .machines
+            .iter()
+            .filter_map(|key| self.model.machine(key))
+            .filter(|m| groups::is_away(m) && m.spaces.is_empty())
+            .enumerate()
+            .map(|(index, machine)| {
+                let name = machine_key(machine).to_owned();
+                let (icon, word, tint) = self.machine_state(machine);
+                // A machine that waits for a login cannot be helped by dialling again: the person has to log in.
+                let can_retry = matches!(
+                    machine.info.as_ref().map(|i| &i.connection),
+                    Some(Connection::Unreachable)
+                );
+                v_flex()
+                    .id(("group-away", index))
+                    .w_full()
+                    .gap_1p5()
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(p.border)
+                    .bg(p.raised)
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .items_center()
+                            .child(self.machine_badge(machine, self.scaled(MACHINE_BADGE)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(self.machine_title(machine)),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            .text_xs()
+                            .text_color(tint)
+                            .child(Icon::new(icon).size_3())
+                            .child(word),
+                    )
+                    .children(can_retry.then(|| {
+                        Button::new(("group-away-retry", index))
+                            .outline()
+                            .small()
+                            .w_full()
+                            .label(t("problem.retry"))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.reconnect_machine(name.clone(), cx);
+                            }))
+                    }))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    /// Asks the core to dial a machine now instead of at its next retry, then reads the machines again.
+    ///
+    /// # Parameters
+    /// - `name`: the machine's name.
+    /// - `cx`: the view context.
+    fn reconnect_machine(&mut self, name: String, cx: &mut Context<Self>) {
+        let Some(core) = self.core.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            // The call waits for the dial, so it runs on the background executor.
+            let result = cx
+                .background_executor()
+                .spawn(async move { connect_machine(&core, &name).map_err(|e| e.to_string()) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                match result {
+                    Ok(_) => {
+                        if let Some(watch) = &app.watch {
+                            watch.refresh();
+                        }
+                    }
+                    Err(why) => app.status = format!("connect machine: {why}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The small chip of a pane row in a merged list: the machine's mark and name in a capsule.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine.
+    ///
+    /// # Returns
+    /// The chip.
+    pub(super) fn machine_chip(&self, machine: &MachineWorld) -> Div {
+        let p = &self.palette;
+        h_flex()
+            .gap_1()
+            .items_center()
+            .max_w(relative(0.5))
+            .pl_0p5()
+            .pr_1p5()
+            .rounded_full()
+            .bg(p.foreground.opacity(TAG_FILL))
+            .child(self.machine_badge(machine, self.scaled(CHIP_MARK)))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(self.ui(CHIP_TEXT))
+                    .text_color(p.muted)
+                    .child(self.machine_title(machine)),
+            )
+    }
+
+    /// The tag in the top-left corner of a first-level card of a merged list: the machine's mark and name, on a fill that
+    /// follows the card's rounded corner and is cut straight below and to the right. The card leaves room for it
+    /// ([`DogrApp::card_view`] puts a spacer above the header).
+    ///
+    /// # Parameters
+    /// - `machine`: the machine.
+    ///
+    /// # Returns
+    /// The tag (an absolutely placed element; its card must be `relative`).
+    pub(super) fn corner_tag(&self, machine: &MachineWorld) -> Div {
+        let p = &self.palette;
+        h_flex()
+            .absolute()
+            .top_0()
+            .left_0()
+            .max_w(relative(TAG_WIDTH_SHARE))
+            .gap_1p5()
+            .items_center()
+            .pl_1p5()
+            .pr_2()
+            .py_0p5()
+            // The card's own corner is 6 px: the tag's top-left follows it, its other corners are only a little round.
+            .rounded_tl(self.ui(6.0))
+            .rounded_br(self.ui(6.0))
+            .bg(p.foreground.opacity(TAG_FILL))
+            .child(self.machine_badge(machine, self.scaled(TAG_MARK)))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(self.ui(TAG_TEXT))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.muted)
+                    .child(self.machine_title(machine)),
+            )
+    }
+}
+
+impl DogrApp {
+    /// What the plus of the workspaces header does: with one machine to make the space on, the page of the new workspace
+    /// opens for it; with several (a merged list) a small window asks which machine first.
+    ///
+    /// # Parameters
+    /// - `usable`: the keys of the machines that can be reached, in the group's order (not empty).
+    /// - `anchor`: the plus button ([`DogrApp::trigger`]).
+    /// - `window`: the window.
+    /// - `cx`: the view context.
+    // TEST:ui[pop_windows_are_centred_by_what_they_ask]
+    pub(super) fn start_new_space(
+        &mut self,
+        usable: &[String],
+        anchor: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match usable {
+            [] => {}
+            [only] => self.open_new_space(only.clone(), anchor, window, cx),
+            _ => {
+                // The same button closes the window again.
+                if self.info_pop == Some(InfoPop::GroupMachine) {
+                    self.close_pop(cx);
+                } else {
+                    self.open_info(InfoPop::GroupMachine, anchor, window, cx);
+                }
+            }
+        }
+    }
+
+    /// The small window that asks which machine of the chosen group gets the new workspace: a line of text and one button
+    /// for each machine (mark and name). A machine that cannot be reached is quiet and does nothing.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    ///
+    /// # Returns
+    /// The content; empty when the group is gone (the window closes itself at the next frame).
+    fn group_machine_pop(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = &self.palette;
+        let Some(group) = self.merged_group() else {
+            return div().into_any_element();
+        };
+        let rows: Vec<AnyElement> = group
+            .machines
+            .iter()
+            .filter_map(|key| self.model.machine(key))
+            .enumerate()
+            .map(|(index, machine)| {
+                let key = machine_key(machine).to_owned();
+                let ready = machine.connected();
+                let row = h_flex()
+                    .id(("group-machine", index))
+                    .w_full()
+                    .h(self.ui(PICK_ROW))
+                    .gap_2()
+                    .items_center()
+                    .px_2p5()
+                    .rounded_md()
+                    .border_1()
+                    .child(self.machine_badge(machine, 22.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(self.machine_title(machine)),
+                    );
+                if ready {
+                    let (hover, accent) = (p.hover, p.accent);
+                    row.border_color(p.border)
+                        .hover(move |s| s.bg(hover).border_color(accent))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            // The page of the new workspace is a dialog; it replaces this small window.
+                            let anchor = this.pop_anchor;
+                            this.open_new_space(key.clone(), anchor, window, cx);
+                        }))
+                        .into_any_element()
+                } else {
+                    // Away or still connecting: the row says so and does nothing.
+                    row.border_color(p.border.opacity(0.5))
+                        .text_color(p.muted)
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_xs()
+                                .child(self.machine_state(machine).1),
+                        )
+                        .into_any_element()
+                }
+            })
+            .collect();
+        v_flex()
+            .gap_2()
+            .p_3()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(p.muted)
+                    .child(t("groups.newSpace.hint")),
+            )
+            .child(v_flex().gap_1p5().children(rows))
             .into_any_element()
     }
 }

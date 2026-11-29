@@ -33,7 +33,7 @@ use crate::unseen::Unseen;
 use crate::workspaces::{self, Card, Child, Inputs, PaneRow, UrgentRow};
 use dogr_hc::agents::AgentBook;
 use dogr_hc::git::GitBook;
-use dogr_hc::machines::remove_machine;
+use dogr_hc::machines::{connect_machine, remove_machine};
 use dogr_hc::watch::Watch;
 use dogr_hc::world::{AgentStatus, Connection, MachineWorld, Pane, Space, World};
 use dogr_hc::{Attached, Core, Stream};
@@ -385,6 +385,9 @@ enum InfoPop {
     },
     /// The dialog that makes a group or edits one; its fields are [`DogrApp::group_form`], see [`groups_area`].
     GroupEdit,
+    /// The small window under the plus of a merged list that asks which machine gets the new workspace, see
+    /// [`groups_area`].
+    GroupMachine,
     /// The question before a group is deleted, see [`groups_area`].
     GroupDelete {
         /// The group's id.
@@ -410,7 +413,8 @@ fn info_pop_is_centered(pop: Option<&InfoPop>) -> bool {
             InfoPop::Why { .. }
             | InfoPop::Rename { .. }
             | InfoPop::PaneMore { .. }
-            | InfoPop::Group { .. },
+            | InfoPop::Group { .. }
+            | InfoPop::GroupMachine,
         )
         | None => false,
     }
@@ -595,7 +599,7 @@ impl DogrApp {
             return;
         }
         self.pending_select = None;
-        self.model.select_machine(&machine);
+        self.model.reach_machine(&machine);
         self.model.select_pane(&address);
         self.focus_pending = true;
         self.status.clear();
@@ -1318,6 +1322,8 @@ impl DogrApp {
                 InfoPop::PaneMore { .. } => {
                     (self.scaled(terminal_area::PANE_MENU_WIDTH), ArrowDir::Auto)
                 }
+                // The machine picker of a merged list is a short list under its plus.
+                InfoPop::GroupMachine => (self.scaled(260.0), ArrowDir::Auto),
                 // A form is wider than a question; neither has an arrow (see `pop_centered`).
                 InfoPop::NewSpace { .. } | InfoPop::Menu { .. } | InfoPop::GroupEdit
                     if self.pop_centered() =>
@@ -1906,7 +1912,10 @@ impl DogrApp {
             InfoPop::Space { .. } | InfoPop::Pane { .. } => return self.workspace_pop(pop, cx),
             // The pages of the two "new" windows are drawn by their own module.
             InfoPop::NewSpace { .. } | InfoPop::Menu { .. } => return self.new_pop(pop, cx),
-            InfoPop::Group { .. } | InfoPop::GroupEdit | InfoPop::GroupDelete { .. } => {
+            InfoPop::Group { .. }
+            | InfoPop::GroupEdit
+            | InfoPop::GroupDelete { .. }
+            | InfoPop::GroupMachine => {
                 return self.group_pop(pop, cx);
             }
             // The small window of a pane's "more" button is drawn by the terminal column's module.
@@ -1932,6 +1941,7 @@ impl DogrApp {
             | InfoPop::Group { .. }
             | InfoPop::GroupEdit
             | InfoPop::GroupDelete { .. }
+            | InfoPop::GroupMachine
             | InfoPop::PaneMore { .. } => div().into_any_element(),
             InfoPop::Why { .. } => {
                 // The core's own words come first, as they are; then the usual causes.
@@ -2326,6 +2336,8 @@ mod tests {
         assert!(!info_pop_is_centered(Some(&InfoPop::Group {
             id: "g1".to_owned()
         })));
+        // The machine picker of a merged list is a short list under its plus.
+        assert!(!info_pop_is_centered(Some(&InfoPop::GroupMachine)));
         // Quick actions and explanations keep their arrow.
         assert!(!info_pop_is_centered(Some(&menu(MenuPage::Start))));
         assert!(!info_pop_is_centered(Some(&InfoPop::Details {

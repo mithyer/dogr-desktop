@@ -27,6 +27,12 @@ const NEW_SPACE_KEY: &str = "new-space";
 /// its top.
 const HEADER_LINE: f32 = 22.0;
 
+/// The gap a tagged first-level card leaves above its header so that the tag in its corner does not cover the header.
+const TAG_SPACER: f32 = 6.0;
+
+/// How strong the card or row of a machine that cannot be reached is drawn (its last facts, faded).
+const AWAY_OPACITY: f32 = 0.5;
+
 /// The start of the anchor key of the plus on a workspace card (`card-plus:<machine>:<space>`).
 const CARD_PLUS_KEY: &str = "card-plus";
 
@@ -66,15 +72,27 @@ impl InfoPop {
 }
 
 /// What every card of one draw has in common.
-struct CardContext {
+pub(super) struct CardContext {
     /// The machine's key.
-    machine: String,
+    pub(super) machine: String,
     /// Whether the cards that are not chosen fold to a row of dots.
-    fold: bool,
+    pub(super) fold: bool,
     /// The chosen space.
-    chosen: Option<String>,
+    pub(super) chosen: Option<String>,
     /// Whether cards and tab groups can be dragged (the tree is whole: the filter is off).
-    reorder: bool,
+    pub(super) reorder: bool,
+    /// Whether a first-level card carries the machine's tag in its corner (the merged list of a group of machines).
+    pub(super) tagged: bool,
+    /// Whether the card's machine cannot be reached: the card shows the last facts, faded.
+    pub(super) away: bool,
+}
+
+/// The machine a pane row of a merged list belongs to, drawn as a small chip on its second line.
+pub(super) struct RowTag<'a> {
+    /// The machine.
+    pub(super) machine: &'a MachineWorld,
+    /// Whether it cannot be reached (the row is faded).
+    pub(super) away: bool,
 }
 
 /// The current time in milliseconds since the Unix epoch (the unit of the core's status times).
@@ -172,12 +190,32 @@ impl DogrApp {
     /// - `cx`: the view context (the click handlers).
     pub(super) fn spaces_column(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = &self.palette;
-        let machine = self.model.selected_machine();
+        // A group of several machines is one merged list; a group of one machine is that machine's own list.
+        let merged = self.merged_group();
+        let machine = if merged.is_some() {
+            None
+        } else {
+            self.model.selected_machine()
+        };
         let key = machine.map(machine_key).unwrap_or_default().to_owned();
-        let count = machine.map_or(0, |m| m.spaces.len());
-        let mode = self.store.mode(&key);
-        let fold = self.store.fold(&key);
+        let group_id = merged.as_ref().map(|g| g.id.clone());
+        let has_list = merged.is_some() || machine.is_some();
+        let count = match &merged {
+            Some(group) => group
+                .machines
+                .iter()
+                .filter_map(|k| self.model.machine(k))
+                .map(|m| m.spaces.len())
+                .sum(),
+            None => machine.map_or(0, |m| m.spaces.len()),
+        };
+        // The mode and the fold belong to the group's own listing, or to the machine.
+        let (mode, fold) = self.scope_listing(group_id.as_deref(), &key);
         let body: AnyElement = match machine {
+            None if merged.is_some() => {
+                let group = merged.as_ref().expect("checked just above");
+                self.group_body(group, mode, fold, cx)
+            }
             None => self.blank(t("blank.workspaces")),
             Some(m) if m.spaces.is_empty() => {
                 let connecting = m
@@ -192,12 +230,26 @@ impl DogrApp {
             }
             Some(m) => self.spaces_body(m, &key, mode, fold, cx),
         };
-        // A space can only be made on a machine that can be reached.
-        let can_make = machine.is_some_and(MachineWorld::connected);
+        // A space can only be made on a machine that can be reached: the chosen machine, or one of the group's.
+        let usable: Vec<String> = match &merged {
+            Some(group) => group
+                .machines
+                .iter()
+                .filter_map(|k| self.model.machine(k))
+                .filter(|m| m.connected())
+                .map(|m| machine_key(m).to_owned())
+                .collect(),
+            None => machine
+                .filter(|m| m.connected())
+                .map(|m| machine_key(m).to_owned())
+                .into_iter()
+                .collect(),
+        };
         let mut right = h_flex().items_center();
-        if machine.is_some() {
+        if has_list {
             let tint = p.blocked;
             let filter_key = key.clone();
+            let mode_group = group_id.clone();
             right = right
                 .child(self.header_switch(
                     "needs-filter",
@@ -226,12 +278,14 @@ impl DogrApp {
                         "workspaces.mode.urgency"
                     }),
                     move |this, _, cx| {
-                        let next = if this.store.mode(&filter_key) == Mode::Tree {
+                        let next = if this.scope_listing(mode_group.as_deref(), &filter_key).0
+                            == Mode::Tree
+                        {
                             Mode::Urgency
                         } else {
                             Mode::Tree
                         };
-                        this.store.set_mode(&filter_key, next);
+                        this.set_scope_mode(mode_group.as_deref(), &filter_key, next);
                         this.flush_store();
                         cx.notify();
                     },
@@ -240,6 +294,7 @@ impl DogrApp {
             // Only the tree has cards to fold.
             if mode == Mode::Tree {
                 let fold_key = key.clone();
+                let fold_group = group_id.clone();
                 right = right.child(self.header_switch(
                     "fold-cards",
                     IconName::Minimize,
@@ -247,8 +302,8 @@ impl DogrApp {
                     p.accent,
                     t("workspaces.fold"),
                     move |this, _, cx| {
-                        let next = !this.store.fold(&fold_key);
-                        this.store.set_fold(&fold_key, next);
+                        let next = !this.scope_listing(fold_group.as_deref(), &fold_key).1;
+                        this.set_scope_fold(fold_group.as_deref(), &fold_key, next);
                         this.flush_store();
                         cx.notify();
                     },
@@ -258,15 +313,14 @@ impl DogrApp {
         }
         // The plus sits right after the count (not at the far end of the bar). The page opens below it and asks for a
         // folder.
-        let new_key = key.clone();
-        let plus = can_make.then(|| {
+        let plus = (!usable.is_empty()).then(|| {
             self.icon_button(
                 "new-space",
                 IconName::Plus,
                 t("manage.newSpace"),
                 move |this, window, cx| {
                     let anchor = this.trigger(NEW_SPACE_KEY, window);
-                    this.open_new_space(new_key.clone(), anchor, window, cx);
+                    this.start_new_space(&usable, anchor, window, cx);
                 },
                 cx,
             )
@@ -296,9 +350,7 @@ impl DogrApp {
                                 .child(div().text_color(p.muted).child(count.to_string()))
                                 .children(plus),
                         ),
-                    machine
-                        .is_some()
-                        .then(|| right.flex_none().into_any_element()),
+                    has_list.then(|| right.flex_none().into_any_element()),
                 ),
             )
             .child(body)
@@ -390,6 +442,8 @@ impl DogrApp {
                     chosen: self.model.selection.space.clone(),
                     // A filtered tree shows only some of the cards: moving among them would be a guess.
                     reorder: !self.only_needs,
+                    tagged: false,
+                    away: false,
                 };
                 let siblings: Rc<Vec<String>> =
                     Rc::new(cards.iter().map(|c| c.id.clone()).collect());
@@ -406,54 +460,83 @@ impl DogrApp {
                         self.card_view(card, &context, slot.as_ref(), cx)
                     })
                     .collect();
-                v_flex()
-                    .id("spaces-list")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .p_2()
-                    // Room under the last card for the corner buttons.
-                    .pb(px(super::columns_area::CORNER_ROOM))
-                    .gap_2()
-                    .children(cards)
-                    .into_any_element()
+                Self::tree_list(cards)
             }
             Mode::Urgency => {
                 // While the pointer rests over the list its order is held, so a row does not move away under a click;
                 // rows that appear meanwhile go to the end. Left alone, the list follows the live order.
-                let held = self.held.borrow().clone();
-                let hold = self.list_hover.get() && !held.is_empty();
-                let rows: Vec<UrgentRow> =
-                    workspaces::urgent(&cards, hold.then_some(held.as_slice()));
+                let held = self.held_order();
+                let rows: Vec<UrgentRow> = workspaces::urgent(&cards, held.as_deref());
                 *self.held.borrow_mut() = workspaces::addresses(&rows);
                 let items: Vec<AnyElement> = rows
                     .iter()
                     .map(|r| {
                         let second = format!("{} \u{b7} {}", r.space_title, r.row.branch);
-                        self.pane_row(&r.row, Some((r.slot, r.initial.as_str())), second, cx)
+                        self.pane_row(&r.row, Some((r.slot, r.initial.as_str())), second, None, cx)
                             .into_any_element()
                     })
                     .collect();
-                v_flex()
-                    .id("urgent-list")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .p_2()
-                    // Room under the last row for the corner buttons.
-                    .pb(px(super::columns_area::CORNER_ROOM))
-                    .gap_1()
-                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                        this.list_hover.set(*hovered);
-                        // Leaving the list lets the held order go: draw the live one.
-                        if !*hovered {
-                            cx.notify();
-                        }
-                    }))
-                    .children(items)
-                    .into_any_element()
+                self.urgency_list(items, cx)
             }
         }
+    }
+
+    /// The scrolling list of cards of the tree.
+    ///
+    /// # Parameters
+    /// - `cards`: the drawn cards.
+    pub(super) fn tree_list(cards: Vec<AnyElement>) -> AnyElement {
+        v_flex()
+            .id("spaces-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_2()
+            // Room under the last card for the corner buttons.
+            .pb(px(super::columns_area::CORNER_ROOM))
+            .gap_2()
+            .children(cards)
+            .into_any_element()
+    }
+
+    /// The scrolling flat list of the urgency order. While the pointer rests on it the order is held (see
+    /// [`DogrApp::held_order`]).
+    ///
+    /// # Parameters
+    /// - `items`: the drawn rows.
+    /// - `cx`: the view context (the hover handler).
+    pub(super) fn urgency_list(
+        &self,
+        items: Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        v_flex()
+            .id("urgent-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_2()
+            // Room under the last row for the corner buttons.
+            .pb(px(super::columns_area::CORNER_ROOM))
+            .gap_1()
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                this.list_hover.set(*hovered);
+                // Leaving the list lets the held order go: draw the live one.
+                if !*hovered {
+                    cx.notify();
+                }
+            }))
+            .children(items)
+            .into_any_element()
+    }
+
+    /// The order the urgency list is held in while the pointer rests over it, if it is.
+    ///
+    /// # Returns
+    /// The pane addresses in the held order, or `None` when the list follows the live order.
+    pub(super) fn held_order(&self) -> Option<Vec<String>> {
+        let held = self.held.borrow().clone();
+        (self.list_hover.get() && !held.is_empty()).then_some(held)
     }
 
     /// The coloured square with a space's first letter.
@@ -540,7 +623,7 @@ impl DogrApp {
     /// - `context`: what every card of this draw shares.
     /// - `slot`: the card's place in its list when it can be dragged (press its name and move), else `None`.
     /// - `cx`: the view context.
-    fn card_view(
+    pub(super) fn card_view(
         &self,
         card: &Card,
         context: &CardContext,
@@ -560,6 +643,8 @@ impl DogrApp {
         let machine = context.machine.clone();
         let target = card.most_urgent().map(|r| r.address.clone());
         let menu = (machine.clone(), space.clone());
+        // Ids repeat between machines, so a card is chosen with its machine.
+        let pick_machine = machine.clone();
         // The header is the trigger of the details pop-up: its arrow points at the middle of the header.
         let title_key = format!("card-title:{machine}:{space}");
         let menu_title_key = title_key.clone();
@@ -580,7 +665,7 @@ impl DogrApp {
                 } else {
                     match target.as_deref() {
                         Some(address) => this.model.select_pane(address),
-                        None => this.model.select_space(&space),
+                        None => this.model.select_space_in(&pick_machine, &space),
                     }
                     // A hidden terminal lost the keyboard focus when it left the window; give it back.
                     this.focus_pending = true;
@@ -668,7 +753,16 @@ impl DogrApp {
         if let Some(slot) = slot {
             header = self.reorder_source(header, slot);
         }
-        let mut column = v_flex().gap_1().child(header);
+        // In the merged list of a group a first-level card carries its machine's tag in its top-left corner; the column
+        // starts lower so the header does not sit under the tag.
+        let tag = (context.tagged && !card.nested)
+            .then(|| self.model.machine(&context.machine))
+            .flatten();
+        let mut column = v_flex().gap_1();
+        if tag.is_some() {
+            column = column.child(div().h(self.ui(TAG_SPACER)));
+        }
+        let mut column = column.child(header);
         match (&card.git_branch, chosen && !card.nested, &card.git_line) {
             // The chosen first-level card shows its branch under the whole header row: it wraps and takes two lines at
             // most, then is cut with an ellipsis. A click opens the space's details window (the full branch is there),
@@ -748,7 +842,7 @@ impl DogrApp {
                             .rows
                             .iter()
                             .map(|r| {
-                                let row = self.pane_row(r, None, r.branch.clone(), cx);
+                                let row = self.pane_row(r, None, r.branch.clone(), None, cx);
                                 match &group_slot {
                                     Some(slot) => self.reorder_source(row, slot),
                                     None => row,
@@ -789,7 +883,14 @@ impl DogrApp {
             .p_2()
             .rounded_md()
             .bg(if card.nested { p.raised } else { p.popover })
-            .child(column);
+            .child(column)
+            .children(tag.map(|machine| self.corner_tag(machine)));
+        // A machine that cannot be reached shows its last facts faded (it can still be chosen).
+        let outer = if context.away {
+            outer.opacity(AWAY_OPACITY)
+        } else {
+            outer
+        };
         // A first-level card has a 1 px border (the accent when it is the chosen space). A worktree card has none of its
         // own: only while it is the chosen space (a pane inside it chosen, or the worktree itself) a 2 px outline is laid
         // over its edge, so the card does not move when it is chosen.
@@ -819,12 +920,14 @@ impl DogrApp {
     /// - `row`: the pane.
     /// - `mark`: the workspace's colour slot and letter, shown before the dot in the urgency list; `None` in a card.
     /// - `second`: the text of the second line.
+    /// - `tag`: the machine of the row, shown as a chip on the second line in the merged list of a group; `None` otherwise.
     /// - `cx`: the view context (the click handlers).
-    fn pane_row(
+    pub(super) fn pane_row(
         &self,
         row: &PaneRow,
         mark: Option<(usize, &str)>,
         second: String,
+        tag: Option<RowTag>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = &self.palette;
@@ -892,7 +995,24 @@ impl DogrApp {
                     .flex_1()
                     .min_w_0()
                     .child(div().truncate().child(row.title.clone()))
-                    .child(div().text_xs().text_color(p.muted).truncate().child(second)),
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .text_color(p.muted)
+                                    .truncate()
+                                    .child(second),
+                            )
+                            .children(
+                                tag.as_ref()
+                                    .map(|tag| self.machine_chip(tag.machine).flex_none()),
+                            ),
+                    ),
             )
             .children(
                 row.age
@@ -901,6 +1021,12 @@ impl DogrApp {
             )
             // The chosen pane's row is outlined (2 px, over the row's edge, so no row moves when it is chosen).
             .children(chosen.then(|| Self::selection_ring(p)))
+            // A row of a machine that cannot be reached is faded (it can still be chosen).
+            .opacity(if tag.as_ref().is_some_and(|t| t.away) {
+                AWAY_OPACITY
+            } else {
+                1.0
+            })
     }
 
     /// The outline of a chosen card or row: a 2 px accent border without a fill, laid over the whole box it is a child of
@@ -958,6 +1084,7 @@ impl DogrApp {
             InfoPop::Group { id } | InfoPop::GroupDelete { id } => {
                 self.visible_groups().iter().any(|g| g.id == *id)
             }
+            InfoPop::GroupMachine => self.merged_group().is_some(),
             _ => true,
         }
     }
