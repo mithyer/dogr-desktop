@@ -1,0 +1,4 @@
+# The Zig that builds libghostty (crates/ghostty-sys) lives in this clone: tools/install-zig.sh installs it into tools/zig.
+# `relative = true` makes the path relative to this folder's parent, and `force = false` lets a ZIG set in the shell win.
+[env]
+ZIG = { value = "tools/zig/zig", relative = true, force = false }

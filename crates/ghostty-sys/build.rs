@@ -17,6 +17,29 @@ fn zig_target(target: &str) -> &'static str {
     }
 }
 
+/// DOGR: libghostty-vt 1.0.x needs Zig 0.17 (`minimum_zig_version` in vendor/ghostty/build.zig.zon); an older Zig
+/// fails deep inside the Ghostty build with an unclear message, so this stops early and says what to do.
+///
+/// # Arguments
+/// * `zig`: the Zig command that will build the library.
+fn check_zig_version(zig: &str) {
+    let output = Command::new(zig)
+        .arg("version")
+        .output()
+        .unwrap_or_else(|e| {
+            panic!("cannot run {zig:?} (Zig 0.17 required, run tools/install-zig.sh): {e}")
+        });
+    let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let mut parts = version
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|p| p.parse::<u32>().ok());
+    let (major, minor) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+    assert!(
+        (major, minor) >= (0, 17),
+        "ghostty-sys: {zig:?} is Zig {version}, but libghostty-vt needs Zig 0.17 or newer: run tools/install-zig.sh"
+    );
+}
+
 fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let src = manifest
@@ -31,7 +54,10 @@ fn main() {
     }
     println!("cargo:rerun-if-env-changed=ZIG");
 
+    // DOGR: `.cargo/config.toml` sets ZIG to tools/zig/zig (installed by tools/install-zig.sh); a ZIG set in the
+    // shell, or a `zig` on PATH, still works as long as it is new enough.
     let zig = std::env::var("ZIG").unwrap_or_else(|_| "zig".into());
+    check_zig_version(&zig);
     let status = Command::new(&zig)
         .current_dir(&src)
         // Only the static library is linked. Ghostty builds the xcframework whenever it finds
@@ -51,7 +77,9 @@ fn main() {
         .arg("--cache-dir")
         .arg(out.join("zig-cache"))
         .status()
-        .unwrap_or_else(|e| panic!("cannot run {zig:?} (Zig 0.16 required): {e}"));
+        .unwrap_or_else(|e| {
+            panic!("cannot run {zig:?} (Zig 0.17 required, run tools/install-zig.sh): {e}")
+        });
     assert!(
         status.success(),
         "zig build of libghostty-vt failed: {status}"

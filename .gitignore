@@ -3,3 +3,4 @@
 *.log
 .env
 __pycache__/
+/tools/zig/

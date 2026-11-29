@@ -62,7 +62,7 @@ Lucide (https://lucide.dev), ISC License, Copyright (c) Lucide Icons and Contrib
   <-  icons/pencil.svg of the same crate (unchanged; same reason). The other icons are drawn from the toolkit's own set.
 
 Ghostty (https://github.com/ghostty-org/ghostty), MIT License
-  vendor/ghostty is a git submodule (the same commit as herdr-app's); `libghostty-vt` is built from it by
+  vendor/ghostty is a git submodule (tag vt-1.0.2, libghostty-vt 1.0.2; herdr-app is on an older commit); `libghostty-vt` is built from it by
   crates/ghostty-sys/build.rs and linked statically. Its license file is in the submodule.
 
 herdr-core (https://github.com/herdrdev/herdr-core), Apache License 2.0
