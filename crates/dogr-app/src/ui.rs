@@ -167,6 +167,8 @@ pub struct Startup {
     pub tokens: dogr_theme::Theme,
     /// The session this run uses.
     pub session_in_use: SessionKind,
+    /// The name of the session this run uses when it is the person's own core (`default` or their own choice).
+    pub session_name_in_use: String,
 }
 
 /// A sentence about the settings file that the panel shows in red.
@@ -260,6 +262,8 @@ pub struct DogrApp {
     catalog: Catalog,
     /// The session this run uses (the saved choice applies from the next start).
     session_in_use: SessionKind,
+    /// The name of that session when it is the person's own core (the saved name applies from the next start).
+    session_name_in_use: String,
     /// A sentence about the settings file for the settings panel.
     notice: Option<Notice>,
     /// Whether `workspace.json` was unreadable at the start (the settings panel says so).
@@ -454,6 +458,7 @@ impl DogrApp {
             config_dir: startup.config_dir,
             catalog: startup.catalog,
             session_in_use: startup.session_in_use,
+            session_name_in_use: startup.session_name_in_use,
             notice: startup.settings_broken.then_some(Notice::Broken),
             store_broken: startup.store_broken,
             store: startup.store,
@@ -976,6 +981,7 @@ impl DogrApp {
         PanelState {
             settings: self.settings.clone(),
             session_in_use: self.session_in_use,
+            session_name_in_use: self.session_name_in_use.clone(),
             themes: self
                 .catalog
                 .entries()
@@ -1064,6 +1070,10 @@ impl DogrApp {
             SettingsEvent::UiScale(percent) => self.set_ui_scale(*percent, cx),
             SettingsEvent::Session(kind) => {
                 self.settings.session = *kind;
+                self.save_settings();
+            }
+            SettingsEvent::SessionName(name) => {
+                self.settings.session_name = settings::clean_session_name(name);
                 self.save_settings();
             }
             SettingsEvent::ReloadThemes => {

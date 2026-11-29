@@ -44,6 +44,21 @@ impl Launch {
         Self::default()
     }
 
+    /// The user's own core in a session of a given name: `hc` from PATH with `HC_SESSION` set to `name`, so the
+    /// window reaches that session whatever `HC_SESSION` the app was started with. Folders (`XDG_*`) stay the
+    /// person's own, so the session lives beside their `default` one and keeps its terminals after the window closes.
+    ///
+    /// # Parameters
+    /// - `name`: the session name; the caller has cleaned it (letters, digits, `-`, `_`). `default` is the same core
+    ///   as `hc` reaches without any name.
+    // TEST:hc::tests[a_named_session_sets_hc_session]
+    pub fn session(name: &str) -> Self {
+        Launch {
+            program: "hc".into(),
+            env: vec![("HC_SESSION".into(), name.into())],
+        }
+    }
+
     /// An `hc` run with nothing added; the variables `HC_SESSION` and `XDG_*` already in our environment still apply.
     #[cfg(test)]
     fn from_env() -> Self {
@@ -622,6 +637,18 @@ pub fn offline() -> Arc<Core> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// DOGR: a named session is reached by setting `HC_SESSION` on the child, nothing else.
+    #[test]
+    fn a_named_session_sets_hc_session() {
+        let launch = Launch::session("work");
+        assert_eq!(launch.program, std::path::PathBuf::from("hc"));
+        assert_eq!(launch.env.len(), 1);
+        assert_eq!(launch.env[0].0, std::ffi::OsString::from("HC_SESSION"));
+        assert_eq!(launch.env[0].1, std::ffi::OsString::from("work"));
+        // The old constructor adds nothing, so an inherited `HC_SESSION` still applies there.
+        assert!(Launch::user_core().env.is_empty());
+    }
 
     #[test]
     fn startup_errors_keep_the_cores_message_and_recovery_hint() {

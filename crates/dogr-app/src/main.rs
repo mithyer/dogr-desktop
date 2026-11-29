@@ -46,18 +46,6 @@ fn chosen_theme(catalog: &Catalog, settings: &Settings) -> dogr_theme::Theme {
         .unwrap_or_else(dogr_theme::default_theme)
 }
 
-/// Which core to talk to in this run: the environment (`DOGR_SESSION`) when it says so, else the saved choice.
-///
-/// # Parameters
-/// - `saved`: the saved choice.
-fn session_in_use(saved: SessionKind) -> SessionKind {
-    match std::env::var("DOGR_SESSION").as_deref() {
-        Ok("default") => SessionKind::Own,
-        Ok("scratch") => SessionKind::Temporary,
-        _ => saved,
-    }
-}
-
 fn main() {
     let config_dir = dogr_platform::dirs::config_dir();
     let loaded = config_dir.as_deref().map(Settings::load);
@@ -77,7 +65,11 @@ fn main() {
     i18n::set_language(i18n::detect_with(Some(&settings.language)));
     let catalog = Catalog::new(config_dir.as_ref().map(|d| d.join("themes")).as_deref());
     let tokens = chosen_theme(&catalog, &settings);
-    let kind = session_in_use(settings.session);
+    let (kind, session_name) = dogr_app::settings::session_in_use(
+        std::env::var("DOGR_SESSION").ok().as_deref(),
+        settings.session,
+        &settings.session_name,
+    );
     let own = kind == SessionKind::Own;
     // Held outside the view so the window-closed hook can stop the core before the process exits.
     let session = Rc::new(RefCell::new((!own).then(IsolatedSession::new)));
@@ -116,7 +108,7 @@ fn main() {
                 cx.new(|cx| {
                     let backend = match session.borrow().as_ref() {
                         Some(scratch) => session::start_scratch(scratch),
-                        None => session::start_user(),
+                        None => session::start_user(&session_name),
                     };
                     DogrApp::new(
                         backend,
@@ -129,6 +121,7 @@ fn main() {
                             catalog,
                             tokens,
                             session_in_use: kind,
+                            session_name_in_use: session_name,
                         },
                         cx,
                     )

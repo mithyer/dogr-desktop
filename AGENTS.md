@@ -125,14 +125,17 @@ themes) are built in the parent repository and read from there at build time; th
   `default` session, Herdr.app). Use an isolated core session with scratch `XDG_*` directories and an isolated app
   home (`HC_SESSION`, `HERDR_APP_HOME`), and stop what you started.
 - Never run a bare herdr-app binary (no arguments) with the real home: it opens a second window on the owner's real
-  setup. Dogr Desktop (`cargo run -p dogr-app`) is safe by default: it starts its own scratch core session
-  (`IsolatedSession`) and removes it on exit. `DOGR_SESSION=default` connects to the owner's real core instead; it
-  attaches to and resizes real terminals, so use it only with the owner's go-ahead.
+  setup. Dogr Desktop (`cargo run -p dogr-app`) connects to the owner's own core by default (since 2026-11-29: the
+  session `default`, or the session name saved in the settings), which attaches to and resizes real terminals. A run
+  that is not meant to touch it must set `DOGR_SESSION=scratch` (its own scratch core session, `IsolatedSession`,
+  removed on exit), or scratch `HOME` and `XDG_*` folders, which move the core's sockets and state so that even the
+  `default` session is a scratch one. `DOGR_SESSION=default` (or a session name) selects that session of the own core.
+  Never run the app without one of these unless the owner asked for it.
 - The settings page saves to `settings.json` in the settings folder (`DOGR_CONFIG_DIR`, else the OS's own place:
   `~/Library/Application Support/dev.dogr.desktop` on macOS). A test must set `DOGR_CONFIG_DIR` to a scratch folder so
-  the owner's real settings are never read or written, and must never choose "My herdr-core" and press "Restart now"
-  without `DOGR_SESSION=scratch` set: the restart would open the owner's real core. The restart passes the environment
-  on, so with that variable it stays on a scratch session.
+  the owner's real settings are never read or written (a fresh folder means the owner's real core, see above), and
+  must never press "Restart now" without `DOGR_SESSION=scratch` (or scratch `HOME`/`XDG_*`) set. The restart passes the
+  environment on, so with those variables it stays on a scratch session.
 - `ssh` ignores `$HOME` (it reads the account's real `~/.ssh` through the password database), so a scratch core still
   uses the owner's `known_hosts` and keys. A test that adds an ssh machine must use a scratch `sshd` on a spare port
   (own host key, `AuthorizedKeysFile` in a scratch folder, `SetEnv` for `PATH`, `HOME` and `XDG_*`, and a scratch

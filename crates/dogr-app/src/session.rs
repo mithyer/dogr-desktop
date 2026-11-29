@@ -2,10 +2,12 @@
 //!
 //! Two ways to reach a core:
 //!
-//! - **Scratch** (the default): an [`IsolatedSession`], a core of its own (its own session name, `XDG_*` and `HOME`
-//!   folders under /tmp) that is stopped and removed when the app ends. It never touches the owner's real terminals.
-//! - **The owner's own core** (`DOGR_SESSION=default`): the core `hc` starts for the person, with the terminals and
-//!   machines they already have. Everything done in the window then happens for real.
+//! - **Scratch** (settings "Temporary session", or `DOGR_SESSION=scratch`): an [`IsolatedSession`], a core of its
+//!   own (its own session name, `XDG_*` and `HOME` folders under /tmp) that is stopped and removed when the app
+//!   ends. It never touches the owner's real terminals.
+//! - **The person's own core** (the default; `DOGR_SESSION=default` or a session name): the core `hc` starts for
+//!   the person, with the terminals and machines they already have in that session (`default` unless they named
+//!   another one in the settings). Everything done in the window then happens for real.
 //!
 //! This module has no GPUI code, so the rules that do not need a window (labels of a new space, the shell to start) are
 //! unit tested here.
@@ -48,12 +50,15 @@ pub fn start_scratch(session: &IsolatedSession) -> Result<Backend, String> {
     connect(&session.launch(), true)
 }
 
-/// Connects to the owner's own core (`hc` starts it when it is not running).
+/// Connects to the person's own core in one session (`hc` starts it when it is not running).
+///
+/// # Parameters
+/// - `name`: the session name, already cleaned (`default` is the core every `hc` command reaches without a name).
 ///
 /// # Returns
 /// The backend, or the text of what failed.
-pub fn start_user() -> Result<Backend, String> {
-    connect(&Launch::user_core(), false)
+pub fn start_user(name: &str) -> Result<Backend, String> {
+    connect(&Launch::session(name), false)
 }
 
 /// Connects and starts the watch.

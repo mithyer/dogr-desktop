@@ -36,15 +36,23 @@ pub const DEFAULT_UI_SCALE: u32 = 100;
 /// The language setting that follows the system's language.
 pub const SYSTEM_LANGUAGE: &str = "system";
 
+/// The name of herdr-core's own session, the one `hc` uses when nobody names another (`HC_SESSION` unset).
+pub const DEFAULT_SESSION: &str = "default";
+
+/// The longest session name Dogr accepts. herdr-core puts the name into a Unix socket path, which the system limits
+/// to about 100 bytes, so a long name could make the core refuse to start.
+pub const MAX_SESSION_NAME: usize = 24;
+
 /// Which herdr-core the window talks to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SessionKind {
     /// A herdr-core of its own for this window, in a scratch folder, removed when the app ends. Nothing of the
-    /// person's own terminals is touched. This is the default.
-    #[default]
+    /// person's own terminals is touched. Used for tests and for taking pictures.
     Temporary,
-    /// The person's own herdr-core (its `default` session): their terminals and machines, for real.
+    /// The person's own herdr-core: the session named by [`Settings::session_name`] (`default` unless they chose
+    /// another one), with their terminals and machines, for real. This is the default.
+    #[default]
     Own,
 }
 
@@ -65,6 +73,11 @@ pub struct Settings {
     pub ui_scale: u32,
     /// Which herdr-core to use; a change takes effect when the app starts again.
     pub session: SessionKind,
+    /// The herdr-core session used when [`Settings::session`] is [`SessionKind::Own`]: [`DEFAULT_SESSION`] (the core
+    /// every `hc` command reaches without a name) or a name of the person's choice, cleaned by
+    /// [`clean_session_name`]. A session of another name has its own terminals and machines.
+    #[serde(rename = "sessionName")]
+    pub session_name: String,
 }
 
 impl Default for Settings {
@@ -74,7 +87,8 @@ impl Default for Settings {
             language: SYSTEM_LANGUAGE.to_owned(),
             font_size: DEFAULT_FONT_SIZE,
             ui_scale: DEFAULT_UI_SCALE,
-            session: SessionKind::Temporary,
+            session: SessionKind::Own,
+            session_name: DEFAULT_SESSION.to_owned(),
         }
     }
 }
@@ -114,6 +128,56 @@ pub fn clamp_font_size(size: f32) -> f32 {
 pub fn clamp_ui_scale(percent: u32) -> u32 {
     let stepped = (percent + UI_SCALE_STEP / 2) / UI_SCALE_STEP * UI_SCALE_STEP;
     stepped.clamp(MIN_UI_SCALE, MAX_UI_SCALE)
+}
+
+/// Brings a session name into what herdr-core accepts and what fits a socket path.
+///
+/// # Parameters
+/// - `raw`: whatever was typed or read from a hand-edited file.
+///
+/// # Returns
+/// The name without spaces around it, cut to [`MAX_SESSION_NAME`] characters, with every character other than an
+/// ASCII letter, digit, `-` or `_` removed (these are always valid in a folder, socket and pipe name on every
+/// system); [`DEFAULT_SESSION`] when nothing is left.
+// TEST:settings::tests[a_session_name_is_cleaned_to_what_the_core_accepts]
+pub fn clean_session_name(raw: &str) -> String {
+    let kept: String = raw
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(MAX_SESSION_NAME)
+        .collect();
+    if kept.is_empty() {
+        DEFAULT_SESSION.to_owned()
+    } else {
+        kept
+    }
+}
+
+/// Which core a run talks to: the environment (`DOGR_SESSION`) when it says so, else the saved choice.
+///
+/// # Parameters
+/// - `env`: the value of `DOGR_SESSION`, if set. `scratch` is a temporary core of its own, `default` is the
+///   person's default session, any other value that is already a clean session name is that session; anything else
+///   (empty, with odd characters) is ignored, so a typo cannot silently reach another core.
+/// - `saved`: the saved kind.
+/// - `saved_name`: the saved session name (cleaned).
+///
+/// # Returns
+/// The kind and, for [`SessionKind::Own`], the session name to reach.
+// TEST:settings::tests[the_environment_chooses_the_session_for_a_run]
+pub fn session_in_use(
+    env: Option<&str>,
+    saved: SessionKind,
+    saved_name: &str,
+) -> (SessionKind, String) {
+    match env {
+        Some("scratch") => (SessionKind::Temporary, saved_name.to_owned()),
+        Some(name) if !name.is_empty() && clean_session_name(name) == name => {
+            (SessionKind::Own, name.to_owned())
+        }
+        _ => (saved, saved_name.to_owned()),
+    }
 }
 
 impl Settings {
@@ -178,6 +242,7 @@ impl Settings {
         }
         self.font_size = clamp_font_size(self.font_size);
         self.ui_scale = clamp_ui_scale(self.ui_scale);
+        self.session_name = clean_session_name(&self.session_name);
         self
     }
 
@@ -206,8 +271,9 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::{
-        DEFAULT_FONT_SIZE, DEFAULT_UI_SCALE, FILE, MAX_FONT_SIZE, MAX_UI_SCALE, MIN_FONT_SIZE,
-        MIN_UI_SCALE, SYSTEM_LANGUAGE, SessionKind, Settings, clamp_font_size, clamp_ui_scale,
+        DEFAULT_FONT_SIZE, DEFAULT_SESSION, DEFAULT_UI_SCALE, FILE, MAX_FONT_SIZE,
+        MAX_SESSION_NAME, MAX_UI_SCALE, MIN_FONT_SIZE, MIN_UI_SCALE, SYSTEM_LANGUAGE, SessionKind,
+        Settings, clamp_font_size, clamp_ui_scale, clean_session_name,
     };
     use std::path::PathBuf;
 
@@ -241,13 +307,14 @@ mod tests {
     }
 
     #[test]
-    fn the_defaults_are_the_safe_ones() {
+    fn the_defaults_use_the_persons_own_core() {
         let d = Settings::default();
         assert_eq!(d.theme, "dogr");
         assert_eq!(d.language, SYSTEM_LANGUAGE);
         assert_eq!(d.font_size, DEFAULT_FONT_SIZE);
-        // Nothing of the person's own terminals is touched unless they ask for it.
-        assert_eq!(d.session, SessionKind::Temporary);
+        // The window shows the person's own terminals (the `default` session) unless they chose otherwise.
+        assert_eq!(d.session, SessionKind::Own);
+        assert_eq!(d.session_name, DEFAULT_SESSION);
     }
 
     #[test]
@@ -258,7 +325,8 @@ mod tests {
             language: "zh-TW".to_owned(),
             font_size: 17.0,
             ui_scale: 120,
-            session: SessionKind::Own,
+            session: SessionKind::Temporary,
+            session_name: "work".to_owned(),
         };
         settings.save(&scratch.0.join("deeper")).expect("save");
         let loaded = Settings::load(&scratch.0.join("deeper"));
@@ -282,7 +350,8 @@ mod tests {
             "\"theme\"",
             "\"language\"",
             "\"fontSize\"",
-            "\"session\": \"temporary\"",
+            "\"session\": \"own\"",
+            "\"sessionName\": \"default\"",
         ] {
             assert!(text.contains(key), "{key} in {text}");
         }
@@ -304,7 +373,7 @@ mod tests {
         let scratch = Scratch::new("partial");
         std::fs::write(
             scratch.0.join(FILE),
-            r#"{"theme":"ink","somethingNew":true,"fontSize":99,"session":"own"}"#,
+            r#"{"theme":"ink","somethingNew":true,"fontSize":99,"session":"temporary"}"#,
         )
         .unwrap();
         let loaded = Settings::load(&scratch.0);
@@ -313,10 +382,64 @@ mod tests {
         // Too large a size is brought into range; the missing language is the default.
         assert_eq!(loaded.settings.font_size, MAX_FONT_SIZE);
         assert_eq!(loaded.settings.language, SYSTEM_LANGUAGE);
-        assert_eq!(loaded.settings.session, SessionKind::Own);
+        assert_eq!(loaded.settings.session, SessionKind::Temporary);
+        // A file from before the session name existed uses the default session.
+        assert_eq!(loaded.settings.session_name, DEFAULT_SESSION);
         // An empty theme name cannot work and becomes the default.
         std::fs::write(scratch.0.join(FILE), r#"{"theme":"  "}"#).unwrap();
         assert_eq!(Settings::load(&scratch.0).settings.theme, "dogr");
+    }
+
+    #[test]
+    fn a_session_name_is_cleaned_to_what_the_core_accepts() {
+        assert_eq!(clean_session_name("work"), "work");
+        assert_eq!(clean_session_name("  My_Work-2  "), "My_Work-2");
+        // Nothing typed, or only characters a path cannot hold, means the default session.
+        assert_eq!(clean_session_name(""), DEFAULT_SESSION);
+        assert_eq!(clean_session_name("   "), DEFAULT_SESSION);
+        assert_eq!(clean_session_name("../.."), DEFAULT_SESSION);
+        // Characters a folder or pipe name cannot hold are dropped, the rest is kept.
+        assert_eq!(clean_session_name("a/b c:d"), "abcd");
+        // A long name is cut so the socket path stays short.
+        let long = "x".repeat(MAX_SESSION_NAME + 10);
+        assert_eq!(clean_session_name(&long).len(), MAX_SESSION_NAME);
+        // A hand-edited file is cleaned on load.
+        let scratch = Scratch::new("session-name");
+        std::fs::write(scratch.0.join(FILE), r#"{"sessionName":"a b/c"}"#).unwrap();
+        assert_eq!(Settings::load(&scratch.0).settings.session_name, "abc");
+    }
+
+    #[test]
+    fn the_environment_chooses_the_session_for_a_run() {
+        use super::session_in_use;
+        let own = SessionKind::Own;
+        let temporary = SessionKind::Temporary;
+        // Nothing in the environment: the saved choice.
+        assert_eq!(session_in_use(None, own, "work"), (own, "work".to_owned()));
+        assert_eq!(
+            session_in_use(None, temporary, "work"),
+            (temporary, "work".to_owned())
+        );
+        // `scratch` is always a scratch core, whatever is saved.
+        assert_eq!(session_in_use(Some("scratch"), own, "work").0, temporary);
+        // `default` and any clean name reach that session of the person's own core.
+        assert_eq!(
+            session_in_use(Some("default"), temporary, "work"),
+            (own, "default".to_owned())
+        );
+        assert_eq!(
+            session_in_use(Some("test-1"), temporary, "work"),
+            (own, "test-1".to_owned())
+        );
+        // A value that is not a clean name (or empty) is ignored: the saved choice stays.
+        assert_eq!(
+            session_in_use(Some("a b"), temporary, "work"),
+            (temporary, "work".to_owned())
+        );
+        assert_eq!(
+            session_in_use(Some(""), own, "work"),
+            (own, "work".to_owned())
+        );
     }
 
     #[test]

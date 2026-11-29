@@ -1,5 +1,5 @@
-//! The settings panel: theme, language, interface text scale, terminal text size and which herdr-core the window talks
-//! to.
+//! The settings panel: theme, language, interface text scale, terminal text size and which herdr-core (and which of
+//! its sessions) the window talks to.
 //!
 //! The panel only shows and asks. It never changes the app itself: each choice is sent to the window as a
 //! [`SettingsEvent`], which applies it, saves it and sends the new state back with [`SettingsPanel::show`]. So there
@@ -11,12 +11,13 @@
 use crate::i18n::{LANGUAGES, t, tf};
 use crate::palette::Palette;
 use crate::settings::{
-    MAX_FONT_SIZE, MAX_UI_SCALE, MIN_FONT_SIZE, MIN_UI_SCALE, SYSTEM_LANGUAGE, SessionKind,
-    Settings, UI_SCALE_STEP,
+    DEFAULT_SESSION, MAX_FONT_SIZE, MAX_UI_SCALE, MIN_FONT_SIZE, MIN_UI_SCALE, SYSTEM_LANGUAGE,
+    SessionKind, Settings, UI_SCALE_STEP, clean_session_name,
 };
 use crate::theme_picker::{ThemePicker, ThemePickerEvent};
 use dogr_theme::catalog::Problem;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::searchable_list::SearchableListItem;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
@@ -38,6 +39,9 @@ pub enum SettingsEvent {
     UiScale(u32),
     /// The person picked which herdr-core to use.
     Session(SessionKind),
+    /// The person typed the name of the session of their own herdr-core (already cleaned by
+    /// [`clean_session_name`]; `default` when the field is empty).
+    SessionName(String),
     /// The person asked to read the themes folder again.
     ReloadThemes,
     /// The person asked to start the app again (for a changed session).
@@ -51,6 +55,8 @@ pub struct PanelState {
     pub settings: Settings,
     /// The session this run really uses (it can differ from the saved choice until the next start).
     pub session_in_use: SessionKind,
+    /// The name of the session this run really uses when it is the person's own core.
+    pub session_name_in_use: String,
     /// The themes, lightest first, each with the colours drawn beside its name.
     pub themes: Vec<ThemeRow>,
     /// Theme files that could not be used.
@@ -133,6 +139,35 @@ fn position(rows: &[Choice], value: &str) -> Option<IndexPath> {
         .map(IndexPath::new)
 }
 
+/// What the session name field shows for a saved name: nothing for the default session (the field then shows its
+/// placeholder, `default`), so the person sees that they have not chosen a name.
+///
+/// # Parameters
+/// - `name`: the saved, cleaned session name.
+// TEST:settings_panel::tests[the_session_field_is_empty_for_the_default_session]
+fn shown_session_name(name: &str) -> String {
+    if name == DEFAULT_SESSION {
+        String::new()
+    } else {
+        name.to_owned()
+    }
+}
+
+/// Whether the window must start again for the saved session choice to take effect.
+///
+/// # Parameters
+/// - `state`: what the panel shows: the saved choices and what this run uses.
+///
+/// # Returns
+/// `true` when the saved kind differs from the one in use, or when the person's own core is chosen and the saved
+/// session name differs from the one in use.
+// TEST:settings_panel::tests[a_restart_is_needed_only_when_the_session_really_changes]
+fn restart_needed(state: &PanelState) -> bool {
+    let chosen = state.settings.session;
+    chosen != state.session_in_use
+        || (chosen == SessionKind::Own && state.settings.session_name != state.session_name_in_use)
+}
+
 /// The panel.
 pub struct SettingsPanel {
     /// The colours of the theme.
@@ -143,6 +178,8 @@ pub struct SettingsPanel {
     themes: Entity<ThemePicker>,
     /// The language drop-down.
     languages: Entity<SelectState<gpui_kit::component::select::SearchableVec<Choice>>>,
+    /// The field for the name of the session of the person's own core (empty means `default`).
+    session_name: Entity<InputState>,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPanel {}
@@ -199,11 +236,55 @@ impl SettingsPanel {
             },
         )
         .detach();
+        let session_name = cx.new(|cx| {
+            let mut input =
+                InputState::new(window, cx).placeholder(SharedString::from(DEFAULT_SESSION));
+            input.set_value(shown_session_name(&state.settings.session_name), window, cx);
+            input
+        });
+        // Every change is kept at once (cleaned), so a name typed and then left with Esc or a click outside is not
+        // lost; Enter and leaving the field also show the cleaned text.
+        cx.subscribe_in(
+            &session_name,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => this.keep_session_name(false, window, cx),
+                InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                    this.keep_session_name(true, window, cx)
+                }
+                InputEvent::Focus => {}
+            },
+        )
+        .detach();
         SettingsPanel {
             palette,
             state,
             themes,
             languages,
+            session_name,
+        }
+    }
+
+    /// Takes the session name from its field: tells the window the cleaned name when it differs from the saved one.
+    ///
+    /// # Parameters
+    /// - `tidy`: also rewrite the field with the cleaned text (done on Enter and when the field is left, never while
+    ///   the person is typing).
+    /// - `window`: the window.
+    /// - `cx`: the panel's context.
+    // TEST:settings_panel::tests[the_session_field_is_empty_for_the_default_session]
+    fn keep_session_name(&mut self, tidy: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.session_name.read(cx).value().to_string();
+        let clean = clean_session_name(&typed);
+        if tidy {
+            let shown = shown_session_name(&clean);
+            if typed != shown {
+                self.session_name
+                    .update(cx, |input, cx| input.set_value(shown, window, cx));
+            }
+        }
+        if clean != self.state.settings.session_name {
+            cx.emit(SettingsEvent::SessionName(clean));
         }
     }
 
@@ -242,6 +323,20 @@ impl SettingsPanel {
             );
             select.set_selected_index(language_at, window, cx);
         });
+        // The session name field follows the saved name, but never while the person is typing in it.
+        let shown = shown_session_name(&state.settings.session_name);
+        let typing = self
+            .session_name
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        if !typing {
+            self.session_name.update(cx, |input, cx| {
+                if input.value().as_ref() != shown.as_str() {
+                    input.set_value(shown, window, cx);
+                }
+            });
+        }
         self.state = state;
         cx.notify();
     }
@@ -398,29 +493,44 @@ impl Render for SettingsPanel {
             .child(
                 RadioGroup::vertical("session")
                     .selected_index(Some(match chosen {
-                        SessionKind::Temporary => 0,
-                        SessionKind::Own => 1,
+                        SessionKind::Own => 0,
+                        SessionKind::Temporary => 1,
                     }))
+                    .child(Radio::new("session-own").label(t("desktop.settings.session.own")))
                     .child(
                         Radio::new("session-temporary")
                             .label(t("desktop.settings.session.temporary")),
                     )
-                    .child(Radio::new("session-own").label(t("desktop.settings.session.own")))
                     .on_click(cx.listener(|_, index: &usize, _, cx| {
-                        cx.emit(SettingsEvent::Session(if *index == 1 {
+                        cx.emit(SettingsEvent::Session(if *index == 0 {
                             SessionKind::Own
                         } else {
                             SessionKind::Temporary
                         }));
                     })),
             )
+            // The name of the session of the person's own core: empty means `default`, the one `hc` reaches without a
+            // name (and herdr-app shares). Another name is a separate set of terminals and machines.
+            .children((chosen == SessionKind::Own).then(|| {
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(p.muted)
+                            .child(t("desktop.settings.session.name")),
+                    )
+                    .child(Input::new(&self.session_name))
+            }))
             .child(match chosen {
                 SessionKind::Temporary => self.hint(t("desktop.settings.session.temporary.hint")),
-                SessionKind::Own => self
+                // The `default` session is the one the person's other tools use too: say it is for real, in red.
+                SessionKind::Own if state.settings.session_name == DEFAULT_SESSION => self
                     .hint(t("desktop.settings.session.own.hint"))
                     .text_color(p.blocked),
+                SessionKind::Own => self.hint(t("desktop.settings.session.named.hint")),
             })
-            .children((chosen != state.session_in_use).then(|| {
+            .children(restart_needed(&state).then(|| {
                 h_flex()
                     .gap_2()
                     .items_center()
@@ -471,9 +581,51 @@ impl Render for SettingsPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::{ENDONYMS, language_choices, position};
+    use super::{
+        ENDONYMS, PanelState, language_choices, position, restart_needed, shown_session_name,
+    };
     use crate::i18n::LANGUAGES;
-    use crate::settings::SYSTEM_LANGUAGE;
+    use crate::settings::{DEFAULT_SESSION, SYSTEM_LANGUAGE, SessionKind, Settings};
+
+    /// A panel state for the session tests: the saved choice and what the run uses.
+    fn state(saved: SessionKind, name: &str, in_use: SessionKind, name_in_use: &str) -> PanelState {
+        PanelState {
+            settings: Settings {
+                session: saved,
+                session_name: name.to_owned(),
+                ..Settings::default()
+            },
+            session_in_use: in_use,
+            session_name_in_use: name_in_use.to_owned(),
+            themes: Vec::new(),
+            problems: Vec::new(),
+            themes_dir: None,
+            config_dir: None,
+            notice: None,
+            shortcuts: Default::default(),
+        }
+    }
+
+    #[test]
+    fn the_session_field_is_empty_for_the_default_session() {
+        assert_eq!(shown_session_name(DEFAULT_SESSION), "");
+        assert_eq!(shown_session_name("work"), "work");
+    }
+
+    #[test]
+    fn a_restart_is_needed_only_when_the_session_really_changes() {
+        use SessionKind::{Own, Temporary};
+        // Nothing changed: no restart.
+        assert!(!restart_needed(&state(Own, "default", Own, "default")));
+        // Another name in the person's own core, or another kind, needs a restart.
+        assert!(restart_needed(&state(Own, "work", Own, "default")));
+        assert!(restart_needed(&state(Temporary, "default", Own, "default")));
+        assert!(restart_needed(&state(Own, "default", Temporary, "default")));
+        // The name does not matter while the scratch core is chosen and in use.
+        assert!(!restart_needed(&state(
+            Temporary, "work", Temporary, "default"
+        )));
+    }
 
     #[test]
     fn the_language_rows_cover_every_column() {
