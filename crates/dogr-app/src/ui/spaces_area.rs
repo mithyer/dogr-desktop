@@ -919,7 +919,8 @@ impl DogrApp {
         }
     }
 
-    /// One pane's row: the program's picture, a status dot, its title, a second line and how long ago its status changed.
+    /// One pane's row, in two lines: the program's picture, the title and the status dot (at the right end); then the
+    /// second line (from under the picture) and how long ago the status changed (at the right end, under the dot).
     ///
     /// # Parameters
     /// - `row`: the pane.
@@ -998,37 +999,42 @@ impl DogrApp {
                         .into_any_element(),
                 }
             }))
-            // The program's picture on top and the status dot under it (a column, not side by side).
-            .child(
-                v_flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_1()
-                    .child(program_icon(
-                        row.program,
-                        self.ui(f32::from(ROW_SIDE)),
-                        p.foreground,
-                    ))
-                    .child(Self::dot(dot)),
-            )
+            // Two lines. The first: the program's picture, the title, and the status dot at the right end. The second:
+            // the text starts under the picture (where the dot used to be) and the time sits at the right end, under the
+            // dot.
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(div().truncate().child(row.title.clone()))
                     .child(
-                        div()
-                            .min_w_0()
-                            .text_xs()
-                            .text_color(p.muted)
-                            .truncate()
-                            .child(second),
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(div().flex_none().child(program_icon(
+                                row.program,
+                                self.ui(f32::from(ROW_SIDE)),
+                                p.foreground,
+                            )))
+                            .child(div().flex_1().min_w_0().truncate().child(row.title.clone()))
+                            .child(div().flex_none().child(Self::dot(dot))),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .text_color(p.muted)
+                                    .truncate()
+                                    .child(second),
+                            )
+                            .children(row.age.clone().map(|age| {
+                                div().flex_none().text_xs().text_color(p.dim).child(age)
+                            })),
                     ),
-            )
-            .children(
-                row.age
-                    .clone()
-                    .map(|age| div().flex_none().text_xs().text_color(p.dim).child(age)),
             )
             // The chosen pane's row is outlined (2 px, over the row's edge, so no row moves when it is chosen).
             .children(chosen.then(|| Self::selection_ring(p)))
