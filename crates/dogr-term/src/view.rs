@@ -102,6 +102,91 @@ const COMPRESS_IDLE: Duration = Duration::from_secs(2);
 /// The pause between two bounded compression steps, so the view stays responsive while a long history is packed.
 const COMPRESS_STEP: Duration = Duration::from_millis(20);
 
+/// How long the window's size must rest before the program is told the new grid. A drag of the window's border changes
+/// the size many times a second, and a program such as Pi redraws everything, pictures included (ten megabytes and
+/// more), at every size it is told; our own screen follows the window at once, so only the program's redraw waits
+/// (and may not fit the grid for that moment).
+const RESIZE_REST: Duration = Duration::from_millis(150);
+
+/// What the program was told about the screen's size, and what waits to be told once the size has rested.
+// TEST:view::tests[the_program_is_told_the_size_once_it_rests, a_size_that_goes_back_is_not_told, the_first_size_and_a_new_cell_are_told_at_once]
+#[derive(Debug)]
+struct SizeToProgram {
+    /// The grid the program last got.
+    told: (u16, u16),
+    /// The grid the screen has now, when the program has not got it yet, and when it was last changed.
+    waiting: Option<((u16, u16), Instant)>,
+}
+
+/// The answer of [`SizeToProgram::due`].
+#[derive(Debug, PartialEq, Eq)]
+enum Rest {
+    /// Nothing waits.
+    Nothing,
+    /// The size has not rested long enough: look again after this long.
+    Wait(Duration),
+    /// The size has rested: tell the program this grid.
+    Tell((u16, u16)),
+}
+
+impl SizeToProgram {
+    /// # Parameters
+    /// - `told`: the grid the program was started with.
+    fn new(told: (u16, u16)) -> Self {
+        Self {
+            told,
+            waiting: None,
+        }
+    }
+
+    /// The screen takes a new grid.
+    ///
+    /// # Parameters
+    /// - `grid`: columns and rows the window now has room for.
+    /// - `now`: the time of the change.
+    /// - `at_once`: tell the program now (the first size, and a new cell: a font change); otherwise it is told when
+    ///   the size has rested.
+    ///
+    /// # Returns
+    /// The grid to tell the program now, if any.
+    fn change(&mut self, grid: (u16, u16), now: Instant, at_once: bool) -> Option<(u16, u16)> {
+        if at_once {
+            self.told = grid;
+            self.waiting = None;
+            return Some(grid);
+        }
+        // Back at the size the program has: there is nothing to tell any more.
+        self.waiting = (grid != self.told).then_some((grid, now));
+        None
+    }
+
+    /// Asks whether the size has rested.
+    ///
+    /// # Parameters
+    /// - `now`: the time of asking.
+    fn due(&mut self, now: Instant) -> Rest {
+        let Some((grid, since)) = self.waiting else {
+            return Rest::Nothing;
+        };
+        let quiet = now.saturating_duration_since(since);
+        if quiet < RESIZE_REST {
+            return Rest::Wait(RESIZE_REST - quiet);
+        }
+        self.told = grid;
+        self.waiting = None;
+        Rest::Tell(grid)
+    }
+
+    /// The program was told this grid some other way (a click makes the window the leader of a shared program).
+    ///
+    /// # Parameters
+    /// - `grid`: what the program got.
+    fn told_now(&mut self, grid: (u16, u16)) {
+        self.told = grid;
+        self.waiting = None;
+    }
+}
+
 /// One tick of the idle compression of the scrollback.
 ///
 /// The tick compares libghostty's activity token with the one it saw last time: when it changed (output arrived, the
@@ -165,6 +250,10 @@ pub struct TerminalView {
     scale: f32,
     /// The cell in device pixels the screen state and the program were last told (0 until the first paint).
     cell_device: (u32, u32),
+    /// What the program was told about the grid; a new grid waits here until the window's size has rested.
+    size: SizeToProgram,
+    /// The timer that tells the program the grid once it has rested (replaced at every change).
+    size_task: Option<Task<()>>,
     /// The kitty graphics pictures that are uploaded for drawing.
     images: ImageCache,
     /// The pictures of the last frame (what a click is tested against).
@@ -239,6 +328,8 @@ impl TerminalView {
             origin: Point::default(),
             scale: 1.0,
             cell_device: (0, 0),
+            size: SizeToProgram::new((cols, rows)),
+            size_task: None,
             images: ImageCache::default(),
             pictures: Vec::new(),
             area: Size::default(),
@@ -521,8 +612,11 @@ impl TerminalView {
         if self.bar_drag.is_some() {
             return;
         }
-        // A program shared with other windows takes the size of the one used last: say what this one has.
+        // A program shared with other windows takes the size of the one used last: say what this one has (at once,
+        // and what waited for the size to rest is told with it).
         self.io.resize(self.vt.cols, self.vt.rows);
+        self.size.told_now((self.vt.cols, self.vt.rows));
+        self.size_task = None;
         if self.mouse(
             GHOSTTY_MOUSE_ACTION_PRESS,
             Some(ev.button),
@@ -654,6 +748,35 @@ impl TerminalView {
     fn bar_thumb(&self) -> Option<scrollbar::Thumb> {
         let sb = self.vt.scrollbar();
         scrollbar::thumb(sb.total, sb.offset, sb.len, self.bar_track().1)
+    }
+
+    /// Starts the wait that ends with the program being told the grid (a newer change replaces it, which cancels
+    /// the older timer).
+    ///
+    /// # Parameters
+    /// - `cx`: the view context (the task runs on it and ends with the view).
+    // TEST:view::tests[the_program_is_told_the_size_once_it_rests]
+    fn size_wake(&mut self, cx: &mut Context<Self>) {
+        self.size_task = Some(cx.spawn(async move |this, cx| {
+            let mut wait = RESIZE_REST;
+            loop {
+                cx.background_executor().timer(wait).await;
+                let rest = this
+                    .update(cx, |view, _| match view.size.due(Instant::now()) {
+                        Rest::Tell((cols, rows)) => {
+                            view.io.resize(cols, rows);
+                            Rest::Nothing
+                        }
+                        other => other,
+                    })
+                    .unwrap_or(Rest::Nothing);
+                match rest {
+                    // Woke a little early: look again when the rest is over.
+                    Rest::Wait(more) => wait = more,
+                    _ => break,
+                }
+            }
+        }));
     }
 
     /// Makes sure the idle compression of the scrollback is going: called whenever output arrives or the history
@@ -834,12 +957,21 @@ impl TerminalView {
         let cell = device_cell(metrics.size, self.scale);
         if (cols, rows) != self.grid || cell != self.cell_device {
             // The cell first: a program woken by the new size asks for it right away.
-            if cell != self.cell_device {
+            let new_cell = cell != self.cell_device;
+            if new_cell {
                 self.cell_device = cell;
                 self.io.cell_size(cell.0, cell.1);
             }
             self.grid = (cols, rows);
-            self.io.resize(cols, rows);
+            // DOGR: our own screen follows the window at once; the program is told at once only for the first size
+            // and for a new cell, otherwise when the size has rested (see `RESIZE_REST`).
+            match self.size.change((cols, rows), Instant::now(), new_cell) {
+                Some((c, r)) => {
+                    self.size_task = None;
+                    self.io.resize(c, r);
+                }
+                None => self.size_wake(cx),
+            }
             self.vt.resize(cols, rows, cell.0, cell.1);
             // A program that asked for size reports (mode 2048) is answered by the resize itself.
             let replies = self.vt.take_replies();
@@ -1085,9 +1217,12 @@ impl Render for TerminalView {
 #[cfg(test)]
 mod tests {
     // Explicit imports: `use super::*` would also bring the toolkit's own `test` attribute, which shadows `#[test]`.
-    use super::{COMPRESS_IDLE, COMPRESS_STEP, compress_tick, device_cell};
+    use super::{
+        COMPRESS_IDLE, COMPRESS_STEP, RESIZE_REST, Rest, SizeToProgram, compress_tick, device_cell,
+    };
     use crate::vt::Vt;
     use gpui_kit::{px, size};
+    use std::time::{Duration, Instant};
 
     /// DOGR: the idle compression waits while the screen changes, packs in bounded steps once it is quiet, stops when
     /// the pass is finished and starts again after new output.
@@ -1113,6 +1248,48 @@ mod tests {
         // New output changes the token: the delay starts again before anything is packed.
         vt.write(b"fresh output\r\n");
         assert_eq!(compress_tick(&mut vt, &mut seen), Some(COMPRESS_IDLE));
+    }
+
+    #[test]
+    fn the_program_is_told_the_size_once_it_rests() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut size = SizeToProgram::new((80, 24));
+        // A drag: a new grid every 16 ms. None is told at once, and the wait starts again at every change.
+        for (i, cols) in (70u16..80).rev().enumerate() {
+            assert_eq!(size.change((cols, 24), t0 + ms(16 * i as u64), false), None);
+        }
+        let last = t0 + ms(16 * 9);
+        assert_eq!(size.due(last + ms(100)), Rest::Wait(ms(50)));
+        // Once the border rests, the program is told the last grid only, and once.
+        assert_eq!(size.due(last + RESIZE_REST), Rest::Tell((70, 24)));
+        assert_eq!(size.due(last + RESIZE_REST * 2), Rest::Nothing);
+    }
+
+    #[test]
+    fn a_size_that_goes_back_is_not_told() {
+        let t0 = Instant::now();
+        let mut size = SizeToProgram::new((80, 24));
+        assert_eq!(size.change((70, 24), t0, false), None);
+        assert_eq!(
+            size.change((80, 24), t0 + Duration::from_millis(10), false),
+            None
+        );
+        assert_eq!(size.due(t0 + RESIZE_REST * 2), Rest::Nothing);
+        // A grid told some other way is what the program has: the old wish is gone.
+        assert_eq!(size.change((60, 20), t0, false), None);
+        size.told_now((60, 20));
+        assert_eq!(size.due(t0 + RESIZE_REST * 2), Rest::Nothing);
+    }
+
+    #[test]
+    fn the_first_size_and_a_new_cell_are_told_at_once() {
+        let t0 = Instant::now();
+        let mut size = SizeToProgram::new((80, 24));
+        assert_eq!(size.change((70, 24), t0, false), None);
+        // A new cell (a font change) is told at once, and it ends the wait for the earlier size.
+        assert_eq!(size.change((90, 30), t0, true), Some((90, 30)));
+        assert_eq!(size.due(t0 + RESIZE_REST * 2), Rest::Nothing);
     }
 
     #[test]
