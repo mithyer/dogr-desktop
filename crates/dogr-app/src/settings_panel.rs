@@ -553,11 +553,21 @@ impl Render for SettingsPanel {
         v_flex()
             .gap_4()
             .p_4()
+            // The title, and on its right the version and the commit this build was made from (the iOS settings show
+            // them too, at the bottom). The dialog scrolls and its end is out of sight, so the line sits where the
+            // dialog opens: the first thing to say when something is wrong. It is data, not a translated text.
             .child(
-                div()
-                    .text_lg()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(t("settings.title")),
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(t("settings.title")),
+                    )
+                    .child(self.hint(SharedString::from(crate::about::current_line()))),
             )
             .children(state.notice.as_ref().map(|notice| {
                 div()
@@ -576,9 +586,6 @@ impl Render for SettingsPanel {
                     .as_ref()
                     .map(|dir| self.hint(tf("desktop.settings.configPath", &[dir]))),
             )
-            // The version and the commit this build was made from, last, as in the iOS app's settings: the first
-            // thing to say when something is wrong. It is data, not a translated text.
-            .child(self.hint(SharedString::from(crate::about::current_line())))
     }
 }
 
