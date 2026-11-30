@@ -587,6 +587,25 @@ pub struct Vt {
     pictures: Option<Box<crate::pictures::Pictures>>,
     /// DOGR: set by every write and resize while the store has something to look after; `sweep_pictures` clears it.
     pictures_dirty: bool,
+    /// DOGR: the pictures as they were when the current synchronized-output hold began (herdr-app#661).
+    held: Option<HeldPictures>,
+    /// DOGR: the unfinished end of the last write, in case a `CSI ? 2026 h` is cut in two (see `sync_starts`).
+    sync_tail: Vec<u8>,
+}
+
+/// DOGR: what the screen showed in pictures when a synchronized-output hold began, kept until the hold ends.
+///
+/// libghostty freezes the text for the hold (`on_render_hold`) but keeps changing its picture storage, so a view that
+/// asks it for the placements mid-hold sees the redraw half done: the old picture gone and the new one not yet there.
+/// The text and the pictures have to stay as one frame.
+// TEST:vt[pictures_hold_still_during_synchronized_output]
+struct HeldPictures {
+    /// The hold this belongs to (`Shared::held_since` at the time); a different one means a new hold.
+    since: Instant,
+    /// The visible placements at the start of the hold.
+    placements: Vec<Placement>,
+    /// The stored originals behind them, by image id (the store forgets a picture as soon as the program deletes it).
+    pictures: HashMap<u32, crate::pictures::Picture>,
 }
 
 /// DOGR: which Option keys send Alt (Escape-prefixed keys) instead of composing characters, as Ghostty's `macos-option-as-alt`.
@@ -874,6 +893,8 @@ impl Vt {
                 win32: Default::default(),
                 pictures: None,
                 pictures_dirty: false,
+                held: None,
+                sync_tail: Vec::new(),
                 option_as_alt: OptionAsAlt::default(),
             };
             vt.apply_theme();
@@ -914,10 +935,30 @@ impl Vt {
     }
 
     /// Visible kitty graphics placements, bottom layer first.
+    ///
+    /// DOGR: while a synchronized-output hold is on these are the placements of the moment it began, like the text
+    /// of `frame` (herdr-app#661: its `placements` reads the live storage and shows a redraw half done).
+    // TEST:vt[pictures_hold_still_during_synchronized_output]
     pub fn placements(&self) -> Vec<Placement> {
+        if let Some(held) = self.holding() {
+            return held.placements.clone();
+        }
         if let Some(placements) = self.placements_cache.borrow().as_ref() {
             return placements.clone();
         }
+        let out = self.live_placements();
+        *self.placements_cache.borrow_mut() = Some(out.clone());
+        out
+    }
+
+    /// DOGR: the pictures of the hold that is on right now, if they were taken.
+    fn holding(&self) -> Option<&HeldPictures> {
+        let since = self.shared.held_since?;
+        self.held.as_ref().filter(|held| held.since == since)
+    }
+
+    /// DOGR: the visible placements in libghostty's storage as it is this moment.
+    fn live_placements(&self) -> Vec<Placement> {
         let mut out = Vec::new();
         unsafe {
             let mut g: GhosttyKittyGraphics = std::ptr::null_mut();
@@ -971,7 +1012,6 @@ impl Vt {
             out.extend(self.kitty_virtual_image_placements(g, &specs));
         }
         out.sort_by_key(|p| p.z);
-        *self.placements_cache.borrow_mut() = Some(out.clone());
         out
     }
 
@@ -1482,13 +1522,32 @@ impl Vt {
     pub fn write(&mut self, bytes: &[u8]) {
         self.placements_cache.get_mut().take();
         self.win32.watch(bytes);
-        // DOGR: big kitty pictures are stored on disk and replaced by a stand-in (see `pictures`); other bytes pass as they are.
-        let filtered;
         let alternate = self.pictures.is_some() && self.alt_screen();
         self.pictures_dirty |= self.pictures.is_some();
+        if let Some(store) = self.pictures.as_mut() {
+            store.set_screen(alternate);
+        }
+        // DOGR: the write is cut where a synchronized-output hold begins, so the pictures can be noted as they are
+        // at that moment, the way libghostty notes the text (see `HeldPictures`). The store's filter is run on each
+        // piece, not on the whole write, so that its deletions after the cut are not already done when the pictures
+        // are noted.
+        let mut from = 0;
+        for end in self.sync_starts(bytes) {
+            self.feed_piece(&bytes[from..end]);
+            from = end;
+            self.hold_pictures();
+        }
+        self.feed_piece(&bytes[from..]);
+        self.hold_pictures();
+        self.feed_search();
+    }
+
+    /// DOGR: hands a piece of output to libghostty. Big kitty pictures are stored on disk and replaced by a stand-in
+    /// (see `pictures`); other bytes pass as they are.
+    fn feed_piece(&mut self, bytes: &[u8]) {
+        let filtered;
         let bytes = match self.pictures.as_mut() {
             Some(store) => {
-                store.set_screen(alternate);
                 let mut out = Vec::with_capacity(bytes.len());
                 store.feed(bytes, &mut out);
                 filtered = out;
@@ -1497,7 +1556,83 @@ impl Vt {
             None => bytes,
         };
         unsafe { ghostty_terminal_vt_write(self.term, bytes.as_ptr(), bytes.len()) };
-        self.feed_search();
+    }
+
+    /// DOGR: where in `bytes` a `CSI ? ... 2026 ... h` (synchronized output on, alone or among other modes) ends.
+    /// A sequence cut by the end of one write is finished by the next: the unfinished end is kept in `sync_tail`.
+    /// A match inside some other string would only note the pictures too early, which does no harm because they are
+    /// used only while libghostty says a hold is on.
+    ///
+    /// # Parameters
+    /// - `bytes`: the output being written.
+    ///
+    /// # Returns
+    /// The offsets into `bytes` just after each such sequence.
+    // TEST:vt[a_hold_that_starts_across_two_writes_or_with_other_modes_still_holds_the_pictures]
+    fn sync_starts(&mut self, bytes: &[u8]) -> Vec<usize> {
+        /// A sequence that is still not finished after this many bytes is not one of ours.
+        const LONGEST: usize = 32;
+        let carried = self.sync_tail.len();
+        let mut joined = std::mem::take(&mut self.sync_tail);
+        joined.extend_from_slice(bytes);
+        let mut ends = Vec::new();
+        let mut i = 0;
+        let mut keep_from = joined.len();
+        while i < joined.len() {
+            if joined[i] != 0x1b {
+                i += 1;
+                continue;
+            }
+            // `ESC`, `ESC [` or `ESC [ ?` at the very end might be the start of one: keep it.
+            let rest = &joined[i..];
+            if rest.len() < 3 {
+                if b"\x1b[?".starts_with(rest) {
+                    keep_from = i;
+                }
+                break;
+            }
+            if &rest[..3] != b"\x1b[?" {
+                i += 1;
+                continue;
+            }
+            let params = rest[3..].iter().take_while(|b| b.is_ascii_digit() || **b == b';').count();
+            match rest.get(3 + params) {
+                None => {
+                    keep_from = i;
+                    break;
+                }
+                Some(b'h') => {
+                    if rest[3..3 + params].split(|b| *b == b';').any(|mode| mode == b"2026") {
+                        ends.push((i + 3 + params + 1).saturating_sub(carried));
+                    }
+                    i += 3 + params + 1;
+                }
+                Some(_) => i += 3 + params,
+            }
+        }
+        if keep_from < joined.len() && joined.len() - keep_from <= LONGEST {
+            self.sync_tail = joined[keep_from..].to_vec();
+        }
+        ends
+    }
+
+    /// DOGR: keeps the pictures the way the text is kept. While libghostty holds the text for a synchronized redraw, the
+    /// placements (and the stored originals behind them) of that moment are noted; when the hold is over they are let go.
+    // TEST:vt[pictures_hold_still_during_synchronized_output]
+    fn hold_pictures(&mut self) {
+        let Some(since) = self.shared.held_since else {
+            self.held = None;
+            return;
+        };
+        if self.held.as_ref().is_some_and(|held| held.since == since) {
+            return;
+        }
+        let placements = self.live_placements();
+        let pictures = match self.pictures.as_ref() {
+            Some(store) => placements.iter().filter_map(|p| store.picture(p.image).map(|picture| (p.image, picture))).collect(),
+            None => HashMap::new(),
+        };
+        self.held = Some(HeldPictures { since, placements, pictures });
     }
 
     /// DOGR: keeps the big kitty pictures this terminal receives on disk and gives libghostty a blank stand-in of each.
@@ -1523,6 +1658,10 @@ impl Vt {
     /// # Returns
     /// The stored picture and its latest placement, or `None` when libghostty holds the real picture itself.
     pub fn picture(&self, id: u32) -> Option<crate::pictures::Picture> {
+        // While the text is held the pictures are those of the frame being shown, even if the program has deleted them since.
+        if let Some(held) = self.holding() {
+            return held.pictures.get(&id).cloned();
+        }
         self.pictures.as_ref()?.picture(id)
     }
 
@@ -1539,7 +1678,8 @@ impl Vt {
     /// How many stored pictures were dropped.
     // TEST:pictures::tests[a_picture_nobody_can_scroll_back_to_is_dropped, a_picture_that_waits_for_its_placement_is_kept]
     pub fn sweep_pictures(&mut self) -> usize {
-        if !std::mem::take(&mut self.pictures_dirty) {
+        // A redraw inside a hold clears the screen before it draws it again: wait for the end to judge what is gone.
+        if self.shared.held_since.is_some() || !std::mem::take(&mut self.pictures_dirty) {
             return 0;
         }
         let Some(mut store) = self.pictures.take() else {
@@ -1980,6 +2120,8 @@ impl Vt {
                 let cfg = GhosttyTerminalModeConfig { mode: SYNC_OUTPUT, value: false };
                 ghostty_terminal_set(self.term, GHOSTTY_TERMINAL_OPT_MODE, &cfg as *const _ as *const c_void);
                 self.shared.held_since = None;
+                self.held = None;
+                self.placements_cache.get_mut().take();
             }
             let state = self.shared.state;
             if self.shared.held_since.is_none() {
@@ -2851,6 +2993,71 @@ mod tests {
         assert_eq!(&bgra[..], &[0, 0, 255, 255]);
         let reply = String::from_utf8(vt.take_replies()).unwrap();
         assert!(reply.contains("i=7") && reply.contains("OK"), "{reply:?}");
+    }
+
+    /// DOGR: a 1x1 PNG, transmitted and displayed under `id` with no reply.
+    fn show_pixel(vt: &mut Vt, id: u32) {
+        vt.write(format!("\x1b_Ga=T,f=100,i={id},q=2;iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==\x1b\\").as_bytes());
+    }
+
+    /// DOGR: herdr-app#661. A program that redraws inside synchronized output (Pi does it with a picture on
+    /// screen) deletes and re-sends its pictures between `?2026h` and `?2026l`. The text is frozen until the
+    /// end, so the pictures must be frozen too, or they vanish while the text still shows the old screen.
+    // TEST:vt[pictures_hold_still_during_synchronized_output]
+    #[test]
+    fn pictures_hold_still_during_synchronized_output() {
+        let mut vt = Vt::new(20, 5);
+        vt.resize(20, 5, 8, 16);
+        show_pixel(&mut vt, 7);
+        assert_eq!(vt.placements().len(), 1);
+        // The redraw starts, takes the picture away and clears the screen; nothing is shown of it yet.
+        vt.write(b"\x1b[?2026h\x1b_Ga=d,d=I,i=7,q=2\x1b\\\x1b[2J");
+        assert!(vt.render_hold_deadline().is_some());
+        assert_eq!(vt.placements().len(), 1, "the picture stays while the text is held");
+        // The redraw puts a new picture up, still inside the hold.
+        show_pixel(&mut vt, 8);
+        assert_eq!(vt.placements().iter().map(|p| p.image).collect::<Vec<_>>(), [7]);
+        // The end of the redraw shows all of it at once.
+        vt.write(b"\x1b[?2026l");
+        assert_eq!(vt.render_hold_deadline(), None);
+        assert_eq!(vt.placements().iter().map(|p| p.image).collect::<Vec<_>>(), [8]);
+    }
+
+    /// DOGR: the start of the hold may arrive in two pieces, and other modes may come in the same sequence.
+    // TEST:vt[pictures_hold_still_during_synchronized_output]
+    #[test]
+    fn a_hold_that_starts_across_two_writes_or_with_other_modes_still_holds_the_pictures() {
+        for pieces in [
+            vec![&b"\x1b[?20"[..], &b"26h\x1b_Ga=d,d=I,i=7,q=2\x1b\\"[..]],
+            vec![&b"\x1b[?"[..], &b"2026h\x1b_Ga=d,d=I,i=7,q=2\x1b\\"[..]],
+            vec![&b"\x1b"[..], &b"[?2026h\x1b_Ga=d,d=I,i=7,q=2\x1b\\"[..]],
+            vec![&b"\x1b[?25;2026h\x1b_Ga=d,d=I,i=7,q=2\x1b\\"[..]],
+        ] {
+            let mut vt = Vt::new(20, 5);
+            vt.resize(20, 5, 8, 16);
+            show_pixel(&mut vt, 7);
+            for piece in &pieces {
+                vt.write(piece);
+            }
+            assert!(vt.render_hold_deadline().is_some(), "{pieces:?}");
+            assert_eq!(vt.placements().len(), 1, "{pieces:?}");
+            vt.write(b"\x1b[?2026l");
+            assert!(vt.placements().is_empty(), "{pieces:?}");
+        }
+    }
+
+    /// DOGR: a hold that the program never ends is released after `MAX_HOLD`, and then the live pictures show.
+    // TEST:vt[pictures_hold_still_during_synchronized_output]
+    #[test]
+    fn a_hold_that_runs_out_lets_the_live_pictures_show() {
+        let mut vt = Vt::new(20, 5);
+        vt.resize(20, 5, 8, 16);
+        show_pixel(&mut vt, 7);
+        vt.write(b"\x1b[?2026h\x1b_Ga=d,d=I,i=7,q=2\x1b\\");
+        assert_eq!(vt.placements().len(), 1);
+        vt.shared.held_since = Some(Instant::now() - MAX_HOLD - Duration::from_millis(1));
+        vt.frame();
+        assert!(vt.placements().is_empty());
     }
 
     fn virtual_image(vt: &mut Vt, id: u32, placement: u32) {

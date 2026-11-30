@@ -1990,6 +1990,35 @@ mod tests {
         vt.write(&transmit(&format!("i={id},c=10,r=3"), &png_bytes(64, 64)));
     }
 
+    /// herdr-app#661 for the stored pictures: a redraw inside a synchronized-output hold deletes the picture and sends
+    /// it again; the frame being shown keeps the stored original, and nothing is swept before the hold is over.
+    // TEST:vt[pictures_hold_still_during_synchronized_output]
+    #[test]
+    fn a_stored_picture_stays_for_the_frame_that_is_held() {
+        let (_, mut kept) = pair("held");
+        show(&mut kept, 1);
+        kept.write(b"\x1b[?2026h\x1b_Ga=d,d=I,i=1,q=2\x1b\\\x1b[2J");
+        assert!(kept.render_hold_deadline().is_some());
+        assert_eq!(
+            kept.placements().len(),
+            1,
+            "the picture is still in the frame"
+        );
+        assert!(kept.picture(1).is_some(), "and its original is still known");
+        assert_eq!(
+            kept.sweep_pictures(),
+            0,
+            "nothing is judged while the redraw is half done"
+        );
+        // The redraw sends the same picture again and ends: the new frame has it, once.
+        show(&mut kept, 1);
+        kept.write(b"\x1b[?2026l");
+        assert_eq!(kept.placements().len(), 1);
+        assert!(kept.picture(1).is_some());
+        assert_eq!(kept.sweep_pictures(), 0);
+        assert!(kept.picture(1).unwrap().original.path.is_file());
+    }
+
     #[test]
     fn a_picture_nobody_can_scroll_back_to_is_dropped() {
         let (_, mut kept) = pair("scrolled-out");
