@@ -1385,9 +1385,11 @@ version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
  "fancy-regex",
+ "flate2",
  "ghostty-sys",
  "gpui-kit",
  "image",
+ "libc",
  "png 0.17.16",
  "regex",
  "serde",

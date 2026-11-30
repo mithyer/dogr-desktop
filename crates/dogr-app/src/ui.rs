@@ -675,6 +675,11 @@ impl DogrApp {
         let mut vt = Vt::new(cols, rows);
         // The Mac default composes characters with Option; a shell user wants Alt (word jumps), so both Option keys send Alt.
         vt.option_as_alt = OptionAsAlt::Both;
+        // Big pictures a program draws are kept on disk and libghostty holds a blank stand-in (dogr_term::pictures);
+        // when the folder cannot be made the pictures simply stay in libghostty as before.
+        let _ = vt.keep_pictures(dogr_term::pictures::Options::new(
+            dogr_term::pictures::scratch_dir(),
+        ));
         let io = Rc::new(CoreIo {
             core: core.clone(),
             channel,

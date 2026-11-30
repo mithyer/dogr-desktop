@@ -13,7 +13,7 @@
 
 use ghostty_sys::*;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -583,6 +583,10 @@ pub struct Vt {
     pub win32: crate::win32_keys::Win32Input,
     /// DOGR: which Option keys act as Alt (macOS only); the app sets it from the keyboard layout.
     pub option_as_alt: OptionAsAlt,
+    /// DOGR: the store that keeps big kitty pictures on disk and gives libghostty a stand-in (off until `keep_pictures`).
+    pictures: Option<Box<crate::pictures::Pictures>>,
+    /// DOGR: set by every write and resize while the store has something to look after; `sweep_pictures` clears it.
+    pictures_dirty: bool,
 }
 
 /// DOGR: which Option keys send Alt (Escape-prefixed keys) instead of composing characters, as Ghostty's `macos-option-as-alt`.
@@ -868,6 +872,8 @@ impl Vt {
                 seen_with: (0, 0),
                 placements_cache: RefCell::new(None),
                 win32: Default::default(),
+                pictures: None,
+                pictures_dirty: false,
                 option_as_alt: OptionAsAlt::default(),
             };
             vt.apply_theme();
@@ -1154,7 +1160,7 @@ impl Vt {
         }
     }
 
-    fn cursor_position(&self) -> CellPosition {
+    pub(crate) fn cursor_position(&self) -> CellPosition {
         let (mut col, mut row) = (0u16, 0u16);
         unsafe {
             ghostty_terminal_get(self.term, GHOSTTY_TERMINAL_DATA_CURSOR_X, &mut col as *mut _ as *mut c_void);
@@ -1476,8 +1482,109 @@ impl Vt {
     pub fn write(&mut self, bytes: &[u8]) {
         self.placements_cache.get_mut().take();
         self.win32.watch(bytes);
+        // DOGR: big kitty pictures are stored on disk and replaced by a stand-in (see `pictures`); other bytes pass as they are.
+        let filtered;
+        let alternate = self.pictures.is_some() && self.alt_screen();
+        self.pictures_dirty |= self.pictures.is_some();
+        let bytes = match self.pictures.as_mut() {
+            Some(store) => {
+                store.set_screen(alternate);
+                let mut out = Vec::with_capacity(bytes.len());
+                store.feed(bytes, &mut out);
+                filtered = out;
+                &filtered[..]
+            }
+            None => bytes,
+        };
         unsafe { ghostty_terminal_vt_write(self.term, bytes.as_ptr(), bytes.len()) };
         self.feed_search();
+    }
+
+    /// DOGR: keeps the big kitty pictures this terminal receives on disk and gives libghostty a blank stand-in of each.
+    ///
+    /// # Parameters
+    /// - `options`: the folder for the originals and the limits.
+    ///
+    /// # Returns
+    /// Whether the store is on (it is not when its folder cannot be made).
+    // TEST:pictures::tests[a_big_picture_costs_libghostty_only_its_stand_in]
+    pub fn keep_pictures(&mut self, options: crate::pictures::Options) -> bool {
+        let Some(mut store) = crate::pictures::Pictures::new(options) else { return false };
+        store.set_cell(self.shared.size.cell_width, self.shared.size.cell_height);
+        self.pictures = Some(Box::new(store));
+        true
+    }
+
+    /// DOGR: the stored original behind image id `id` (a placement's `image`), if the picture was kept on disk.
+    ///
+    /// # Parameters
+    /// - `id`: the image id of a placement.
+    ///
+    /// # Returns
+    /// The stored picture and its latest placement, or `None` when libghostty holds the real picture itself.
+    pub fn picture(&self, id: u32) -> Option<crate::pictures::Picture> {
+        self.pictures.as_ref()?.picture(id)
+    }
+
+    /// DOGR: drops the stored pictures this terminal can no longer show (see `Pictures::sweep`). The terminal view
+    /// calls it before it draws; it does nothing unless bytes or a resize came in since the last call.
+    ///
+    /// # Returns
+    /// How many stored pictures were dropped.
+    // TEST:pictures::tests[a_picture_nobody_can_scroll_back_to_is_dropped, a_picture_that_waits_for_its_placement_is_kept]
+    pub fn sweep_pictures(&mut self) -> usize {
+        if !std::mem::take(&mut self.pictures_dirty) {
+            return 0;
+        }
+        let Some(mut store) = self.pictures.take() else {
+            return 0;
+        };
+        let mut dropped = 0;
+        if !store.is_idle() {
+            let alternate = self.alt_screen();
+            let mut graphics: GhosttyKittyGraphics = std::ptr::null_mut();
+            let have = unsafe { ghostty_terminal_get(self.term, GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS, &mut graphics as *mut _ as *mut c_void) } == GHOSTTY_SUCCESS && !graphics.is_null();
+            let live = if have { self.live_image_ids(graphics) } else { HashSet::new() };
+            // Without the storage handle nothing is known: ask for nothing to be dropped by claiming everything exists.
+            let exists = |id: u32| !have || unsafe { !ghostty_kitty_graphics_image(graphics, id).is_null() };
+            dropped = store.sweep(alternate, &live, &exists);
+        }
+        self.pictures = Some(store);
+        dropped
+    }
+
+    /// DOGR: the image ids that have a placement in rows the screen still has, scrollback included. A placement whose
+    /// rows were pruned from the scrollback or erased has no rectangle any more; a virtual placement (Unicode
+    /// placeholders) is counted as live because the cells that show it cannot be told apart from here.
+    fn live_image_ids(&self, graphics: GhosttyKittyGraphics) -> HashSet<u32> {
+        let mut live = HashSet::new();
+        unsafe {
+            let mut it: GhosttyKittyGraphicsPlacementIterator = std::ptr::null_mut();
+            if ghostty_kitty_graphics_placement_iterator_new(std::ptr::null(), &mut it) != GHOSTTY_SUCCESS {
+                return live;
+            }
+            if ghostty_kitty_graphics_get(graphics, GHOSTTY_KITTY_GRAPHICS_DATA_PLACEMENT_ITERATOR, &mut it as *mut _ as *mut c_void) == GHOSTTY_SUCCESS {
+                while ghostty_kitty_graphics_placement_next(it) {
+                    let (mut id, mut virt) = (0u32, false);
+                    ghostty_kitty_graphics_placement_get(it, GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_IMAGE_ID, &mut id as *mut _ as *mut c_void);
+                    ghostty_kitty_graphics_placement_get(it, GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_IS_VIRTUAL, &mut virt as *mut _ as *mut c_void);
+                    if virt {
+                        live.insert(id);
+                        continue;
+                    }
+                    let img = ghostty_kitty_graphics_image(graphics, id);
+                    if img.is_null() {
+                        continue;
+                    }
+                    let mut rect = GhosttySelection::default();
+                    if ghostty_kitty_graphics_placement_rect(it, img, self.term, &mut rect) == GHOSTTY_SUCCESS {
+                        live.insert(id);
+                    }
+                }
+            }
+            ghostty_kitty_graphics_placement_iterator_free(it);
+        }
+        live
     }
 
     pub fn allow_clipboard_write(&mut self, allow: bool) {
@@ -1496,6 +1603,11 @@ impl Vt {
         self.cols = cols;
         self.rows = rows;
         self.shared.size = GhosttySizeReportSize { rows, columns: cols, cell_width: cell_w.max(1), cell_height: cell_h.max(1) };
+        // DOGR: the picture store lays placements out in cells of this size (and a reflow may drop placements).
+        if let Some(store) = self.pictures.as_mut() {
+            store.set_cell(cell_w.max(1), cell_h.max(1));
+            self.pictures_dirty = true;
+        }
         unsafe { ghostty_terminal_resize(self.term, cols, rows, cell_w.max(1), cell_h.max(1)) };
         self.feed_search();
     }

@@ -15,6 +15,10 @@ png.workspace = true
 image.workspace = true
 regex.workspace = true
 tracing.workspace = true
-
-[dev-dependencies]
+# The picture store reads the base64 text of a kitty picture and inflates zlib-compressed pixels.
 base64.workspace = true
+flate2.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# Asks whether the process that left a picture folder behind still runs.
+libc.workspace = true

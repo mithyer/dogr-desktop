@@ -821,9 +821,15 @@ impl TerminalView {
                 self.io.automatic_input(&replies);
             }
         }
+        // Pictures kept on disk that nobody can scroll back to any more are dropped before anything is decoded for them.
+        self.vt.sweep_pictures();
         let frame = self.vt.frame();
         self.painted += 1;
         let pictures = self.images.prepare(&self.vt, metrics.size, self.scale);
+        if self.images.busy() {
+            // A picture kept on disk is being decoded: look again next frame (the decoding does not wake the view).
+            window.request_animation_frame();
+        }
         paint_frame(
             &frame,
             &pictures,

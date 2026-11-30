@@ -9,10 +9,15 @@
 //! rewritten as a cache type and a pure geometry function with tests. One difference: the offset of a direct placement
 //! is divided by the scale like its size (herdr-app adds it as it is; the core never sets it, so nothing changes).
 
+use crate::pictures::{Decoded, Original, Placed};
 use crate::vt::{Placement, Vt};
 use gpui_kit::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+/// How many bytes of decoded pictures that are no longer on screen are kept (so scrolling back is quick).
+const RETAINED_BYTES: usize = 64 << 20;
 
 /// One picture ready to paint.
 #[derive(Clone)]
@@ -25,14 +30,197 @@ pub struct DrawnImage {
     pub image: Arc<RenderImage>,
 }
 
-/// What identifies the pixels of one placement: the image, its generation and the cropped part.
-type Key = (u32, u64, [u32; 4]);
+/// What identifies the pixels of one placement: the image, its generation, the cropped part and the serial of the
+/// stored original behind it (0 when libghostty holds the real picture).
+type Key = (u32, u64, [u32; 4], u64);
+
+/// What the decoding thread of one stored picture has done so far.
+enum Slot {
+    /// A thread is reading and decoding the file.
+    Loading,
+    /// The picture is decoded; `used` is the frame it was last drawn in.
+    Ready { decoded: Arc<Decoded>, used: u64 },
+    /// The file could not be decoded (the stand-in stays blank).
+    Failed,
+}
+
+/// The stored pictures (see [`crate::pictures`]) that are being decoded or are decoded, by serial.
+struct Originals {
+    /// The state of each picture.
+    slots: HashMap<u64, Slot>,
+    /// Where the decoding threads put their result.
+    results: Sender<(u64, Result<Decoded, String>)>,
+    /// Where the results arrive.
+    arrived: Receiver<(u64, Result<Decoded, String>)>,
+    /// The number of the current frame.
+    frame: u64,
+}
+
+impl Default for Originals {
+    fn default() -> Self {
+        let (results, arrived) = channel();
+        Originals {
+            slots: HashMap::new(),
+            results,
+            arrived,
+            frame: 0,
+        }
+    }
+}
+
+impl Originals {
+    /// Starts a frame: takes in the pictures whose decoding has finished.
+    fn begin(&mut self) {
+        self.frame += 1;
+        while let Ok((serial, result)) = self.arrived.try_recv() {
+            let slot = match result {
+                Ok(decoded) => Slot::Ready {
+                    decoded: Arc::new(decoded),
+                    used: self.frame,
+                },
+                Err(error) => {
+                    tracing::warn!(%error, "a stored picture could not be decoded");
+                    Slot::Failed
+                }
+            };
+            self.slots.insert(serial, slot);
+        }
+    }
+
+    /// The decoded picture, or `None` (and a thread started to decode it) while it is not ready.
+    fn get(&mut self, original: &Arc<Original>) -> Option<Arc<Decoded>> {
+        match self.slots.get_mut(&original.serial) {
+            Some(Slot::Ready { decoded, used }) => {
+                *used = self.frame;
+                Some(decoded.clone())
+            }
+            Some(Slot::Loading | Slot::Failed) => None,
+            None => {
+                let (tx, original) = (self.results.clone(), original.clone());
+                let serial = original.serial;
+                let started = std::thread::Builder::new()
+                    .name("dogr-picture".into())
+                    .spawn(move || {
+                        let _ = tx.send((original.serial, crate::pictures::decode(&original)));
+                    });
+                self.slots.insert(
+                    serial,
+                    if started.is_ok() {
+                        Slot::Loading
+                    } else {
+                        Slot::Failed
+                    },
+                );
+                None
+            }
+        }
+    }
+
+    /// Whether a picture is still being decoded (the screen has to be painted again when it is done).
+    fn busy(&self) -> bool {
+        self.slots.values().any(|s| matches!(s, Slot::Loading))
+    }
+
+    /// Ends a frame: frees decoded pictures that were not drawn in it, the least recent first, down to what
+    /// [`RETAINED_BYTES`] allows.
+    fn trim(&mut self) {
+        let frame = self.frame;
+        let mut idle: Vec<(u64, u64, usize)> = self
+            .slots
+            .iter()
+            .filter_map(|(serial, slot)| match slot {
+                Slot::Ready { decoded, used } if *used < frame => {
+                    Some((*used, *serial, decoded.bgra.len()))
+                }
+                _ => None,
+            })
+            .collect();
+        idle.sort_unstable();
+        let mut total: usize = idle.iter().map(|i| i.2).sum();
+        for (_, serial, bytes) in idle {
+            if total <= RETAINED_BYTES {
+                break;
+            }
+            self.slots.remove(&serial);
+            total -= bytes;
+        }
+    }
+}
 
 /// The uploaded pictures of one terminal, kept while they are visible.
 #[derive(Default)]
 pub struct ImageCache {
     /// The pictures uploaded so far that are still on screen.
     images: HashMap<Key, Arc<RenderImage>>,
+    /// The pictures kept on disk (see [`crate::pictures`]) that are decoded or being decoded.
+    originals: Originals,
+}
+
+/// The part of a stored original that a placement shows, in the original's pixels.
+///
+/// libghostty holds only a small stand-in of the picture, so a placement's source rectangle is in stand-in pixels;
+/// this scales it back up, rounding both edges so that two neighbouring pieces meet without a gap.
+///
+/// # Parameters
+/// - `source`: `[x, y, width, height]` in stand-in pixels, from the placement.
+/// - `stand_in`: width and height of the stand-in.
+/// - `original`: width and height of the real picture.
+///
+/// # Returns
+/// `[x, y, width, height]` in the real picture's pixels (at least 1 x 1).
+// TEST:images::tests[a_stand_in_rectangle_maps_back_to_the_original]
+pub fn crop_rect(source: [u32; 4], stand_in: (u32, u32), original: (u32, u32)) -> [u32; 4] {
+    let map = |v: u32, to: u32, from: u32| {
+        ((u64::from(v) * u64::from(to) + u64::from(from) / 2) / u64::from(from.max(1))) as u32
+    };
+    let x0 = map(source[0], original.0, stand_in.0);
+    let y0 = map(source[1], original.1, stand_in.1);
+    let x1 = map(source[0].saturating_add(source[2]), original.0, stand_in.0);
+    let y1 = map(source[1].saturating_add(source[3]), original.1, stand_in.1);
+    [
+        x0,
+        y0,
+        (x1.saturating_sub(x0)).max(1),
+        (y1.saturating_sub(y0)).max(1),
+    ]
+}
+
+/// Where the real picture goes when libghostty's box (whole cells, sized for the stand-in's placement) is not the
+/// size the program asked for: the true size, scaled by how much of the picture is shown.
+///
+/// # Parameters
+/// - `p`: the placement, from `Vt::placements`.
+/// - `placed`: what the picture store knows about the latest placement of this picture.
+/// - `rect`: libghostty's `[left, top, width, height]` in logical pixels (from [`placement_rect`]).
+/// - `scale`: device pixels per logical pixel.
+///
+/// # Returns
+/// `[left, top, width, height]` in logical pixels; `rect` itself when libghostty's box is the right one.
+// TEST:images::tests[a_stored_picture_is_drawn_at_its_true_size]
+pub fn original_rect(
+    p: &Placement,
+    placed: Option<Placed>,
+    rect: [f32; 4],
+    scale: f32,
+) -> [f32; 4] {
+    let Some(Placed {
+        size: Some([width, height]),
+        source,
+    }) = placed
+    else {
+        return rect;
+    };
+    if p.cell_pixels.is_some() || source[2] == 0 || source[3] == 0 {
+        return rect;
+    }
+    let shown_x = p.source[2] as f32 / source[2] as f32;
+    let shown_y = p.source[3] as f32 / source[3] as f32;
+    [
+        rect[0],
+        rect[1],
+        width * shown_x / scale,
+        height * shown_y / scale,
+    ]
 }
 
 /// Where a placement goes: left, top, width and height in logical pixels from the top-left corner of the first cell.
@@ -137,25 +325,58 @@ impl ImageCache {
     /// The visible pictures, the lowest layer first (the order libghostty gives them).
     // TEST:images::tests[a_picture_is_uploaded_once_and_dropped_when_it_leaves]
     pub fn prepare(&mut self, vt: &Vt, cell: Size<Pixels>, scale: f32) -> Vec<DrawnImage> {
+        self.originals.begin();
         let placements = vt.placements();
         let mut drawn = Vec::with_capacity(placements.len());
         let mut keep: HashSet<Key> = HashSet::new();
         for p in &placements {
-            let key = (p.image, p.generation, p.source);
+            // A picture kept on disk: libghostty holds a blank stand-in and the real one is decoded off-thread.
+            let stored = vt.picture(p.image);
+            let key = (
+                p.image,
+                p.generation,
+                p.source,
+                stored.as_ref().map_or(0, |s| s.original.serial),
+            );
             keep.insert(key);
-            if !self.images.contains_key(&key)
-                && let Some((w, h, bgra)) = vt.image_bgra(p.image, p.source)
+            if !self.images.contains_key(&key) {
+                let (w, h, bgra) = match &stored {
+                    Some(stored) => {
+                        let Some(decoded) = self.originals.get(&stored.original) else {
+                            continue;
+                        };
+                        let rect = crop_rect(
+                            p.source,
+                            stored.original.stand_in,
+                            (stored.original.width, stored.original.height),
+                        );
+                        let Some(part) = decoded.crop(rect) else {
+                            continue;
+                        };
+                        part
+                    }
+                    None => {
+                        let Some(part) = vt.image_bgra(p.image, p.source) else {
+                            continue;
+                        };
+                        part
+                    }
+                };
                 // The bytes are already BGRA, which is the order the engine uploads; `RgbaImage` only carries them.
-                && let Some(buf) = image::RgbaImage::from_raw(w, h, bgra)
-            {
-                self.images.insert(
-                    key,
-                    Arc::new(RenderImage::new(vec![image::Frame::new(buf)])),
-                );
+                if let Some(buf) = image::RgbaImage::from_raw(w, h, bgra) {
+                    self.images.insert(
+                        key,
+                        Arc::new(RenderImage::new(vec![image::Frame::new(buf)])),
+                    );
+                }
             }
             if let Some(image) = self.images.get(&key) {
-                let [x, y, w, h] =
+                let mut rect =
                     placement_rect(p, f32::from(cell.width), f32::from(cell.height), scale);
+                if let Some(stored) = &stored {
+                    rect = original_rect(p, stored.placed, rect, scale);
+                }
+                let [x, y, w, h] = rect;
                 drawn.push(DrawnImage {
                     below: is_below(p),
                     bounds: Bounds::new(point(px(x), px(y)), size(px(w), px(h))),
@@ -164,7 +385,13 @@ impl ImageCache {
             }
         }
         self.images.retain(|k, _| keep.contains(k));
+        self.originals.trim();
         drawn
+    }
+
+    /// Whether a stored picture is still being decoded: the screen has to be painted again to show it when it is.
+    pub fn busy(&self) -> bool {
+        self.originals.busy()
     }
 
     /// How many pictures are kept (for tests).
@@ -182,7 +409,8 @@ impl ImageCache {
 mod tests {
     // Explicit imports: `use super::*` would also bring the toolkit's own `test` attribute, which shadows `#[test]`.
     use super::{
-        DrawnImage, ImageCache, Placement, Vt, is_below, picture_at, placement_rect, preview_size,
+        DrawnImage, ImageCache, Placed, Placement, Vt, crop_rect, is_below, original_rect,
+        picture_at, placement_rect, preview_size,
     };
     use gpui_kit::{Bounds, RenderImage, point, px, size};
     use std::sync::Arc;
@@ -295,6 +523,121 @@ mod tests {
 
     /// A 1 x 1 red PNG, transmitted and displayed at the cursor.
     const RED_DOT: &[u8] = b"\x1b_Ga=T,f=100,i=7,q=2;iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==\x1b\\";
+
+    #[test]
+    fn a_stand_in_rectangle_maps_back_to_the_original() {
+        // The whole stand-in is the whole picture.
+        assert_eq!(
+            crop_rect([0, 0, 100, 50], (100, 50), (1000, 500)),
+            [0, 0, 1000, 500]
+        );
+        // A piece in the middle, scaled by 10.
+        assert_eq!(
+            crop_rect([20, 10, 30, 15], (100, 50), (1000, 500)),
+            [200, 100, 300, 150]
+        );
+        // Two neighbouring pieces meet exactly, whatever the rounding.
+        let a = crop_rect([0, 0, 33, 50], (100, 50), (999, 500));
+        let b = crop_rect([33, 0, 67, 50], (100, 50), (999, 500));
+        assert_eq!(a[0] + a[2], b[0]);
+        assert_eq!(b[0] + b[2], 999);
+        // Never empty.
+        assert_eq!(crop_rect([5, 5, 0, 0], (10, 10), (1000, 1000))[2..], [1, 1]);
+    }
+
+    #[test]
+    fn a_stored_picture_is_drawn_at_its_true_size() {
+        let p = Placement {
+            source: [0, 0, 256, 100],
+            width: 112,
+            height: 48,
+            ..placement(None, 0)
+        };
+        let rect = placement_rect(&p, 8.0, 16.0, 1.0);
+        let placed = Placed {
+            size: Some([100.0, 40.0]),
+            source: [0, 0, 256, 100],
+        };
+        // The whole picture is shown: its true size, from libghostty's corner.
+        assert_eq!(
+            original_rect(&p, Some(placed), rect, 1.0),
+            [rect[0], rect[1], 100.0, 40.0]
+        );
+        // On a 2x screen the size is in device pixels.
+        assert_eq!(
+            original_rect(&p, Some(placed), rect, 2.0)[2..],
+            [50.0, 20.0]
+        );
+        // Half of the height is shown: half of the true height.
+        let half = Placement {
+            source: [0, 50, 256, 50],
+            ..p
+        };
+        assert_eq!(
+            original_rect(&half, Some(placed), rect, 1.0)[2..],
+            [100.0, 20.0]
+        );
+        // Libghostty's box is right when the store says so, and for a placeholder or an unknown picture.
+        let fixed = Placed {
+            size: None,
+            ..placed
+        };
+        assert_eq!(original_rect(&p, Some(fixed), rect, 1.0), rect);
+        assert_eq!(original_rect(&p, None, rect, 1.0), rect);
+    }
+
+    #[test]
+    fn a_stored_picture_appears_when_it_has_been_decoded_and_is_drawn_whole() {
+        let dir =
+            std::env::temp_dir().join(format!("dogr-pictures-test-{}-images", std::process::id()));
+        let mut vt = Vt::new(40, 20);
+        assert!(vt.keep_pictures(crate::pictures::Options {
+            dir,
+            min_original: 0,
+            budget: u64::MAX
+        }));
+        vt.resize(40, 20, 8, 16);
+        // A 400 x 200 PNG, sent without columns or rows: the true size is 400 x 200 pixels.
+        let mut png = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut png, 400, 200);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let pixels: Vec<u8> = (0..400 * 200)
+                .flat_map(|n| [(n % 400 / 2) as u8, 9, 9, 255])
+                .collect();
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&pixels)
+                .unwrap();
+        }
+        let mut command = b"\x1b_Ga=T,f=100,i=3,q=2;".to_vec();
+        command.extend_from_slice(
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &png).as_bytes(),
+        );
+        command.extend_from_slice(b"\x1b\\");
+        vt.write(&command);
+        let mut cache = ImageCache::default();
+        let cell = size(px(8.0), px(16.0));
+        // The first frame has nothing to draw and asks to be painted again.
+        assert!(cache.prepare(&vt, cell, 1.0).is_empty());
+        assert!(cache.busy());
+        let mut drawn = Vec::new();
+        for _ in 0..500 {
+            drawn = cache.prepare(&vt, cell, 1.0);
+            if !drawn.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(drawn.len(), 1, "the decoded picture is drawn");
+        assert_eq!(drawn[0].bounds.size, size(px(400.0), px(200.0)));
+        assert!(!cache.busy());
+        // The same upload on the next frame.
+        let again = cache.prepare(&vt, cell, 1.0);
+        assert!(Arc::ptr_eq(&drawn[0].image, &again[0].image));
+    }
 
     #[test]
     fn a_picture_is_uploaded_once_and_dropped_when_it_leaves() {

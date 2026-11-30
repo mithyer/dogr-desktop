@@ -50,6 +50,8 @@ fn main() {
     // An app started from Finder has the system's short PATH, without the folder of `hc`: complete it before anything
     // starts a thread or a program.
     dogr_platform::path::complete_own();
+    // A crash leaves the pictures of its terminals on disk: remove what dead processes left behind.
+    dogr_term::pictures::sweep_dead();
     let config_dir = dogr_platform::dirs::config_dir();
     let loaded = config_dir.as_deref().map(Settings::load);
     let settings_broken = loaded.as_ref().is_some_and(|l| l.problem.is_some());
