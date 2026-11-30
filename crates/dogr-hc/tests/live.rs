@@ -183,6 +183,79 @@ fn need_hc() {
     }
 }
 
+/// A program that writes far more than the core keeps for a viewer, in one burst (what Pi does when the window
+/// is resized: it writes its whole transcript, pictures included, again), reaches a viewer that handles
+/// it a little slower than the program writes. Before the viewer asked for a wide credit window the core's backlog ran
+/// over its 4 MB limit and replaced the burst with a text repaint, so pictures vanished after a resize.
+///
+/// The count of `z` is the count of lines: a repaint holds a few thousand lines at most, the burst 324,324.
+// TEST:hc_live[a_burst_bigger_than_the_cores_backlog_arrives_whole]
+#[test]
+#[ignore = "starts an isolated herdr-core session and needs `hc` on PATH"]
+fn a_burst_bigger_than_the_cores_backlog_arrives_whole() {
+    need_hc();
+    let scratch = IsolatedSession::new();
+    assert!(
+        scratch.hc(&["server", "start"]),
+        "the scratch core did not start"
+    );
+    let core = Core::connect(&scratch.launch()).expect("connect to the scratch core");
+    let go = std::env::temp_dir().join(format!("dogr-burst-{}", std::process::id()));
+    let _ = std::fs::remove_file(&go);
+    // The program waits for the viewer, so nothing is written before the attach.
+    let program = format!(
+        "while [ ! -e {0} ]; do sleep 0.02; done; \
+         yes 0123456789abcdefghijklmnopqrstuvwxyz | head -c 12000000; printf DOGR_DONE; sleep 30",
+        go.display()
+    );
+    let address = core
+        .run(
+            vec!["sh".into(), "-c".into(), program],
+            None,
+            json!({}),
+            None,
+            Some((80, 24)),
+            json!({}),
+        )
+        .expect("terminal.run");
+    let attached = core
+        .attach(&address, 80, 24, json!({}))
+        .expect("terminal.attach");
+    std::fs::write(&go, "").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let (mut lines, mut received, mut tail) = (0usize, 0usize, Vec::<u8>::new());
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "the end of the burst never arrived ({received} bytes, {lines} lines)"
+        );
+        match attached.stream.try_recv() {
+            Ok(Stream::Data(bytes)) => {
+                received += bytes.len();
+                lines += bytes.iter().filter(|b| **b == b'z').count();
+                tail.extend_from_slice(&bytes);
+                // A slow reader: every chunk costs a little time, as drawing and parsing do in the app.
+                std::thread::sleep(Duration::from_micros(300));
+                core.credit(attached.channel, bytes.len());
+                if tail.windows(9).any(|w| w == b"DOGR_DONE") {
+                    break;
+                }
+                let keep = tail.len().saturating_sub(8);
+                tail.drain(..keep);
+            }
+            Ok(Stream::Closed(why)) => panic!("terminal closed: {why}"),
+            Ok(Stream::Lost) => panic!("connection lost"),
+            Err(_) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+    let _ = core.call("terminal.kill", json!({ "terminal": address }));
+    let _ = std::fs::remove_file(&go);
+    assert_eq!(
+        lines, 324_324,
+        "the burst was cut: {lines} of 324,324 lines arrived in {received} bytes"
+    );
+}
+
 /// Reads the watch until `done` is true of a world, or fails after 20 seconds.
 ///
 /// # Parameters

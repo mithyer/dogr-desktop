@@ -16,6 +16,11 @@ use std::time::Duration;
 const HEADER: usize = 9;
 pub const DATA: u8 = 0;
 pub const CREDIT: u8 = 1;
+/// Extra credit a viewer gives the core when it attaches, on top of the core's own 256 KB, so that a burst of
+/// output waits in the viewer's channel (at most this many unprocessed bytes) rather than in the core, whose backlog
+/// is thrown away past 4 MB.
+// TEST:hc_live[a_burst_bigger_than_the_cores_backlog_arrives_whole]
+pub const VIEWER_CREDIT: usize = 32 << 20;
 pub const CLOSE: u8 = 2;
 pub const RESIZE: u8 = 3;
 pub const FOCUS: u8 = 4;
@@ -560,6 +565,14 @@ impl Core {
         if self.hello["features"].as_array().is_some_and(|features| features.iter().any(|f| f == "automatic_input")) && result["automatic_input"] == true {
             r.automatic_input.insert(channel);
         }
+        drop(r);
+        // DOGR: a wide credit window (herdr-app keeps the core's 256 KB). The core sends only what the viewer has
+        // credit for and keeps what is left, but only up to its own `MAX_PENDING` of 4 MB; past that it throws the
+        // backlog away and sends a text repaint instead. A program that writes a lot at once (Pi redraws its whole
+        // transcript, pictures included, when the window is resized: 10 MB in a tenth of a second) outran a viewer that
+        // credits after it has parsed, and the pictures were lost. With this credit the burst waits in our own
+        // channel, which holds at most `VIEWER_CREDIT` unprocessed bytes, instead of in the core.
+        self.credit(channel, VIEWER_CREDIT);
         Ok(Attached { channel, stream: rx, terminal: result["terminal"].clone() })
     }
 

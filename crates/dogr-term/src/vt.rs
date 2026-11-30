@@ -205,6 +205,9 @@ struct Shared {
     state: GhosttyRenderState,
     size: GhosttySizeReportSize,
     held_since: Option<Instant>,
+    /// DOGR: when the program last wrote while the hold was on (the start of the hold until it writes again).
+    /// `MAX_HOLD` counts from here, so a program that is still drawing keeps its hold.
+    held_last: Instant,
     title_changed: bool,
     /// Replies the terminal writes back to the program (e.g. kitty graphics acks).
     replies: Vec<u8>,
@@ -773,6 +776,7 @@ unsafe extern "C" fn on_render_hold(_t: GhosttyTerminal, userdata: *mut c_void, 
         // Capture the finished frame the program wants on screen before it redraws.
         unsafe { ghostty_render_state_update(shared.state, _t) };
         shared.held_since = Some(Instant::now());
+        shared.held_last = Instant::now();
     } else {
         shared.held_since = None;
     }
@@ -796,7 +800,13 @@ const SYNC_OUTPUT: GhosttyMode = 2026;
 /// On from the start, as in Ghostty: VS16 makes ✍️ two cells wide and in color.
 const GRAPHEME_CLUSTER: GhosttyMode = 2027;
 const BRACKETED_PASTE: GhosttyMode = 2004;
+/// How long a hold may stay quiet before it is released (Ghostty's one second). DOGR: counted from the last write
+/// inside the hold, not from its start, so a program that is still drawing (Pi redraws its whole transcript with its
+/// pictures in one hold, ten megabytes and more) is not cut off half way on a slow screen.
 const MAX_HOLD: Duration = Duration::from_millis(1000);
+/// DOGR: the longest a hold lasts however much is written inside it, so that a program that never ends it (or writes
+/// forever) cannot freeze the screen.
+const HOLD_LIMIT: Duration = Duration::from_millis(5000);
 const SCROLLBACK_MAX_LINES: usize = 10_000;
 // Bound memory per terminal; wide or heavily styled rows may hit this first.
 const SCROLLBACK_MAX_BYTES: usize = 10_000_000;
@@ -826,7 +836,7 @@ impl Vt {
             ok(ghostty_mouse_event_new(std::ptr::null(), &mut mouse_event), "mouse_event_new");
 
             install_png_decoder();
-            let mut shared = Box::new(Shared { state, size: GhosttySizeReportSize { rows: rows.max(1), columns: cols.max(1), cell_width: 0, cell_height: 0 }, held_since: None, title_changed: false, replies: Vec::new(), clipboard_write: true, clipboard: [None, None] });
+            let mut shared = Box::new(Shared { state, size: GhosttySizeReportSize { rows: rows.max(1), columns: cols.max(1), cell_width: 0, cell_height: 0 }, held_since: None, held_last: Instant::now(), title_changed: false, replies: Vec::new(), clipboard_write: true, clipboard: [None, None] });
             let ud = &mut *shared as *mut Shared as *const c_void;
             ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_USERDATA, ud);
             let hold: GhosttyTerminalRenderHoldFn = Some(on_render_hold);
@@ -1556,6 +1566,10 @@ impl Vt {
             None => bytes,
         };
         unsafe { ghostty_terminal_vt_write(self.term, bytes.as_ptr(), bytes.len()) };
+        // DOGR: writing inside a hold keeps it alive (see `MAX_HOLD`).
+        if self.shared.held_since.is_some() {
+            self.shared.held_last = Instant::now();
+        }
     }
 
     /// DOGR: where in `bytes` a `CSI ? ... 2026 ... h` (synchronized output on, alone or among other modes) ends.
@@ -2107,16 +2121,20 @@ impl Vt {
         }
     }
 
+    /// When the hold on the screen runs out: `MAX_HOLD` after the program's last write, and never later than
+    /// `HOLD_LIMIT` after the hold began.
+    ///
+    /// # Returns
+    /// The time, or `None` when no hold is on.
+    // TEST:vt[synchronized_output_releases_at_its_deadline, a_hold_that_is_still_written_to_lasts_up_to_its_hard_limit]
     pub fn render_hold_deadline(&self) -> Option<Instant> {
-        self.shared.held_since.map(|since| since + MAX_HOLD)
+        self.shared.held_since.map(|since| (since + HOLD_LIMIT).min(self.shared.held_last + MAX_HOLD))
     }
 
     /// Updates the render state (respecting synchronized output) and reads one frame.
     pub fn frame(&mut self) -> Frame {
         unsafe {
-            if let Some(since) = self.shared.held_since
-                && since.elapsed() > MAX_HOLD
-            {
+            if self.render_hold_deadline().is_some_and(|deadline| Instant::now() > deadline) {
                 let cfg = GhosttyTerminalModeConfig { mode: SYNC_OUTPUT, value: false };
                 ghostty_terminal_set(self.term, GHOSTTY_TERMINAL_OPT_MODE, &cfg as *const _ as *const c_void);
                 self.shared.held_since = None;
@@ -2636,8 +2654,32 @@ mod tests {
         assert!(text(vt.frame()).starts_with("before"));
         let since = Instant::now() - MAX_HOLD - Duration::from_millis(1);
         vt.shared.held_since = Some(since);
+        vt.shared.held_last = since;
         assert_eq!(vt.render_hold_deadline(), Some(since + MAX_HOLD));
         assert!(text(vt.frame()).starts_with("after"));
+        assert_eq!(vt.render_hold_deadline(), None);
+    }
+
+    /// DOGR: a program that keeps writing inside a hold is still drawing, so the hold outlasts `MAX_HOLD` (which
+    /// counts quiet time) and ends only at `HOLD_LIMIT`. Pi writes a whole transcript with its pictures in one
+    /// hold, and a slow screen must not show it half drawn.
+    // TEST:vt[synchronized_output_releases_at_its_deadline]
+    #[test]
+    fn a_hold_that_is_still_written_to_lasts_up_to_its_hard_limit() {
+        let mut vt = Vt::new(20, 3);
+        vt.write(b"before");
+        vt.write(b"\x1b[?2026h\r\x1b[K");
+        let text = |frame: Frame| frame.rows[0].iter().map(|c| c.text.as_str()).collect::<String>();
+        // The hold began long ago but the program wrote just now: still held.
+        vt.shared.held_since = Some(Instant::now() - MAX_HOLD - Duration::from_millis(500));
+        vt.write(b"after");
+        assert!(vt.render_hold_deadline().unwrap() > Instant::now() + MAX_HOLD / 2);
+        assert!(text(vt.frame()).starts_with("before"));
+        // Past the hard limit it ends however fresh the last write is.
+        vt.shared.held_since = Some(Instant::now() - HOLD_LIMIT - Duration::from_millis(1));
+        vt.write(b"!");
+        assert!(vt.render_hold_deadline().unwrap() <= Instant::now());
+        assert!(text(vt.frame()).starts_with("after!"));
         assert_eq!(vt.render_hold_deadline(), None);
     }
 
@@ -3056,6 +3098,7 @@ mod tests {
         vt.write(b"\x1b[?2026h\x1b_Ga=d,d=I,i=7,q=2\x1b\\");
         assert_eq!(vt.placements().len(), 1);
         vt.shared.held_since = Some(Instant::now() - MAX_HOLD - Duration::from_millis(1));
+        vt.shared.held_last = Instant::now() - MAX_HOLD - Duration::from_millis(1);
         vt.frame();
         assert!(vt.placements().is_empty());
     }
