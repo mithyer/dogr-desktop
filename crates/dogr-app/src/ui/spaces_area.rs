@@ -1068,23 +1068,79 @@ impl DogrApp {
         } else {
             self.status_colour(row.status)
         };
-        h_flex()
+        // The two marks at the left (urgency list only) and the two lines of text; `None` marks mean a row inside a card.
+        let marks: Option<AnyElement> = mark.map(|(slot, initial)| {
+            match &tag {
+                // A merged list: two marks in a column at the left, the machine's (round) on top and the workspace's
+                // (square) under it; everything else of the row is on their right.
+                Some(tag) => v_flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_1()
+                    .child(self.machine_badge(tag.machine, self.scaled(ROW_MARKS)))
+                    .child(self.avatar(slot, initial, self.scaled(ROW_MARKS)))
+                    .into_any_element(),
+                None => self
+                    .avatar(slot, initial, self.scaled(14.0))
+                    .into_any_element(),
+            }
+        });
+        // Two lines. The first: the program's picture, the title, and the status dot at the right end (only an agent
+        // has a status; a plain shell row has no dot). The second: the text starts under the picture and the time
+        // sits at the right end, under the dot.
+        let text = v_flex()
+            .flex_1()
+            .min_w_0()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().flex_none().child(program_icon(
+                        row.program,
+                        self.ui(f32::from(ROW_SIDE)),
+                        p.foreground,
+                    )))
+                    .child(
+                        self.clipped(
+                            cx,
+                            format!("pane-title:{}", row.address),
+                            row.title.clone(),
+                            1,
+                            Some(t("desktop.hint.openPane")),
+                        )
+                        .flex_1(),
+                    )
+                    .children(
+                        row.level
+                            .is_some()
+                            .then(|| div().flex_none().child(Self::dot(dot))),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        self.clipped(
+                            cx,
+                            format!("pane-second:{}", row.address),
+                            second,
+                            1,
+                            Some(t("desktop.hint.openPane")),
+                        )
+                        .flex_1()
+                        .text_xs()
+                        .text_color(p.muted),
+                    )
+                    .children(
+                        row.age
+                            .clone()
+                            .map(|age| div().flex_none().text_xs().text_color(p.dim).child(age)),
+                    ),
+            );
+        let row_box = h_flex()
             .id(SharedString::from(format!("pane-{}", row.address)))
             .relative()
-            .gap_2()
-            .items_center()
-            .px_2()
-            .py_1()
-            .rounded_sm()
-            // In the urgency list a row stands alone, so it is drawn on the same ground as a first-level card of the tree
-            // (`popover`); inside a card it stays clear so the card's ground shows.
-            .bg(if chosen {
-                p.selected
-            } else if mark.is_some() {
-                p.popover
-            } else {
-                transparent_black()
-            })
             .hover(|s| s.bg(p.hover))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1105,84 +1161,59 @@ impl DogrApp {
                     this.open_info(pop, anchor, window, cx);
                 }),
             )
-            .child(self.track(row_key))
-            .children(mark.map(|(slot, initial)| {
-                match &tag {
-                    // A merged list: two marks in a column at the left, the machine's (round) on top and the workspace's
-                    // (square) under it; everything else of the row is on their right.
-                    Some(tag) => v_flex()
-                        .flex_none()
+            .child(self.track(row_key));
+        let row_box = if marks.is_some() {
+            // The urgency list: each row is a card of its own, drawn as a first-level card of the tree holding a pane row
+            // (owner, 2026-11-30): the card has the `popover` ground and a 1 px border, in the accent when the pane is
+            // chosen; the row inside has the chosen pane's fill and its 2 px outline, with a little room to the card.
+            row_box
+                .p_1()
+                .rounded_md()
+                .border_1()
+                .border_color(if chosen { p.accent } else { p.border })
+                .bg(p.popover)
+                .child(
+                    h_flex()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_2()
                         .items_center()
-                        .gap_1()
-                        .child(self.machine_badge(tag.machine, self.scaled(ROW_MARKS)))
-                        .child(self.avatar(slot, initial, self.scaled(ROW_MARKS)))
-                        .into_any_element(),
-                    None => self
-                        .avatar(slot, initial, self.scaled(14.0))
-                        .into_any_element(),
-                }
-            }))
-            // Two lines. The first: the program's picture, the title, and the status dot at the right end (only an agent
-            // has a status; a plain shell row has no dot). The second: the text starts under the picture and the time
-            // sits at the right end, under the dot.
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(div().flex_none().child(program_icon(
-                                row.program,
-                                self.ui(f32::from(ROW_SIDE)),
-                                p.foreground,
-                            )))
-                            .child(
-                                self.clipped(
-                                    cx,
-                                    format!("pane-title:{}", row.address),
-                                    row.title.clone(),
-                                    1,
-                                    Some(t("desktop.hint.openPane")),
-                                )
-                                .flex_1(),
-                            )
-                            .children(
-                                row.level
-                                    .is_some()
-                                    .then(|| div().flex_none().child(Self::dot(dot))),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(
-                                self.clipped(
-                                    cx,
-                                    format!("pane-second:{}", row.address),
-                                    second,
-                                    1,
-                                    Some(t("desktop.hint.openPane")),
-                                )
-                                .flex_1()
-                                .text_xs()
-                                .text_color(p.muted),
-                            )
-                            .children(row.age.clone().map(|age| {
-                                div().flex_none().text_xs().text_color(p.dim).child(age)
-                            })),
-                    ),
-            )
-            // The chosen pane's row is outlined (2 px, over the row's edge, so no row moves when it is chosen).
-            .children(chosen.then(|| Self::selection_ring(p)))
-            // A row of a machine that cannot be reached is faded (it can still be chosen).
-            .opacity(if tag.as_ref().is_some_and(|t| t.away) {
-                AWAY_OPACITY
-            } else {
-                1.0
-            })
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .bg(if chosen {
+                            p.selected
+                        } else {
+                            transparent_black()
+                        })
+                        .children(marks)
+                        .child(text)
+                        // The chosen pane's row is outlined (2 px, over the row's edge, so no row moves when it is chosen).
+                        .children(chosen.then(|| Self::selection_ring(p))),
+                )
+        } else {
+            // A row inside a card stays clear unless chosen, so the card's ground shows.
+            row_box
+                .gap_2()
+                .items_center()
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .bg(if chosen {
+                    p.selected
+                } else {
+                    transparent_black()
+                })
+                .child(text)
+                .children(chosen.then(|| Self::selection_ring(p)))
+        };
+        // A row of a machine that cannot be reached is faded (it can still be chosen).
+        row_box.opacity(if tag.as_ref().is_some_and(|t| t.away) {
+            AWAY_OPACITY
+        } else {
+            1.0
+        })
     }
 
     /// The outline of a chosen card or row: a 2 px accent border without a fill, laid over the whole box it is a child of
