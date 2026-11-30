@@ -26,7 +26,7 @@ use ghostty_sys::*;
 use gpui_kit::*;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 /// How the view reaches its program: the app's side of the terminal channel.
 ///
 /// Every method is cheap and non-blocking (the app queues the bytes), because the view calls them from event
@@ -142,6 +142,14 @@ pub struct TerminalView {
     bar_drag: Option<f32>,
     /// Whether the pointer rests on the scroll bar (the thumb is then drawn stronger).
     bar_hover: bool,
+    /// Whether the pointer came to rest on the bar while the thumb was in sight: it then stays in sight as long as
+    /// the pointer rests there (as the lists' bars do).
+    bar_held: bool,
+    /// When the history last moved (wheel, drag of the thumb, selection scrolling); the thumb shows only for a
+    /// few seconds after that, see [`scrollbar::shown`]. `None` until the history first moves.
+    bar_seen: Option<Instant>,
+    /// The timer that wakes the view when the thumb starts to fade (replaced at every scroll).
+    bar_timer: Option<Task<()>>,
     /// The user's scroll speed factor (1.0 = as Ghostty).
     pub scroll_speed: f32,
     /// Copy a mouse selection to the clipboard as soon as the button is released.
@@ -197,6 +205,9 @@ impl TerminalView {
             area: Size::default(),
             bar_drag: None,
             bar_hover: false,
+            bar_held: false,
+            bar_seen: None,
+            bar_timer: None,
             scroll_speed: 1.0,
             copy_on_select: false,
             scrolled: Point::default(),
@@ -454,6 +465,7 @@ impl TerminalView {
         } else {
             self.vt
                 .scroll_viewport(if up { -(n as isize) } else { n as isize });
+            self.bar_touch(cx);
         }
         cx.notify();
     }
@@ -577,6 +589,30 @@ impl TerminalView {
         scrollbar::thumb(sb.total, sb.offset, sb.len, self.bar_track().1)
     }
 
+    /// Notes that the history just moved: the thumb shows (again) and starts to fade after [`scrollbar::IDLE`].
+    ///
+    /// # Parameters
+    /// - `cx`: the view context (the timer that wakes the view when the fade begins).
+    // TEST:scrollbar::tests[the_thumb_stays_then_fades_then_is_gone]
+    fn bar_touch(&mut self, cx: &mut Context<Self>) {
+        self.bar_seen = Some(Instant::now());
+        // A newer scroll replaces the timer, so only the last one wakes the view.
+        self.bar_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(scrollbar::IDLE).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        }));
+    }
+
+    /// How much of the thumb shows now: all of it while it is dragged or while the pointer rests on it in sight,
+    /// otherwise as [`scrollbar::shown`] says for the time since the history last moved.
+    fn bar_alpha(&self) -> f32 {
+        if self.bar_drag.is_some() || (self.bar_hover && self.bar_held) {
+            return 1.0;
+        }
+        self.bar_seen
+            .map_or(0.0, |seen| scrollbar::shown(seen.elapsed()))
+    }
+
     /// A press on the scroll bar: takes the thumb (a press beside it brings the thumb under the pointer) and starts
     /// the drag that [`TerminalView::drag_move`] follows.
     fn bar_down(&mut self, ev: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -609,6 +645,7 @@ impl TerminalView {
         if row != sb.offset {
             self.vt.scroll_to_row(row as usize);
         }
+        self.bar_touch(cx);
         cx.notify();
     }
 
@@ -636,6 +673,7 @@ impl TerminalView {
                             selection_scroll_lines(y, f32::from(m.size.height), this.vt.rows);
                         if lines != 0 {
                             this.vt.scroll_viewport(lines);
+                            this.bar_touch(cx);
                             // The text under the pointer changed: extend the selection to it.
                             this.select(Select::Drag, this.selection_pointer, cx);
                         }
@@ -852,11 +890,17 @@ impl EntityInputHandler for TerminalView {
     }
 }
 impl Render for TerminalView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
+        // The thumb shows only for a few seconds after the history moved (or while it is held), then fades away.
+        let shown = self.bar_alpha();
+        if shown > 0.0 && shown < 1.0 {
+            // The fade needs a frame after every frame until it is over.
+            window.request_animation_frame();
+        }
         let bar = self.bar_thumb().map(|thumb| {
-            // The thumb sits in the blank margin at the right of the screen; it is stronger while the pointer rests on
-            // the bar or holds the thumb.
+            // The strip at the right edge stays (a press on it still takes the thumb); the thumb sits in the blank
+            // margin of the screen and is stronger while the pointer rests on the bar or holds the thumb.
             let strong = self.bar_hover || self.bar_drag.is_some();
             let width = if strong { BAR_THUMB_STRONG } else { BAR_THUMB };
             div()
@@ -867,11 +911,19 @@ impl Render for TerminalView {
                 .right_0()
                 .w(px(BAR_WIDTH))
                 .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    // Resting on a thumb that is in sight keeps it there; resting on the empty strip shows nothing.
                     this.bar_hover = *hovered;
+                    if *hovered {
+                        this.bar_held = this.bar_alpha() > 0.0;
+                    } else if this.bar_held {
+                        // The pointer left: the thumb has its few seconds again.
+                        this.bar_held = false;
+                        this.bar_touch(cx);
+                    }
                     cx.notify();
                 }))
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::bar_down))
-                .child(
+                .children((shown > 0.0).then(|| {
                     div()
                         .absolute()
                         .top(px(thumb.top))
@@ -879,12 +931,9 @@ impl Render for TerminalView {
                         .w(px(width))
                         .h(px(thumb.height))
                         .rounded_full()
-                        .bg(hsla_of(theme().fg).opacity(if strong {
-                            BAR_STRONG_ALPHA
-                        } else {
-                            BAR_ALPHA
-                        })),
-                )
+                        .bg(hsla_of(theme().fg)
+                            .opacity(shown * if strong { BAR_STRONG_ALPHA } else { BAR_ALPHA }))
+                }))
         });
         div()
             .size_full()

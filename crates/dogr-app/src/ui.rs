@@ -1589,7 +1589,7 @@ impl DogrApp {
                     .into_any_element(),
             );
             items.extend(cards.into_iter().map(IntoElement::into_any_element));
-            // A scroll bar sits at its right edge (always shown, see `palette::apply_to_toolkit`).
+            // A scroll bar sits at its right edge (shown while it scrolls, see `palette::apply_to_toolkit`).
             v_flex()
                 .flex_1()
                 .min_h_0()

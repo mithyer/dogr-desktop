@@ -7,6 +7,31 @@
 /// The shortest thumb, in logical pixels, so it can still be grabbed in a very long history.
 pub const MIN_THUMB: f32 = 24.0;
 
+/// How long the thumb stays fully in sight after the last scroll, as the lists' bars (the toolkit's own timing).
+pub const IDLE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long the thumb takes to fade away once [`IDLE`] is over.
+pub const FADE: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// How much of the thumb shows `age` after the last scroll: all of it for [`IDLE`], then a straight fade over
+/// [`FADE`], then nothing.
+///
+/// # Parameters
+/// - `age`: the time since the history last moved.
+///
+/// # Returns
+/// A factor from 0.0 (gone) to 1.0 (fully shown).
+// TEST:scrollbar::tests[the_thumb_stays_then_fades_then_is_gone]
+pub fn shown(age: std::time::Duration) -> f32 {
+    if age <= IDLE {
+        1.0
+    } else if age >= IDLE + FADE {
+        0.0
+    } else {
+        1.0 - (age - IDLE).as_secs_f32() / FADE.as_secs_f32()
+    }
+}
+
 /// Where the thumb sits in the track.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Thumb {
@@ -82,7 +107,7 @@ pub fn grab(thumb: Thumb, y: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{MIN_THUMB, Thumb, grab, row_at, thumb};
+    use super::{FADE, IDLE, MIN_THUMB, Thumb, grab, row_at, shown, thumb};
 
     #[test]
     fn no_history_no_thumb() {
@@ -135,6 +160,17 @@ mod tests {
         // Nothing to scroll.
         assert_eq!(row_at(24, 24, 400.0, 100.0, 50.0), 0);
         assert_eq!(row_at(96, 24, 100.0, 100.0, 50.0), 0);
+    }
+
+    #[test]
+    fn the_thumb_stays_then_fades_then_is_gone() {
+        use std::time::Duration;
+        assert_eq!(shown(Duration::ZERO), 1.0);
+        assert_eq!(shown(IDLE), 1.0);
+        let half = shown(IDLE + FADE / 2);
+        assert!((half - 0.5).abs() < 0.001, "{half}");
+        assert_eq!(shown(IDLE + FADE), 0.0);
+        assert_eq!(shown(Duration::from_secs(60)), 0.0);
     }
 
     #[test]

@@ -176,8 +176,9 @@ pub fn apply_to_toolkit(tokens: &Tokens, cx: &mut App) {
         theme.list_hover = c("hover");
         theme.list_active = c("selected");
     });
-    // Scroll bars stay in sight (the toolkit's own default fades them out after a scroll): a list that scrolls says so.
-    Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
+    // Scroll bars show while a list scrolls and fade out about two seconds after it rests (the toolkit's own timing,
+    // the same as the terminal's thumb in `dogr_term::scrollbar`); while the pointer rests on a bar in sight it stays.
+    Theme::set_scrollbar_mode(ScrollbarMode::Scrolling, cx);
 }
 
 #[cfg(test)]

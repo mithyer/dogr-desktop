@@ -538,7 +538,7 @@ impl DogrApp {
     /// # Parameters
     /// - `cards`: the drawn cards.
     pub(super) fn tree_list(cards: Vec<AnyElement>) -> AnyElement {
-        // A scroll bar sits at the list's right edge (always shown, see `palette::apply_to_toolkit`).
+        // A scroll bar sits at the list's right edge (shown while it scrolls, see `palette::apply_to_toolkit`).
         v_flex()
             .flex_1()
             .min_h_0()
@@ -1076,8 +1076,12 @@ impl DogrApp {
             .px_2()
             .py_1()
             .rounded_sm()
+            // In the urgency list a row stands alone, so it is drawn on the same ground as a first-level card of the tree
+            // (`popover`); inside a card it stays clear so the card's ground shows.
             .bg(if chosen {
                 p.selected
+            } else if mark.is_some() {
+                p.popover
             } else {
                 transparent_black()
             })
