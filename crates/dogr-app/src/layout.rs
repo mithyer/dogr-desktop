@@ -7,8 +7,10 @@
 //! brings it back. The two side columns may take at most 60 % of the window together, so the terminal keeps the rest;
 //! on a narrow window the columns shrink toward their lower limits and, when even those do not fit, machines is left
 //! out first, then spaces. All the numbers are for an interface scale of 100 %; at another scale (the settings page)
-//! every limit and the starting widths are multiplied by it, so a larger text does not squeeze its column. No GPUI
-//! here, so it is unit tested.
+//! every limit and the starting widths are multiplied by it, so a larger text does not squeeze its column. The one
+//! exception is the lower limit of the machines column, which never goes below its 100 % value ([`MACHINES_RANGE`]):
+//! the window buttons at its top are the system's and do not shrink with the text, so a smaller text would leave no
+//! room for the app's name and the settings gear beside them. No GPUI here, so it is unit tested.
 // TEST:layout::tests
 
 /// The limits of the machines column at a scale of 100 %, in logical pixels: the lower one is also its starting width.
@@ -81,9 +83,14 @@ impl Wanted {
     /// - `scale`: the interface scale (1.0 is 100 %).
     // TEST:layout::tests[the_limits_follow_the_interface_scale]
     pub fn at(scale: f32) -> Wanted {
+        let at_scale = Wanted {
+            machines: 0.0,
+            spaces: 0.0,
+            scale,
+        };
         Wanted {
-            machines: MACHINES_RANGE.0 * scale,
-            spaces: SPACES_RANGE.0 * scale,
+            machines: at_scale.machines_range().0,
+            spaces: at_scale.spaces_range().0,
             scale,
         }
     }
@@ -106,9 +113,13 @@ impl Wanted {
         }
     }
 
-    /// The limits of the machines column at this scale.
+    /// The limits of the machines column at this scale. The lower one stays at its 100 % value on a smaller scale (see
+    /// the module description: the window buttons at its top do not shrink), the upper one follows the scale but never
+    /// falls below the lower one.
+    // TEST:layout::tests[a_smaller_scale_keeps_the_room_of_the_window_buttons]
     fn machines_range(&self) -> (f32, f32) {
-        (MACHINES_RANGE.0 * self.scale, MACHINES_RANGE.1 * self.scale)
+        let lower = MACHINES_RANGE.0 * self.scale.max(1.0);
+        (lower, (MACHINES_RANGE.1 * self.scale).max(lower))
     }
 
     /// The limits of the spaces column at this scale.
@@ -135,6 +146,31 @@ pub struct Columns {
     pub spaces: Option<f32>,
     /// What is left for the terminal.
     pub terminal: f32,
+}
+
+/// The column at the window's left edge: the first one that is drawn. On macOS the window buttons sit over it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum First {
+    /// The machines column is drawn.
+    Machines,
+    /// Machines is folded away (or has no room); spaces is drawn.
+    Spaces,
+    /// Only the terminal is drawn.
+    Terminal,
+}
+
+impl Columns {
+    /// The column at the window's left edge.
+    // TEST:layout::tests[the_first_column_is_the_leftmost_one_that_is_drawn]
+    pub fn first(&self) -> First {
+        if self.machines.is_some() {
+            First::Machines
+        } else if self.spaces.is_some() {
+            First::Spaces
+        } else {
+            First::Terminal
+        }
+    }
 }
 
 /// Decides the columns for a window width.
@@ -292,6 +328,25 @@ mod tests {
     }
 
     #[test]
+    fn the_first_column_is_the_leftmost_one_that_is_drawn() {
+        let wide = columns(1400.0, start(), Folded::None);
+        assert_eq!(wide.first(), First::Machines);
+        assert_eq!(
+            columns(1400.0, start(), Folded::Machines).first(),
+            First::Spaces
+        );
+        assert_eq!(
+            columns(1400.0, start(), Folded::Both).first(),
+            First::Terminal
+        );
+        // A window too narrow for any side column leaves the terminal alone.
+        assert_eq!(
+            columns(300.0, start(), Folded::None).first(),
+            First::Terminal
+        );
+    }
+
+    #[test]
     fn the_side_columns_start_at_their_lower_limits() {
         let c = columns(1536.0, start(), Folded::None);
         assert_eq!((c.machines, c.spaces), (Some(150.0), Some(190.0)));
@@ -415,6 +470,22 @@ mod tests {
             dragged(1536.0, before, Folded::Both, Divider::Spaces, 400.0),
             before
         );
+    }
+
+    #[test]
+    fn a_smaller_scale_keeps_the_room_of_the_window_buttons() {
+        // At 80 % machines still starts at 150 (the window buttons do not shrink), spaces follows the scale.
+        let small = Wanted::at(0.8);
+        let c = columns(2400.0, small, Folded::None);
+        assert!(
+            near(c.machines.unwrap(), 150.0) && near(c.spaces.unwrap(), 152.0),
+            "{c:?}"
+        );
+        // A divider cannot take machines below 150 at 80 %, and its upper limit still follows the scale.
+        let w = dragged(2400.0, small, Folded::None, Divider::Machines, 20.0);
+        assert!(near(w.machines, 150.0), "{w:?}");
+        let w = dragged(2400.0, small, Folded::None, Divider::Machines, 1500.0);
+        assert!(near(w.machines, 240.0), "{w:?}");
     }
 
     #[test]

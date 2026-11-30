@@ -23,7 +23,7 @@ use crate::layout;
 use crate::model::{Model, machine_key};
 use crate::palette::{self, Palette};
 use crate::pop_window::{self, ArrowDir, Hint, PopWindow};
-use crate::reorder::Over;
+use crate::reorder::{Carried, Over};
 use crate::session::{self, Backend};
 use crate::settings::{self, SessionKind, Settings};
 use crate::settings_panel::{PanelState, SettingsEvent, SettingsPanel, ThemeRow};
@@ -53,6 +53,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod chrome_area;
 mod columns_area;
 mod drag_area;
 mod groups_area;
@@ -61,6 +62,7 @@ mod new_area;
 mod preview_area;
 mod spaces_area;
 mod terminal_area;
+pub use self::chrome_area::window_options;
 use self::hover_area::{AppTip as _, HoverState, Link as _};
 use self::new_area::{MenuPage, NewForm};
 use self::preview_area::Preview;
@@ -220,6 +222,8 @@ pub struct DogrApp {
     watch: Option<Watch>,
     /// Whether the core is a scratch one (decides the shell a new space starts).
     scratch: bool,
+    /// The core's version, the one this app recommends and what the start did about an older core (settings page).
+    core_versions: session::CoreVersions,
     /// Keeps the task that applies the watch's worlds alive.
     _world: Option<Task<()>>,
     /// The terminals that are attached, by pane address.
@@ -308,6 +312,13 @@ pub struct DogrApp {
     hover: Option<HoverState>,
     /// The wait before the hint shows; dropping it cancels the wait.
     hover_task: Option<Task<()>>,
+    /// The first column that is drawn, which carries the window buttons (see `ui/chrome_area.rs`); set every frame.
+    first_column: layout::First,
+    /// The room the window buttons take from the left edge of the first column, in logical pixels (0 off macOS and in
+    /// full screen); set every frame.
+    lights: f32,
+    /// Where a press on an empty part of the top edge started: the window follows once the pointer has moved a little.
+    drag_from: Option<Point<Pixels>>,
 }
 
 /// What to start in a new terminal ([`DogrApp::launch_terminal`]).
@@ -441,6 +452,7 @@ impl DogrApp {
             core: None,
             watch: None,
             scratch: true,
+            core_versions: session::CoreVersions::default(),
             _world: None,
             panes: HashMap::new(),
             attaching: HashSet::new(),
@@ -483,6 +495,9 @@ impl DogrApp {
             list_hover: Rc::new(Cell::new(false)),
             hover: None,
             hover_task: None,
+            first_column: layout::First::Machines,
+            lights: 0.0,
+            drag_from: None,
         };
         match backend {
             Ok(backend) => {
@@ -490,6 +505,7 @@ impl DogrApp {
                 app.model.select_first_pane();
                 app.core = Some(backend.core);
                 app.scratch = backend.scratch;
+                app.core_versions = backend.versions;
                 let updates = backend.watch.updates.clone();
                 app.watch = Some(backend.watch);
                 // Each change of the world arrives here; the channel closes when the core is lost.
@@ -989,6 +1005,7 @@ impl DogrApp {
             settings: self.settings.clone(),
             session_in_use: self.session_in_use,
             session_name_in_use: self.session_name_in_use.clone(),
+            core: self.core_versions.clone(),
             themes: self
                 .catalog
                 .entries()
@@ -1436,7 +1453,13 @@ impl DogrApp {
     /// # Parameters
     /// - `title`: the left side.
     /// - `right`: what goes at the right end, if anything.
-    fn bar(&self, title: impl IntoElement, right: Option<AnyElement>) -> Div {
+    /// - `cx`: the view context (the gap between the two drags the window on macOS).
+    fn bar(
+        &self,
+        title: impl IntoElement,
+        right: Option<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let p = &self.palette;
         h_flex()
             .h(self.ui(BAR_HEIGHT))
@@ -1448,6 +1471,11 @@ impl DogrApp {
             .border_b_1()
             .border_color(p.border)
             .child(title)
+            // The gap between the title and the buttons drags the window (macOS only).
+            .children(
+                chrome_area::OWN_EDGE
+                    .then(|| self.drag_handle(div().flex_1().min_w_0().h_full(), cx)),
+            )
             .children(right)
     }
 
@@ -1539,25 +1567,6 @@ impl DogrApp {
                 cx,
             )
             .child(self.track(ADD_KEY));
-        // The gear opens the settings panel (also Cmd+, / Ctrl+,).
-        let gear = div()
-            .id("open-settings")
-            .size(self.ui(22.0))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_sm()
-            .text_color(p.muted)
-            .hover(|s| s.bg(p.hover).text_color(p.foreground))
-            .cursor_pointer()
-            .tip(self, cx, "open-settings", t("settings.title"))
-            .on_click(cx.listener(|this, _, window, cx| {
-                let anchor = this.trigger(GEAR_KEY, window);
-                this.open_settings(anchor, window, cx);
-            }))
-            .child(Icon::new(IconName::Settings).size_4())
-            .child(self.track(GEAR_KEY));
         let groups = self.visible_groups();
         // No machine at all: say so and offer the one thing to do about it.
         let body: AnyElement = if cards.is_empty() {
@@ -1625,7 +1634,6 @@ impl DogrApp {
         );
         let counts: AnyElement = if words {
             v_flex()
-                .flex_1()
                 .min_w_0()
                 .overflow_hidden()
                 .text_color(p.muted)
@@ -1642,7 +1650,6 @@ impl DogrApp {
                 1,
                 None,
             )
-            .flex_1()
             .text_color(p.muted)
             .text_size(self.ui(layout::COUNT_TEXT))
             .font_weight(FontWeight::SEMIBOLD)
@@ -1651,9 +1658,19 @@ impl DogrApp {
         v_flex()
             .size_full()
             .bg(p.popover)
+            // On macOS a strip with the window buttons, the app's picture, its name and the settings gear stands over
+            // the header (the header keeps its place below it). Other systems have no strip, so the gear (it opens the
+            // settings, also Cmd+, / Ctrl+,) is at the right end of the header there.
+            .children(self.window_strip(layout::First::Machines, cx))
             .child(self.bar(
                 counts,
-                Some(h_flex().gap_1().child(gear).into_any_element()),
+                (!chrome_area::OWN_EDGE).then(|| {
+                    h_flex()
+                        .gap_1()
+                        .child(self.settings_gear(cx))
+                        .into_any_element()
+                }),
+                cx,
             ))
             .child(body)
             .into_any_element()
@@ -1891,8 +1908,8 @@ impl DogrApp {
                     ),
             )
             // The state, and right after it the terminal program (of a machine that answers; this build only knows
-            // herdr-core). The column is narrow: the tag is small, and it wraps to the next line when it still does not
-            // fit beside the state.
+            // herdr-core). The column is narrow: the state word and the tag are both small, so that they share a line;
+            // the tag wraps to the next line only when a long state word still leaves no room.
             .child(
                 h_flex()
                     .flex_wrap()
@@ -1912,7 +1929,8 @@ impl DogrApp {
                                     1,
                                     open_note(),
                                 )
-                                .text_xs()
+                                // As small as the tag, so that the state word and the tag stay on one line.
+                                .text_size(self.ui(10.0))
                                 .text_color(state_colour),
                             )
                             .children(why_button),
@@ -2280,10 +2298,14 @@ impl Render for DogrApp {
             self.side_widths,
             self.folded,
         );
+        self.chrome_frame(columns.first(), window);
         // A folded machines column draws no buttons: forget where they were so a pop window does not point at the air.
+        // (On macOS the gear is in the first column's title row, so it is always drawn there.)
         if columns.machines.is_none() {
             let mut anchors = self.anchors.borrow_mut();
-            anchors.remove(GEAR_KEY);
+            if !chrome_area::OWN_EDGE {
+                anchors.remove(GEAR_KEY);
+            }
             anchors.remove(ADD_KEY);
         }
         // Keys of cards and rows that are gone stay in the map until now; a long session must not grow it for ever.
@@ -2298,6 +2320,19 @@ impl Render for DogrApp {
             .size_full()
             .relative()
             .key_context("DogrApp")
+            // A press on an empty part of the top edge that moves drags the window (see `ui/chrome_area.rs`).
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, _| {
+                this.drag_window(ev, window);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, _| this.drag_from = None),
+            )
+            // The end of a card or tab group being carried is taken here, not by the cards: the engine hands a drop to the
+            // innermost element under the pointer only (see `ui/drag_area.rs`, `finish_reorder`).
+            .on_drop(cx.listener(|this, carried: &Carried, _, cx| {
+                this.finish_reorder(carried, cx);
+            }))
             // A click anywhere that no pane takes (the panes take theirs while a swap waits) ends the swap's wait; the
             // click goes on to whatever it hit, as the wait only shows a hint and blocks nothing outside the panes.
             .on_mouse_down(

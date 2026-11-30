@@ -10,6 +10,7 @@
 // TEST:settings_panel::tests (this file)
 use crate::i18n::{LANGUAGES, t, tf};
 use crate::palette::Palette;
+use crate::session::{CoreVersions, Upgrade};
 use crate::settings::{
     DEFAULT_SESSION, MAX_FONT_SIZE, MAX_UI_SCALE, MIN_FONT_SIZE, MIN_UI_SCALE, SYSTEM_LANGUAGE,
     SessionKind, Settings, UI_SCALE_STEP, clean_session_name,
@@ -57,6 +58,8 @@ pub struct PanelState {
     pub session_in_use: SessionKind,
     /// The name of the session this run really uses when it is the person's own core.
     pub session_name_in_use: String,
+    /// The version of herdr-core the window is connected to, the recommended one, and what the start did about it.
+    pub core: CoreVersions,
     /// The themes, lightest first, each with the colours drawn beside its name.
     pub themes: Vec<ThemeRow>,
     /// Theme files that could not be used.
@@ -69,6 +72,34 @@ pub struct PanelState {
     pub notice: Option<String>,
     /// The key caps of the text size shortcuts: larger, smaller, reset.
     pub shortcuts: [String; 3],
+}
+
+/// The text shown for a version: the version itself, or a dash when the core did not say.
+///
+/// # Parameters
+/// - `version`: the version text of the core (empty when unknown).
+// TEST:settings_panel::tests[the_core_section_names_what_the_start_did]
+fn shown_version(version: &str) -> String {
+    if version.is_empty() {
+        "\u{2013}".to_owned()
+    } else {
+        version.to_owned()
+    }
+}
+
+/// The sentence under the core versions: the key of its text and the value it holds, or `None` when the start had
+/// nothing to say.
+///
+/// # Parameters
+/// - `upgrade`: what the start did about a core older than the recommended version.
+// TEST:settings_panel::tests[the_core_section_names_what_the_start_did]
+fn core_note(upgrade: &Upgrade) -> Option<(&'static str, Option<&str>)> {
+    match upgrade {
+        Upgrade::NotNeeded => None,
+        Upgrade::Upgraded { from } => Some(("desktop.settings.core.upgraded", Some(from))),
+        Upgrade::Failed { message } => Some(("desktop.settings.core.failed", Some(message))),
+        Upgrade::Skipped => Some(("desktop.settings.core.skipped", None)),
+    }
 }
 
 /// One row of a drop-down: what is kept (`value`) and what is read (`title`).
@@ -548,6 +579,43 @@ impl Render for SettingsPanel {
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Restart))),
                     )
             }));
+        // herdr-core: the version this app recommends, the one that runs, and what the start did about an older core
+        // (it is updated before the window opens, see `session::connect`).
+        let core = {
+            let line = |label: SharedString, value: String| {
+                h_flex()
+                    .justify_between()
+                    .gap_2()
+                    .text_sm()
+                    .child(div().text_color(p.muted).child(label))
+                    .child(div().child(SharedString::from(value)))
+            };
+            let note = core_note(&state.core.upgrade).map(|(key, value)| {
+                let text = match value {
+                    Some(value) => tf(key, &[&value]),
+                    None => t(key),
+                };
+                // A failure is red: the core is older than the app expects; the other notes are quiet.
+                let line = self.hint(text);
+                if matches!(state.core.upgrade, Upgrade::Failed { .. }) {
+                    line.text_color(p.blocked)
+                } else {
+                    line
+                }
+            });
+            v_flex()
+                .gap_1()
+                .child(self.heading(t("desktop.settings.core.title")))
+                .child(line(
+                    t("desktop.settings.core.recommended"),
+                    shown_version(&state.core.recommended),
+                ))
+                .child(line(
+                    t("desktop.settings.core.current"),
+                    shown_version(&state.core.current),
+                ))
+                .children(note)
+        };
         // Only the content: the pop window (`pop_window.rs`) draws the border, the background, the scroll and the arrow,
         // and closes on a click outside or Esc, so there is no "Done" button.
         v_flex()
@@ -580,6 +648,7 @@ impl Render for SettingsPanel {
             .child(ui_scale)
             .child(text_size)
             .child(session)
+            .child(core)
             .children(
                 state
                     .config_dir
@@ -592,9 +661,11 @@ impl Render for SettingsPanel {
 #[cfg(test)]
 mod tests {
     use super::{
-        ENDONYMS, PanelState, language_choices, position, restart_needed, shown_session_name,
+        ENDONYMS, PanelState, core_note, language_choices, position, restart_needed,
+        shown_session_name, shown_version,
     };
     use crate::i18n::LANGUAGES;
+    use crate::session::{CoreVersions, Upgrade};
     use crate::settings::{DEFAULT_SESSION, SYSTEM_LANGUAGE, SessionKind, Settings};
 
     /// A panel state for the session tests: the saved choice and what the run uses.
@@ -607,6 +678,7 @@ mod tests {
             },
             session_in_use: in_use,
             session_name_in_use: name_in_use.to_owned(),
+            core: CoreVersions::default(),
             themes: Vec::new(),
             problems: Vec::new(),
             themes_dir: None,
@@ -614,6 +686,30 @@ mod tests {
             notice: None,
             shortcuts: Default::default(),
         }
+    }
+
+    #[test]
+    fn the_core_section_names_what_the_start_did() {
+        assert_eq!(core_note(&Upgrade::NotNeeded), None);
+        assert_eq!(
+            core_note(&Upgrade::Upgraded {
+                from: "0.1.13".into()
+            }),
+            Some(("desktop.settings.core.upgraded", Some("0.1.13")))
+        );
+        assert_eq!(
+            core_note(&Upgrade::Failed {
+                message: "no network".into()
+            }),
+            Some(("desktop.settings.core.failed", Some("no network")))
+        );
+        assert_eq!(
+            core_note(&Upgrade::Skipped),
+            Some(("desktop.settings.core.skipped", None))
+        );
+        // A core that did not say its version shows a dash, never an empty cell.
+        assert_eq!(shown_version(""), "\u{2013}");
+        assert_eq!(shown_version("0.1.22"), "0.1.22");
     }
 
     #[test]

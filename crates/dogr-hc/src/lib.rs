@@ -12,6 +12,7 @@ pub mod agents;
 pub mod exec;
 pub mod git;
 pub mod scratch;
+pub mod update;
 
 /// Machines, spaces and panes as plain data (the grouping Collie uses).
 pub mod machines;

@@ -13,6 +13,7 @@
 //! unit tested here.
 // TEST:session::tests (this file)
 use dogr_hc::scratch::IsolatedSession;
+use dogr_hc::update::{self, Reply};
 use dogr_hc::watch::{Watch, watch};
 use dogr_hc::world::{SPACE_LABEL, TAB_LABEL, World};
 use dogr_hc::{Core, Launch};
@@ -34,6 +35,90 @@ pub struct Backend {
     pub first: World,
     /// Whether this is a scratch session (the person's own terminals are not involved).
     pub scratch: bool,
+    /// The core's version, the version this app recommends, and what the start did about a core that was older.
+    pub versions: CoreVersions,
+}
+
+/// What the start did about the version of the core.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Upgrade {
+    /// The core was at least the recommended version: nothing to do.
+    #[default]
+    NotNeeded,
+    /// The core was older and was updated (`hc update`) before the window opened; `from` is the version it had.
+    Upgraded {
+        /// The version the core ran before the update.
+        from: String,
+    },
+    /// The core is older and could not be updated; the window works with it. The text is the reason.
+    Failed {
+        /// Why (the answer of `hc update`, or the version the core still runs).
+        message: String,
+    },
+    /// The core is older but is not updated by the app: it is a scratch core made from the installed `hc`, and
+    /// updating that program would change the person's own installation.
+    Skipped,
+}
+
+/// The versions the settings page shows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CoreVersions {
+    /// The herdr-core version this app was made for ([`update::core_recommended`]).
+    pub recommended: String,
+    /// The version of the core the window is connected to now (empty when it did not say).
+    pub current: String,
+    /// What the start did when the core was older.
+    pub upgrade: Upgrade,
+}
+
+/// What to do about a core's version at start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Plan {
+    /// The core is at least the recommended version.
+    Fine,
+    /// It is older, but a scratch core is never updated by the app.
+    Skip,
+    /// It is older: update it before the window opens.
+    Update,
+}
+
+/// Decides what to do about a core's version.
+///
+/// # Parameters
+/// - `have`: the version the connected core says it runs.
+/// - `recommended`: the version the app recommends.
+/// - `scratch`: whether the core is a scratch one (made from the installed `hc` for a test or a temporary session).
+// TEST:session::tests[an_older_core_is_updated_unless_it_is_a_scratch_one]
+fn plan(have: &str, recommended: &str, scratch: bool) -> Plan {
+    match (update::is_older(have, recommended), scratch) {
+        (false, _) => Plan::Fine,
+        (true, true) => Plan::Skip,
+        (true, false) => Plan::Update,
+    }
+}
+
+/// The version a connected core says it runs.
+fn version_of(core: &Core) -> String {
+    core.hello["version"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// Connects again after the core was restarted by an update; the new core needs a moment to listen.
+///
+/// # Parameters
+/// - `launch`: how to start `hc connect`.
+fn reconnect(launch: &Launch) -> Result<Arc<Core>, String> {
+    let mut last = String::new();
+    for _ in 0..20 {
+        match Core::connect(launch) {
+            Ok(core) => return Ok(core),
+            Err(e) => last = e.to_string(),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    Err(format!("connect: {last}"))
 }
 
 /// Starts the scratch core and follows it.
@@ -67,7 +152,37 @@ pub fn start_user(name: &str) -> Result<Backend, String> {
 /// - `launch`: how to start `hc connect`.
 /// - `scratch`: whether the core is a scratch one.
 fn connect(launch: &Launch, scratch: bool) -> Result<Backend, String> {
-    let core = Core::connect(launch).map_err(|e| format!("connect: {e}"))?;
+    let mut core = Core::connect(launch).map_err(|e| format!("connect: {e}"))?;
+    let recommended = update::core_recommended();
+    let mut versions = CoreVersions {
+        recommended: recommended.to_owned(),
+        current: version_of(&core),
+        upgrade: Upgrade::NotNeeded,
+    };
+    match plan(&versions.current, recommended, scratch) {
+        Plan::Fine => {}
+        Plan::Skip => versions.upgrade = Upgrade::Skipped,
+        // An older core is updated before the window opens, so no connection has to be given up while the person is
+        // working: `hc update` restarts the core (its terminals keep running) and the window connects to the new one.
+        Plan::Update => match update::update_core(launch, recommended) {
+            Ok(Reply::Updated(_) | Reply::Unchanged(_)) => {
+                // Whatever `hc update` said, ask the core that runs now: an old core that kept running beside a newer
+                // program is restarted by the update too.
+                let from = versions.current.clone();
+                drop(core);
+                core = reconnect(launch)?;
+                versions.current = version_of(&core);
+                versions.upgrade = if update::is_older(&versions.current, recommended) {
+                    Upgrade::Failed {
+                        message: format!("the core still runs {}", versions.current),
+                    }
+                } else {
+                    Upgrade::Upgraded { from }
+                };
+            }
+            Err(message) => versions.upgrade = Upgrade::Failed { message },
+        },
+    }
     let watch = watch(core.clone()).map_err(|e| format!("watch: {e}"))?;
     let first = watch.updates.try_recv().unwrap_or_default();
     Ok(Backend {
@@ -75,6 +190,7 @@ fn connect(launch: &Launch, scratch: bool) -> Result<Backend, String> {
         watch,
         first,
         scratch,
+        versions,
     })
 }
 
@@ -144,6 +260,18 @@ mod tests {
         assert_ne!(a[TAB_LABEL], b[TAB_LABEL]);
         assert!(a[SPACE_LABEL].as_str().unwrap().starts_with("sp-"));
         assert!(a[TAB_LABEL].as_str().unwrap().starts_with("tb-"));
+    }
+
+    #[test]
+    fn an_older_core_is_updated_unless_it_is_a_scratch_one() {
+        assert_eq!(plan("0.1.22", "0.1.22", false), Plan::Fine);
+        assert_eq!(plan("0.2.0", "0.1.22", false), Plan::Fine);
+        assert_eq!(plan("0.1.13", "0.1.22", false), Plan::Update);
+        // A scratch core comes from the installed `hc`: updating it would change the person's own installation.
+        assert_eq!(plan("0.1.13", "0.1.22", true), Plan::Skip);
+        assert_eq!(plan("0.1.22", "0.1.22", true), Plan::Fine);
+        // A core that does not say its version counts as older.
+        assert_eq!(plan("", "0.1.22", false), Plan::Update);
     }
 
     #[test]

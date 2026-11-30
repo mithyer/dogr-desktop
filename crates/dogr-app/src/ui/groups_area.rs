@@ -48,9 +48,6 @@ const STACK_STEP: f32 = 0.6;
 /// Width of the ring in the card's colour around each mark of a stack, which separates the overlapping marks.
 const STACK_RING: f32 = 2.0;
 
-/// Side of the info button on a group card, at a scale of 100 %.
-const GROUP_INFO: f32 = 20.0;
-
 /// Height of a machine row in the group dialog, at a scale of 100 %.
 const PICK_ROW: f32 = 34.0;
 
@@ -429,7 +426,8 @@ impl DogrApp {
     }
 
     /// One group's card: its name, how many machines it has, how many panes of them need the person, and the stack of
-    /// their marks. A click chooses the group; the info button or a right click opens its window.
+    /// their marks. A click chooses the group; a click on its name (underlined while the pointer is on it) or a right click
+    /// opens its window.
     ///
     /// # Parameters
     /// - `index`: the card's place in the block (for the element id).
@@ -452,38 +450,6 @@ impl DogrApp {
         let open_id = id.clone();
         let menu_id = id.clone();
         let info_id = id.clone();
-        let info_button = div()
-            .id(("group-info", index))
-            .size(self.ui(GROUP_INFO))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_sm()
-            .text_color(p.muted)
-            .hover(|s| s.bg(p.hover).text_color(p.foreground))
-            .cursor_pointer()
-            .tip(
-                self,
-                cx,
-                format!("group-info-{index}"),
-                t("machines.group.details.title"),
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                // The card below the button must not take the click as its own.
-                cx.stop_propagation();
-                let anchor = this.trigger(&format!("group-info:{info_id}"), window);
-                this.open_info(
-                    InfoPop::Group {
-                        id: info_id.clone(),
-                    },
-                    anchor,
-                    window,
-                    cx,
-                );
-            }))
-            .child(Icon::new(IconName::Info).size_4())
-            .child(self.track(format!("group-info:{id}")));
         v_flex()
             .id(("group", index))
             .gap_1()
@@ -515,19 +481,34 @@ impl DogrApp {
                 h_flex()
                     .gap_2()
                     .items_center()
-                    // The name takes two lines at most, then is cut with an ellipsis.
+                    // The name takes two lines at most, then is cut with an ellipsis. A click on it (underlined while the
+                    // pointer is on it) opens the group's details; the card's own click, which chooses the group, does
+                    // not run.
                     .child(
                         self.clipped(
                             cx,
                             format!("group-name:{id}"),
                             self.group_name(group),
                             2,
-                            Some(t("desktop.hint.openGroup")),
+                            Some(t("desktop.hint.openGroupDetails")),
                         )
                         .flex_1()
-                        .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .child(info_button),
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .link()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            let anchor = this.trigger(&format!("group-info:{info_id}"), window);
+                            this.open_info(
+                                InfoPop::Group {
+                                    id: info_id.clone(),
+                                },
+                                anchor,
+                                window,
+                                cx,
+                            );
+                        }))
+                        .child(self.track(format!("group-info:{id}"))),
+                    ),
             )
             .child(
                 h_flex()

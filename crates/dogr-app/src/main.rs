@@ -109,7 +109,7 @@ fn main() {
             })
             .detach();
             let session = session.clone();
-            gpui_kit::open_window(WindowOptions::default(), cx, move |_, cx| {
+            gpui_kit::open_window(ui::window_options(), cx, move |_, cx| {
                 cx.new(|cx| {
                     let backend = match session.borrow().as_ref() {
                         Some(scratch) => session::start_scratch(scratch),

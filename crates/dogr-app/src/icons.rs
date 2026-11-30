@@ -39,6 +39,13 @@ pub const PENCIL_PATH: &str = "icons/pencil.svg";
 /// The text of the pencil picture.
 const PENCIL_FILE: &str = include_str!("../assets/icons/pencil.svg");
 
+/// The asset path of the app's own picture (the iOS app icon: the dog's head on the mint ground), drawn in the strip at
+/// the top of the first column. It is artwork with its own colours, not a theme colour, and is not an icon of the toolkit.
+pub const APP_PATH: &str = "icons/dogr-app.svg";
+
+/// The text of the app's picture, a copy of `app-ios/Herdogr/Design/app-icon.svg` (the master of the iOS app icon).
+const APP_FILE: &str = include_str!("../assets/icons/dogr-app.svg");
+
 /// The side of the square a picture is rewritten to, in SVG units.
 const SIDE: u32 = 96;
 
@@ -277,7 +284,7 @@ impl AssetSource for Assets {
     /// - `path`: the asset path: `program-icons/<key>.svg` for a program's picture, [`BRANCH_PATH`] for the branch
     ///   picture, [`SWAP_PATH`] for the swap picture, [`PENCIL_PATH`] for the pencil picture, anything else is the
     ///   toolkit's.
-    // TEST:icons[the_branch_picture_is_served, the_swap_picture_is_served, the_pencil_picture_is_served]
+    // TEST:icons[the_branch_picture_is_served, the_swap_picture_is_served, the_pencil_picture_is_served, the_app_picture_is_served]
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
         if path == BRANCH_PATH {
             return Ok(Some(Cow::Borrowed(BRANCH_FILE.as_bytes())));
@@ -287,6 +294,9 @@ impl AssetSource for Assets {
         }
         if path == PENCIL_PATH {
             return Ok(Some(Cow::Borrowed(PENCIL_FILE.as_bytes())));
+        }
+        if path == APP_PATH {
+            return Ok(Some(Cow::Borrowed(APP_FILE.as_bytes())));
         }
         if let Some(rest) = path.strip_prefix(PREFIX) {
             let key = rest.strip_suffix(".svg").unwrap_or(rest);
@@ -493,6 +503,15 @@ mod tests {
         let served = super::Assets.load(super::PENCIL_PATH).unwrap().unwrap();
         let text = String::from_utf8(served.into_owned()).unwrap();
         assert!(text.contains("<svg") && text.contains("currentColor"));
+    }
+
+    #[test]
+    fn the_app_picture_is_served() {
+        use gpui_kit::AssetSource;
+        let served = super::Assets.load(super::APP_PATH).unwrap().unwrap();
+        let text = String::from_utf8(served.into_owned()).unwrap();
+        // The master of the iOS app icon, with its own colours (no `currentColor`).
+        assert!(text.contains("<svg") && text.contains("#97C9B5"));
     }
 
     #[test]

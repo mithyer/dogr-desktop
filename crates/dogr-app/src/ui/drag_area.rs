@@ -71,8 +71,8 @@ impl DogrApp {
         })
     }
 
-    /// Makes an element take drops of its own list: while something is carried it tells where the item would land, draws
-    /// the line there, and on release saves the new order.
+    /// Makes an element tell where something carried would land next to it: while something is carried it works out the
+    /// landing, and the line is drawn there. The drop itself is taken by the window's root (see [`Self::finish_reorder`]).
     ///
     /// # Parameters
     /// - `element`: the neighbour that something can land next to.
@@ -105,71 +105,84 @@ impl DogrApp {
             slot.key.clone(),
             Rc::clone(&slot.siblings),
         );
-        let (move_machine, move_container, move_key, move_siblings) = (
-            machine.clone(),
-            container.clone(),
-            key.clone(),
-            Rc::clone(&siblings),
-        );
-        element
-            .on_drag_move(
-                cx.listener(move |this, event: &DragMoveEvent<Carried>, _window, cx| {
-                    // Every element with this listener hears every move of the drag: only the one under the pointer, in
-                    // the carried item's own list, answers.
-                    let carried = event.drag(cx).clone();
-                    let position = event.event.position;
-                    let bounds = event.bounds;
-                    let mine =
-                        |over: &Over| over.container == move_container && over.key == move_key;
-                    let after = reorder::after_middle(
+        // Half of the gap to the next element of the list: cards are 8 px apart (the list's gap), the rows of a card 4 px.
+        let reach = self.scaled(if matches!(container, Container::Card(_)) {
+            2.0
+        } else {
+            4.0
+        });
+        element.on_drag_move(cx.listener(
+            move |this, event: &DragMoveEvent<Carried>, _window, cx| {
+                // Every element with this listener hears every move of the drag: only the one under the pointer, in
+                // the carried item's own list, answers.
+                let carried = event.drag(cx).clone();
+                let position = event.event.position;
+                let bounds = event.bounds;
+                let mine = |over: &Over| over.container == container && over.key == key;
+                let after = reorder::after_middle(
+                    f32::from(position.y),
+                    f32::from(bounds.origin.y),
+                    f32::from(bounds.size.height),
+                );
+                // The zone is the box plus half of the gap on each side, so the lower half of one card and the upper
+                // half of the next are one area and the strip between them is not a dead one.
+                let inside = position.x >= bounds.left()
+                    && position.x < bounds.right()
+                    && reorder::in_zone(
                         f32::from(position.y),
                         f32::from(bounds.origin.y),
                         f32::from(bounds.size.height),
+                        reach,
                     );
-                    let lands = bounds.contains(&position)
-                        && reorder::may_land(&carried, &move_machine, &move_container)
-                        && reorder::moved(&move_siblings, &carried.key, &move_key, after).is_some();
-                    let next = if lands {
-                        Some(Over {
-                            container: move_container.clone(),
-                            key: move_key.clone(),
-                            after,
-                        })
-                    } else if this.reorder_over.as_ref().is_some_and(mine) {
-                        // The pointer left this neighbour: take back only what this one had set.
-                        None
-                    } else {
-                        return;
-                    };
-                    if this.reorder_over != next {
-                        this.reorder_over = next;
-                        cx.notify();
-                    }
-                }),
-            )
-            .on_drop(cx.listener(move |this, carried: &Carried, _window, cx| {
-                // Every ancestor hears the drop too; only the neighbour that showed the line acts.
-                let Some(over) = this.reorder_over.clone() else {
+                let lands = inside
+                    && reorder::may_land(&carried, &machine, &container)
+                    && reorder::moved(&siblings, &carried.key, &key, after).is_some();
+                let next = if lands {
+                    Some(Over {
+                        machine: machine.clone(),
+                        container: container.clone(),
+                        key: key.clone(),
+                        siblings: Rc::clone(&siblings),
+                        after,
+                    })
+                } else if this.reorder_over.as_ref().is_some_and(mine) {
+                    // The pointer left this neighbour: take back only what this one had set.
+                    None
+                } else {
                     return;
                 };
-                if over.container != container
-                    || over.key != key
-                    || !reorder::may_land(carried, &machine, &container)
-                {
-                    return;
+                if this.reorder_over != next {
+                    this.reorder_over = next;
+                    cx.notify();
                 }
-                this.reorder_over = None;
-                if let Some(order) = reorder::moved(&siblings, &carried.key, &key, over.after) {
-                    reorder::save(
-                        &mut this.store,
-                        &machine,
-                        &container,
-                        order,
-                        store::now_secs(),
-                    );
-                    this.flush_store();
-                }
-                cx.notify();
-            }))
+            },
+        ))
+    }
+
+    /// Ends a drag: makes the move the line showed and saves the new order.
+    ///
+    /// The engine gives a drop to the innermost element under the pointer and to nobody else, and that is often not the
+    /// neighbour that drew the line (the lower half of a card is full of its pane groups and worktrees). So the drop is
+    /// taken by the root of the window, and the move is the one [`Over`] describes, whatever element is under the pointer.
+    ///
+    /// # Parameters
+    /// - `carried`: what was carried.
+    /// - `cx`: the view context.
+    // TEST:reorder[a_drop_makes_the_move_the_line_showed]
+    pub(super) fn finish_reorder(&mut self, carried: &Carried, cx: &mut Context<Self>) {
+        let Some(over) = self.reorder_over.take() else {
+            return;
+        };
+        if let Some(order) = reorder::drop_order(carried, &over) {
+            reorder::save(
+                &mut self.store,
+                &over.machine,
+                &over.container,
+                order,
+                store::now_secs(),
+            );
+            self.flush_store();
+        }
+        cx.notify();
     }
 }

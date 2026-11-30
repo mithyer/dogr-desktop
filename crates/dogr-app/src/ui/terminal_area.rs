@@ -382,6 +382,8 @@ impl DogrApp {
         let buttons = h_flex()
             .flex_none()
             .gap_1()
+            // The settings gear, when the terminal column is the first one drawn (see `ui/chrome_area.rs`).
+            .children(self.terminal_bar_gear(cx))
             .child(self.split_button(
                 "split-right",
                 IconName::PanelRight,
@@ -416,8 +418,9 @@ impl DogrApp {
         v_flex()
             .size_full()
             .bg(p.background)
-            // The left of the bar stays empty: the buttons are the whole bar.
-            .child(self.bar(div(), Some(buttons)))
+            // The left of the bar is empty (it drags the window on macOS, and holds the window buttons, the app's picture
+            // and its name when the other columns are folded away): the buttons are the whole bar.
+            .child(self.bar(self.terminal_bar_start(cx), Some(buttons), cx))
             .child(
                 div()
                     .flex_1()

@@ -400,10 +400,13 @@ impl DogrApp {
         v_flex()
             .size_full()
             .bg(p.chrome)
+            // The strip with the window buttons, when this is the first column drawn (macOS, machines folded away).
+            .children(self.window_strip(layout::First::Spaces, cx))
             .child(self.bar(
                 // The counts give way (and are cut) before the buttons are pushed out of the narrow column.
                 heading,
                 has_list.then(|| right.flex_none().into_any_element()),
+                cx,
             ))
             .child(body)
             .into_any_element()

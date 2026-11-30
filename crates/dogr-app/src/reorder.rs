@@ -4,6 +4,8 @@
 //! and pure functions, so the rules are tested without a window. The drawing and the pointer handling are in
 //! `ui/spaces_area.rs`.
 
+use std::rc::Rc;
+
 use crate::groups::SpaceKey;
 use crate::store::Store;
 
@@ -34,12 +36,20 @@ pub struct Carried {
 }
 
 /// Where the carried item would land if it were dropped now: before or after one of its neighbours.
+///
+/// It holds everything the drop needs, because the engine hands a drop to the innermost element under the pointer (a pane
+/// group or a worktree inside the card whose line is showing), not to the neighbour that drew the line: whoever hears
+/// the drop makes the move this describes (see [`drop_order`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Over {
+    /// The machine's key in the store (or the group's id for a merged list).
+    pub machine: String,
     /// The list the neighbour is in.
     pub container: Container,
     /// The neighbour's key.
     pub key: String,
+    /// The keys of the whole list in the order they are drawn now.
+    pub siblings: Rc<Vec<String>>,
     /// Whether the item goes after the neighbour (the pointer is in its lower half).
     pub after: bool,
 }
@@ -76,6 +86,36 @@ pub fn moved(order: &[String], item: &str, target: &str, after: bool) -> Option<
     let at = next.iter().position(|k| k == target)? + usize::from(after);
     next.insert(at, item.to_owned());
     (next != order).then_some(next)
+}
+
+/// Whether the pointer is in a neighbour's drop zone: the neighbour's own box plus half of the gap to the next one on
+/// each side, so the lower half of one card and the upper half of the next are one continuous area (there is no dead
+/// strip between two cards where a drop does nothing).
+///
+/// # Parameters
+/// - `y`: the pointer's vertical position.
+/// - `top`: the box's top edge.
+/// - `height`: the box's height.
+/// - `reach`: how far the zone reaches beyond the box on each side (half of the gap).
+// TEST:reorder[the_zone_of_a_card_reaches_into_the_gap]
+pub fn in_zone(y: f32, top: f32, height: f32, reach: f32) -> bool {
+    y >= top - reach && y < top + height + reach
+}
+
+/// The new order a drop of `carried` would make where the line `over` is.
+///
+/// # Parameters
+/// - `carried`: what is dropped.
+/// - `over`: where the line showed it would land.
+///
+/// # Returns
+/// The new order of the list, or `None` when the item may not land there (another list) or nothing would change.
+// TEST:reorder[a_drop_makes_the_move_the_line_showed]
+pub fn drop_order(carried: &Carried, over: &Over) -> Option<Vec<String>> {
+    if !may_land(carried, &over.machine, &over.container) {
+        return None;
+    }
+    moved(&over.siblings, &carried.key, &over.key, over.after)
 }
 
 /// Whether a drop of `carried` next to a neighbour of `container` is allowed.
@@ -115,10 +155,13 @@ pub fn save(store: &mut Store, machine: &str, container: &Container, order: Vec<
 
 #[cfg(test)]
 mod tests {
-    use super::{Carried, Container, after_middle, may_land, moved, save};
+    use super::{
+        Carried, Container, Over, after_middle, drop_order, in_zone, may_land, moved, save,
+    };
     use crate::groups::{ALL_ID, SpaceKey};
     use crate::store::Store;
     use crate::workspaces::{tab_key, worktree_key};
+    use std::rc::Rc;
 
     fn keys(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_owned()).collect()
@@ -129,6 +172,54 @@ mod tests {
         assert!(!after_middle(10.0, 0.0, 40.0));
         assert!(after_middle(20.0, 0.0, 40.0));
         assert!(after_middle(39.0, 0.0, 40.0));
+    }
+
+    #[test]
+    fn the_zone_of_a_card_reaches_into_the_gap() {
+        // A card 100 px tall at y 50, with 8 px between cards: the zone reaches 4 px to each side.
+        assert!(in_zone(46.0, 50.0, 100.0, 4.0));
+        assert!(in_zone(153.9, 50.0, 100.0, 4.0));
+        assert!(!in_zone(45.0, 50.0, 100.0, 4.0));
+        assert!(!in_zone(154.0, 50.0, 100.0, 4.0));
+        // The gap between two cards belongs to exactly one of them half and half.
+        let (first, second) = ((0.0, 100.0), (108.0, 100.0));
+        for y in [100.0, 103.9, 104.0, 107.9] {
+            let a = in_zone(y, first.0, first.1, 4.0);
+            let b = in_zone(y, second.0, second.1, 4.0);
+            assert!(a != b, "y {y} must be in exactly one zone");
+        }
+    }
+
+    #[test]
+    fn a_drop_makes_the_move_the_line_showed() {
+        let siblings = Rc::new(keys(&["a", "b", "c"]));
+        let carried = Carried {
+            machine: "box".into(),
+            container: Container::Machine,
+            key: "a".into(),
+            label: "a".into(),
+        };
+        let line = |container: Container, key: &str, after: bool| Over {
+            machine: "box".into(),
+            container,
+            key: key.into(),
+            siblings: Rc::clone(&siblings),
+            after,
+        };
+        // After the second card: a goes between b and c.
+        assert_eq!(
+            drop_order(&carried, &line(Container::Machine, "b", true)),
+            Some(keys(&["b", "a", "c"]))
+        );
+        // A line of another list, or one that changes nothing, makes no move.
+        assert_eq!(
+            drop_order(&carried, &line(Container::Card("x".into()), "b", true)),
+            None
+        );
+        assert_eq!(
+            drop_order(&carried, &line(Container::Machine, "b", false)),
+            None
+        );
     }
 
     #[test]
