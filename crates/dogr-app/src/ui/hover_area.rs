@@ -8,6 +8,9 @@
 //!
 //! A text that is cut with an ellipsis asks for the same hint through [`DogrApp::clipped`]: the hint shows the whole
 //! text, and, when a click on the text does something, a second line says what. A text that fits shows nothing.
+//!
+//! A text whose click opens a window (the details of a machine, a space or a pane) is underlined while the pointer is
+//! on it ([`Link::link`]); a text whose click only chooses or unfolds something is not.
 
 use super::*;
 use crate::hover_tip::{self, SHOW_DELAY};
@@ -53,6 +56,34 @@ pub(super) trait AppTip: StatefulInteractiveElement + ParentElement + Sized {
 }
 
 impl<E: StatefulInteractiveElement + ParentElement> AppTip for E {}
+
+/// Marks a text whose click opens a window: it is underlined while the pointer is on it.
+pub(super) trait Link: StatefulInteractiveElement + Styled + Sized {
+    /// Underlines the element's text while the pointer is on it, and shows the hand cursor.
+    ///
+    /// The underline comes from the element's own hover style, so it follows the text colour and the text's own place
+    /// (not the whole card it sits in). Use it only on a text whose click opens a window (details); a text whose click
+    /// only chooses or opens something in place (a card, a row) stays plain.
+    ///
+    /// # Returns
+    /// The element, with the hover underline.
+    fn link(self) -> Self {
+        self.cursor_pointer().hover(|s| s.underline())
+    }
+
+    /// [`Link::link`] when `on` is true, the element as it is otherwise.
+    ///
+    /// # Parameters
+    /// - `on`: whether a click on this text opens a window.
+    ///
+    /// # Returns
+    /// The element.
+    fn link_if(self, on: bool) -> Self {
+        if on { self.link() } else { self }
+    }
+}
+
+impl<E: StatefulInteractiveElement + Styled> Link for E {}
 
 impl DogrApp {
     /// The pointer came onto a button or left it. Coming onto a button starts the wait for its hint; leaving it ends the

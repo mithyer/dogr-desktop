@@ -29,7 +29,7 @@ const HEADER_LINE: f32 = 22.0;
 
 /// The line height of the two count lines of the header, in logical pixels at a scale of 100 % (two lines make 24 and
 /// fit the bar).
-const COUNT_LINE: f32 = 12.0;
+pub(super) const COUNT_LINE: f32 = 12.0;
 
 /// The gap a tagged first-level card leaves above its header so that the tag in its corner does not cover the header and
 /// the top of the card does not look squeezed (the tag is about 18 px high, the card's own padding is 8 px).
@@ -264,24 +264,33 @@ impl DogrApp {
                 .into_iter()
                 .collect(),
         };
+        // The switches, from the left: fold the cards (the tree only), the order of the list, and the filter for what
+        // needs you.
         let mut right = h_flex().items_center();
         if has_list {
             let tint = p.blocked;
             let filter_key = key.clone();
             let mode_group = group_id.clone();
-            right = right
-                .child(self.header_switch(
-                    "needs-filter",
-                    IconName::Bell,
-                    self.only_needs,
-                    tint,
-                    t("overview.needsYou"),
-                    |this, _, cx| {
-                        this.only_needs = !this.only_needs;
+            // Only the tree has cards to fold.
+            if mode == Mode::Tree {
+                let fold_key = key.clone();
+                let fold_group = group_id.clone();
+                right = right.child(self.header_switch(
+                    "fold-cards",
+                    IconName::Minimize,
+                    fold,
+                    p.accent,
+                    t("workspaces.fold"),
+                    move |this, _, cx| {
+                        let next = !this.scope_listing(fold_group.as_deref(), &fold_key).1;
+                        this.set_scope_fold(fold_group.as_deref(), &fold_key, next);
+                        this.flush_store();
                         cx.notify();
                     },
                     cx,
-                ))
+                ));
+            }
+            right = right
                 .child(self.header_switch(
                     "list-mode",
                     if mode == Mode::Tree {
@@ -309,26 +318,19 @@ impl DogrApp {
                         cx.notify();
                     },
                     cx,
-                ));
-            // Only the tree has cards to fold.
-            if mode == Mode::Tree {
-                let fold_key = key.clone();
-                let fold_group = group_id.clone();
-                right = right.child(self.header_switch(
-                    "fold-cards",
-                    IconName::Minimize,
-                    fold,
-                    p.accent,
-                    t("workspaces.fold"),
-                    move |this, _, cx| {
-                        let next = !this.scope_listing(fold_group.as_deref(), &fold_key).1;
-                        this.set_scope_fold(fold_group.as_deref(), &fold_key, next);
-                        this.flush_store();
+                ))
+                .child(self.header_switch(
+                    "needs-filter",
+                    IconName::Bell,
+                    self.only_needs,
+                    tint,
+                    t("overview.needsYou"),
+                    |this, _, cx| {
+                        this.only_needs = !this.only_needs;
                         cx.notify();
                     },
                     cx,
                 ));
-            }
         }
         // The plus sits right after the count (not at the far end of the bar). The page opens below it and asks for a
         // folder.
@@ -663,11 +665,37 @@ impl DogrApp {
         })
     }
 
+    /// Chooses a workspace card that is not chosen yet: its most urgent pane, or the space itself when it has no pane.
+    /// A folded card opens because it then holds the chosen space.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine the card belongs to (space ids repeat between machines).
+    /// - `space`: the card's space id.
+    /// - `target`: the address of the card's most urgent pane, if it has one.
+    /// - `cx`: the view context.
+    fn choose_card(
+        &mut self,
+        machine: &str,
+        space: &str,
+        target: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        match target {
+            Some(address) => self.model.select_pane(address),
+            None => self.model.select_space_in(machine, space),
+        }
+        // A hidden terminal lost the keyboard focus when it left the window; give it back.
+        self.focus_pending = true;
+        self.ensure_attached(cx);
+        cx.notify();
+    }
+
     /// One workspace card: its mark and name, its git line, and its tab groups and worktrees (or, folded, one row of
     /// dots).
     ///
-    /// The name is a button: on a card that is not chosen it chooses the card's most urgent pane, on the chosen card it
-    /// opens the details; a right click opens the details too.
+    /// The name is a button (underlined while the pointer is on it): on a card that is not chosen it chooses the card's
+    /// most urgent pane, on the chosen card it opens the details; a right click opens the details too. A folded card is
+    /// one button as a whole: a click anywhere on it chooses it, which opens it, and a right click opens the details.
     ///
     /// # Parameters
     /// - `card`: the card.
@@ -696,9 +724,15 @@ impl DogrApp {
         let menu = (machine.clone(), space.clone());
         // Ids repeat between machines, so a card is chosen with its machine.
         let pick_machine = machine.clone();
+        // The folded card as a whole does what the unchosen header does.
+        let fold_target = target.clone();
+        let fold_machine = machine.clone();
+        let fold_space = space.clone();
+        let fold_menu = menu.clone();
         // The header is the trigger of the details pop-up: its arrow points at the middle of the header.
         let title_key = format!("card-title:{machine}:{space}");
         let menu_title_key = title_key.clone();
+        let menu_anchor = title_key.clone();
         let mut header = h_flex()
             .id(SharedString::from(format!("card-title-{}", card.id)))
             .gap_2()
@@ -714,19 +748,16 @@ impl DogrApp {
                     let anchor = this.trigger(&title_key, window);
                     this.open_info(pop, anchor, window, cx);
                 } else {
-                    match target.as_deref() {
-                        Some(address) => this.model.select_pane(address),
-                        None => this.model.select_space_in(&pick_machine, &space),
-                    }
-                    // A hidden terminal lost the keyboard focus when it left the window; give it back.
-                    this.focus_pending = true;
-                    this.ensure_attached(cx);
-                    cx.notify();
+                    // The folded card around the header must not take the click again.
+                    cx.stop_propagation();
+                    this.choose_card(&pick_machine, &space, target.as_deref(), cx);
                 }
             }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                    // The folded card around the header must not open the same window again.
+                    cx.stop_propagation();
                     let pop = InfoPop::Space {
                         machine: menu.0.clone(),
                         space: menu.1.clone(),
@@ -774,7 +805,10 @@ impl DogrApp {
                                 t("desktop.hint.openSpace")
                             }),
                         )
-                        .font_weight(FontWeight::SEMIBOLD),
+                        .font_weight(FontWeight::SEMIBOLD)
+                        // Underlined only on the chosen card, where a click opens a window (its details); on another
+                        // card a click only chooses it.
+                        .link_if(chosen),
                     ),
             );
         // The plus adds a terminal, an agent or a worktree to that workspace. Every card has it, a worktree card too (the
@@ -855,7 +889,8 @@ impl DogrApp {
                             )
                             .flex_1()
                             .text_xs()
-                            .text_color(p.muted),
+                            .text_color(p.muted)
+                            .link(),
                         ),
                 );
             }
@@ -949,6 +984,31 @@ impl DogrApp {
             .bg(if card.nested { p.raised } else { p.popover })
             .child(column)
             .children(tag.map(|machine| self.corner_tag(machine, cx)));
+        // A folded card is one button: a click anywhere on it (the dots, the empty space, the git line) chooses it,
+        // which opens it, and a right click opens its details. The header and the plus stop their own clicks, so
+        // nothing runs twice.
+        let outer = if open {
+            outer
+        } else {
+            outer
+                .cursor_pointer()
+                .hover(|s| s.bg(p.hover))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.choose_card(&fold_machine, &fold_space, fold_target.as_deref(), cx);
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                        let pop = InfoPop::Space {
+                            machine: fold_menu.0.clone(),
+                            space: fold_menu.1.clone(),
+                            page: Page::Details,
+                        };
+                        let anchor = this.trigger(&menu_anchor, window);
+                        this.open_info(pop, anchor, window, cx);
+                    }),
+                )
+        };
         // A machine that cannot be reached shows its last facts faded (it can still be chosen).
         let outer = if context.away {
             outer.opacity(AWAY_OPACITY)
@@ -1058,9 +1118,9 @@ impl DogrApp {
                         .into_any_element(),
                 }
             }))
-            // Two lines. The first: the program's picture, the title, and the status dot at the right end. The second:
-            // the text starts under the picture (where the dot used to be) and the time sits at the right end, under the
-            // dot.
+            // Two lines. The first: the program's picture, the title, and the status dot at the right end (only an agent
+            // has a status; a plain shell row has no dot). The second: the text starts under the picture and the time
+            // sits at the right end, under the dot.
             .child(
                 v_flex()
                     .flex_1()
@@ -1084,7 +1144,11 @@ impl DogrApp {
                                 )
                                 .flex_1(),
                             )
-                            .child(div().flex_none().child(Self::dot(dot))),
+                            .children(
+                                row.level
+                                    .is_some()
+                                    .then(|| div().flex_none().child(Self::dot(dot))),
+                            ),
                     )
                     .child(
                         h_flex()

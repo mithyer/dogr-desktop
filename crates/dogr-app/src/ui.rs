@@ -61,7 +61,7 @@ mod hover_area;
 mod new_area;
 mod spaces_area;
 mod terminal_area;
-use self::hover_area::{AppTip as _, HoverState};
+use self::hover_area::{AppTip as _, HoverState, Link as _};
 use self::new_area::{MenuPage, NewForm};
 use self::spaces_area::Page;
 use self::terminal_area::PendingSplit;
@@ -71,9 +71,6 @@ const BAR_HEIGHT: f32 = 36.0;
 
 /// The diameter of a machine's round mark on its card, in logical pixels at a scale of 100 %.
 const MACHINE_BADGE: f32 = 18.0;
-
-/// The machines column's width from which the header counts are said in words ("Groups 1 · Machines 2") instead of letters.
-const WIDE_MACHINES: f32 = 200.0;
 
 /// The height a pop window may take at a scale of 100 %, in logical pixels; the settings page, now with the scale
 /// section, is about 770 high.
@@ -1604,27 +1601,51 @@ impl DogrApp {
                 .children(items)
                 .into_any_element()
         };
-        // The counts of groups and machines stand where the title was; a narrow column says them in letters.
+        // The counts of groups and machines stand where the title was, one above the other like the Spaces header's
+        // (the groups on top, the machines under them); a column too narrow for the words says them in letters.
         let (group_count, machine_count) = (groups.len(), self.model.world.machines.len());
-        let counts = if self.side_widths.machines >= WIDE_MACHINES * self.side_widths.scale {
-            tf(
-                "machines.headerCounts %lld %lld",
-                &[&group_count, &machine_count],
-            )
+        let (groups_line, machines_line) = (
+            tf("machines.count.groups %lld", &[&group_count]),
+            tf("machines.count.machines %lld", &[&machine_count]),
+        );
+        let words = layout::counts_fit(
+            self.side_widths.machines,
+            self.side_widths.scale,
+            0,
+            [&groups_line, &machines_line],
+        );
+        let counts: AnyElement = if words {
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_color(p.muted)
+                .text_size(self.ui(layout::COUNT_TEXT))
+                .line_height(self.ui(spaces_area::COUNT_LINE))
+                .child(self.clipped(cx, "machines-count-groups", groups_line, 1, None))
+                .child(self.clipped(cx, "machines-count-machines", machines_line, 1, None))
+                .into_any_element()
         } else {
-            SharedString::from(format!("G{group_count}·M{machine_count}"))
+            self.clipped(
+                cx,
+                "machines-count-letters",
+                SharedString::from(format!("G{group_count}\u{b7}M{machine_count}")),
+                1,
+                None,
+            )
+            .flex_1()
+            .text_color(p.muted)
+            .text_size(self.ui(layout::COUNT_TEXT))
+            .font_weight(FontWeight::SEMIBOLD)
+            .into_any_element()
         };
         v_flex()
             .size_full()
             .bg(p.popover)
-            .child(
-                self.bar(
-                    self.clipped(cx, "machines-counts", counts, 1, None)
-                        .flex_1()
-                        .font_weight(FontWeight::SEMIBOLD),
-                    Some(h_flex().gap_1().child(gear).into_any_element()),
-                ),
-            )
+            .child(self.bar(
+                counts,
+                Some(h_flex().gap_1().child(gear).into_any_element()),
+            ))
             .child(body)
             .into_any_element()
     }
@@ -1698,9 +1719,9 @@ impl DogrApp {
 
     /// One machine's card: its name and route, how far it can be reached, and what runs on it.
     ///
-    /// A click chooses the machine (and, on a machine that was not chosen, its first space and pane); the info button
-    /// or a right click opens its details at the place that was clicked; the red question mark of an offline machine
-    /// says why it cannot be reached.
+    /// A click chooses the machine (and, on a machine that was not chosen, its first space and pane); a click on its
+    /// name (underlined while the pointer is on it) or a right click opens its details; the red question mark of an
+    /// offline machine says why it cannot be reached.
     ///
     /// # Parameters
     /// - `index`: the card's place in the column (for the element id).
@@ -1779,35 +1800,6 @@ impl DogrApp {
                 .child("?")
                 .child(self.track(format!("machine-why:{key}")))
         });
-        let info_button = div()
-            .id(("machine-info", index))
-            .size(self.ui(20.0))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_sm()
-            .text_color(p.muted)
-            .hover(|s| s.bg(p.hover).text_color(p.foreground))
-            .cursor_pointer()
-            .tip(
-                self,
-                cx,
-                format!("machine-info-{index}"),
-                t("machine.details.openHint"),
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                // The card below the button must not take the click as its own.
-                cx.stop_propagation();
-                let pop = InfoPop::Details {
-                    key: info_key.clone(),
-                    removing: false,
-                };
-                let anchor = this.trigger(&format!("machine-info:{info_key}"), window);
-                this.open_info(pop, anchor, window, cx);
-            }))
-            .child(Icon::new(IconName::Info).size_4())
-            .child(self.track(format!("machine-info:{key}")));
         v_flex()
             .id(("machine", index))
             .gap_1()
@@ -1845,13 +1837,31 @@ impl DogrApp {
                     .items_center()
                     // The round mark of the machine (its emoji, or a coloured circle with its first letter).
                     .child(self.machine_badge(machine, MACHINE_BADGE))
-                    // The name takes two lines at most, then is cut with an ellipsis.
+                    // The name takes two lines at most, then is cut with an ellipsis. A click on it opens the machine's
+                    // details (the card's own click, which chooses the machine, does not run).
                     .child(
-                        self.clipped(cx, format!("machine-title:{key}"), title, 2, open_note())
-                            .flex_1()
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .child(info_button),
+                        self.clipped(
+                            cx,
+                            format!("machine-title:{key}"),
+                            title,
+                            2,
+                            Some(t("machine.details.openHint")),
+                        )
+                        .flex_1()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .link()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            // The card below the name must not take the click as its own.
+                            cx.stop_propagation();
+                            let pop = InfoPop::Details {
+                                key: info_key.clone(),
+                                removing: false,
+                            };
+                            let anchor = this.trigger(&format!("machine-info:{info_key}"), window);
+                            this.open_info(pop, anchor, window, cx);
+                        }))
+                        .child(self.track(format!("machine-info:{key}"))),
+                    ),
             )
             // The way in: a picture of it and where it leads.
             .child(

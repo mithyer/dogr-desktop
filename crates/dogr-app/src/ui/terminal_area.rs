@@ -617,10 +617,11 @@ impl DogrApp {
             .then(|| Hint::new(anchor, self.palette.clone(), t("desktop.swap.tip")))
     }
 
-    /// The line on top of a pane: its folder, a dot, and its branch. A click opens the pane's details (the same window
-    /// as a right click on its row in the workspace list). The right end of the line holds the "more" button (three
-    /// dots), which opens a small window with "Swap" (only in a tab with other panes) and "Close", see
-    /// [`Self::pane_more_pop`].
+    /// The line on top of a pane: its folder, a dot, and its branch. The line itself is not a button: only the folder
+    /// text and the branch text are clickable (underlined under the pointer) and open the pane's details (the same
+    /// window as a right click on its row in the workspace list); a click on the rest of the line only chooses the
+    /// pane, like a click anywhere in it. The right end of the line holds the "more" button (three dots), which opens a
+    /// small window with "Swap" (only in a tab with other panes) and "Close", see [`Self::pane_more_pop`].
     ///
     /// # Parameters
     /// - `address`: the pane.
@@ -636,8 +637,26 @@ impl DogrApp {
         let branch = workspaces::git_branch(facts);
         let path = workspaces::path_label(&pane.cwd);
         let key = format!("pane-head:{address}");
-        let open_key = key.clone();
-        let target = address.to_owned();
+        // What a click on the folder or on the branch does: opens the details, pointing at the line. The line notes
+        // where it is drawn (`key`), so the window's arrow has something to point at. Each text gets its own handler.
+        let (path_target, path_key) = (address.to_owned(), key.clone());
+        let open_path = cx.listener(move |this, _: &ClickEvent, window, cx| {
+            let pop = InfoPop::Pane {
+                address: path_target.clone(),
+                page: Page::Details,
+            };
+            let anchor = this.trigger(&path_key, window);
+            this.open_info(pop, anchor, window, cx);
+        });
+        let (branch_target, branch_key) = (address.to_owned(), key.clone());
+        let open_branch = cx.listener(move |this, _: &ClickEvent, window, cx| {
+            let pop = InfoPop::Pane {
+                address: branch_target.clone(),
+                page: Page::Details,
+            };
+            let anchor = this.trigger(&branch_key, window);
+            this.open_info(pop, anchor, window, cx);
+        });
         // The "more" button: a small square at the right end, lit (accent) while its small window is open or while its
         // pane waits for the other pane of a swap. Its click stops here, so it does not also open the details the line
         // opens. The element notes where it is drawn (`more_key`): the small window and the hint of a swap point at it.
@@ -696,17 +715,7 @@ impl DogrApp {
                 .bg(p.chrome.opacity(PANE_HEAD_FILL))
                 .text_xs()
                 .text_color(p.muted)
-                .hover(|s| s.bg(p.hover).text_color(p.foreground))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    let pop = InfoPop::Pane {
-                        address: target.clone(),
-                        page: Page::Details,
-                    };
-                    let anchor = this.trigger(&open_key, window);
-                    this.open_info(pop, anchor, window, cx);
-                }))
-                .child(self.track(key))
+                .child(self.track(key.clone()))
                 // The folder and the branch each give way (are cut) when the pane is narrow, neither pushes the other out;
                 // together they take what the "more" button leaves.
                 .child(
@@ -715,13 +724,17 @@ impl DogrApp {
                         .min_w_0()
                         .gap_1()
                         .items_center()
-                        .child(self.clipped(
-                            cx,
-                            format!("pane-path:{address}"),
-                            path,
-                            1,
-                            Some(t("pane.details.openHint")),
-                        ))
+                        .child(
+                            self.clipped(
+                                cx,
+                                format!("pane-path:{address}"),
+                                path,
+                                1,
+                                Some(t("pane.details.openHint")),
+                            )
+                            .link()
+                            .on_click(open_path),
+                        )
                         .children(branch.as_ref().map(|_| div().flex_none().child("\u{b7}")))
                         .children(branch.map(|b| {
                             self.clipped(
@@ -731,6 +744,8 @@ impl DogrApp {
                                 1,
                                 Some(t("pane.details.openHint")),
                             )
+                            .link()
+                            .on_click(open_branch)
                         })),
                 )
                 .child(more_button)
