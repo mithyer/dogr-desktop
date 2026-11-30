@@ -38,7 +38,6 @@ use dogr_hc::watch::Watch;
 use dogr_hc::world::{AgentStatus, Connection, MachineWorld, Pane, Space, World};
 use dogr_hc::{Attached, Core, Stream};
 use dogr_term::fonts;
-use dogr_term::images::preview_size;
 use dogr_term::paint::GridFont;
 use dogr_term::view::{PictureClicked, TerminalView};
 use dogr_term::vt::{OptionAsAlt, Theme as TerminalTheme, Vt};
@@ -59,10 +58,12 @@ mod drag_area;
 mod groups_area;
 mod hover_area;
 mod new_area;
+mod preview_area;
 mod spaces_area;
 mod terminal_area;
 use self::hover_area::{AppTip as _, HoverState, Link as _};
 use self::new_area::{MenuPage, NewForm};
+use self::preview_area::Preview;
 use self::spaces_area::Page;
 use self::terminal_area::PendingSplit;
 
@@ -135,6 +136,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(reset, FontReset, None),
     ]);
     pop_window::bind_keys(cx);
+    preview_area::bind_keys(cx);
 }
 
 /// The key caps of the text size shortcuts (larger, smaller, reset), for the settings panel's hint.
@@ -193,16 +195,6 @@ struct PaneTerminal {
     _picture: Subscription,
 }
 
-/// A picture of a terminal shown big in the middle of its pane after a click on it.
-struct Preview {
-    /// The pane whose screen it covers.
-    address: String,
-    /// The uploaded pixels of the picture.
-    image: Arc<RenderImage>,
-    /// The size to draw it at (twice the size on the screen, less if the pane is small), in logical pixels.
-    size: Size<Pixels>,
-}
-
 impl Drop for PaneTerminal {
     fn drop(&mut self) {
         // Leaving the channel tells the core this viewer is gone; the program keeps running there.
@@ -245,9 +237,17 @@ pub struct DogrApp {
     /// The pane whose "swap places" button was pressed: while it is set every pane of the tab waits for a click, the
     /// next one swaps places with this pane and a click anywhere else only ends the wait (see `terminal_area`).
     swapping: Option<String>,
-    /// The picture that was clicked in a terminal, shown big over its pane until a click closes it (see
-    /// `terminal_area`).
+    /// The picture that was clicked in a terminal, shown big over the window until a click or Esc closes it (see
+    /// `preview_area`).
     preview: Option<Preview>,
+    /// The keyboard focus of the preview: it takes the keyboard while it is open, so Esc is its own.
+    preview_focus: FocusHandle,
+    /// The preview was just opened: give it the keyboard at the next frame.
+    preview_focus_pending: bool,
+    /// Pictures of closed previews that the window still has to drop from its atlas (done at the next frame).
+    preview_gone: Vec<Arc<RenderImage>>,
+    /// The size of the window at the last frame (a preview is sized from it when it opens).
+    viewport: Size<Pixels>,
     /// The "add a machine" panel while it is open.
     add: Option<Entity<AddPanel>>,
     /// A problem to show over the terminal column (a failed call or a lost connection); empty while fine.
@@ -450,6 +450,10 @@ impl DogrApp {
             divider_dirty: false,
             swapping: None,
             preview: None,
+            preview_focus: cx.focus_handle(),
+            preview_focus_pending: false,
+            preview_gone: Vec::new(),
+            viewport: Size::default(),
             add: None,
             status: String::new(),
             settings: startup.settings,
@@ -2229,8 +2233,11 @@ impl Render for DogrApp {
         if window.rem_size() != rem {
             window.set_rem_size(rem);
         }
-        // Give the chosen terminal the keyboard once it exists; while the add panel is open its inputs keep it.
+        self.viewport = window.viewport_size();
+        // Give the chosen terminal the keyboard once it exists; while the add panel is open its inputs keep it, and
+        // while a picture is shown big it keeps it.
         if self.focus_pending
+            && self.preview.is_none()
             && !self.pop_open()
             && let Some(view) = self.chosen_view()
         {
@@ -2327,6 +2334,7 @@ impl Render for DogrApp {
             .text_color(p.foreground)
             .text_sm()
             .child(self.columns_view(&columns, window, cx))
+            .children(self.preview_view(window, cx))
             .children(self.swap_hint())
             .children(self.hover_hint())
             .children(self.pop_window(cx))

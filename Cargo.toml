@@ -22,6 +22,8 @@ png = "0.17"
 image = { version = "0.25", default-features = false }
 # Inflates the zlib-compressed raw pixels of a kitty picture that is kept on disk (pure Rust backend).
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# Fingerprints a kitty picture so the same picture sent again is stored once on disk.
+sha2 = "0.10"
 anyhow = "1"
 async-channel = "2"
 libc = "0.2"
@@ -31,3 +33,8 @@ base64 = "0.22"
 # Reads the shared texts table (the iOS app's strings.csv) and tells the system language.
 csv = "1"
 sys-locale = "0.3"
+
+# A picture is fingerprinted when it arrives, on the thread that reads the terminal: even a debug build must not
+# crawl through megabytes at the speed of unoptimised code.
+[profile.dev.package.sha2]
+opt-level = 3

@@ -15,7 +15,12 @@
 //! What is optimised: direct transmission (`t=d`, or no `t`) of PNG (`f=100`) or raw RGB/RGBA (`f=24`/`f=32`,
 //! optionally zlib-compressed with `o=z`), without an image *number* (`I`), when the picture is at least
 //! [`MIN_ORIGINAL_BYTES`] decoded. Everything else (pictures from files with `t=f`/`t=t`/`t=s`, animation frames,
-//! small pictures, anything that does not parse) goes to libghostty unchanged, so it behaves as before.
+//! tiny pictures, anything that does not parse) goes to libghostty unchanged, so it behaves as before.
+//!
+//! The same picture is stored once. Programs that redraw (a file manager's preview, a viewer after a resize) send the
+//! same bytes again and again, and a screenshot may sit in several places; each picture is fingerprinted with SHA-256
+//! when it arrives and, when a file with that content (and the same layout: format, `zlib`, width, height) exists, the
+//! new image id simply points at it. The file goes when the last image id that uses it is gone.
 //!
 //! A stored picture lives exactly as long as the terminal can still show it: [`Pictures::sweep`] drops the file of a
 //! picture that has been placed and has no placement left that one could scroll back to (the rows were pruned from the
@@ -37,12 +42,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// A picture decoded to less than this many bytes (4 per pixel) is left to libghostty.
-pub const MIN_ORIGINAL_BYTES: u64 = 256 * 1024;
+use sha2::{Digest, Sha256};
+
+/// A picture decoded to less than this many bytes (4 per pixel, about 78 x 78 pixels) is left to libghostty: its
+/// stand-in would save next to nothing and a file would cost more than it holds (the owner's rule: under 24 KB stays
+/// in memory).
+pub const MIN_ORIGINAL_BYTES: u64 = 24 * 1024;
 /// The most disk the stored originals of one terminal may take; the oldest go first.
 pub const DISK_BUDGET: u64 = 256 << 20;
-/// The longest side of a stand-in, in pixels.
-pub const STAND_IN_SIDE: u32 = 256;
+/// The longest side of a stand-in, in pixels. libghostty keeps every picture it is given in memory, so the stand-in is
+/// as small as the layout allows: it only has to have the shape of the picture (a placeholder picture is fitted into
+/// its cells by that shape). Ten 2000 x 1500 pictures then cost 7.7 KB there, not 120 MB (256 px side: 2 MB).
+pub const STAND_IN_SIDE: u32 = 16;
 /// The longest side of a picture that is stored (libghostty itself refuses more).
 pub const MAX_SIDE: u32 = 10_000;
 /// The most a stored picture may take decoded (4 bytes a pixel): libghostty's own limit, so a picture it would refuse
@@ -70,7 +81,7 @@ const BASE64: GeneralPurpose = GeneralPurpose::new(
 );
 
 /// How the stored bytes of a picture are laid out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Format {
     /// A PNG file.
     Png,
@@ -83,11 +94,13 @@ pub enum Format {
 /// One picture that is kept on disk.
 #[derive(Debug)]
 pub struct Original {
-    /// A number that is never used twice in one terminal: tells two pictures with the same image id apart.
+    /// A number that is never used twice in one terminal for different content: it names the file, so two image ids
+    /// that point at the same stored picture have the same serial (and share what is decoded from it), and a new
+    /// picture under an old image id has a new one.
     pub serial: u64,
     /// The image id libghostty knows the stand-in by.
     pub id: u32,
-    /// The file that holds the bytes the program sent.
+    /// The file that holds the bytes the program sent (shared by every image id that sent the same picture).
     pub path: PathBuf,
     /// The width of the real picture, in pixels.
     pub width: u32,
@@ -379,12 +392,40 @@ struct Pending {
     size: usize,
 }
 
+/// What makes two transmissions the same picture: the same bytes read the same way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Content {
+    /// SHA-256 of the bytes the program sent (after base64, before any inflating).
+    digest: [u8; 32],
+    /// How the bytes are laid out.
+    format: Format,
+    /// Whether they are zlib-compressed.
+    zlib: bool,
+    /// The width of the picture (the same raw bytes may be a different picture in another shape).
+    width: u32,
+    /// The height of the picture.
+    height: u32,
+}
+
+/// One file of the store and who uses it.
+struct File {
+    /// What the file holds.
+    content: Content,
+    /// Where it is.
+    path: PathBuf,
+    /// Its size on disk.
+    bytes: u64,
+    /// How many image ids point at it; the file is removed when this reaches zero.
+    refs: usize,
+}
+
 /// A stored picture and its latest placement.
 struct Record {
     original: Arc<Original>,
     placed: Option<Placed>,
-    /// The bytes of the file.
-    bytes: u64,
+    /// A number that is never used twice in one terminal for a record (the age queue is checked against it: a record
+    /// that was replaced by the same content under the same id counts as new).
+    stamp: u64,
     /// Whether the picture has been placed at least once: only then does losing its last placement end its life (a
     /// picture that was transmitted and is still waiting for its `a=p` must be kept).
     placed_once: bool,
@@ -408,12 +449,18 @@ pub struct Pictures {
     records: HashMap<u32, Record>,
     /// Whether the terminal shows its alternate screen (set before every write).
     alternate: bool,
-    /// Image id and serial of every stored picture, oldest first (an entry whose serial no longer matches is stale).
+    /// The files by serial.
+    files: HashMap<u64, File>,
+    /// The serial of the file that holds a content.
+    index: HashMap<Content, u64>,
+    /// Image id and stamp of every stored picture, oldest first (an entry whose stamp no longer matches is stale).
     age: VecDeque<(u32, u64)>,
     /// The bytes on disk.
     used: u64,
-    /// The serial of the next picture.
+    /// The serial of the next file.
     next_serial: u64,
+    /// The stamp of the next record.
+    next_stamp: u64,
     /// The next image id for a picture the program did not name.
     next_id: u32,
 }
@@ -441,9 +488,12 @@ impl Pictures {
             pending: None,
             records: HashMap::new(),
             alternate: false,
+            files: HashMap::new(),
+            index: HashMap::new(),
             age: VecDeque::new(),
             used: 0,
             next_serial: 1,
+            next_stamp: 1,
             next_id: OWN_ID_BASE,
         })
     }
@@ -483,6 +533,16 @@ impl Pictures {
     /// The bytes the originals take on disk (for tests).
     pub fn disk_used(&self) -> u64 {
         self.used
+    }
+
+    /// How many files the originals are in (for tests): fewer than [`Pictures::len`] when pictures are shared.
+    pub fn file_count(&self) -> usize {
+        self.files.len()
+    }
+
+    /// How many entries the age queue holds (for tests: stale ones are cleaned out now and then).
+    pub fn age_len(&self) -> usize {
+        self.age.len()
     }
 
     /// Runs bytes from the program through the filter.
@@ -748,13 +808,43 @@ impl Pictures {
             Some(id) if id != 0 => id,
             _ => self.own_id(),
         };
-        // The old picture of this id is replaced; then make room for the new one.
-        self.forget(id);
-        self.make_room(bytes);
-        let serial = self.next_serial;
-        let path = self.options.dir.join(serial.to_string());
-        std::fs::write(&path, &data).ok()?;
-        self.next_serial += 1;
+        let content = Content {
+            digest: Sha256::digest(&data).into(),
+            format,
+            zlib,
+            width,
+            height,
+        };
+        let (serial, path) = if let Some(&serial) = self.index.get(&content) {
+            // The same picture is already stored (a redraw, or the same picture in another place): point at that
+            // file. The new reference is taken before the old picture of this id is let go, because that may be the
+            // very same file.
+            let file = self.files.get_mut(&serial)?;
+            file.refs += 1;
+            let path = file.path.clone();
+            self.forget(id);
+            (serial, path)
+        } else {
+            // A new picture: the old picture of this id is replaced, then room is made for the new file.
+            self.forget(id);
+            self.make_room(bytes);
+            let serial = self.next_serial;
+            let path = self.options.dir.join(serial.to_string());
+            std::fs::write(&path, &data).ok()?;
+            self.next_serial += 1;
+            self.files.insert(
+                serial,
+                File {
+                    content,
+                    path: path.clone(),
+                    bytes,
+                    refs: 1,
+                },
+            );
+            self.index.insert(content, serial);
+            self.used += bytes;
+            (serial, path)
+        };
 
         // The stand-in keeps the shape of the picture and is at most `STAND_IN_SIDE` on its longer side.
         let longest = width.max(height);
@@ -801,18 +891,25 @@ impl Pictures {
             zlib,
             stand_in,
         });
+        let stamp = self.next_stamp;
+        self.next_stamp += 1;
         self.records.insert(
             id,
             Record {
                 original,
                 placed_once: placed.is_some(),
                 placed,
-                bytes,
+                stamp,
                 alternate: self.alternate,
             },
         );
-        self.age.push_back((id, serial));
-        self.used += bytes;
+        self.age.push_back((id, stamp));
+        // A picture that is sent again and again leaves a stale entry each time: keep the queue near the real size.
+        if self.age.len() > self.records.len() * 4 + 64 {
+            let records = &self.records;
+            self.age
+                .retain(|(id, stamp)| records.get(id).is_some_and(|r| r.stamp == *stamp));
+        }
         Some(stand_in_command(&stand, stand_in))
     }
 
@@ -910,25 +1007,33 @@ impl Pictures {
         }
     }
 
-    /// Drops the stored picture of image id `id` (its file goes too).
+    /// Drops the stored picture of image id `id` (its file goes too, when no other image id uses it).
     fn forget(&mut self, id: u32) {
-        if let Some(record) = self.records.remove(&id) {
-            self.used = self.used.saturating_sub(record.bytes);
-            let _ = std::fs::remove_file(&record.original.path);
+        let Some(record) = self.records.remove(&id) else {
+            return;
+        };
+        let serial = record.original.serial;
+        let Some(file) = self.files.get_mut(&serial) else {
+            return;
+        };
+        file.refs = file.refs.saturating_sub(1);
+        if file.refs == 0
+            && let Some(file) = self.files.remove(&serial)
+        {
+            self.index.remove(&file.content);
+            self.used = self.used.saturating_sub(file.bytes);
+            let _ = std::fs::remove_file(&file.path);
         }
     }
 
-    /// Drops the oldest pictures until `bytes` more fit in the budget.
+    /// Drops the oldest pictures until `bytes` more fit in the budget (a picture whose file is shared frees nothing
+    /// until its last user goes, so more may have to go).
     fn make_room(&mut self, bytes: u64) {
         while self.used + bytes > self.options.budget {
-            let Some((id, serial)) = self.age.pop_front() else {
+            let Some((id, stamp)) = self.age.pop_front() else {
                 break;
             };
-            if self
-                .records
-                .get(&id)
-                .is_some_and(|r| r.original.serial == serial)
-            {
+            if self.records.get(&id).is_some_and(|r| r.stamp == stamp) {
                 self.forget(id);
             }
         }
@@ -1437,6 +1542,28 @@ mod tests {
         let stand_in = kept.memory().unwrap().image_bytes;
         assert!(real >= 3_000_000, "{real}");
         assert!(stand_in * 10 < real, "{stand_in} against {real}");
+        // The stand-in is a few hundred bytes and keeps the shape of the picture (1000 x 800 is 5 : 4).
+        assert!(
+            stand_in <= u64::from(STAND_IN_SIDE * STAND_IN_SIDE * 4),
+            "{stand_in}"
+        );
+        let shape = picture.original.stand_in;
+        assert_eq!(shape.0, STAND_IN_SIDE);
+        assert_eq!(u64::from(shape.1), (u64::from(STAND_IN_SIDE) * 4 + 2) / 5);
+    }
+
+    #[test]
+    fn ten_big_pictures_cost_libghostty_a_few_kilobytes() {
+        let (_, mut kept) = pair("ten");
+        for n in 0..10u32 {
+            kept.write(&transmit(&format!("i={}", 20 + n), &png_bytes(1000, 750)));
+        }
+        let stand_ins = kept.memory().unwrap().image_bytes;
+        assert_eq!(
+            stand_ins,
+            10 * 16 * 12 * 4,
+            "ten stand-ins of 16 x 12 pixels"
+        );
     }
 
     /// A burst of pictures sent in chunks with text between them, sweeping after every write (as the
@@ -1598,17 +1725,136 @@ mod tests {
     fn the_disk_budget_drops_the_oldest_picture() {
         let mut kept = crate::vt::Vt::new(40, 20);
         let mut o = options("budget", 0);
-        o.budget = 3 * png_bytes(64, 64).len() as u64 + 10;
+        // Five different pictures (the same one sent five times would be stored once), room for about three.
+        o.budget = 3 * png_bytes(64, 65).len() as u64 + 10;
         assert!(kept.keep_pictures(o));
         kept.resize(40, 20, 8, 16);
         for id in 1..=5 {
-            kept.write(&transmit(&format!("i={id}"), &png_bytes(64, 64)));
+            kept.write(&transmit(&format!("i={id}"), &png_bytes(64, 60 + id)));
         }
         assert!(
             kept.picture(1).is_none() && kept.picture(2).is_none(),
             "the oldest are gone"
         );
         assert!(kept.picture(5).is_some());
+    }
+
+    /// A kept terminal's store (for the tests of what is stored).
+    fn store_of(vt: &crate::vt::Vt) -> &Pictures {
+        vt.pictures().expect("the terminal keeps pictures")
+    }
+
+    #[test]
+    fn the_same_picture_sent_again_is_stored_once() {
+        let mut kept = crate::vt::Vt::new(40, 20);
+        assert!(kept.keep_pictures(options("same-again", 0)));
+        kept.resize(40, 20, 8, 16);
+        let png = png_bytes(64, 64);
+        kept.write(&transmit("i=1", &png));
+        let first = kept.picture(1).unwrap().original.serial;
+        let one_file = store_of(&kept).disk_used();
+        // A viewer that redraws sends the very same bytes again, many times.
+        for _ in 0..20 {
+            kept.write(&transmit("i=1", &png));
+        }
+        let again = kept.picture(1).unwrap();
+        assert_eq!(again.original.serial, first, "still the one file");
+        assert_eq!(store_of(&kept).file_count(), 1);
+        assert_eq!(store_of(&kept).disk_used(), one_file);
+        assert!(again.original.path.exists());
+        assert_eq!(kept.placements().len(), 1, "libghostty has its stand-in");
+        // The age queue does not grow without limit either.
+        assert!(store_of(&kept).age_len() <= 4 + 64);
+    }
+
+    #[test]
+    fn two_image_ids_with_the_same_picture_share_a_file_until_the_last_is_gone() {
+        let mut kept = crate::vt::Vt::new(40, 20);
+        assert!(kept.keep_pictures(options("two-ids", 0)));
+        kept.resize(40, 20, 8, 16);
+        let png = png_bytes(64, 64);
+        kept.write(&transmit("i=1", &png));
+        kept.write(&transmit("i=2", &png));
+        let (a, b) = (kept.picture(1).unwrap(), kept.picture(2).unwrap());
+        assert_eq!(a.original.serial, b.original.serial);
+        assert_eq!(a.original.path, b.original.path);
+        assert_eq!(
+            (store_of(&kept).len(), store_of(&kept).file_count()),
+            (2, 1)
+        );
+        // Another picture under id 1 lets go of the shared file, but id 2 still needs it.
+        kept.write(&transmit("i=1", &png_bytes(64, 70)));
+        assert!(b.original.path.exists());
+        assert_eq!(store_of(&kept).file_count(), 2);
+        assert_ne!(kept.picture(1).unwrap().original.serial, b.original.serial);
+        // Now id 2 changes too: the first file has no user left and goes.
+        kept.write(&transmit("i=2", &png_bytes(64, 71)));
+        assert!(!b.original.path.exists());
+        assert_eq!(store_of(&kept).file_count(), 2);
+        assert_eq!(store_of(&kept).len(), 2);
+    }
+
+    #[test]
+    fn the_same_bytes_in_another_shape_are_another_picture() {
+        let mut kept = crate::vt::Vt::new(40, 20);
+        assert!(kept.keep_pictures(options("shapes", 0)));
+        kept.resize(40, 20, 8, 16);
+        let pixels = vec![9u8; 100 * 50 * 4];
+        let send = |id: u32, s: u32, v: u32| {
+            let mut out = format!("\x1b_Ga=t,f=32,s={s},v={v},i={id};").into_bytes();
+            out.extend_from_slice(BASE64.encode(&pixels).as_bytes());
+            out.extend_from_slice(b"\x1b\\");
+            out
+        };
+        kept.write(&send(1, 100, 50));
+        kept.write(&send(2, 50, 100));
+        kept.write(&send(3, 100, 50));
+        let serial = |id| kept.picture(id).unwrap().original.serial;
+        assert_ne!(serial(1), serial(2), "a tall picture is not a wide one");
+        assert_eq!(serial(1), serial(3));
+        assert_eq!(store_of(&kept).file_count(), 2);
+    }
+
+    #[test]
+    fn a_picture_that_is_already_stored_costs_no_room_in_the_budget() {
+        let mut kept = crate::vt::Vt::new(40, 20);
+        let mut o = options("shared-budget", 0);
+        let png = png_bytes(64, 64);
+        o.budget = png.len() as u64 + 10;
+        assert!(kept.keep_pictures(o));
+        kept.resize(40, 20, 8, 16);
+        for id in 1..=6 {
+            kept.write(&transmit(&format!("i={id}"), &png));
+        }
+        assert_eq!(
+            store_of(&kept).len(),
+            6,
+            "all six share the one file that fits"
+        );
+        assert_eq!(store_of(&kept).file_count(), 1);
+    }
+
+    #[test]
+    fn small_pictures_are_stored_too_but_under_24_kb_are_not() {
+        let mut kept = crate::vt::Vt::new(40, 20);
+        let o = Options {
+            dir: std::env::temp_dir()
+                .join(format!("dogr-pictures-test-{}-small", std::process::id())),
+            min_original: MIN_ORIGINAL_BYTES,
+            budget: DISK_BUDGET,
+        };
+        assert!(kept.keep_pictures(o));
+        kept.resize(40, 20, 8, 16);
+        // 80 x 80 pixels: 25,600 bytes decoded, just over 24 KB (the old limit was 256 KB).
+        kept.write(&transmit("i=1", &png_bytes(80, 80)));
+        assert!(kept.picture(1).is_some(), "a small picture is stored");
+        // 60 x 60 pixels: 14,400 bytes, under 24 KB: not worth a file.
+        kept.write(&transmit("i=2", &png_bytes(60, 60)));
+        assert!(
+            kept.picture(2).is_none(),
+            "a tiny picture stays in libghostty"
+        );
+        assert_eq!(kept.placements().len(), 2);
     }
 
     #[test]

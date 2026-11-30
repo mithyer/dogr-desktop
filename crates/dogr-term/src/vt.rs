@@ -1526,6 +1526,12 @@ impl Vt {
         self.pictures.as_ref()?.picture(id)
     }
 
+    /// DOGR: the picture store of this terminal, if it keeps pictures (the tests look at what it holds).
+    // TEST:pictures::tests[the_same_picture_sent_again_is_stored_once]
+    pub fn pictures(&self) -> Option<&crate::pictures::Pictures> {
+        self.pictures.as_deref()
+    }
+
     /// DOGR: drops the stored pictures this terminal can no longer show (see `Pictures::sweep`). The terminal view
     /// calls it before it draws; it does nothing unless bytes or a resize came in since the last call.
     ///

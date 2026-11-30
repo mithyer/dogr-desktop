@@ -13,13 +13,14 @@
 //! public API and for one view per `Entity` instead of herdr-app's shared `Rc<RefCell<Grid>>`.
 use crate::cell_metrics::{CellMetrics, measure};
 use crate::fonts;
-use crate::images::{DrawnImage, ImageCache, picture_at};
+use crate::images::{DrawnImage, ImageCache, Whole, picture_at};
 use crate::input::{
     Composition, GridSize, Shortcut, mouse_mods, scroll_delta_steps, scroll_mouse_bytes,
     selection_scroll_lines, shortcut, track_mouse_button,
 };
 use crate::keys::key_bytes;
 use crate::paint::{GridFont, hsla_of, paint_frame, paint_marked};
+use crate::pictures::Decoded;
 use crate::scrollbar;
 use crate::vt::{Compression, Select, Theme, Vt, theme};
 use ghostty_sys::*;
@@ -79,18 +80,19 @@ pub fn device_cell(cell: Size<Pixels>, scale: f32) -> (u32, u32) {
     (device(cell.width), device(cell.height))
 }
 /// A click on a picture the program drew (the program does not track the mouse): the view says so and leaves what to
-/// show to the app, which owns the layers over the pane.
+/// show to the app, which owns the layers over the window.
 ///
 /// Subscribe to it with `cx.subscribe(&view, ..)`.
 // TEST:images::tests[a_click_hits_the_topmost_picture_over_the_text]
 #[derive(Clone)]
 pub struct PictureClicked {
-    /// The uploaded pixels of the picture, as drawn (cropped to the part that is visible).
+    /// The uploaded pixels of the picture, as drawn (cropped to the part that is visible, at the size it has on the
+    /// screen): what to show until the real picture is loaded.
     pub image: Arc<RenderImage>,
-    /// The size the picture has on the screen, in logical pixels.
-    pub size: Size<Pixels>,
-    /// The size of the area the screen is drawn in (the view's bounds), in logical pixels.
-    pub area: Size<Pixels>,
+    /// The real picture, whole (see [`Whole::load`]).
+    pub whole: Whole,
+    /// Device pixels per logical pixel on the screen the click was on.
+    pub scale: f32,
 }
 impl EventEmitter<PictureClicked> for TerminalView {}
 
@@ -529,19 +531,43 @@ impl TerminalView {
         ) {
             // The program took the click: an old selection ends, so a copy cannot repeat it.
             self.clear_selection(cx);
-        } else if let Some(clicked) =
-            picture_at(&self.pictures, self.origin, ev.position).map(|drawn| PictureClicked {
-                image: drawn.image.clone(),
-                size: drawn.bounds.size,
-                area: self.area,
-            })
-        {
+        } else if let Some(clicked) = self.clicked_picture(ev.position) {
             // A picture over the text is not text: no selection starts on it, an old one ends.
             self.clear_selection(cx);
             cx.emit(clicked);
         } else {
             self.start_selection(ev.position, cx);
         }
+    }
+    /// The picture under a pointer position with what a preview needs of it.
+    ///
+    /// # Parameters
+    /// - `position`: the pointer, in window pixels.
+    ///
+    /// # Returns
+    /// The click, or `None` when no picture is there (or libghostty no longer holds the pixels of one it holds).
+    // TEST:images::tests[a_click_hits_the_topmost_picture_over_the_text]
+    fn clicked_picture(&self, position: Point<Pixels>) -> Option<PictureClicked> {
+        let drawn = picture_at(&self.pictures, self.origin, position)?;
+        let whole = match &drawn.stored {
+            Some(original) => Whole::Stored(original.clone()),
+            None => {
+                // libghostty holds this one whole: read it now (a picture it holds is small).
+                let (width, height, bgra) = self
+                    .vt
+                    .image_bgra(drawn.image_id, [0, 0, u32::MAX, u32::MAX])?;
+                Whole::Held(Arc::new(Decoded {
+                    width,
+                    height,
+                    bgra,
+                }))
+            }
+        };
+        Some(PictureClicked {
+            image: drawn.image.clone(),
+            whole,
+            scale: self.scale,
+        })
     }
     /// A right or middle button press: only a program that tracks the mouse gets it (a menu comes later).
     fn other_down(&mut self, ev: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {

@@ -39,6 +39,10 @@ pub struct DrawnImage {
     pub bounds: Bounds<Pixels>,
     /// The uploaded pixels (BGRA, already cropped to what the placement shows).
     pub image: Arc<RenderImage>,
+    /// The id libghostty knows the image by (a click on the picture reads the whole picture with it).
+    pub image_id: u32,
+    /// The real picture when it is kept on disk (see [`crate::pictures`]); `None` when libghostty holds it whole.
+    pub stored: Option<Arc<Original>>,
 }
 
 /// A size in device pixels: width and height.
@@ -475,27 +479,97 @@ pub fn picture_at(
         })
 }
 
-/// The size of a clicked picture's preview: [`PREVIEW_FACTOR`] times the size on the screen, but never bigger than
-/// the area it is shown in (less the margin on every side); the shape of the picture is kept.
+/// The free space kept around a preview on every side of the window, in logical pixels.
+pub const PREVIEW_MARGIN: f32 = 24.0;
+
+/// The size of a clicked picture's preview: as big as the window allows (less the margin on every side), but never
+/// more than [`PREVIEW_FACTOR`] times the size the picture has when one of its pixels is one device pixel. The shape
+/// of the picture is kept.
 ///
 /// # Parameters
-/// - `picture`: the size on the screen, in logical pixels.
-/// - `area`: the room the preview may fill (the pane's screen), in logical pixels.
-/// - `margin`: space to leave free on every side of the area, in logical pixels.
+/// - `original`: the real picture's width and height, in pixels.
+/// - `scale`: device pixels per logical pixel (2 on a retina screen).
+/// - `window`: the size of the window, in logical pixels.
+/// - `margin`: space to leave free on every side of the window, in logical pixels.
 ///
 /// # Returns
 /// The size of the preview, in logical pixels (at least 1 x 1).
-// TEST:images::tests[the_preview_is_twice_as_big_unless_the_pane_is_too_small]
-pub fn preview_size(picture: Size<Pixels>, area: Size<Pixels>, margin: f32) -> Size<Pixels> {
+// TEST:images::tests[the_preview_fills_the_window_but_a_small_picture_is_enlarged_only_twice]
+pub fn preview_fit(
+    original: (u32, u32),
+    scale: f32,
+    window: Size<Pixels>,
+    margin: f32,
+) -> Size<Pixels> {
+    let scale = scale.max(0.1);
+    // One pixel of the picture on one device pixel, times the factor.
     let (w, h) = (
-        f32::from(picture.width) * PREVIEW_FACTOR,
-        f32::from(picture.height) * PREVIEW_FACTOR,
+        original.0.max(1) as f32 / scale * PREVIEW_FACTOR,
+        original.1.max(1) as f32 / scale * PREVIEW_FACTOR,
     );
-    let room_w = (f32::from(area.width) - 2.0 * margin).max(1.0);
-    let room_h = (f32::from(area.height) - 2.0 * margin).max(1.0);
+    let room_w = (f32::from(window.width) - 2.0 * margin).max(1.0);
+    let room_h = (f32::from(window.height) - 2.0 * margin).max(1.0);
     // One shrink factor for both sides keeps the shape; it never enlarges beyond the factor above.
-    let fit = (room_w / w.max(1.0)).min(room_h / h.max(1.0)).min(1.0);
+    let fit = (room_w / w).min(room_h / h).min(1.0);
     size(px((w * fit).max(1.0)), px((h * fit).max(1.0)))
+}
+
+/// The real picture behind a clicked one: what a preview is made from.
+#[derive(Clone)]
+pub enum Whole {
+    /// Kept on disk: it is read and decoded when it is asked for.
+    Stored(Arc<Original>),
+    /// Held by libghostty: the pixels were read when the picture was clicked.
+    Held(Arc<Decoded>),
+}
+
+impl Whole {
+    /// The picture's own size.
+    ///
+    /// # Returns
+    /// Width and height in pixels.
+    pub fn size(&self) -> (u32, u32) {
+        match self {
+            Whole::Stored(original) => (original.width, original.height),
+            Whole::Held(decoded) => (decoded.width, decoded.height),
+        }
+    }
+
+    /// The whole picture at about `fit` (never made bigger than it is). Reading and scaling a big picture takes a
+    /// while: call it off the screen's thread.
+    ///
+    /// # Parameters
+    /// - `fit`: the size to make it, in device pixels.
+    ///
+    /// # Returns
+    /// The pixels (BGRA), or why the picture could not be read.
+    // TEST:images::tests[a_clicked_picture_is_loaded_whole_at_the_size_asked_for]
+    pub fn load(&self, fit: (u32, u32)) -> Result<Decoded, String> {
+        match self {
+            Whole::Stored(original) => crate::pictures::decode(original).map(|d| scaled(d, fit)),
+            Whole::Held(decoded) => Ok(scaled(
+                Decoded {
+                    width: decoded.width,
+                    height: decoded.height,
+                    bgra: decoded.bgra.clone(),
+                },
+                fit,
+            )),
+        }
+    }
+}
+
+/// Makes the engine's picture of a decoded one.
+///
+/// # Parameters
+/// - `decoded`: the pixels, BGRA.
+///
+/// # Returns
+/// The picture ready to draw, or `None` when the bytes do not fit the size.
+pub fn render_image(decoded: Decoded) -> Option<Arc<RenderImage>> {
+    // The bytes are already BGRA, the order the engine uploads; `RgbaImage` only carries them.
+    let buf = image::RgbaImage::from_raw(decoded.width, decoded.height, decoded.bgra)?;
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(buf)])))
 }
 
 impl ImageCache {
@@ -584,6 +658,8 @@ impl ImageCache {
                     below: is_below(p),
                     bounds: Bounds::new(point(px(x), px(y)), size(px(w), px(h))),
                     image: image.clone(),
+                    image_id: p.image,
+                    stored: stored.as_ref().map(|s| s.original.clone()),
                 });
             }
         }
@@ -635,7 +711,7 @@ mod tests {
     // Explicit imports: `use super::*` would also bring the toolkit's own `test` attribute, which shadows `#[test]`.
     use super::{
         Decoded, DrawnImage, ImageCache, Placed, Placement, Vt, crop_rect, fit_size, is_below,
-        near_size, original_rect, picture_at, placement_rect, preview_size, scaled, take_orphans,
+        near_size, original_rect, picture_at, placement_rect, preview_fit, scaled, take_orphans,
     };
     use gpui_kit::{Bounds, RenderImage, point, px, size};
     use std::sync::Arc;
@@ -648,6 +724,8 @@ mod tests {
             image: Arc::new(RenderImage::new(vec![image::Frame::new(
                 image::RgbaImage::new(1, 1),
             )])),
+            image_id: 1,
+            stored: None,
         }
     }
 
@@ -672,24 +750,56 @@ mod tests {
     }
 
     #[test]
-    fn the_preview_is_twice_as_big_unless_the_pane_is_too_small() {
-        // Room to spare: exactly twice.
-        let big = size(px(800.0), px(600.0));
+    fn the_preview_fills_the_window_but_a_small_picture_is_enlarged_only_twice() {
+        let window = size(px(1000.0), px(800.0));
+        // A small picture on a plain screen: twice its size, the window has room to spare.
         assert_eq!(
-            preview_size(size(px(120.0), px(60.0)), big, 16.0),
+            preview_fit((120, 60), 1.0, window, 24.0),
             size(px(240.0), px(120.0))
         );
-        // Too wide for the pane: shrunk to fit inside the margins, the shape kept.
-        let narrow = size(px(200.0), px(600.0));
-        let fitted = preview_size(size(px(120.0), px(60.0)), narrow, 16.0);
-        assert_eq!(fitted, size(px(168.0), px(84.0)));
-        // Too tall: the height decides.
-        let low = size(px(800.0), px(100.0));
-        let fitted = preview_size(size(px(120.0), px(60.0)), low, 10.0);
-        assert_eq!(fitted, size(px(160.0), px(80.0)));
-        // A pane with no room at all still gives a picture that can be drawn.
-        let tiny = preview_size(size(px(120.0), px(60.0)), size(px(10.0), px(10.0)), 16.0);
+        // On a retina screen one picture pixel is half a logical pixel: twice that is the picture's pixel size.
+        assert_eq!(
+            preview_fit((120, 60), 2.0, window, 24.0),
+            size(px(120.0), px(60.0))
+        );
+        // A big picture fills the window less the margin on every side, the shape kept (wide: the width decides).
+        assert_eq!(
+            preview_fit((4000, 2000), 1.0, window, 24.0),
+            size(px(952.0), px(476.0))
+        );
+        // A tall one: the height decides.
+        let tall = preview_fit((1000, 3000), 1.0, window, 24.0);
+        assert!((f32::from(tall.width) - 250.666_66).abs() < 0.01);
+        assert!((f32::from(tall.height) - 752.0).abs() < 0.01);
+        // A window with no room at all still gives a picture that can be drawn.
+        let tiny = preview_fit((120, 60), 1.0, size(px(10.0), px(10.0)), 24.0);
         assert!(f32::from(tiny.width) >= 1.0 && f32::from(tiny.height) >= 1.0);
+    }
+
+    #[test]
+    fn a_clicked_picture_is_loaded_whole_at_the_size_asked_for() {
+        // Held by libghostty: the pixels are in hand, and are scaled down to the size asked for.
+        let pixels = Decoded {
+            width: 40,
+            height: 20,
+            bgra: vec![7; 40 * 20 * 4],
+        };
+        let held = super::Whole::Held(Arc::new(pixels));
+        assert_eq!(held.size(), (40, 20));
+        let small = held.load((20, 10)).unwrap();
+        assert_eq!((small.width, small.height), (20, 10));
+        // Never made bigger than it is.
+        let same = held.load((400, 200)).unwrap();
+        assert_eq!((same.width, same.height), (40, 20));
+        // Kept on disk: the file is read and scaled.
+        let mut vt = keeping_terminal("whole-click");
+        vt.write(&show_png(8, 400, 200, ",c=10,r=3"));
+        let stored = vt.picture(8).expect("the picture is stored").original;
+        let whole = super::Whole::Stored(stored);
+        assert_eq!(whole.size(), (400, 200));
+        let loaded = whole.load((100, 50)).unwrap();
+        assert_eq!((loaded.width, loaded.height), (100, 50));
+        assert!(super::render_image(loaded).is_some());
     }
 
     /// A placement with the fields the geometry reads.

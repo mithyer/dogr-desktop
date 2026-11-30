@@ -18,6 +18,8 @@ tracing.workspace = true
 # The picture store reads the base64 text of a kitty picture and inflates zlib-compressed pixels.
 base64.workspace = true
 flate2.workspace = true
+# Fingerprint of a picture, to store the same picture once.
+sha2.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 # Asks whether the process that left a picture folder behind still runs.
