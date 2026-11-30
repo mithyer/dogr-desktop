@@ -5,6 +5,10 @@
 //! that list into rectangles in logical pixels and keeps one uploaded [`RenderImage`] per picture, so a picture that
 //! stays on screen is uploaded once and not at every frame. The drawing itself is in [`crate::paint::paint_frame`].
 //!
+//! A picture kept on disk (see [`crate::pictures`]) is decoded by a thread and scaled to the size it is drawn at, so
+//! memory follows what is on the screen and not the size of the file; an upload that is no longer drawn is handed
+//! back ([`ImageCache::take_gone`], [`take_orphans`]) so that the window can free it.
+//!
 //! DOGR: follows the image part of `paint_grid` in herdr-app `src/terminal.rs` at 2d1464e (Apache-2.0, see NOTICE),
 //! rewritten as a cache type and a pure geometry function with tests. One difference: the offset of a direct placement
 //! is divided by the scale like its size (herdr-app adds it as it is; the core never sets it, so nothing changes).
@@ -13,11 +17,18 @@ use crate::pictures::{Decoded, Original, Placed};
 use crate::vt::{Placement, Vt};
 use gpui_kit::*;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 
-/// How many bytes of decoded pictures that are no longer on screen are kept (so scrolling back is quick).
+/// How many bytes of picture copies that are no longer on screen are kept (so scrolling back is quick).
 const RETAINED_BYTES: usize = 64 << 20;
+
+/// Two sizes of the same picture count as one when they differ by no more than this share (a rounding wobble must
+/// not make a new copy at every step of a scroll).
+const SIZE_SLACK: f32 = 0.02;
+
+/// Uploaded pictures whose owner is gone (a closed pane): a window has to drop them from its atlas.
+static ORPHANS: Mutex<Vec<Arc<RenderImage>>> = Mutex::new(Vec::new());
 
 /// One picture ready to paint.
 #[derive(Clone)]
@@ -30,28 +41,49 @@ pub struct DrawnImage {
     pub image: Arc<RenderImage>,
 }
 
-/// What identifies the pixels of one placement: the image, its generation, the cropped part and the serial of the
-/// stored original behind it (0 when libghostty holds the real picture).
-type Key = (u32, u64, [u32; 4], u64);
+/// A size in device pixels: width and height.
+type Fit = (u32, u32);
 
-/// What the decoding thread of one stored picture has done so far.
+/// What identifies the pixels of one placement: the image, its generation, the cropped part, the serial of the
+/// stored original behind it (0 when libghostty holds the real picture) and the size of the copy it was cut from
+/// (`(0, 0)` for a picture libghostty holds).
+type Key = (u32, u64, [u32; 4], u64, Fit);
+
+/// What the decoding thread has done so far for one stored picture at one size.
 enum Slot {
-    /// A thread is reading and decoding the file.
+    /// The picture is queued or being read, decoded and scaled.
     Loading,
-    /// The picture is decoded; `used` is the frame it was last drawn in.
+    /// The scaled copy is ready; `used` is the frame it was last drawn in.
     Ready { decoded: Arc<Decoded>, used: u64 },
     /// The file could not be decoded (the stand-in stays blank).
     Failed,
 }
 
-/// The stored pictures (see [`crate::pictures`]) that are being decoded or are decoded, by serial.
+/// A request to the decoding thread.
+struct Job {
+    /// The stored picture.
+    original: Arc<Original>,
+    /// The size of the whole picture to make.
+    fit: Fit,
+}
+
+/// The answer of the decoding thread: which picture, at which size, and the pixels or the reason it failed.
+type Answer = (u64, Fit, Result<Decoded, String>);
+
+/// The stored pictures (see [`crate::pictures`]) that are being decoded or are decoded, by serial and size.
+///
+/// A picture is never kept at its full size: the thread decodes the file, scales the whole picture to the size it is
+/// drawn at (device pixels) and hands that copy back, so a 2000 x 1500 picture shown in a few cells costs a few
+/// kilobytes and not the 12 MB of its pixels.
 struct Originals {
-    /// The state of each picture.
-    slots: HashMap<u64, Slot>,
-    /// Where the decoding threads put their result.
-    results: Sender<(u64, Result<Decoded, String>)>,
-    /// Where the results arrive.
-    arrived: Receiver<(u64, Result<Decoded, String>)>,
+    /// The state of each picture at each size.
+    slots: HashMap<(u64, Fit), Slot>,
+    /// The queue of the decoding thread; made at the first request.
+    jobs: Option<Sender<Job>>,
+    /// Where the thread puts its answers.
+    results: Sender<Answer>,
+    /// Where the answers arrive.
+    arrived: Receiver<Answer>,
     /// The number of the current frame.
     frame: u64,
 }
@@ -61,6 +93,7 @@ impl Default for Originals {
         let (results, arrived) = channel();
         Originals {
             slots: HashMap::new(),
+            jobs: None,
             results,
             arrived,
             frame: 0,
@@ -68,11 +101,94 @@ impl Default for Originals {
     }
 }
 
+/// Whether two sizes are the same picture size up to a rounding wobble.
+///
+/// # Parameters
+/// - `a`, `b`: sizes in device pixels.
+///
+/// # Returns
+/// `true` when both sides differ by at most two pixels or [`SIZE_SLACK`] of the side.
+// TEST:images::tests[sizes_within_a_rounding_wobble_are_one_size]
+pub fn near_size(a: (u32, u32), b: (u32, u32)) -> bool {
+    let near = |x: u32, y: u32| {
+        let slack = (x.max(y) as f32 * SIZE_SLACK).max(2.0);
+        x.abs_diff(y) as f32 <= slack
+    };
+    near(a.0, b.0) && near(a.1, b.1)
+}
+
+/// The size to make the whole of a stored picture so that it is drawn 1 : 1 in `rect` (never bigger than the
+/// picture itself: a picture is not stretched in memory).
+///
+/// # Parameters
+/// - `source`: the part of the stand-in the placement shows, `[x, y, width, height]` in stand-in pixels.
+/// - `stand_in`: width and height of the stand-in.
+/// - `rect`: where the part goes, `[left, top, width, height]` in logical pixels.
+/// - `scale`: device pixels per logical pixel.
+/// - `original`: width and height of the real picture.
+///
+/// # Returns
+/// The width and height of the whole picture in device pixels, at least 1 x 1 and at most `original`.
+// TEST:images::tests[a_picture_is_made_the_size_it_is_drawn_at]
+pub fn fit_size(
+    source: [u32; 4],
+    stand_in: (u32, u32),
+    rect: [f32; 4],
+    scale: f32,
+    original: (u32, u32),
+) -> Fit {
+    if source[2] == 0 || source[3] == 0 {
+        return original;
+    }
+    // Device pixels per stand-in pixel, from the part that is shown; the whole picture is that many times its size.
+    let side = |whole: u32, part: u32, drawn: f32, max: u32| {
+        let value = (whole as f32 * drawn * scale / part as f32).round();
+        value.clamp(1.0, max.max(1) as f32) as u32
+    };
+    (
+        side(stand_in.0, source[2], rect[2], original.0),
+        side(stand_in.1, source[3], rect[3], original.1),
+    )
+}
+
+/// Scales a decoded picture to `fit` (a picture is never made bigger).
+///
+/// # Parameters
+/// - `decoded`: the whole picture.
+/// - `fit`: the size to make it, in pixels.
+///
+/// # Returns
+/// The picture at that size; `decoded` itself when it already is that small or smaller.
+// TEST:images::tests[a_picture_is_made_the_size_it_is_drawn_at]
+pub fn scaled(decoded: Decoded, fit: Fit) -> Decoded {
+    let (w, h) = (
+        fit.0.min(decoded.width).max(1),
+        fit.1.min(decoded.height).max(1),
+    );
+    if (w, h) == (decoded.width, decoded.height) {
+        return decoded;
+    }
+    // The bytes are BGRA; resizing treats the four channels alike, so the order does not matter.
+    let Some(buf) = image::RgbaImage::from_raw(decoded.width, decoded.height, decoded.bgra) else {
+        return Decoded {
+            width: 1,
+            height: 1,
+            bgra: vec![0; 4],
+        };
+    };
+    let small = image::imageops::resize(&buf, w, h, image::imageops::FilterType::Triangle);
+    Decoded {
+        width: w,
+        height: h,
+        bgra: small.into_raw(),
+    }
+}
+
 impl Originals {
     /// Starts a frame: takes in the pictures whose decoding has finished.
     fn begin(&mut self) {
         self.frame += 1;
-        while let Ok((serial, result)) = self.arrived.try_recv() {
+        while let Ok((serial, fit, result)) = self.arrived.try_recv() {
             let slot = match result {
                 Ok(decoded) => Slot::Ready {
                     decoded: Arc::new(decoded),
@@ -83,37 +199,75 @@ impl Originals {
                     Slot::Failed
                 }
             };
-            self.slots.insert(serial, slot);
+            self.slots.insert((serial, fit), slot);
         }
     }
 
-    /// The decoded picture, or `None` (and a thread started to decode it) while it is not ready.
-    fn get(&mut self, original: &Arc<Original>) -> Option<Arc<Decoded>> {
-        match self.slots.get_mut(&original.serial) {
-            Some(Slot::Ready { decoded, used }) => {
-                *used = self.frame;
-                Some(decoded.clone())
+    /// Asks the decoding thread (started on the first request) for a picture at a size.
+    ///
+    /// # Returns
+    /// Whether the request was queued.
+    fn request(&mut self, original: &Arc<Original>, fit: Fit) -> bool {
+        if self.jobs.is_none() {
+            let (jobs, queue) = channel::<Job>();
+            let results = self.results.clone();
+            let started = std::thread::Builder::new()
+                .name("dogr-picture".into())
+                .spawn(move || {
+                    // One picture at a time: a decoded picture is big, and several at once would be the peak of memory.
+                    // The loop ends when the cache (the sender) is gone.
+                    for job in queue {
+                        let answer = crate::pictures::decode(&job.original)
+                            .map(|decoded| scaled(decoded, job.fit));
+                        let _ = results.send((job.original.serial, job.fit, answer));
+                    }
+                });
+            if started.is_err() {
+                return false;
             }
-            Some(Slot::Loading | Slot::Failed) => None,
-            None => {
-                let (tx, original) = (self.results.clone(), original.clone());
-                let serial = original.serial;
-                let started = std::thread::Builder::new()
-                    .name("dogr-picture".into())
-                    .spawn(move || {
-                        let _ = tx.send((original.serial, crate::pictures::decode(&original)));
-                    });
-                self.slots.insert(
-                    serial,
-                    if started.is_ok() {
-                        Slot::Loading
-                    } else {
-                        Slot::Failed
-                    },
-                );
-                None
+            self.jobs = Some(jobs);
+        }
+        let job = Job {
+            original: original.clone(),
+            fit,
+        };
+        self.jobs
+            .as_ref()
+            .is_some_and(|jobs| jobs.send(job).is_ok())
+    }
+
+    /// The picture at about the size `want`, or `None` (and a request queued) while it is not ready.
+    ///
+    /// # Parameters
+    /// - `original`: the stored picture.
+    /// - `want`: the size it is drawn at, in device pixels.
+    ///
+    /// # Returns
+    /// The copy and the size it has, which may differ from `want` by a rounding wobble ([`near_size`]).
+    fn get(&mut self, original: &Arc<Original>, want: Fit) -> Option<(Fit, Arc<Decoded>)> {
+        let frame = self.frame;
+        let mut waiting = false;
+        for ((serial, fit), slot) in &mut self.slots {
+            if *serial != original.serial || !near_size(*fit, want) {
+                continue;
+            }
+            match slot {
+                Slot::Ready { decoded, used } => {
+                    *used = frame;
+                    return Some((*fit, decoded.clone()));
+                }
+                Slot::Loading | Slot::Failed => waiting = true,
             }
         }
+        if !waiting {
+            let state = if self.request(original, want) {
+                Slot::Loading
+            } else {
+                Slot::Failed
+            };
+            self.slots.insert((original.serial, want), state);
+        }
+        None
     }
 
     /// Whether a picture is still being decoded (the screen has to be painted again when it is done).
@@ -121,27 +275,27 @@ impl Originals {
         self.slots.values().any(|s| matches!(s, Slot::Loading))
     }
 
-    /// Ends a frame: frees decoded pictures that were not drawn in it, the least recent first, down to what
+    /// Ends a frame: frees copies that were not drawn in it, the least recent first, down to what
     /// [`RETAINED_BYTES`] allows.
     fn trim(&mut self) {
         let frame = self.frame;
-        let mut idle: Vec<(u64, u64, usize)> = self
+        let mut idle: Vec<(u64, (u64, Fit), usize)> = self
             .slots
             .iter()
-            .filter_map(|(serial, slot)| match slot {
+            .filter_map(|(key, slot)| match slot {
                 Slot::Ready { decoded, used } if *used < frame => {
-                    Some((*used, *serial, decoded.bgra.len()))
+                    Some((*used, *key, decoded.bgra.len()))
                 }
                 _ => None,
             })
             .collect();
         idle.sort_unstable();
         let mut total: usize = idle.iter().map(|i| i.2).sum();
-        for (_, serial, bytes) in idle {
+        for (_, key, bytes) in idle {
             if total <= RETAINED_BYTES {
                 break;
             }
-            self.slots.remove(&serial);
+            self.slots.remove(&key);
             total -= bytes;
         }
     }
@@ -154,6 +308,37 @@ pub struct ImageCache {
     images: HashMap<Key, Arc<RenderImage>>,
     /// The pictures kept on disk (see [`crate::pictures`]) that are decoded or being decoded.
     originals: Originals,
+    /// Uploaded pictures that left the screen: the window must drop them from the graphics card's atlas
+    /// (see [`Self::take_gone`]).
+    gone: Vec<Arc<RenderImage>>,
+}
+
+impl Drop for ImageCache {
+    /// A closed pane's pictures go to [`take_orphans`]: the cache has no window to drop them from.
+    fn drop(&mut self) {
+        let mut left: Vec<Arc<RenderImage>> = self.images.drain().map(|(_, image)| image).collect();
+        left.append(&mut self.gone);
+        if !left.is_empty()
+            && let Ok(mut orphans) = ORPHANS.lock()
+        {
+            orphans.append(&mut left);
+        }
+    }
+}
+
+/// Takes the uploaded pictures of caches that no longer exist.
+///
+/// A window keeps every painted picture in its texture atlas until it is told to drop it, so whoever paints calls
+/// `cx.drop_image` for each of these; without that the graphics memory only ever grows.
+///
+/// # Returns
+/// The pictures left behind since the last call.
+// TEST:images::tests[a_closed_panes_pictures_are_handed_over_for_dropping]
+pub fn take_orphans() -> Vec<Arc<RenderImage>> {
+    ORPHANS
+        .lock()
+        .map(|mut orphans| std::mem::take(&mut *orphans))
+        .unwrap_or_default()
 }
 
 /// The part of a stored original that a placement shows, in the original's pixels.
@@ -332,30 +517,56 @@ impl ImageCache {
         for p in &placements {
             // A picture kept on disk: libghostty holds a blank stand-in and the real one is decoded off-thread.
             let stored = vt.picture(p.image);
+            let mut rect = placement_rect(p, f32::from(cell.width), f32::from(cell.height), scale);
+            if let Some(stored) = &stored {
+                rect = original_rect(p, stored.placed, rect, scale);
+            }
+            // Which copy of the picture this placement is cut from: the stand-in's owner at the size it is drawn at,
+            // or libghostty's own pixels.
+            let mut copy: Option<(Fit, Arc<Decoded>)> = None;
+            if let Some(stored) = &stored {
+                let original = &stored.original;
+                let want = fit_size(
+                    p.source,
+                    original.stand_in,
+                    rect,
+                    scale,
+                    (original.width, original.height),
+                );
+                copy = self.originals.get(original, want);
+                if copy.is_none() {
+                    // Not decoded yet: draw nothing, and keep what this placement showed until now (a size change).
+                    keep.extend(
+                        self.images
+                            .keys()
+                            .filter(|k| k.0 == p.image && k.3 == original.serial),
+                    );
+                    continue;
+                }
+            }
             let key = (
                 p.image,
                 p.generation,
                 p.source,
                 stored.as_ref().map_or(0, |s| s.original.serial),
+                copy.as_ref().map_or((0, 0), |(fit, _)| *fit),
             );
             keep.insert(key);
-            if !self.images.contains_key(&key) {
-                let (w, h, bgra) = match &stored {
-                    Some(stored) => {
-                        let Some(decoded) = self.originals.get(&stored.original) else {
-                            continue;
-                        };
-                        let rect = crop_rect(
+            if let std::collections::hash_map::Entry::Vacant(slot) = self.images.entry(key) {
+                let (w, h, bgra) = match (&stored, &copy) {
+                    (Some(stored), Some((_, decoded))) => {
+                        // The placement's part, in the pixels of the copy it is cut from.
+                        let part = crop_rect(
                             p.source,
                             stored.original.stand_in,
-                            (stored.original.width, stored.original.height),
+                            (decoded.width, decoded.height),
                         );
-                        let Some(part) = decoded.crop(rect) else {
+                        let Some(part) = decoded.crop(part) else {
                             continue;
                         };
                         part
                     }
-                    None => {
+                    _ => {
                         let Some(part) = vt.image_bgra(p.image, p.source) else {
                             continue;
                         };
@@ -364,18 +575,10 @@ impl ImageCache {
                 };
                 // The bytes are already BGRA, which is the order the engine uploads; `RgbaImage` only carries them.
                 if let Some(buf) = image::RgbaImage::from_raw(w, h, bgra) {
-                    self.images.insert(
-                        key,
-                        Arc::new(RenderImage::new(vec![image::Frame::new(buf)])),
-                    );
+                    slot.insert(Arc::new(RenderImage::new(vec![image::Frame::new(buf)])));
                 }
             }
             if let Some(image) = self.images.get(&key) {
-                let mut rect =
-                    placement_rect(p, f32::from(cell.width), f32::from(cell.height), scale);
-                if let Some(stored) = &stored {
-                    rect = original_rect(p, stored.placed, rect, scale);
-                }
                 let [x, y, w, h] = rect;
                 drawn.push(DrawnImage {
                     below: is_below(p),
@@ -384,9 +587,31 @@ impl ImageCache {
                 });
             }
         }
-        self.images.retain(|k, _| keep.contains(k));
+        let leaving: Vec<Key> = self
+            .images
+            .keys()
+            .filter(|k| !keep.contains(*k))
+            .copied()
+            .collect();
+        for key in leaving {
+            if let Some(image) = self.images.remove(&key) {
+                self.gone.push(image);
+            }
+        }
         self.originals.trim();
         drawn
+    }
+
+    /// Takes the uploaded pictures that are no longer drawn.
+    ///
+    /// The window keeps every painted picture in its texture atlas until it is told to drop it, so a view calls
+    /// `cx.drop_image` for each of these.
+    ///
+    /// # Returns
+    /// The pictures that left the screen since the last call.
+    // TEST:images::tests[a_picture_that_leaves_is_handed_over_for_dropping]
+    pub fn take_gone(&mut self) -> Vec<Arc<RenderImage>> {
+        std::mem::take(&mut self.gone)
     }
 
     /// Whether a stored picture is still being decoded: the screen has to be painted again to show it when it is.
@@ -409,8 +634,8 @@ impl ImageCache {
 mod tests {
     // Explicit imports: `use super::*` would also bring the toolkit's own `test` attribute, which shadows `#[test]`.
     use super::{
-        DrawnImage, ImageCache, Placed, Placement, Vt, crop_rect, is_below, original_rect,
-        picture_at, placement_rect, preview_size,
+        Decoded, DrawnImage, ImageCache, Placed, Placement, Vt, crop_rect, fit_size, is_below,
+        near_size, original_rect, picture_at, placement_rect, preview_size, scaled, take_orphans,
     };
     use gpui_kit::{Bounds, RenderImage, point, px, size};
     use std::sync::Arc;
@@ -586,10 +811,12 @@ mod tests {
         assert_eq!(original_rect(&p, None, rect, 1.0), rect);
     }
 
-    #[test]
-    fn a_stored_picture_appears_when_it_has_been_decoded_and_is_drawn_whole() {
-        let dir =
-            std::env::temp_dir().join(format!("dogr-pictures-test-{}-images", std::process::id()));
+    /// A terminal of 40 x 20 cells of 8 x 16 pixels that keeps big pictures (every picture, whatever its size).
+    fn keeping_terminal(name: &str) -> Vt {
+        let dir = std::env::temp_dir().join(format!(
+            "dogr-pictures-test-{}-images-{name}",
+            std::process::id()
+        ));
         let mut vt = Vt::new(40, 20);
         assert!(vt.keep_pictures(crate::pictures::Options {
             dir,
@@ -597,14 +824,18 @@ mod tests {
             budget: u64::MAX
         }));
         vt.resize(40, 20, 8, 16);
-        // A 400 x 200 PNG, sent without columns or rows: the true size is 400 x 200 pixels.
+        vt
+    }
+
+    /// The kitty command that transmits and shows a `width` x `height` RGBA PNG as image `id`, with `keys` added.
+    fn show_png(id: u32, width: u32, height: u32, keys: &str) -> Vec<u8> {
         let mut png = Vec::new();
         {
-            let mut encoder = png::Encoder::new(&mut png, 400, 200);
+            let mut encoder = png::Encoder::new(&mut png, width, height);
             encoder.set_color(png::ColorType::Rgba);
             encoder.set_depth(png::BitDepth::Eight);
-            let pixels: Vec<u8> = (0..400 * 200)
-                .flat_map(|n| [(n % 400 / 2) as u8, 9, 9, 255])
+            let pixels: Vec<u8> = (0..width * height)
+                .flat_map(|n| [(n % width / 2) as u8, 9, 9, 255])
                 .collect();
             encoder
                 .write_header()
@@ -612,31 +843,174 @@ mod tests {
                 .write_image_data(&pixels)
                 .unwrap();
         }
-        let mut command = b"\x1b_Ga=T,f=100,i=3,q=2;".to_vec();
+        let mut command = format!("\x1b_Ga=T,f=100,i={id},q=2{keys};").into_bytes();
         command.extend_from_slice(
             base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &png).as_bytes(),
         );
         command.extend_from_slice(b"\x1b\\");
-        vt.write(&command);
+        command
+    }
+
+    /// Prepares frames until the picture decoded off-thread is drawn (or gives up after five seconds).
+    fn until_drawn(cache: &mut ImageCache, vt: &Vt, scale: f32) -> Vec<DrawnImage> {
+        let cell = size(px(8.0), px(16.0));
+        for _ in 0..500 {
+            let drawn = cache.prepare(vt, cell, scale);
+            if !drawn.is_empty() {
+                return drawn;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        Vec::new()
+    }
+
+    #[test]
+    fn a_stored_picture_appears_when_it_has_been_decoded_and_is_drawn_whole() {
+        let mut vt = keeping_terminal("whole");
+        // A 400 x 200 PNG, sent without columns or rows: the true size is 400 x 200 pixels.
+        vt.write(&show_png(3, 400, 200, ""));
         let mut cache = ImageCache::default();
         let cell = size(px(8.0), px(16.0));
         // The first frame has nothing to draw and asks to be painted again.
         assert!(cache.prepare(&vt, cell, 1.0).is_empty());
         assert!(cache.busy());
-        let mut drawn = Vec::new();
-        for _ in 0..500 {
-            drawn = cache.prepare(&vt, cell, 1.0);
-            if !drawn.is_empty() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        let drawn = until_drawn(&mut cache, &vt, 1.0);
         assert_eq!(drawn.len(), 1, "the decoded picture is drawn");
         assert_eq!(drawn[0].bounds.size, size(px(400.0), px(200.0)));
         assert!(!cache.busy());
+        // Drawn 1 : 1, it is not scaled down: the upload has all its pixels.
+        let uploaded = drawn[0].image.size(0);
+        assert_eq!((uploaded.width.0, uploaded.height.0), (400, 200));
         // The same upload on the next frame.
         let again = cache.prepare(&vt, cell, 1.0);
         assert!(Arc::ptr_eq(&drawn[0].image, &again[0].image));
+    }
+
+    #[test]
+    fn a_stored_picture_is_uploaded_at_the_size_it_is_drawn() {
+        let mut vt = keeping_terminal("small");
+        // 400 x 200 pixels in 10 columns and 3 rows of cells that are 8 x 16 device pixels: 80 x 48 device pixels.
+        vt.write(&show_png(4, 400, 200, ",c=10,r=3"));
+        let mut cache = ImageCache::default();
+        let drawn = until_drawn(&mut cache, &vt, 2.0);
+        assert_eq!(drawn.len(), 1);
+        let uploaded = drawn[0].image.size(0);
+        assert_eq!(
+            (uploaded.width.0, uploaded.height.0),
+            (80, 48),
+            "the copy in memory has the size of the screen it is drawn on, not of the file"
+        );
+        // Its memory is the small copy, not the 400 x 200 pixels.
+        assert!(
+            cache
+                .originals
+                .slots
+                .values()
+                .all(|slot| !matches!(slot, super::Slot::Ready { decoded, .. } if decoded.bgra.len() > 80 * 48 * 4))
+        );
+    }
+
+    #[test]
+    fn sizes_within_a_rounding_wobble_are_one_size() {
+        assert!(near_size((100, 50), (101, 50)));
+        assert!(near_size((1000, 500), (1015, 508)));
+        assert!(!near_size((100, 50), (110, 50)));
+        assert!(!near_size((100, 50), (100, 60)));
+        // The slack is at least two pixels, also for a tiny picture.
+        assert!(near_size((4, 4), (6, 4)));
+        assert!(!near_size((4, 4), (7, 4)));
+    }
+
+    #[test]
+    fn a_picture_is_made_the_size_it_is_drawn_at() {
+        // The whole stand-in (256 x 128) shown in an 80 x 40 box on a 2x screen: the picture is 160 x 80 pixels.
+        let whole = fit_size(
+            [0, 0, 256, 128],
+            (256, 128),
+            [0.0, 0.0, 80.0, 40.0],
+            2.0,
+            (2000, 1000),
+        );
+        assert_eq!(whole, (160, 80));
+        // Half of the height is shown in half the box: the same size for the whole picture, so a scroll step
+        // does not need a new copy.
+        let half = fit_size(
+            [0, 64, 256, 64],
+            (256, 128),
+            [0.0, 0.0, 80.0, 20.0],
+            2.0,
+            (2000, 1000),
+        );
+        assert_eq!(half, whole);
+        // Never bigger than the picture, never smaller than a pixel, and a placement with no part shows it as it is.
+        assert_eq!(
+            fit_size(
+                [0, 0, 256, 128],
+                (256, 128),
+                [0.0, 0.0, 9000.0, 4500.0],
+                1.0,
+                (2000, 1000)
+            ),
+            (2000, 1000)
+        );
+        assert_eq!(
+            fit_size(
+                [0, 0, 256, 128],
+                (256, 128),
+                [0.0, 0.0, 0.0, 0.0],
+                1.0,
+                (2000, 1000)
+            ),
+            (1, 1)
+        );
+        assert_eq!(
+            fit_size(
+                [0, 0, 0, 0],
+                (256, 128),
+                [0.0, 0.0, 80.0, 40.0],
+                1.0,
+                (2000, 1000)
+            ),
+            (2000, 1000)
+        );
+        // Scaling keeps the sides asked for, and leaves a small picture alone.
+        let decoded = |w: u32, h: u32| Decoded {
+            width: w,
+            height: h,
+            bgra: vec![200; (w * h * 4) as usize],
+        };
+        let small = scaled(decoded(400, 200), (100, 50));
+        assert_eq!(
+            (small.width, small.height, small.bgra.len()),
+            (100, 50, 100 * 50 * 4)
+        );
+        assert!(
+            small.bgra.iter().all(|b| *b == 200),
+            "a flat picture stays flat"
+        );
+        let same = scaled(decoded(40, 20), (100, 50));
+        assert_eq!((same.width, same.height), (40, 20));
+    }
+
+    #[test]
+    fn a_stored_picture_keeps_one_upload_while_it_scrolls_out_of_sight() {
+        let mut vt = keeping_terminal("scroll");
+        vt.write(&show_png(5, 400, 200, ",c=10,r=4"));
+        let mut cache = ImageCache::default();
+        let first = until_drawn(&mut cache, &vt, 1.0);
+        assert_eq!(first.len(), 1);
+        // Lines scroll the top of the picture away. libghostty still reports the whole picture (its box starts above
+        // the screen and the painting is clipped), so the same upload is drawn from a higher place.
+        vt.write("\r\n".repeat(18).as_bytes());
+        let moved = cache.prepare(&vt, size(px(8.0), px(16.0)), 1.0);
+        assert_eq!(moved.len(), 1, "no new decoding is needed");
+        assert!(moved[0].bounds.origin.y < first[0].bounds.origin.y);
+        assert!(Arc::ptr_eq(&moved[0].image, &first[0].image));
+        assert_eq!(
+            cache.originals.slots.len(),
+            1,
+            "one copy of the picture, however far it has scrolled"
+        );
     }
 
     #[test]
@@ -654,9 +1028,28 @@ mod tests {
         // The same picture on the next frame is the same upload, not a new one.
         let second = cache.prepare(&vt, cell, 1.0);
         assert!(Arc::ptr_eq(&first[0].image, &second[0].image));
-        // Clear the screen and the image's placement goes: the upload is dropped too.
+        // Clear the screen and the image's placement goes: the upload is dropped too, and handed over so that the
+        // window can drop it from its atlas.
         vt.write(b"\x1b_Ga=d,d=A\x1b\\");
         assert!(cache.prepare(&vt, cell, 1.0).is_empty());
         assert!(cache.is_empty());
+        let gone = cache.take_gone();
+        assert_eq!(gone.len(), 1);
+        assert!(Arc::ptr_eq(&gone[0], &first[0].image));
+        assert!(cache.take_gone().is_empty(), "handed over once");
+    }
+
+    #[test]
+    fn a_closed_panes_pictures_are_handed_over_for_dropping() {
+        let mut vt = Vt::new(20, 5);
+        vt.resize(20, 5, 8, 16);
+        vt.write(RED_DOT);
+        let mut cache = ImageCache::default();
+        let shown = cache.prepare(&vt, size(px(8.0), px(16.0)), 1.0);
+        assert_eq!(shown.len(), 1);
+        // The pane closes: its cache goes, and its upload is left for a window to drop.
+        drop(cache);
+        let orphans = take_orphans();
+        assert!(orphans.iter().any(|o| Arc::ptr_eq(o, &shown[0].image)));
     }
 }

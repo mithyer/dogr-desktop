@@ -826,6 +826,16 @@ impl TerminalView {
         let frame = self.vt.frame();
         self.painted += 1;
         let pictures = self.images.prepare(&self.vt, metrics.size, self.scale);
+        // The window keeps a painted picture in its atlas until told otherwise: drop the ones nobody shows any more,
+        // this terminal's and those of panes that were closed.
+        for old in self
+            .images
+            .take_gone()
+            .into_iter()
+            .chain(crate::images::take_orphans())
+        {
+            cx.drop_image(old, Some(window));
+        }
         if self.images.busy() {
             // A picture kept on disk is being decoded: look again next frame (the decoding does not wake the view).
             window.request_animation_frame();
