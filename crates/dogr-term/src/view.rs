@@ -21,7 +21,7 @@ use crate::input::{
 use crate::keys::key_bytes;
 use crate::paint::{GridFont, hsla_of, paint_frame, paint_marked};
 use crate::scrollbar;
-use crate::vt::{Select, Theme, Vt, theme};
+use crate::vt::{Compression, Select, Theme, Vt, theme};
 use ghostty_sys::*;
 use gpui_kit::*;
 use std::rc::Rc;
@@ -94,6 +94,37 @@ pub struct PictureClicked {
 }
 impl EventEmitter<PictureClicked> for TerminalView {}
 
+/// How long the screen's output and scrolling must rest before the scrollback is compressed (libghostty 1.0.2 packs
+/// the history pages that are not on screen; the text reads the same afterwards).
+const COMPRESS_IDLE: Duration = Duration::from_secs(2);
+/// The pause between two bounded compression steps, so the view stays responsive while a long history is packed.
+const COMPRESS_STEP: Duration = Duration::from_millis(20);
+
+/// One tick of the idle compression of the scrollback.
+///
+/// The tick compares libghostty's activity token with the one it saw last time: when it changed (output arrived, the
+/// history was scrolled) the idle delay starts again; when it did not, one bounded compression step runs.
+///
+/// # Parameters
+/// - `vt`: the screen whose scrollback is packed.
+/// - `seen`: the activity token seen at the previous tick (`None` before the first tick); updated here.
+///
+/// # Returns
+/// How long to wait before the next tick, or `None` when the pass is finished (or compression is unsupported here)
+/// and nothing is to be done until the screen changes again.
+// TEST:view::tests[the_idle_compression_waits_for_a_quiet_screen_and_then_finishes]
+fn compress_tick(vt: &mut Vt, seen: &mut Option<u64>) -> Option<Duration> {
+    let token = vt.compression_activity();
+    if *seen != Some(token) {
+        *seen = Some(token);
+        return Some(COMPRESS_IDLE);
+    }
+    match vt.compress(false) {
+        Compression::Pending => Some(COMPRESS_STEP),
+        Compression::Complete | Compression::Unsupported => None,
+    }
+}
+
 /// The width of the strip at the right edge of the view that takes the scroll bar's clicks, in logical pixels
 /// (the margin of the screen is as wide, so no text lies under it).
 const BAR_WIDTH: f32 = 10.0;
@@ -150,6 +181,12 @@ pub struct TerminalView {
     bar_seen: Option<Instant>,
     /// The timer that wakes the view when the thumb starts to fade (replaced at every scroll).
     bar_timer: Option<Task<()>>,
+    /// The task that compresses the scrollback once the screen has been quiet (see [`compress_tick`]).
+    compress_task: Option<Task<()>>,
+    /// Whether `compress_task` is still going (it ends when a pass is finished and starts again at the next change).
+    compress_running: bool,
+    /// Whether this platform can compress scrollback at all (cleared at the first "unsupported" answer).
+    compress_supported: bool,
     /// The user's scroll speed factor (1.0 = as Ghostty).
     pub scroll_speed: f32,
     /// Copy a mouse selection to the clipboard as soon as the button is released.
@@ -208,6 +245,9 @@ impl TerminalView {
             bar_held: false,
             bar_seen: None,
             bar_timer: None,
+            compress_task: None,
+            compress_running: false,
+            compress_supported: true,
             scroll_speed: 1.0,
             copy_on_select: false,
             scrolled: Point::default(),
@@ -265,6 +305,7 @@ impl TerminalView {
     /// - `cx`: the view context (asks for a redraw).
     pub fn feed(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         self.vt.write(bytes);
+        self.compress_wake(cx);
         self.io.credit(bytes.len());
         let replies = self.vt.take_replies();
         if !replies.is_empty() {
@@ -589,12 +630,52 @@ impl TerminalView {
         scrollbar::thumb(sb.total, sb.offset, sb.len, self.bar_track().1)
     }
 
+    /// Makes sure the idle compression of the scrollback is going: called whenever output arrives or the history
+    /// moves. The task ticks (see [`compress_tick`]) until a pass is finished, then rests until the next call.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context (the task runs on it and ends with the view).
+    // TEST:view::tests[the_idle_compression_waits_for_a_quiet_screen_and_then_finishes]
+    fn compress_wake(&mut self, cx: &mut Context<Self>) {
+        if self.compress_running || !self.compress_supported {
+            return;
+        }
+        self.compress_running = true;
+        self.compress_task = Some(cx.spawn(async move |this, cx| {
+            let mut seen = None;
+            let mut wait = COMPRESS_IDLE;
+            loop {
+                cx.background_executor().timer(wait).await;
+                let next = this
+                    .update(cx, |view, _| {
+                        let next = compress_tick(&mut view.vt, &mut seen);
+                        if next.is_none() {
+                            view.compress_running = false;
+                            // A platform that cannot compress answers "unsupported" at the first step, and then the
+                            // task never starts again.
+                            if view.vt.memory().is_some_and(|m| !m.compression_supported) {
+                                view.compress_supported = false;
+                            }
+                        }
+                        next
+                    })
+                    .ok()
+                    .flatten();
+                match next {
+                    Some(delay) => wait = delay,
+                    None => break,
+                }
+            }
+        }));
+    }
+
     /// Notes that the history just moved: the thumb shows (again) and starts to fade after [`scrollbar::IDLE`].
     ///
     /// # Parameters
     /// - `cx`: the view context (the timer that wakes the view when the fade begins).
     // TEST:scrollbar::tests[the_thumb_stays_then_fades_then_is_gone]
     fn bar_touch(&mut self, cx: &mut Context<Self>) {
+        self.compress_wake(cx);
         self.bar_seen = Some(Instant::now());
         // A newer scroll replaces the timer, so only the last one wakes the view.
         self.bar_timer = Some(cx.spawn(async move |this, cx| {
@@ -962,8 +1043,35 @@ impl Render for TerminalView {
 #[cfg(test)]
 mod tests {
     // Explicit imports: `use super::*` would also bring the toolkit's own `test` attribute, which shadows `#[test]`.
-    use super::device_cell;
+    use super::{COMPRESS_IDLE, COMPRESS_STEP, compress_tick, device_cell};
+    use crate::vt::Vt;
     use gpui_kit::{px, size};
+
+    /// DOGR: the idle compression waits while the screen changes, packs in bounded steps once it is quiet, stops when
+    /// the pass is finished and starts again after new output.
+    // TEST:view::{compress_tick}
+    #[test]
+    fn the_idle_compression_waits_for_a_quiet_screen_and_then_finishes() {
+        let mut vt = Vt::new(80, 24);
+        for line in 0..3000 {
+            vt.write(
+                format!("{line:05} the quick brown fox jumps over the lazy dog\r\n").as_bytes(),
+            );
+        }
+        let mut seen = None;
+        // The first tick only notes the token; a quiet second tick starts the work.
+        assert_eq!(compress_tick(&mut vt, &mut seen), Some(COMPRESS_IDLE));
+        assert_eq!(compress_tick(&mut vt, &mut seen), Some(COMPRESS_STEP));
+        let mut ticks = 0;
+        while compress_tick(&mut vt, &mut seen).is_some() {
+            ticks += 1;
+            assert!(ticks < 10_000, "the pass never finished");
+        }
+        assert!(vt.memory().is_some_and(|m| m.compressed_pages > 0));
+        // New output changes the token: the delay starts again before anything is packed.
+        vt.write(b"fresh output\r\n");
+        assert_eq!(compress_tick(&mut vt, &mut seen), Some(COMPRESS_IDLE));
+    }
 
     #[test]
     fn the_cell_is_told_in_device_pixels() {

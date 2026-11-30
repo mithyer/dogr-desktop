@@ -600,6 +600,38 @@ pub enum OptionAsAlt {
     Right,
 }
 
+/// How much memory a terminal holds (both screens added up), as libghostty reports it.
+///
+/// DOGR: read from `GHOSTTY_TERMINAL_DATA_MEMORY_USAGE`; used by the idle compression of the scrollback and by tests.
+// TEST:vt[scrollback_compression_keeps_the_text_and_frees_memory]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MemoryUsage {
+    /// Whether compressing the scrollback can free memory on this platform.
+    pub compression_supported: bool,
+    /// Pages of the screens, compressed ones included.
+    pub pages: u64,
+    /// Bytes of physical memory the pages use (a compressed page counts its compressed size).
+    pub resident_bytes: u64,
+    /// Pages that are compressed now.
+    pub compressed_pages: u64,
+    /// Bytes of compressed data (already part of `resident_bytes`).
+    pub compressed_bytes: u64,
+    /// Bytes of kitty pictures stored for the screens (not part of `resident_bytes`).
+    pub image_bytes: u64,
+}
+
+/// What a compression step says about the work that is left.
+// TEST:vt[scrollback_compression_keeps_the_text_and_frees_memory]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Compression {
+    /// This platform cannot compress scrollback; asking again is useless.
+    Unsupported,
+    /// More work remains: call again while the terminal stays idle.
+    Pending,
+    /// The pass is finished; nothing more to do until [`Vt::compression_activity`] changes.
+    Complete,
+}
+
 /// What of the cursor a frame shows: (on screen, x, y, visible, style).
 type CursorKey = (bool, u16, u16, bool, i32);
 
@@ -1532,6 +1564,68 @@ impl Vt {
         let mut sb = GhosttyTerminalScrollbar::default();
         unsafe { ghostty_terminal_get(self.term, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &mut sb as *mut _ as *mut c_void) };
         sb
+    }
+
+    /// An opaque token that changes whenever the scrollback changes in a way that makes compression worth trying
+    /// again (new output, a scroll into compressed history). Compare it for equality only, and restart the idle
+    /// delay of [`Vt::compress`] when it differs from the last one seen.
+    ///
+    /// # Returns
+    /// The token (`0` when libghostty cannot say).
+    // TEST:vt[scrollback_compression_keeps_the_text_and_frees_memory]
+    pub fn compression_activity(&self) -> u64 {
+        let mut token = 0u64;
+        unsafe { ghostty_terminal_compression_activity(self.term, &mut token) };
+        token
+    }
+
+    /// Compresses the scrollback that is eligible (history pages that are not on screen). The text, the colours and the
+    /// scrollback limit do not change; reading compressed history later restores it by itself.
+    ///
+    /// # Parameters
+    /// - `full`: `true` for one synchronous pass over everything (can stall on a big scrollback; tests only), `false`
+    ///   for one bounded step that suits an idle moment.
+    ///
+    /// # Returns
+    /// Whether work remains (see [`Compression`]).
+    // TEST:vt[scrollback_compression_keeps_the_text_and_frees_memory]
+    pub fn compress(&mut self, full: bool) -> Compression {
+        let mode = if full {
+            GHOSTTY_TERMINAL_COMPRESSION_MODE_FULL
+        } else {
+            GHOSTTY_TERMINAL_COMPRESSION_MODE_INCREMENTAL
+        };
+        let mut result = GHOSTTY_TERMINAL_COMPRESSION_RESULT_UNSUPPORTED;
+        let ok = unsafe { ghostty_terminal_compress(self.term, mode, &mut result) };
+        if ok != GHOSTTY_SUCCESS {
+            return Compression::Unsupported;
+        }
+        match result {
+            GHOSTTY_TERMINAL_COMPRESSION_RESULT_PENDING => Compression::Pending,
+            GHOSTTY_TERMINAL_COMPRESSION_RESULT_COMPLETE => Compression::Complete,
+            _ => Compression::Unsupported,
+        }
+    }
+
+    /// How much memory the terminal holds. It looks at every page, so do not call it after every write.
+    ///
+    /// # Returns
+    /// The figures, or `None` when libghostty refuses to answer.
+    // TEST:vt[scrollback_compression_keeps_the_text_and_frees_memory]
+    pub fn memory(&self) -> Option<MemoryUsage> {
+        let mut usage = GhosttyTerminalMemoryUsage { size: std::mem::size_of::<GhosttyTerminalMemoryUsage>(), ..Default::default() };
+        let ok = unsafe { ghostty_terminal_get(self.term, GHOSTTY_TERMINAL_DATA_MEMORY_USAGE, &mut usage as *mut _ as *mut c_void) };
+        if ok != GHOSTTY_SUCCESS {
+            return None;
+        }
+        Some(MemoryUsage {
+            compression_supported: usage.compression_supported,
+            pages: usage.primary_pages + usage.alternate_pages,
+            resident_bytes: usage.primary_resident_bytes + usage.alternate_resident_bytes,
+            compressed_pages: usage.primary_compressed_pages + usage.alternate_compressed_pages,
+            compressed_bytes: usage.primary_compressed_bytes + usage.alternate_compressed_bytes,
+            image_bytes: usage.primary_image_bytes + usage.alternate_image_bytes,
+        })
     }
 
     pub fn scroll_to_bottom(&mut self) {
@@ -3084,4 +3178,49 @@ mod tests {
         let bottom = visible(&mut vt);
         assert!(bottom.iter().any(|row| row.starts_with("0050")), "{bottom:?}");
     }
+
+    /// DOGR: compressing the scrollback keeps every line and the scrollback limit, and the memory the history uses
+    /// goes down (libghostty restores a compressed page by itself when it is read).
+    // TEST:vt::{compress, memory, compression_activity}
+    #[test]
+    fn scrollback_compression_keeps_the_text_and_frees_memory() {
+        let mut vt = Vt::new(80, 24);
+        for line in 0..4000 {
+            vt.write(format!("{line:05} the quick brown fox jumps over the lazy dog {line:05}\r\n").as_bytes());
+        }
+        let before = vt.memory().expect("memory figures");
+        if !before.compression_supported {
+            assert_eq!(vt.compress(false), Compression::Unsupported);
+            return;
+        }
+        assert_eq!(before.compressed_pages, 0);
+        let token = vt.compression_activity();
+        // Bounded steps until the pass is finished; a bound on the count keeps a broken library from hanging the test.
+        let mut steps = 0;
+        loop {
+            let step = vt.compress(false);
+            if step != Compression::Pending {
+                // A finished pass, not "unsupported" (checked above).
+                assert_eq!(step, Compression::Complete);
+                break;
+            }
+            steps += 1;
+            assert!(steps < 10_000, "compression never finished");
+        }
+        let after = vt.memory().expect("memory figures");
+        assert!(after.compressed_pages > 0, "{after:?}");
+        assert!(after.resident_bytes < before.resident_bytes, "{before:?} then {after:?}");
+        // The token did not move while the pass ran (compression is not "activity").
+        assert_eq!(vt.compression_activity(), token);
+        // The oldest line is still there and reads as before.
+        vt.scroll_to_row(0);
+        let frame = vt.frame();
+        let first: String = frame.rows[0].iter().map(|c| c.text.as_str()).collect();
+        assert!(first.starts_with("00000 the quick brown fox"), "{first:?}");
+        // New output changes the token, so the idle delay would start again.
+        vt.scroll_to_bottom();
+        vt.write(b"more\r\n");
+        assert_ne!(vt.compression_activity(), token);
+    }
+
 }

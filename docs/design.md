@@ -565,6 +565,17 @@ The owner asked for three changes in the Machines and Spaces columns, then refin
 | Tests | No unit test (the clicks and the hover are drawing code); checked in a window: see below |
 | Checked in a real window | Scratch session with the fold switch on (seeded `workspace.json`): cards folded to a title and a row of dots, no `i` on the machine cards. The automatic pointer was disturbed by the owner's own mouse, so he tried the window himself and asked for the two refinements above (underline only where a window opens; no dot on a shell row); the shell rows without a dot were then checked in a screenshot |
 
+### Scrollback compression while a screen rests (2026-11-30)
+
+| Item | Decision |
+|---|---|
+| Why | The owner asked how much memory a long scrollback costs. Measured (debug build, synthetic data): a full 10 MB / 10,000-line text scrollback holds about 10 MB per terminal and costs no drawing time; libghostty 1.0.2 can pack the history pages that are not on screen, which cut the same 9.6 MB to 1.8 MB. Kitty pictures are the bigger cost (see the picture section). |
+| What | libghostty's own scrollback compression, run by the view when the screen has been quiet: `Vt::compression_activity()` (an opaque token that changes with output and with scrolling into packed history), `Vt::compress(full)` (one bounded step, or one full pass for tests) and `Vt::memory()` (page and byte figures, both screens added up). The text, the colours and the scrollback limit do not change; reading packed history unpacks it by itself (the first frame after a scroll into it took 0.7 to 1.5 ms). |
+| When | `view::compress_tick`: the first tick only notes the token; when the token is unchanged `COMPRESS_IDLE` (2 s) later, one bounded step runs, and more steps follow every `COMPRESS_STEP` (20 ms) until libghostty says the pass is complete. Any output or scrolling changes the token, so the delay starts again and a busy terminal is never packed. `TerminalView::compress_wake` (called from `feed` and `bar_touch`) starts the task; it ends with the pass and starts again at the next output. A platform that cannot compress answers "unsupported" once and the task never starts again. |
+| Not done | The scrollback limit (10,000 lines / 10 MB) is as before; nothing is written to disk for text; herdr-app does not use the compression (its terminals keep the history as plain pages). |
+| Tests | `vt[scrollback_compression_keeps_the_text_and_frees_memory]` (packed pages exist, resident bytes go down, the token does not move during a pass, the first line still reads right), `view[the_idle_compression_waits_for_a_quiet_screen_and_then_finishes]` (dogr-term 106 tests). |
+| Checked in a real window | Scratch session, the shell pane printed 40,000 lines: the process went from about 115 MB to 130 MB, and back to about 116 MB a few seconds after the output stopped; scrolling back showed the right lines (039913 and so on). |
+
 ### Texts
 
 New keys go into the shared table `app-ios/Herdogr/l10n/strings.csv` of the parent repository under `desktop.*`, each with all twelve languages in the same commit, and are checked with `python3 tools/l10n.py check` and `python3 tools/check-l10n.py` in the parent. Every iOS key that already says the same thing is reused (`manage.workspaceMenu.*`, `manage.folder.*`, `overview.needsYou`, `workspaces.mode.title`, `workspaces.fold`, `manage.newSpace`, `space.details.counts`, `machines.forget`, ...). The three titles are English words in every language.
