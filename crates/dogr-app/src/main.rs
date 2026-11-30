@@ -6,14 +6,14 @@
 //! The person's own theme files go in `themes/` next to it.
 //!
 //! Environment variables win for a run and are never saved: `DOGR_THEME` is a theme name or the path of a herdr-app
-//! theme file; `DOGR_LANG` is a language (`en`, `de`, `zh`, ...); `DOGR_SESSION` is `default` (the owner's own core) or
-//! `scratch` (a throw-away one).
+//! theme file; `DOGR_LANG` is a language (`en`, `de`, `zh`, ...); `DOGR_SESSION` is `scratch` (a throw-away core),
+//! `default` or a session name (that session of the person's own core).
 //!
-//! Safety: unless the person chose their own core, the window runs against an isolated scratch herdr-core session
-//! (`IsolatedSession`: its own session name, `XDG_*` and `HOME` folders under /tmp). It never connects to the owner's
-//! `default` session, and the session is stopped and its folder removed when the app ends. The own core
-//! (`DOGR_SESSION=default`, or the setting) shows the owner's own terminals and machines; everything done in the
-//! window is then real.
+//! Safety: by default (and with the setting "My herdr-core") the window connects to the person's own core, the
+//! `default` session or the one named in the settings; everything done in the window is then real. The setting
+//! "Temporary session" and `DOGR_SESSION=scratch` run against an isolated scratch herdr-core session
+//! (`IsolatedSession`: its own session name, `XDG_*` and `HOME` folders under /tmp) that is stopped and removed when the
+//! app ends. Every test and every agent run must use the scratch session.
 use dogr_app::i18n;
 use dogr_app::session;
 use dogr_app::settings::{SessionKind, Settings};
@@ -47,6 +47,9 @@ fn chosen_theme(catalog: &Catalog, settings: &Settings) -> dogr_theme::Theme {
 }
 
 fn main() {
+    // An app started from Finder has the system's short PATH, without the folder of `hc`: complete it before anything
+    // starts a thread or a program.
+    dogr_platform::path::complete_own();
     let config_dir = dogr_platform::dirs::config_dir();
     let loaded = config_dir.as_deref().map(Settings::load);
     let settings_broken = loaded.as_ref().is_some_and(|l| l.problem.is_some());

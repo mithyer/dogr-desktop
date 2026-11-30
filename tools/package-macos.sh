@@ -1,0 +1,116 @@
+#!/bin/sh
+# Low-level helper: wrap a release build of dogr-app into the macOS app bundle with an icon.
+# The entry point for "make a release" is tools/release-macos.py (checks, log, notifications, zip, install into
+# /Applications); call this script directly only to look at the bundle step on its own.
+# Result: target/package/Dogr.app (the build output folder, git-ignored; cleaned by tools/clean-target.sh like the rest).
+# The app is signed ad hoc (no developer account): it runs on the Mac that built it and on others after
+# "Open anyway"; it is not notarised. The version is the one in crates/dogr-app/Cargo.toml (0.1.0 is shown as 0.1);
+# the settings page also shows the git commit the build was made from (label written by crates/dogr-app/build.rs).
+# Usage: tools/package-macos.sh             builds the release program and the bundle
+#        tools/package-macos.sh --no-build  reuses target/release/dogr-app (only wraps it again)
+# Build it from a clean working tree: with uncommitted changes the label ends with "+".
+set -eu
+
+cd "$(dirname "$0")/.."
+
+build=1
+for arg in "$@"; do
+    case "$arg" in
+        --no-build) build=0 ;;
+        *) echo "package-macos: unknown option $arg" >&2; exit 2 ;;
+    esac
+done
+
+if [ "$(uname -s)" != "Darwin" ]; then
+    echo "package-macos: this script builds the macOS app and runs on macOS only" >&2
+    exit 1
+fi
+
+# The version Cargo knows (first `version =` line of the app crate), shown without a trailing ".0" like the settings page.
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/dogr-app/Cargo.toml | head -n 1)
+case "$version" in
+    [0-9]*.[0-9]*.[0-9]*) ;;
+    *) echo "package-macos: cannot read the version from crates/dogr-app/Cargo.toml" >&2; exit 1 ;;
+esac
+short=${version%.0}
+
+# The commit label the same way build.rs writes it: six characters, "+" when the working tree is not clean.
+commit=$(git rev-parse --short=6 HEAD 2>/dev/null || echo "")
+if [ -n "$commit" ] && [ -n "$(git --no-optional-locks status --porcelain 2>/dev/null)" ]; then
+    commit="$commit+"
+fi
+
+if [ "$build" = 1 ]; then
+    cargo build --release -p dogr-app
+fi
+binary="target/release/dogr-app"
+if [ ! -x "$binary" ]; then
+    echo "package-macos: $binary is missing (run without --no-build)" >&2
+    exit 1
+fi
+
+out="target/package"
+app="$out/Dogr.app"
+rm -rf "$app" "$out/icon"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$out/icon"
+cp "$binary" "$app/Contents/MacOS/dogr-app"
+
+# The icon: the iOS app's pixel dog head (one master file in the parent repository), put on the macOS icon shape (a
+# rounded square 824 points wide in a 1024 canvas, like system icons). Without the master file or rsvg-convert the
+# app gets no icon and says so.
+master="../app-ios/Herdogr/Design/app-icon.svg"
+icon_name=""
+if [ -f "$master" ] && command -v rsvg-convert >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
+    {
+        echo '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">'
+        echo '<defs><clipPath id="shape"><rect x="100" y="100" width="824" height="824" rx="185"/></clipPath></defs>'
+        # 824 / 32 = 25.75: the master is drawn on a 32 by 32 grid. The clip sits on an outer group and the scaling on an
+        # inner one: a clip path is measured in the coordinates of the element that uses it, scaling included.
+        echo '<g clip-path="url(#shape)"><g transform="translate(100 100) scale(25.75)">'
+        # The master's own content without its outer <svg> element: its first line is the opening tag, and the closing
+        # tag sits at the end of the last line (after the </g> that closes the pixel group), so cut it by pattern.
+        sed -e '1d' -e 's#</svg>[[:space:]]*$##' "$master"
+        echo '</g></g></svg>'
+    } > "$out/icon/wrapped.svg"
+    rsvg-convert -w 1024 -h 1024 "$out/icon/wrapped.svg" -o "$out/icon/1024.png"
+    set_dir="$out/icon/Dogr.iconset"
+    mkdir -p "$set_dir"
+    for size in 16 32 128 256 512; do
+        sips -z "$size" "$size" "$out/icon/1024.png" --out "$set_dir/icon_${size}x${size}.png" >/dev/null
+        double=$((size * 2))
+        sips -z "$double" "$double" "$out/icon/1024.png" --out "$set_dir/icon_${size}x${size}@2x.png" >/dev/null
+    done
+    iconutil -c icns "$set_dir" -o "$app/Contents/Resources/Dogr.icns"
+    icon_name="Dogr"
+else
+    echo "package-macos: no icon (needs $master, rsvg-convert and iconutil)" >&2
+fi
+
+# The bundle identifier is also the name of the settings folder (dev.dogr.desktop).
+cat > "$app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>Dogr</string>
+    <key>CFBundleDisplayName</key><string>Dogr</string>
+    <key>CFBundleIdentifier</key><string>dev.dogr.desktop</string>
+    <key>CFBundleExecutable</key><string>dogr-app</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>$short</string>
+    <key>CFBundleVersion</key><string>$version</string>
+    <key>CFBundleIconFile</key><string>$icon_name</string>
+    <key>DogrGitCommit</key><string>$commit</string>
+    <key>LSMinimumSystemVersion</key><string>12.0</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+</dict>
+</plist>
+PLIST
+plutil -lint "$app/Contents/Info.plist" >/dev/null
+
+# Ad hoc signature: macOS on Apple Silicon refuses to run an unsigned program.
+codesign --force --deep --sign - "$app"
+codesign --verify --deep --strict "$app"
+echo "built $app (Dogr $short, commit ${commit:-unknown})"

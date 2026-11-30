@@ -35,14 +35,14 @@ Every other feature of the iOS app is wanted on the desktop; when one is not cle
 Cargo.toml, rust-toolchain.toml   # one workspace; Rust 1.98.1; Zig 0.17.1 builds libghostty (ghostty-sys); tools/install-zig.sh puts it in tools/zig/ and .cargo/config.toml points ZIG there
 vendor/ghostty/                   # git submodule (ghostty-org/ghostty, shallow, tag vt-1.0.2 = libghostty-vt 1.0.2; herdr-app is still on an older commit, so vt.rs is ported by hand); clone with --recursive
 docs/design.md                    # design, decisions, verification results, cleanup rules, rollback and risks (English; keep it current, see rule 11)
-tools/                            # clean-target.sh (+ test): cleanup of build output, run by the post-commit hook, see rule 10; install-zig.sh: the project-local Zig 0.17.1 (SHA-256 checked, `tools/zig/` is git-ignored)
+tools/                            # clean-target.sh (+ test): cleanup of build output, run by the post-commit hook, see rule 10; install-zig.sh: the project-local Zig 0.17.1 (SHA-256 checked, `tools/zig/` is git-ignored); release-macos.py: the macOS release ("rl", see rule 12) with package-macos.sh (the bundle step) and test-release-macos.py
 crates/dogr-app/                  # the binary: window, three-column screen (machines, spaces, terminal), settings page with the interface scale and the terminal text size (settings.rs, settings_panel.rs), the theme drop-down with its colour strips and Light/Dark boxes (theme_picker.rs), the pop-up control every panel opens in and the hint bubble that takes no click (pop_window.rs), the colours, delay and cut-text test of the hover hints (hover_tip.rs) and their wiring for buttons and for cut text (ui/hover_area.rs), the plan of the agent dots on a machine card (agent_dots.rs); machine groups as plain data (groups.rs: groups, listings, machine pictures, merged lists) with their windows and the merged list's drawing (ui/groups_area.rs); the memory of finished-but-unseen agents (unseen.rs); the cards, urgency list and git lines of the workspace column as plain data (workspaces.rs) and their drawing and pop-ups (ui/spaces_area.rs); what the header plus and the card plus offer, as plain data (menu.rs), and their two pop-ups (ui/new_area.rs); moving cards and tab groups by hand: the rules (reorder.rs) and the drag wiring (ui/drag_area.rs); the split layout rules, swapping two panes included (split.rs), and the terminal column that draws them with the two split buttons, each pane's top line and its swap button (ui/terminal_area.rs); the pictures of the programs (icons.rs, assets/program-icons: herdr-app's SVG files, drawn as mask or image, squared when served); Dogr's own names, order and splits in `workspace.json` (store.rs); texts from strings.csv
 crates/ghostty-sys/               # generated bindings to libghostty-vt (build.rs runs Zig on vendor/ghostty; from herdr-app)
 crates/dogr-theme/                # themes: herdr-app's colour code (from herdr-app), the named colours, and the catalog of the shipped themes (embedded by build.rs, no GPUI)
 crates/dogr-term/                 # terminal screen state (vt.rs, links.rs) and its drawing, kitty graphics pictures included (images.rs) (from herdr-app, see NOTICE)
 crates/dogr-hc/                   # the herdr-core client (framed JSON-RPC over `hc connect`, terminal streams) and what runs on a machine through `machine.exec`: git facts (git.rs), the check for installed coding agents and their launch (agents.rs), `git worktree add` (worktree.rs), the program table with names and match names (programs.rs)
 crates/dogr-remote/               # adding machines, installing hc, the SSH flow (system `ssh`)
-crates/dogr-platform/             # one small module per OS difference (settings folder, process start; later secrets, notifications, keep awake, links)
+crates/dogr-platform/             # one small module per OS difference (settings folder, process start, the PATH of a window app; later secrets, notifications, keep awake, links)
 crates/dogr-kit/                  # RESERVED for the chat view (Collie data layer in QuickJS); nothing may depend on it yet
 NOTICE                            # attribution for code copied from herdr-app and others
 ```
@@ -118,6 +118,17 @@ themes) are built in the parent repository and read from there at build time; th
     assumptions, and keep a rollback or cleanup note for anything that touches the owner's machine. The iOS behaviour
     that the desktop app mirrors is documented in the parent repository's `herdogr-app.md` (Chinese); ask the owner before
     dropping an iOS feature.
+12. **Releases are made with `tools/release-macos.py`, never by hand.** When the owner asks for a release or a package
+    ("rl", "make a release"), commit your own work first (the script refuses a working tree with uncommitted changes:
+    the commit label of the build must name its code), then run the script from anywhere. It builds the release program,
+    makes `Dogr.app` (`tools/package-macos.sh`, ad hoc signature), a zip in `out/release/` and replaces
+    `/Applications/Dogr.app`, and it checks the result. It returns at once with the log path
+    (`out/release/release-<time>-<commit>.log`) and starts a detached worker that shows macOS notifications when it
+    starts, fails or is ready. **Once it reports a successful start, tell the owner it started and give the log path, then
+    return: do not wait for it or poll the log.** For an explicit status or troubleshooting request use `--running`,
+    `--wait` or `--stop`. The version is in `crates/dogr-app/Cargo.toml` (the owner decides when it changes) and the settings
+    page shows it with the commit. Never install over `/Applications/Dogr.app` by another way. Tests:
+    `python3 tools/test-release-macos.py`; `shellcheck -s sh tools/*.sh tools/hooks/*` covers the bundle script.
 
 ## Safety when testing
 

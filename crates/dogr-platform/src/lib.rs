@@ -2,4 +2,5 @@
 //! the computer awake, opening links). Shared code never uses `#[cfg(target_os)]` directly.
 
 pub mod dirs;
+pub mod path;
 pub mod spawn;

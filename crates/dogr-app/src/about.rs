@@ -1,0 +1,108 @@
+//! The version of the app and the commit it was built from, for the line at the bottom of the settings page.
+//!
+//! The version comes from `crates/dogr-app/Cargo.toml` (Cargo needs three numbers, `0.1.0`; people see `0.1`, like the
+//! iOS app's `0.2`). The commit is written by `build.rs` as the first six characters of the git commit, with a `+` when
+//! the working tree had uncommitted changes, the same label the iOS app shows (`Dogr 0.2 (6d13a0)`). This module is plain
+//! data and text (no GPUI): it is tested on its own.
+// TEST:about::tests (this file)
+
+/// The version of this build as Cargo knows it, for example `0.1.0`.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The commit label `build.rs` found (`DOGR_GIT_COMMIT`), exactly as written; `None` when the build was made without git.
+pub const COMMIT: Option<&str> = option_env!("DOGR_GIT_COMMIT");
+
+/// The version as people read it: a patch number of zero is left out.
+///
+/// # Parameters
+/// - `version`: a Cargo version such as `0.1.0` or `0.1.3`.
+///
+/// # Returns
+/// `0.1` for `0.1.0`; the text unchanged when the patch number is not zero or the text has another shape.
+// TEST:about::tests[a_zero_patch_number_is_left_out]
+pub fn short_version(version: &str) -> String {
+    match version.strip_suffix(".0") {
+        // Only a version of the shape `major.minor.0` is shortened: `1.0` must not become `1`.
+        Some(rest) if rest.matches('.').count() == 1 => rest.to_owned(),
+        _ => version.to_owned(),
+    }
+}
+
+/// Accepts a commit label only when it has the exact shape `build.rs` writes, so a damaged or foreign value is never
+/// shown as if it were a commit.
+///
+/// # Parameters
+/// - `raw`: the label, or `None` when the build has none.
+///
+/// # Returns
+/// Six lowercase hexadecimal characters and an optional `+`; `None` for a missing value or another shape.
+// TEST:about::tests[only_the_shape_build_rs_writes_is_a_commit_label]
+pub fn commit_label(raw: Option<&str>) -> Option<String> {
+    let text = raw?.trim();
+    let digits = text.strip_suffix('+').unwrap_or(text);
+    let hex = digits.len() == 6
+        && digits
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    hex.then(|| text.to_owned())
+}
+
+/// The line the settings page shows: the app's name, its version and, in brackets, the commit.
+///
+/// # Parameters
+/// - `version`: the Cargo version of the build.
+/// - `commit`: the commit label as [`commit_label`] accepts it, or `None`.
+///
+/// # Returns
+/// For example `Dogr 0.1 (6d13a0)`, or `Dogr 0.1` when the build has no commit label.
+// TEST:about::tests[the_line_has_the_name_the_version_and_the_commit]
+pub fn version_line(version: &str, commit: Option<&str>) -> String {
+    match commit_label(commit) {
+        Some(commit) => format!("Dogr {} ({commit})", short_version(version)),
+        None => format!("Dogr {}", short_version(version)),
+    }
+}
+
+/// The line for this build.
+///
+/// # Returns
+/// [`version_line`] of [`VERSION`] and [`COMMIT`].
+pub fn current_line() -> String {
+    version_line(VERSION, COMMIT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{commit_label, short_version, version_line};
+
+    #[test]
+    fn a_zero_patch_number_is_left_out() {
+        assert_eq!(short_version("0.1.0"), "0.1");
+        assert_eq!(short_version("1.20.0"), "1.20");
+        // A real patch number stays, and so does a shape that is not major.minor.patch.
+        assert_eq!(short_version("0.1.3"), "0.1.3");
+        assert_eq!(short_version("1.0"), "1.0");
+        assert_eq!(short_version(""), "");
+    }
+
+    #[test]
+    fn only_the_shape_build_rs_writes_is_a_commit_label() {
+        assert_eq!(commit_label(Some("6d13a0")).as_deref(), Some("6d13a0"));
+        // A dirty tree is marked with a plus.
+        assert_eq!(commit_label(Some("6d13a0+")).as_deref(), Some("6d13a0+"));
+        assert_eq!(commit_label(Some(" 6d13a0\n")).as_deref(), Some("6d13a0"));
+        for bad in ["", "6d13a", "6d13a01", "6D13A0", "zzzzzz", "6d13a0++", "+"] {
+            assert_eq!(commit_label(Some(bad)), None, "{bad:?}");
+        }
+        assert_eq!(commit_label(None), None);
+    }
+
+    #[test]
+    fn the_line_has_the_name_the_version_and_the_commit() {
+        assert_eq!(version_line("0.1.0", Some("6d13a0")), "Dogr 0.1 (6d13a0)");
+        assert_eq!(version_line("0.1.0", Some("6d13a0+")), "Dogr 0.1 (6d13a0+)");
+        // Without a usable commit only the version is shown.
+        assert_eq!(version_line("0.1.0", None), "Dogr 0.1");
+        assert_eq!(version_line("0.1.0", Some("junk")), "Dogr 0.1");
+    }
+}

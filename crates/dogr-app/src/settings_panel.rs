@@ -576,6 +576,9 @@ impl Render for SettingsPanel {
                     .as_ref()
                     .map(|dir| self.hint(tf("desktop.settings.configPath", &[dir]))),
             )
+            // The version and the commit this build was made from, last, as in the iOS app's settings: the first
+            // thing to say when something is wrong. It is data, not a translated text.
+            .child(self.hint(SharedString::from(crate::about::current_line())))
     }
 }
 

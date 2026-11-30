@@ -2,6 +2,7 @@
 //! herdr-core connection (`dogr-hc`).
 //!
 //! The binary is `main.rs`; the examples in `examples/` use the same library.
+pub mod about;
 pub mod add_panel;
 pub mod agent_dots;
 pub mod core_io;
