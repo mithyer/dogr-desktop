@@ -35,6 +35,7 @@ pub(crate) fn test_tmp() -> std::path::PathBuf {
 pub mod images;
 pub mod input;
 pub mod paint;
+pub mod scrollbar;
 pub mod view;
 
 /// The bundled terminal font (JetBrains Mono, SIL Open Font License, see `assets/fonts`).

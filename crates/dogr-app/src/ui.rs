@@ -45,6 +45,7 @@ use dogr_term::vt::{OptionAsAlt, Theme as TerminalTheme, Vt};
 use dogr_theme::catalog::Catalog;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 use serde_json::json;
@@ -1591,11 +1592,11 @@ impl DogrApp {
                     .into_any_element(),
             );
             items.extend(cards.into_iter().map(IntoElement::into_any_element));
+            // A scroll bar sits at its right edge (always shown, see `palette::apply_to_toolkit`).
             v_flex()
-                .id("machines-list")
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
+                .overflow_y_scrollbar()
                 .p_2()
                 // Room under the last card for the corner buttons.
                 .pb(px(columns_area::CORNER_ROOM))

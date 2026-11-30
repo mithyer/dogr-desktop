@@ -27,6 +27,10 @@ const NEW_SPACE_KEY: &str = "new-space";
 /// its top.
 const HEADER_LINE: f32 = 22.0;
 
+/// The line height of the two count lines of the header, in logical pixels at a scale of 100 % (two lines make 24 and
+/// fit the bar).
+const COUNT_LINE: f32 = 12.0;
+
 /// The gap a tagged first-level card leaves above its header so that the tag in its corner does not cover the header and
 /// the top of the card does not look squeezed (the tag is about 18 px high, the card's own padding is 8 px).
 const TAG_SPACER: f32 = 16.0;
@@ -205,7 +209,7 @@ impl DogrApp {
         let key = machine.map(machine_key).unwrap_or_default().to_owned();
         let group_id = merged.as_ref().map(|g| g.id.clone());
         let has_list = merged.is_some() || machine.is_some();
-        let count = match &merged {
+        let count: usize = match &merged {
             Some(group) => group
                 .machines
                 .iter()
@@ -213,6 +217,16 @@ impl DogrApp {
                 .map(|m| m.spaces.len())
                 .sum(),
             None => machine.map_or(0, |m| m.spaces.len()),
+        };
+        // The panes of all those spaces, for the second line of the header.
+        let pane_total: usize = match &merged {
+            Some(group) => group
+                .machines
+                .iter()
+                .filter_map(|k| self.model.machine(k))
+                .map(MachineWorld::pane_count)
+                .sum(),
+            None => machine.map_or(0, MachineWorld::pane_count),
         };
         // The mode and the fold belong to the group's own listing, or to the machine.
         let (mode, fold) = self.scope_listing(group_id.as_deref(), &key);
@@ -331,31 +345,64 @@ impl DogrApp {
             )
             .child(self.track(NEW_SPACE_KEY))
         });
+        // As on the phone, a chosen machine (or group) turns the title into its two counts, one above the other, in
+        // letters when the words would not fit; with nothing chosen the title stays.
+        let heading: AnyElement = if has_list {
+            let switches = if mode == Mode::Tree { 3 } else { 2 };
+            let (spaces_line, panes_line) = (
+                tf("machines.count.spaces %lld", &[&count]),
+                tf("machines.count.panes %lld", &[&pane_total]),
+            );
+            let words = layout::counts_fit(
+                self.side_widths.spaces,
+                self.side_widths.scale,
+                switches,
+                [&spaces_line, &panes_line],
+            );
+            let counts: AnyElement = if words {
+                v_flex()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_color(p.muted)
+                    .text_size(self.ui(layout::COUNT_TEXT))
+                    .line_height(self.ui(COUNT_LINE))
+                    .child(self.clipped(cx, "spaces-count-spaces", spaces_line, 1, None))
+                    .child(self.clipped(cx, "spaces-count-panes", panes_line, 1, None))
+                    .into_any_element()
+            } else {
+                self.clipped(
+                    cx,
+                    "spaces-count-letters",
+                    SharedString::from(format!("S{count}\u{b7}P{pane_total}")),
+                    1,
+                    None,
+                )
+                .text_color(p.muted)
+                .text_size(self.ui(layout::COUNT_TEXT))
+                .font_weight(FontWeight::SEMIBOLD)
+                .into_any_element()
+            };
+            h_flex()
+                .gap_1()
+                .items_center()
+                .min_w_0()
+                .overflow_hidden()
+                .child(counts)
+                .children(plus)
+                .into_any_element()
+        } else {
+            self.clipped(cx, "spaces-title", t("desktop.stage.spaces"), 1, None)
+                .font_weight(FontWeight::SEMIBOLD)
+                .into_any_element()
+        };
         v_flex()
             .size_full()
             .bg(p.chrome)
-            .child(
-                self.bar(
-                    // The title gives way (and is cut) before the buttons are pushed out of the narrow column.
-                    h_flex()
-                        .gap_2()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .child(
-                            self.clipped(cx, "spaces-title", t("desktop.stage.spaces"), 1, None)
-                                .font_weight(FontWeight::SEMIBOLD),
-                        )
-                        .child(
-                            h_flex()
-                                .gap_1()
-                                .items_center()
-                                .flex_none()
-                                .child(div().text_color(p.muted).child(count.to_string()))
-                                .children(plus),
-                        ),
-                    has_list.then(|| right.flex_none().into_any_element()),
-                ),
-            )
+            .child(self.bar(
+                // The counts give way (and are cut) before the buttons are pushed out of the narrow column.
+                heading,
+                has_list.then(|| right.flex_none().into_any_element()),
+            ))
             .child(body)
             .into_any_element()
     }
@@ -489,11 +536,11 @@ impl DogrApp {
     /// # Parameters
     /// - `cards`: the drawn cards.
     pub(super) fn tree_list(cards: Vec<AnyElement>) -> AnyElement {
+        // A scroll bar sits at the list's right edge (always shown, see `palette::apply_to_toolkit`).
         v_flex()
-            .id("spaces-list")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
             .p_2()
             // Room under the last card for the corner buttons.
             .pb(px(super::columns_area::CORNER_ROOM))
@@ -515,13 +562,7 @@ impl DogrApp {
     ) -> AnyElement {
         v_flex()
             .id("urgent-list")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .p_2()
-            // Room under the last row for the corner buttons.
-            .pb(px(super::columns_area::CORNER_ROOM))
-            .gap_1()
+            // The hover handler goes first: the scroll wrapper below no longer takes one.
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 this.list_hover.set(*hovered);
                 // Leaving the list lets the held order go: draw the live one.
@@ -529,6 +570,13 @@ impl DogrApp {
                     cx.notify();
                 }
             }))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scrollbar()
+            .p_2()
+            // Room under the last row for the corner buttons.
+            .pb(px(super::columns_area::CORNER_ROOM))
+            .gap_1()
             .children(items)
             .into_any_element()
     }

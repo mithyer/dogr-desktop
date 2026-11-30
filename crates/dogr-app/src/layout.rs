@@ -243,6 +243,41 @@ fn clamp_to(value: f32, range: (f32, f32)) -> f32 {
     value.min(range.1).max(range.0)
 }
 
+/// The text size of the two stacked count lines in the spaces header, in logical pixels at a scale of 100 %.
+pub const COUNT_TEXT: f32 = 10.0;
+
+/// Whether the two count lines of the spaces header ("Spaces 3" over "Panes 7") fit next to the header's controls;
+/// when they do not, the header says them in letters ("S3\u{b7}P7") instead, as the phone's header does.
+///
+/// The width of a line is an estimate (a Latin character is about 0.55 of the text size, a Cyrillic one 0.6, a wide
+/// one such as a Chinese character a whole size): there is no measuring before the line is drawn, and a wrong guess
+/// only costs a cut word, which the hover hint shows in full.
+///
+/// # Parameters
+/// - `column`: the spaces column's width, in logical pixels.
+/// - `scale`: the interface scale (1.0 = 100 %).
+/// - `switches`: how many small switches the header holds (two or three), besides the plus.
+/// - `lines`: the two lines of text.
+///
+/// # Returns
+/// `true` when the lines are estimated to fit.
+// TEST:layout::tests[the_count_lines_give_way_to_letters_when_the_header_is_packed]
+pub fn counts_fit(column: f32, scale: f32, switches: usize, lines: [&str; 2]) -> bool {
+    // Padding of the bar (2 x 12), the gaps between its parts, the switches (20 each) and the plus (22 + its gap).
+    let taken = (24.0 + 16.0 + switches as f32 * 20.0 + 26.0) * scale;
+    let em = |c: char| match c {
+        c if c.is_ascii() => 0.55,
+        // From the CJK blocks upwards the characters are as wide as they are tall.
+        c if c >= '\u{2e80}' => 1.0,
+        _ => 0.6,
+    };
+    let widest = lines
+        .iter()
+        .map(|l| l.chars().map(em).sum::<f32>())
+        .fold(0.0, f32::max);
+    widest * COUNT_TEXT * scale <= column - taken
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -437,5 +472,21 @@ mod tests {
                 assert!(c.terminal >= w * 0.4 - 0.01, "{w} {folded:?}: {c:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_count_lines_give_way_to_letters_when_the_header_is_packed() {
+        // English words fit the spaces column at its lower limit with three switches; the long Russian one does not.
+        assert!(counts_fit(190.0, 1.0, 3, ["Spaces 12", "Panes 35"]));
+        assert!(!counts_fit(190.0, 1.0, 3, ["Пространства 12", "Панели 35"]));
+        // A wider column holds the long words.
+        assert!(counts_fit(300.0, 1.0, 3, ["Пространства 12", "Панели 35"]));
+        // Chinese characters are wide: the same count of characters takes more room.
+        assert!(counts_fit(190.0, 1.0, 3, ["12 个空间", "35 个窗格"]));
+        assert!(!counts_fit(170.0, 1.0, 3, ["12 个空间", "35 个窗格"]));
+        // A larger text needs its room scaled with it: the column grows with the scale as well, so the answer holds.
+        assert!(counts_fit(190.0 * 1.4, 1.4, 3, ["Spaces 12", "Panes 35"]));
+        // The urgency order has one switch less, which leaves more room.
+        assert!(counts_fit(190.0, 1.0, 2, ["Spaces 123", "Panes 4567"]));
     }
 }

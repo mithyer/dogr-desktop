@@ -5,6 +5,7 @@
 //! handles, scroll bars and buttons match). No other module writes a colour.
 use dogr_term::vt::{Rgb, Theme as TerminalTheme};
 use dogr_theme::Theme as Tokens;
+use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
 
@@ -175,6 +176,8 @@ pub fn apply_to_toolkit(tokens: &Tokens, cx: &mut App) {
         theme.list_hover = c("hover");
         theme.list_active = c("selected");
     });
+    // Scroll bars stay in sight (the toolkit's own default fades them out after a scroll): a list that scrolls says so.
+    Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
 }
 
 #[cfg(test)]

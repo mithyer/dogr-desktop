@@ -8,7 +8,7 @@
 //!
 //! DOGR: the event logic follows herdr-app `src/terminal.rs` at 2d1464e (Apache-2.0, see NOTICE): wheel
 //! (`scroll`), mouse buttons (`mouse`), selection with edge auto-scroll (`start_selection`), input method
-//! (`impl EntityInputHandler`). Left out for now: Cmd-click links, the scroll bar, the context menu, middle-click
+//! (`impl EntityInputHandler`). Left out for now: Cmd-click links, the context menu, middle-click
 //! paste, dropping files, pasting images, the find bar. Where the code differs, it is written for `gpui-fast`'s
 //! public API and for one view per `Entity` instead of herdr-app's shared `Rc<RefCell<Grid>>`.
 use crate::cell_metrics::{CellMetrics, measure};
@@ -20,6 +20,7 @@ use crate::input::{
 };
 use crate::keys::key_bytes;
 use crate::paint::{GridFont, hsla_of, paint_frame, paint_marked};
+use crate::scrollbar;
 use crate::vt::{Select, Theme, Vt, theme};
 use ghostty_sys::*;
 use gpui_kit::*;
@@ -93,6 +94,20 @@ pub struct PictureClicked {
 }
 impl EventEmitter<PictureClicked> for TerminalView {}
 
+/// The width of the strip at the right edge of the view that takes the scroll bar's clicks, in logical pixels
+/// (the margin of the screen is as wide, so no text lies under it).
+const BAR_WIDTH: f32 = 10.0;
+/// The thumb's width at rest, in logical pixels.
+const BAR_THUMB: f32 = 4.0;
+/// The thumb's width while the pointer rests on the bar or holds the thumb, in logical pixels.
+const BAR_THUMB_STRONG: f32 = 6.0;
+/// The gap between the thumb and the view's right edge, in logical pixels.
+const BAR_INSET: f32 = 2.0;
+/// How strongly the thumb shows at rest: the text colour at this opacity.
+const BAR_ALPHA: f32 = 0.3;
+/// How strongly the thumb shows while it is hovered or dragged.
+const BAR_STRONG_ALPHA: f32 = 0.55;
+
 /// The GPUI view of one terminal. Put it in an `Entity` and give it output with [`TerminalView::feed`].
 pub struct TerminalView {
     /// The screen state of the program. Public so an app can read the frame (tests, status line).
@@ -123,6 +138,10 @@ pub struct TerminalView {
     pictures: Vec<DrawnImage>,
     /// The size of the area the screen was last painted in.
     area: Size<Pixels>,
+    /// How far below the thumb's top the pointer holds the scroll bar's thumb while it is dragged, if it is.
+    bar_drag: Option<f32>,
+    /// Whether the pointer rests on the scroll bar (the thumb is then drawn stronger).
+    bar_hover: bool,
     /// The user's scroll speed factor (1.0 = as Ghostty).
     pub scroll_speed: f32,
     /// Copy a mouse selection to the clipboard as soon as the button is released.
@@ -176,6 +195,8 @@ impl TerminalView {
             images: ImageCache::default(),
             pictures: Vec::new(),
             area: Size::default(),
+            bar_drag: None,
+            bar_hover: false,
             scroll_speed: 1.0,
             copy_on_select: false,
             scrolled: Point::default(),
@@ -440,6 +461,11 @@ impl TerminalView {
     /// with [`PictureClicked`]) or a selection.
     fn left_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        // The press that grabbed the scroll bar's thumb (its handler ran first, the view is its parent) is not a
+        // click on the screen: no program report, no selection.
+        if self.bar_drag.is_some() {
+            return;
+        }
         // A program shared with other windows takes the size of the one used last: say what this one has.
         self.io.resize(self.vt.cols, self.vt.rows);
         if self.mouse(
@@ -483,6 +509,16 @@ impl TerminalView {
     /// The pointer moved anywhere in the window (also outside the view, so a drag that leaves it goes on).
     /// A button drag goes to the program, or extends the selection.
     fn drag_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if let Some(grab) = self.bar_drag {
+            if ev.pressed_button == Some(MouseButton::Left) {
+                self.scroll_bar_to(ev.position, grab, cx);
+            } else {
+                // The button came up where nobody saw it (outside the window): the drag ends.
+                self.bar_drag = None;
+                cx.notify();
+            }
+            return;
+        }
         if !self.selecting && ev.pressed_button.is_some() && !self.buttons_down.is_empty() {
             self.mouse(
                 GHOSTTY_MOUSE_ACTION_MOTION,
@@ -503,6 +539,11 @@ impl TerminalView {
     }
     /// A button came up anywhere in the window: the end of a drag, or the release the program waits for.
     fn drag_up(&mut self, ev: &MouseUpEvent, cx: &mut Context<Self>) {
+        if self.bar_drag.is_some() && ev.button == MouseButton::Left {
+            self.bar_drag = None;
+            cx.notify();
+            return;
+        }
         if (!self.selecting || ev.button != MouseButton::Left)
             && self.buttons_down.contains(&ev.button)
         {
@@ -518,6 +559,59 @@ impl TerminalView {
             cx.stop_propagation();
         }
     }
+    /// The scroll bar's track as the top edge in the window and the height, in logical pixels: the view's whole height.
+    fn bar_track(&self) -> (f32, f32) {
+        (
+            f32::from(self.origin.y - self.padding),
+            f32::from(self.area.height),
+        )
+    }
+
+    /// The scroll bar's thumb now, if the program has history to scroll.
+    ///
+    /// # Returns
+    /// The thumb, or `None` when everything shows (no history, or the alternate screen).
+    // TEST:scrollbar::tests[no_history_no_thumb]
+    fn bar_thumb(&self) -> Option<scrollbar::Thumb> {
+        let sb = self.vt.scrollbar();
+        scrollbar::thumb(sb.total, sb.offset, sb.len, self.bar_track().1)
+    }
+
+    /// A press on the scroll bar: takes the thumb (a press beside it brings the thumb under the pointer) and starts
+    /// the drag that [`TerminalView::drag_move`] follows.
+    fn bar_down(&mut self, ev: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if ev.button != MouseButton::Left {
+            return;
+        }
+        let Some(thumb) = self.bar_thumb() else {
+            return;
+        };
+        let held = scrollbar::grab(thumb, f32::from(ev.position.y) - self.bar_track().0);
+        self.bar_drag = Some(held);
+        self.scroll_bar_to(ev.position, held, cx);
+    }
+
+    /// Scrolls the history to where the thumb, held `grab` pixels below its top, is when the pointer is at `pos`.
+    ///
+    /// # Parameters
+    /// - `pos`: the pointer in window coordinates (it may be outside the bar and the view).
+    /// - `grab`: how far below the thumb's top the pointer holds it.
+    /// - `cx`: the view context.
+    // TEST:scrollbar::tests[a_dragged_thumb_gives_back_the_row_it_shows, a_thumb_dragged_out_of_the_track_stops_at_the_ends]
+    fn scroll_bar_to(&mut self, pos: Point<Pixels>, grab: f32, cx: &mut Context<Self>) {
+        let sb = self.vt.scrollbar();
+        let (top, track) = self.bar_track();
+        let Some(thumb) = scrollbar::thumb(sb.total, sb.offset, sb.len, track) else {
+            return;
+        };
+        let wanted = f32::from(pos.y) - top - grab;
+        let row = scrollbar::row_at(sb.total, sb.len, track, thumb.height, wanted);
+        if row != sb.offset {
+            self.vt.scroll_to_row(row as usize);
+        }
+        cx.notify();
+    }
+
     /// Starts a selection drag at `pos` and a timer that scrolls the history while the pointer is above or below
     /// the screen.
     fn start_selection(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
@@ -623,6 +717,10 @@ impl TerminalView {
         );
         // What a click is tested against, and how much room the app has for a preview.
         self.pictures = pictures;
+        // The scroll bar's thumb is drawn from this height: a new height needs one more render to show it.
+        if self.area.height != bounds.size.height {
+            cx.notify();
+        }
         self.area = bounds.size;
         // Where the cursor is, even when the program hides it: the input method's candidate list goes there.
         self.cursor_at = frame.cursor_cell.map(|(x, y)| {
@@ -756,8 +854,41 @@ impl EntityInputHandler for TerminalView {
 impl Render for TerminalView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
+        let bar = self.bar_thumb().map(|thumb| {
+            // The thumb sits in the blank margin at the right of the screen; it is stronger while the pointer rests on
+            // the bar or holds the thumb.
+            let strong = self.bar_hover || self.bar_drag.is_some();
+            let width = if strong { BAR_THUMB_STRONG } else { BAR_THUMB };
+            div()
+                .id("terminal-scroll-bar")
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right_0()
+                .w(px(BAR_WIDTH))
+                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    this.bar_hover = *hovered;
+                    cx.notify();
+                }))
+                .on_mouse_down(MouseButton::Left, cx.listener(Self::bar_down))
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(thumb.top))
+                        .right(px(BAR_INSET))
+                        .w(px(width))
+                        .h(px(thumb.height))
+                        .rounded_full()
+                        .bg(hsla_of(theme().fg).opacity(if strong {
+                            BAR_STRONG_ALPHA
+                        } else {
+                            BAR_ALPHA
+                        })),
+                )
+        });
         div()
             .size_full()
+            .relative()
             .bg(self.background)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
@@ -775,6 +906,7 @@ impl Render for TerminalView {
                 )
                 .size_full(),
             )
+            .children(bar)
     }
 }
 
