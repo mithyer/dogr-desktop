@@ -3,12 +3,13 @@
 //! A floating terminal is a terminal drawn as a window over the whole terminal area of ONE tab, with a veil over the panes
 //! below. There is at most one at a time (the person's decision of 2026-12-01). It comes in two kinds:
 //!
-//! - **Lifted**: an ordinary pane that the person lifted out of its place with "Float" in the pane's menu. The place stays
-//!   empty while it floats; the "more" button of the floating pane becomes a close mark that puts it back.
+//! - **Lifted**: an ordinary pane that the person lifted out of its place with the bar's float button or "Float" in the
+//!   pane's menu (a right click). The place stays empty while it floats; the floating pane has a close mark on its line
+//!   that puts it back (and "Put back" in its menu).
 //! - **Quick**: a new terminal that a quick-command button started: a shell, with the command typed into it. It is in no
 //!   space and no tab (the core labels it [`FLOAT_LABEL`], which keeps every list from showing it). It stays when the
-//!   program ends, so an error can be read; its "more" menu has "Close" and "Add to pane area", which makes it a pane at
-//!   the right of the pane that was chosen.
+//!   program ends, so an error can be read; the menu of a right click on it has "Close" and "Add to pane area", which
+//!   makes it a pane at the right of the pane that was chosen.
 //!
 //! A float belongs to the tab it was made over: the window is only drawn while that tab is shown, and comes back with it.
 //! This file is a child module of `ui` so that it reaches the private fields of [`DogrApp`]; the pane line and its menu

@@ -40,13 +40,15 @@ const GRAB: f32 = DIVIDER + 2.0 * GAP;
 
 /// The height in pixels of the line on top of every pane (folder and branch).
 const PANE_HEAD: f32 = 22.0;
-/// The side in pixels of the "more" (three dots) button at the right end of that line.
-const MORE_BUTTON: f32 = 20.0;
+/// The side in pixels of a small button at the right end of that line (the minimize button of a quick terminal's window,
+/// the "put back" mark of a lifted pane's window).
+const HEAD_BUTTON: f32 = 20.0;
 /// The least width in pixels the branch keeps on that line (about eight letters) when the folder needs the room.
 const BRANCH_MIN: f32 = 56.0;
-/// The width in pixels of the small window the "more" button opens (two buttons, one above the other).
-pub(super) const PANE_MENU_WIDTH: f32 = 150.0;
-/// The width in pixels of the small window of a quick terminal's "more" button ("Add to right", "Add to left" and
+/// The width in pixels of the menu a right click on a pane opens (five buttons, one above the other; the German and
+/// Russian names of the splits are the longest).
+pub(super) const PANE_MENU_WIDTH: f32 = 190.0;
+/// The width in pixels of the menu a right click on a quick terminal opens ("Add to right", "Add to left" and
 /// "Close"): its rows are longer than the others, in some languages much longer.
 pub(super) const QUICK_MENU_WIDTH: f32 = 200.0;
 /// How opaque the accent is over a pane that waits to be picked for a swap, at rest and under the pointer, and over
@@ -128,13 +130,43 @@ fn path_key(path: &[Side]) -> String {
         .collect()
 }
 
-/// The name under which a pane's "more" button notes where it is drawn ([`DogrApp::track`]): the small window it opens
-/// and the hint of a swap point at it.
-///
-/// # Parameters
-/// - `address`: the pane.
-fn more_key(address: &str) -> String {
-    format!("pane-more:{address}")
+/// The id of the bar's swap button, which is also the name under which it notes where it is drawn
+/// ([`DogrApp::track`]): the hint of a swap points at it.
+const SWAP_BUTTON: &str = "bar-swap";
+
+/// What a button of the bar does to the chosen pane.
+#[derive(Clone, Copy)]
+enum BarAction {
+    /// Splits the pane (right: side by side, down: one above the other).
+    Split(SplitDir),
+    /// Starts the wait of a swap: the next click on a pane changes places with it.
+    Swap,
+    /// Lifts the pane into the floating window.
+    Float,
+}
+
+/// How a button of the bar looks and whether a click works.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BarState {
+    /// Dimmed: a click does nothing.
+    Off,
+    /// Normal: a click works.
+    On,
+    /// In the accent: a click works and the button's action is waiting for the next click (a swap).
+    Lit,
+}
+
+impl BarState {
+    /// `On` when `enabled`, else `Off`.
+    ///
+    /// # Parameters
+    /// - `enabled`: whether a click may do something.
+    ///
+    /// # Returns
+    /// The state of an ordinary (never lit) button.
+    fn from_enabled(enabled: bool) -> Self {
+        if enabled { Self::On } else { Self::Off }
+    }
 }
 
 impl DogrApp {
@@ -340,27 +372,31 @@ impl DogrApp {
         }
     }
 
-    /// One of the two small icon buttons of the bar.
+    /// One of the small icon buttons of the bar: swap, float, split right and split down. Each acts on the chosen pane.
+    /// The button notes where it is drawn under its id ([`DogrApp::track`]), so a hint can point at it.
     ///
     /// # Parameters
-    /// - `id`: the element's id.
+    /// - `id`: the element's id (also its name in the anchor book).
     /// - `icon`: the picture.
     /// - `tip`: the tooltip text.
-    /// - `enabled`: whether a click does anything.
-    /// - `dir`: which split a click makes.
+    /// - `state`: whether a click does anything, and whether the button is drawn in the accent (its action is waiting
+    ///   for the next click).
+    /// - `action`: what a click does.
     /// - `cx`: the view context.
-    fn split_button(
+    // TEST:split::tests[two_panes_swap_places_and_nothing_else_moves]
+    fn bar_button(
         &self,
         id: &'static str,
-        icon: IconName,
+        icon: Icon,
         tip: SharedString,
-        enabled: bool,
-        dir: SplitDir,
+        state: BarState,
+        action: BarAction,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = &self.palette;
         let base = div()
             .id(id)
+            .relative()
             .size(self.ui(24.0))
             .flex_none()
             .flex()
@@ -368,26 +404,47 @@ impl DogrApp {
             .justify_center()
             .rounded_sm()
             .tip(self, cx, id, tip);
-        if enabled {
-            base.text_color(p.muted)
-                .hover(|s| s.bg(p.hover).text_color(p.foreground))
-                .cursor_pointer()
+        if state != BarState::Off {
+            let base = if state == BarState::Lit {
+                base.bg(p.accent).text_color(p.accent_foreground)
+            } else {
+                base.text_color(p.muted)
+                    .hover(|s| s.bg(p.hover).text_color(p.foreground))
+            };
+            base.cursor_pointer()
                 .on_click(cx.listener(move |this, _, _window, cx| {
                     cx.stop_propagation();
-                    this.split_focused(dir, cx);
+                    this.run_bar_action(action, cx);
                 }))
         } else {
             base.text_color(p.dim)
         }
-        .child(Icon::new(icon).size_4())
+        .child(icon.size_4())
+        .child(self.track(id))
     }
 
-    /// The terminal column: a bar with only the function buttons (the two split buttons) and the terminals of the chosen
-    /// tab group below. What is known about a pane (its folder and branch) is on the pane's own top line, see
+    /// Does what a button of the bar asks, to the chosen pane.
+    ///
+    /// # Parameters
+    /// - `action`: what to do.
+    /// - `cx`: the view context.
+    fn run_bar_action(&mut self, action: BarAction, cx: &mut Context<Self>) {
+        let Some(address) = self.model.selected_pane().map(|p| p.address.clone()) else {
+            return;
+        };
+        match action {
+            BarAction::Split(dir) => self.split_focused(dir, cx),
+            BarAction::Swap => self.start_swap(&address, cx),
+            BarAction::Float => self.lift_pane(&address, cx),
+        }
+    }
+
+    /// The terminal column: a bar with only the function buttons (swap, float and the two split buttons, all acting on
+    /// the chosen pane) and the terminals of the chosen tab group below. What is known about a pane (its folder and branch) is on the pane's own top line, see
     /// [`Self::pane_header`].
     ///
     /// The iOS app has one more button in its bar, the switch between the screen and the chat. It is left out until the
-    /// chat view exists (the desktop has only the screen in this version); it would be the third button here.
+    /// chat view exists (the desktop has only the screen in this version); it would be one more button here.
     ///
     /// # Parameters
     /// - `cx`: the view context.
@@ -401,27 +458,55 @@ impl DogrApp {
                 .model
                 .selected_machine()
                 .is_some_and(MachineWorld::connected);
-        // A floating terminal covers the panes: nothing can be split under it.
-        let can_split = can_start && self.float.is_none();
+        // A floating terminal covers the panes: nothing can be split, swapped or lifted under it.
+        let free = self.float.is_none();
+        let can_split = can_start && free;
+        // Swap and float act on the chosen pane when it is in the tab group on show; a swap needs a second pane.
+        let chosen_in_tab = pane
+            .zip(shown.as_ref())
+            .is_some_and(|(pn, shown)| shown.panes.contains(&pn.address));
+        let can_float = chosen_in_tab && free;
+        let can_swap = can_float && shown.as_ref().is_some_and(|s| s.panes.len() >= 2);
         let buttons = h_flex()
             .flex_none()
             .gap_1()
             // The settings gear, when the terminal column is the first one drawn (see `ui/chrome_area.rs`).
             .children(self.terminal_bar_gear(cx))
-            .child(self.split_button(
-                "split-right",
-                IconName::PanelRight,
-                t("desktop.split.right"),
-                can_split,
-                SplitDir::Right,
+            // Swap is lit (accent) while its wait for the next click lasts; the hint of the wait points at it.
+            .child(self.bar_button(
+                SWAP_BUTTON,
+                swap_icon(),
+                t("desktop.pane.swap"),
+                if self.swapping.is_some() {
+                    BarState::Lit
+                } else {
+                    BarState::from_enabled(can_swap)
+                },
+                BarAction::Swap,
                 cx,
             ))
-            .child(self.split_button(
+            .child(self.bar_button(
+                "bar-float",
+                crate::icons::float_icon(),
+                t("desktop.float.float"),
+                BarState::from_enabled(can_float),
+                BarAction::Float,
+                cx,
+            ))
+            .child(self.bar_button(
+                "split-right",
+                Icon::new(IconName::PanelRight),
+                t("desktop.split.right"),
+                BarState::from_enabled(can_split),
+                BarAction::Split(SplitDir::Right),
+                cx,
+            ))
+            .child(self.bar_button(
                 "split-down",
-                IconName::PanelBottom,
+                Icon::new(IconName::PanelBottom),
                 t("desktop.split.down"),
-                can_split,
-                SplitDir::Down,
+                BarState::from_enabled(can_split),
+                BarAction::Split(SplitDir::Down),
                 cx,
             ))
             .into_any_element();
@@ -707,17 +792,48 @@ impl DogrApp {
         }
     }
 
-    /// The small window of a pane's "more" button: two bordered buttons, one above the other, each with a picture and
-    /// its name: "Swap" (only when the tab has another pane to change places with), which starts the wait of a swap
-    /// and shows its hint, and "Close" (in the colour of the details window's "Remove pane" button), which ends the
-    /// pane's program at once (no question; the details window's "Remove pane" still asks).
+    /// Opens the menu of a pane at the pointer: what a right click anywhere on the pane does. The pane is chosen first
+    /// (as a left click does), so the menu and the bar's buttons act on the same pane.
     ///
     /// # Parameters
-    /// - `pop`: the window (a [`InfoPop::PaneMore`]).
+    /// - `address`: the pane that was clicked.
+    /// - `at`: where the pointer is, in window coordinates (the menu's arrow points there).
+    /// - `window`: the window (the keyboard goes to the menu, so Esc works).
+    /// - `cx`: the view context.
+    fn open_pane_menu(
+        &mut self,
+        address: &str,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A quick terminal is in no space: there is nothing to choose.
+        if self.float_kind_of(address) != Some(FloatKind::Quick)
+            && self.model.selection.pane.as_deref() != Some(address)
+        {
+            self.model.select_pane(address);
+        }
+        self.clear_hover(cx);
+        let pop = InfoPop::PaneMenu {
+            address: address.to_owned(),
+        };
+        self.open_info(pop, pop_window::around(at), window, cx);
+    }
+
+    /// The menu a right click on a pane opens: five bordered buttons, one above the other, each with a picture and its
+    /// name. "Swap" starts the wait of a swap and shows its hint (it needs a second pane in the tab), "Float" lifts the
+    /// pane into the floating window (a lifted pane has "Put back" in its place), "Split right" and "Split down"
+    /// split the pane, and "Close" (in the colour of the details window's "Remove pane" button) ends the pane's
+    /// program at once (no question; the details window's "Remove pane" still asks). A button that cannot work now
+    /// (no second pane, a floating terminal over the panes, the machine is not reachable) is drawn disabled. A quick
+    /// terminal has its own three buttons instead (it is in no tab).
+    ///
+    /// # Parameters
+    /// - `pop`: the window (a [`InfoPop::PaneMenu`]).
     /// - `cx`: the view context.
     // TEST:split::tests[two_panes_swap_places_and_nothing_else_moves]
-    pub(super) fn pane_more_pop(&self, pop: &InfoPop, cx: &mut Context<Self>) -> AnyElement {
-        let InfoPop::PaneMore { address } = pop else {
+    pub(super) fn pane_menu_pop(&self, pop: &InfoPop, cx: &mut Context<Self>) -> AnyElement {
+        let InfoPop::PaneMenu { address } = pop else {
             return div().into_any_element();
         };
         // A quick terminal has its own menu: it is in no tab, so it can be added to one or closed.
@@ -764,36 +880,79 @@ impl DogrApp {
         }
         // Swapping needs a second pane in the same tab group, and no floating terminal over them.
         let panes = self.shown_panes();
-        let can_swap = panes.len() >= 2 && panes.contains(address) && self.float.is_none();
+        let free = self.float.is_none();
+        let can_swap = panes.len() >= 2 && panes.contains(address) && free;
         // Only one terminal floats at a time.
-        let can_float = panes.contains(address) && self.float.is_none();
+        let can_float = panes.contains(address) && free;
+        // A split starts a terminal on the pane's machine; the chosen pane is this one (the right click chose it).
+        let can_split = can_float
+            && self.model.selection.pane.as_deref() == Some(address.as_str())
+            && self
+                .model
+                .selected_machine()
+                .is_some_and(MachineWorld::connected);
+        let lifted = self.is_lifted(address);
         let (swap, close, lift) = (address.clone(), address.clone(), address.clone());
         v_flex()
             .p_2()
             .gap_2()
-            .children(can_float.then(|| {
-                Button::new("pane-more-float")
-                    .outline()
-                    .icon(crate::icons::float_icon())
-                    .label(t("desktop.float.float"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.close_pop(cx);
-                        this.lift_pane(&lift, cx);
-                    }))
-            }))
-            .children(can_swap.then(|| {
-                Button::new("pane-more-swap")
+            .child(
+                Button::new("pane-menu-swap")
                     .outline()
                     .icon(swap_icon())
                     .label(t("desktop.pane.swap"))
+                    .disabled(!can_swap)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         // The window closes first (it gives the keyboard back to the terminal), then the wait starts.
                         this.close_pop(cx);
                         this.start_swap(&swap, cx);
+                    })),
+            )
+            .child(if lifted {
+                // The pane already floats: the button gives it back its place.
+                Button::new("pane-menu-float")
+                    .outline()
+                    .icon(IconName::Close)
+                    .label(t("desktop.float.putBack"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close_pop(cx);
+                        this.put_back(cx);
                     }))
-            }))
+            } else {
+                Button::new("pane-menu-float")
+                    .outline()
+                    .icon(crate::icons::float_icon())
+                    .label(t("desktop.float.float"))
+                    .disabled(!can_float)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.close_pop(cx);
+                        this.lift_pane(&lift, cx);
+                    }))
+            })
             .child(
-                Button::new("pane-more-close")
+                Button::new("pane-menu-split-right")
+                    .outline()
+                    .icon(IconName::PanelRight)
+                    .label(t("desktop.split.right"))
+                    .disabled(!can_split)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close_pop(cx);
+                        this.split_focused(SplitDir::Right, cx);
+                    })),
+            )
+            .child(
+                Button::new("pane-menu-split-down")
+                    .outline()
+                    .icon(IconName::PanelBottom)
+                    .label(t("desktop.split.down"))
+                    .disabled(!can_split)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close_pop(cx);
+                        this.split_focused(SplitDir::Down, cx);
+                    })),
+            )
+            .child(
+                Button::new("pane-menu-close")
                     .danger()
                     // The same fill as "Remove pane"; the border is the red of the text, so both buttons have one.
                     .border_1()
@@ -808,15 +967,14 @@ impl DogrApp {
             .into_any_element()
     }
 
-    /// The hint of a swap: a bubble under the "more" button of the pane the swap started from, with an arrow that
-    /// points at the button. It takes no click, so the click that picks the other pane (or ends the wait) goes through
-    /// it, and it goes away with the wait.
+    /// The hint of a swap: a bubble under the bar's swap button, with an arrow that points at the button. It takes no
+    /// click, so the click that picks the other pane (or ends the wait) goes through it, and it goes away with the wait.
     ///
     /// # Returns
     /// The hint, or `None` when no swap waits or the button is not on screen (its column is folded away).
     pub(super) fn swap_hint(&self) -> Option<Hint> {
-        let source = self.swapping.as_deref()?;
-        let anchor = *self.anchors.borrow().get(&more_key(source))?;
+        self.swapping.as_deref()?;
+        let anchor = *self.anchors.borrow().get(SWAP_BUTTON)?;
         (anchor.size.width > px(0.0))
             .then(|| Hint::new(anchor, self.palette.clone(), t("desktop.swap.tip")))
     }
@@ -825,8 +983,9 @@ impl DogrApp {
     /// a dot, and its branch. The line itself is not a button: only the folder
     /// text and the branch text are clickable (underlined under the pointer) and open the pane's details (the same
     /// window as a right click on its row in the workspace list); a click on the rest of the line only chooses the
-    /// pane, like a click anywhere in it. The right end of the line holds the "more" button (three dots), which opens a
-    /// small window with "Swap" (only in a tab with other panes) and "Close", see [`Self::pane_more_pop`].
+    /// pane, like a click anywhere in it. The line has no button of its own (the actions are the bar's buttons and the
+    /// menu of a right click on the pane, see [`Self::pane_menu_pop`]); only a floating window's pane has one at the
+    /// right end (minimize, or put back).
     ///
     /// # Parameters
     /// - `address`: the pane.
@@ -886,25 +1045,17 @@ impl DogrApp {
             let anchor = this.trigger(&branch_key, window);
             this.open_info(pop, anchor, window, cx);
         });
-        // The "more" button: a small square at the right end, lit (accent) while its small window is open or while its
-        // pane waits for the other pane of a swap. Its click stops here, so it does not also open the details the line
-        // opens. The element notes where it is drawn (`more_key`): the small window and the hint of a swap point at it.
-        let more_key = more_key(address);
-        let open_more = more_key.clone();
-        let menu_open = matches!(
-            &self.info_pop,
-            Some(InfoPop::PaneMore { address: open }) if open == address
-        );
-        let lit = menu_open || self.swapping.as_deref() == Some(address);
-        // A lifted pane, drawn in the floating window, has a close mark in place of the "more" button: it puts the pane back.
+        // A pane has no button on its line: its actions are the bar's buttons and the menu of a right click
+        // ([`Self::pane_menu_pop`]). Only the window of a floating terminal has one, at the right end of the line.
+        // A lifted pane, drawn in the floating window, has a close mark: it puts the pane back.
         let put_back = in_float && self.float_kind_of(address) == Some(FloatKind::Lifted);
-        // A quick terminal's window has a minus button in front of its "more" button: it hides the window (the terminal
-        // keeps running) and its quick button brings it back.
+        // A quick terminal's window has a minus button: it hides the window (the terminal keeps running) and its quick
+        // button brings it back.
         let minimize =
             (in_float && self.float_kind_of(address) == Some(FloatKind::Quick)).then(|| {
                 div()
                     .id(SharedString::from(format!("pane-minimize-{address}")))
-                    .size(self.ui(MORE_BUTTON))
+                    .size(self.ui(HEAD_BUTTON))
                     .flex_none()
                     .flex()
                     .items_center()
@@ -925,10 +1076,10 @@ impl DogrApp {
                     }))
                     .child(Icon::new(IconName::Minus).size_4())
             });
-        let more_button = if put_back {
+        let put_back_button = put_back.then(|| {
             div()
                 .id(SharedString::from(format!("pane-put-back-{address}")))
-                .size(self.ui(MORE_BUTTON))
+                .size(self.ui(HEAD_BUTTON))
                 .flex_none()
                 .flex()
                 .items_center()
@@ -948,41 +1099,7 @@ impl DogrApp {
                     this.put_back(cx);
                 }))
                 .child(Icon::new(IconName::Close).size_4())
-        } else {
-            let tip = t("desktop.pane.more");
-            let start = address.to_owned();
-            let button = div()
-                .id(SharedString::from(format!("pane-more-{address}")))
-                .relative()
-                .size(self.ui(MORE_BUTTON))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_sm()
-                .cursor_pointer()
-                .tip(self, cx, format!("pane-more-{address}"), tip)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    let pop = InfoPop::PaneMore {
-                        address: start.clone(),
-                    };
-                    let anchor = this.trigger(&open_more, window);
-                    this.open_info(pop, anchor, window, cx);
-                }))
-                .child(self.track(more_key));
-            if lit {
-                button
-                    .bg(p.accent)
-                    .text_color(p.accent_foreground)
-                    .child(Icon::new(IconName::Ellipsis).size_4())
-            } else {
-                button
-                    .text_color(p.muted)
-                    .hover(|s| s.bg(p.hover).text_color(p.foreground))
-                    .child(Icon::new(IconName::Ellipsis).size_4())
-            }
-        };
+        });
         Some(
             h_flex()
                 .id(SharedString::from(format!("pane-head-{address}")))
@@ -998,8 +1115,8 @@ impl DogrApp {
                 .text_color(p.muted)
                 .child(self.track(key.clone()))
                 // The folder and the branch each give way (are cut) when the pane is narrow; the folder keeps the room it
-                // needs and the branch is cut first, down to [`BRANCH_MIN`]. Together they take what the "more" button
-                // leaves.
+                // needs and the branch is cut first, down to [`BRANCH_MIN`]. Together they take what the buttons of a
+                // floating window leave.
                 .child(
                     h_flex()
                         .flex_1()
@@ -1036,7 +1153,7 @@ impl DogrApp {
                         })),
                 )
                 .children(minimize)
-                .child(more_button)
+                .children(put_back_button)
                 .into_any_element(),
         )
     }
@@ -1090,6 +1207,7 @@ impl DogrApp {
         let header = self.pane_header(address, in_float, cx);
         let focused = self.model.selection.pane.as_deref() == Some(address);
         let chosen = address.to_owned();
+        let menu_target = address.to_owned();
         // The leaf holds two boxes laid over each other, both placed by their distance from the leaf's edges: the
         // content (the screen, what a click chooses) is `GAP + RING` px in, the outline is `GAP` px in. The gap and the
         // outline take no click, so the grab strip of a divider can lie over them without choosing a pane. A pane that
@@ -1122,7 +1240,19 @@ impl DogrApp {
                     cx.notify();
                 }
             }),
-        );
+        )
+        // A right click anywhere on the pane (its top line and its screen) opens the pane's menu. It is taken in the
+        // capture phase, before the terminal view sees it, so a program that asks for mouse reports does not get
+        // the right button (the owner's choice: the menu is on any area). While a swap waits, the cover over the pane
+        // hides this box from the pointer, so the right click only ends the wait.
+        .capture_any_mouse_down(cx.listener(
+            move |this, ev: &MouseDownEvent, window, cx| {
+                if ev.button == MouseButton::Right {
+                    cx.stop_propagation();
+                    this.open_pane_menu(&menu_target, ev.position, window, cx);
+                }
+            },
+        ));
         // A pane without the keyboard is veiled with the screen's own page colour, so the focused one stands out even
         // where the accent is pale. The veil takes no mouse events, so a click still reaches the terminal.
         // The "Copied" note: a small dark bubble at the bottom centre of the screen, only on the pane that copied. It has

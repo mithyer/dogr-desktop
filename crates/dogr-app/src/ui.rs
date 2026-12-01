@@ -413,8 +413,8 @@ enum InfoPop {
         /// The page that is shown.
         page: Page,
     },
-    /// The small window of a pane's "more" button on its top line: swap and close, see [`terminal_area`].
-    PaneMore {
+    /// The menu a right click on a pane opens: swap, float, split right, split down and close, see [`terminal_area`].
+    PaneMenu {
         /// The pane's address.
         address: String,
     },
@@ -480,7 +480,7 @@ fn info_pop_is_centered(pop: Option<&InfoPop>) -> bool {
         Some(
             InfoPop::Why { .. }
             | InfoPop::Rename { .. }
-            | InfoPop::PaneMore { .. }
+            | InfoPop::PaneMenu { .. }
             | InfoPop::Pane { .. }
             | InfoPop::Group { .. }
             | InfoPop::GroupMachine,
@@ -1399,8 +1399,8 @@ impl DogrApp {
     /// that cannot be undone is a dialog; a quick action tied to an element, or an explanation of that element, keeps
     /// its arrow. So these are centred: the settings page, the "add a machine" page, the "new workspace" page, the
     /// forms of a card's menu (new worktree, open worktree), and the three "remove?" questions (machine, workspace,
-    /// pane). The first page of a card's menu, the details, the rename pages, the red question mark and the pane's
-    /// "more" menu keep the arrow.
+    /// pane). The first page of a card's menu, the details, the rename pages, the red question mark and the
+    /// pane's menu keep the arrow.
     ///
     /// # Returns
     /// `true` when the open pop window should be drawn in the middle.
@@ -1474,11 +1474,11 @@ impl DogrApp {
         } else {
             // A small pop window of a card or row; `?` ends the function when none is open.
             let info = self.info_pop.clone()?;
-            // The small window of a "more" button is a short list under its button; the others are tall pages that
+            // The menu of a pane is a short list at the pointer; the others are tall pages that
             // open to the right of the card or row.
             let (width, side) = match info {
                 // The menu of a quick terminal has a longer row ("Add to pane area").
-                InfoPop::PaneMore { ref address } => {
+                InfoPop::PaneMenu { ref address } => {
                     let width = if self.float_kind_of(address) == Some(float_area::FloatKind::Quick)
                     {
                         terminal_area::QUICK_MENU_WIDTH
@@ -2134,8 +2134,8 @@ impl DogrApp {
             | InfoPop::GroupMachine => {
                 return self.group_pop(pop, cx);
             }
-            // The small window of a pane's "more" button is drawn by the terminal column's module.
-            InfoPop::PaneMore { .. } => return self.pane_more_pop(pop, cx),
+            // The menu of a pane is drawn by the terminal column's module.
+            InfoPop::PaneMenu { .. } => return self.pane_menu_pop(pop, cx),
             // The question about a missing program is drawn by the floating terminals' module.
             InfoPop::QuickInstall { .. } => return self.quick_install_pop(pop, cx),
         };
@@ -2160,7 +2160,7 @@ impl DogrApp {
             | InfoPop::GroupEdit
             | InfoPop::GroupDelete { .. }
             | InfoPop::GroupMachine
-            | InfoPop::PaneMore { .. }
+            | InfoPop::PaneMenu { .. }
             | InfoPop::QuickInstall { .. } => div().into_any_element(),
             InfoPop::Why { .. } => {
                 // The core's own words come first, as they are; then the usual causes.
@@ -2611,7 +2611,7 @@ mod tests {
         assert!(!info_pop_is_centered(Some(&InfoPop::Rename {
             key: machine.clone()
         })));
-        assert!(!info_pop_is_centered(Some(&InfoPop::PaneMore {
+        assert!(!info_pop_is_centered(Some(&InfoPop::PaneMenu {
             address: "a".to_owned()
         })));
         assert!(!info_pop_is_centered(None));
