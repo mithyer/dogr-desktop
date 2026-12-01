@@ -2137,8 +2137,24 @@ mod tests {
             };
             let plain_time = time(&mut plain);
             let kept_time = time(&mut kept);
+            // The same frame as the view takes it: a time budget per turn (see `crate::backlog`). The longest turn is
+            // how long the window can be stopped; the number of turns times the rest between them is how long the
+            // pane takes to catch up.
+            let mut backlog = crate::backlog::Backlog::new();
+            backlog.push(frame.clone());
+            let (mut worst, mut turns) = (std::time::Duration::ZERO, 0);
+            while !backlog.is_empty() {
+                let started = Instant::now();
+                backlog.drain(
+                    crate::backlog::BUDGET,
+                    || started.elapsed(),
+                    |piece| kept.write(piece),
+                );
+                worst = worst.max(started.elapsed());
+                turns += 1;
+            }
             eprintln!(
-                "{count} pictures, {:.1} MB per frame: plain terminal {plain_time:?}, with the picture store {kept_time:?}",
+                "{count} pictures, {:.1} MB per frame: plain terminal {plain_time:?}, with the picture store {kept_time:?}; in turns: longest {worst:?}, {turns} turns",
                 frame.len() as f64 / 1e6
             );
         }

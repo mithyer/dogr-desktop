@@ -34,7 +34,7 @@ herdr-app (https://github.com/herdrdev/herdr-app), Apache License 2.0
     crates/dogr-term/src/cell_metrics.rs `decoration_lines`  <-  the underline and strike-through part of `font_cell_metrics`
       of src/terminal.rs (same; takes the numbers from `ttf-parser`'s `Face` instead of a patched-GPUI table read; tests added)
     crates/dogr-term/src/links.rs  <-  src/links.rs  (same; `mirror::qualify` inlined, test folder helper replaced)
-    crates/dogr-term/src/win32_keys.rs  <-  src/win32_keys.rs  (unchanged)
+    crates/dogr-term/src/win32_keys.rs  <-  src/win32_keys.rs  (`latest` looks for escape bytes with memchr instead of comparing a window at every byte, and tests were added; both marked `DOGR:`)
     crates/dogr-term/assets/themes/atom-one-dark.json  <-  defaults/themes/atom-one-dark.json  (unchanged)
     crates/dogr-theme/src/herdr.rs  <-  the colour code of src/settings.rs: `Palette`, the four presets, `ThemeFile`,
       `parse_theme_file`, `is_light`, `hex`, `mix`, `Theme`, `resolve` (same clone and commit; only `pub` added, marked

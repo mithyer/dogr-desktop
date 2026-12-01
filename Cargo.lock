@@ -1392,6 +1392,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "libc",
+ "memchr",
  "png 0.17.16",
  "regex",
  "serde",

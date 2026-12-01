@@ -809,7 +809,7 @@ impl DogrApp {
                 let problem = match item {
                     Stream::Data(bytes) => {
                         // The view is gone (the pane closed): nothing left to feed.
-                        if screen.update(cx, |v, cx| v.feed(&bytes, cx)).is_err() {
+                        if screen.update(cx, |v, cx| v.feed(bytes, cx)).is_err() {
                             break;
                         }
                         continue;

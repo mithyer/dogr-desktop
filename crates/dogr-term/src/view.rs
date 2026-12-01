@@ -11,6 +11,7 @@
 //! (`impl EntityInputHandler`). Left out for now: Cmd-click links, the context menu, middle-click
 //! paste, the find bar. Where the code differs, it is written for `gpui-fast`'s
 //! public API and for one view per `Entity` instead of herdr-app's shared `Rc<RefCell<Grid>>`.
+use crate::backlog::{self, Backlog};
 use crate::cell_metrics::{CellMetrics, measure};
 use crate::fonts;
 use crate::images::{DrawnImage, ImageCache, Whole, picture_at};
@@ -359,6 +360,12 @@ pub struct TerminalView {
     ink: Hsla,
     /// The theme's cursor colour (the lit block of the waiting mark).
     accent: Hsla,
+    /// Output that has arrived and is not on the screen yet (see [`crate::backlog`]).
+    backlog: Backlog,
+    /// Whether `drain_task` is going: it feeds the backlog turn by turn while a flood of output lasts.
+    draining: bool,
+    /// The task that gives the waiting output to the screen a slice at a time (ends when the backlog is empty).
+    drain_task: Option<Task<()>>,
     /// The kitty graphics pictures that are uploaded for drawing.
     images: ImageCache,
     /// The pictures of the last frame (what a click is tested against).
@@ -443,6 +450,9 @@ impl TerminalView {
             last_drawn: None,
             ink: hsla_of(theme().fg),
             accent: hsla_of(theme().cursor),
+            backlog: Backlog::new(),
+            draining: false,
+            drain_task: None,
             images: ImageCache::default(),
             pictures: Vec::new(),
             area: Size::default(),
@@ -506,25 +516,85 @@ impl TerminalView {
     }
 
     /// Takes output of the program: feeds the screen, gives the sender its credit back and answers the program's
-    /// queries.
+    /// queries. What does not fit in one turn's time budget (a program that repaints hundreds of megabytes of
+    /// pictures) waits in the backlog and is fed turn by turn, so the window keeps answering meanwhile; see
+    /// [`crate::backlog`]. Ordinary output is on the screen when this returns.
     ///
     /// # Parameters
-    /// - `bytes`: what the program wrote.
+    /// - `bytes`: what the program wrote (a slice is copied, a `Vec` is taken as it is).
     /// - `cx`: the view context (asks for a redraw).
-    pub fn feed(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
-        // The redraw the program was waited for is coming in: its rest starts again.
-        if let Some(settle) = &mut self.settle {
-            settle.wrote(Instant::now(), bytes.len());
+    // TEST:backlog::tests; checked in a real window with a picture flood (docs/design.md, "Lag with a long transcript")
+    pub fn feed(&mut self, bytes: impl Into<Vec<u8>>, cx: &mut Context<Self>) {
+        self.backlog.push(bytes.into());
+        // While the task runs it takes everything in order, so nothing is fed here out of turn.
+        if self.draining {
+            return;
         }
-        self.vt.write(bytes);
+        self.drain(cx);
+        if !self.backlog.is_empty() {
+            self.drain_wake(cx);
+        }
+    }
+
+    /// One turn: feeds the screen from the backlog until the time budget is used, gives the credit back for what
+    /// was fed and answers the program's queries.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context (asks for a redraw).
+    // TEST:backlog::tests
+    fn drain(&mut self, cx: &mut Context<Self>) {
+        let started = Instant::now();
+        let fed = self.backlog.drain(
+            backlog::BUDGET,
+            || started.elapsed(),
+            |piece| {
+                // The redraw the program was waited for is coming in: its rest starts again.
+                if let Some(settle) = &mut self.settle {
+                    settle.wrote(Instant::now(), piece.len());
+                }
+                self.vt.write(piece);
+            },
+        );
+        if fed == 0 {
+            return;
+        }
         self.compress_wake(cx);
-        self.io.credit(bytes.len());
+        self.io.credit(fed);
         let replies = self.vt.take_replies();
         if !replies.is_empty() {
             self.io.automatic_input(&replies);
         }
         cx.notify();
     }
+
+    /// Starts the task that feeds the rest of a backlog, one turn after another with a short rest between them so
+    /// that the window can paint and take input. It ends when the backlog is empty.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context (the task runs on it and ends with the view).
+    // TEST:backlog::tests
+    fn drain_wake(&mut self, cx: &mut Context<Self>) {
+        if self.draining {
+            return;
+        }
+        self.draining = true;
+        self.drain_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(backlog::REST).await;
+                let more = this
+                    .update(cx, |view, cx| {
+                        view.drain(cx);
+                        !view.backlog.is_empty()
+                    })
+                    .unwrap_or(false);
+                if !more {
+                    break;
+                }
+            }
+            let _ = this.update(cx, |view, _| view.draining = false);
+        }));
+    }
+
     /// Sends typed or pasted bytes to the program. The screen jumps back to the newest output first, as
     /// every terminal does when you type while scrolled back.
     ///

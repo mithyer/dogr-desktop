@@ -25,6 +25,8 @@ image = { version = "0.25", default-features = false, features = ["png", "tiff",
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # Fingerprints a kitty picture so the same picture sent again is stored once on disk.
 sha2 = "0.10"
+# Finds the last escape byte in a program's output at memory speed (the win32-input-mode watcher looks at every byte).
+memchr = "2"
 anyhow = "1"
 async-channel = "2"
 libc = "0.2"
