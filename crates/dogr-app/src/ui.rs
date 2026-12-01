@@ -241,6 +241,9 @@ pub struct DogrApp {
     pending_select: Option<(String, String)>,
     /// Give the chosen terminal the keyboard focus at the next frame (a hidden view lost it).
     focus_pending: bool,
+    /// The keyboard goes to the pop window at the next frame (set when the window was opened by an answer that came
+    /// without a window to focus, see [`float_area`]).
+    pop_focus_pending: bool,
     /// Splits the person asked for whose new pane the core has not listed yet (see `terminal_area`).
     pending_splits: Vec<PendingSplit>,
     /// A divider drag changed a layout that is not written yet; the frame writes it when the drag is over.
@@ -422,6 +425,14 @@ enum InfoPop {
         /// The group's id.
         id: String,
     },
+    /// The question that a quick command's program is not on the machine: install it in a floating terminal? See
+    /// [`float_area`].
+    QuickInstall {
+        /// The quick command's place in the settings list.
+        index: usize,
+        /// The key of the machine the program was not found on (see [`machine_key`]).
+        machine: String,
+    },
 }
 
 /// Whether a small pop window is a dialog in the middle of the window (see [`DogrApp::pop_centered`] for the rule).
@@ -434,7 +445,12 @@ enum InfoPop {
 // TEST:ui[pop_windows_are_centred_by_what_they_ask]
 fn info_pop_is_centered(pop: Option<&InfoPop>) -> bool {
     match pop {
-        Some(InfoPop::NewSpace { .. } | InfoPop::GroupEdit | InfoPop::GroupDelete { .. }) => true,
+        Some(
+            InfoPop::NewSpace { .. }
+            | InfoPop::GroupEdit
+            | InfoPop::GroupDelete { .. }
+            | InfoPop::QuickInstall { .. },
+        ) => true,
         Some(InfoPop::Menu { page, .. }) => *page != MenuPage::Start,
         Some(InfoPop::Details { removing, .. }) => *removing,
         // Only a space still asks before it is removed; a pane is closed at once.
@@ -476,6 +492,7 @@ impl DogrApp {
             attaching: HashSet::new(),
             pending_select: None,
             focus_pending: true,
+            pop_focus_pending: false,
             pending_splits: Vec::new(),
             divider_dirty: false,
             swapping: None,
@@ -2050,6 +2067,8 @@ impl DogrApp {
             }
             // The small window of a pane's "more" button is drawn by the terminal column's module.
             InfoPop::PaneMore { .. } => return self.pane_more_pop(pop, cx),
+            // The question about a missing program is drawn by the floating terminals' module.
+            InfoPop::QuickInstall { .. } => return self.quick_install_pop(pop, cx),
         };
         let Some(machine) = self.model.machine(key) else {
             return div().into_any_element();
@@ -2072,7 +2091,8 @@ impl DogrApp {
             | InfoPop::GroupEdit
             | InfoPop::GroupDelete { .. }
             | InfoPop::GroupMachine
-            | InfoPop::PaneMore { .. } => div().into_any_element(),
+            | InfoPop::PaneMore { .. }
+            | InfoPop::QuickInstall { .. } => div().into_any_element(),
             InfoPop::Why { .. } => {
                 // The core's own words come first, as they are; then the usual causes.
                 let why = machine
@@ -2324,6 +2344,12 @@ impl Render for DogrApp {
         self.viewport = window.viewport_size();
         // Give the chosen terminal the keyboard once it exists; while the add panel is open its inputs keep it, and
         // while a picture is shown big it keeps it.
+        // A pop window that was opened without a window at hand (the answer of a check) takes the keyboard now, so that
+        // Esc closes it.
+        if self.pop_focus_pending {
+            window.focus(&self.pop_focus, cx);
+            self.pop_focus_pending = false;
+        }
         if self.focus_pending
             && self.preview.is_none()
             && !self.pop_open()
@@ -2482,6 +2508,11 @@ mod tests {
         })));
         // The group's form and its "delete it?" question are dialogs too; its details keep the arrow.
         assert!(info_pop_is_centered(Some(&InfoPop::GroupEdit)));
+        // The question about a missing program is a dialog too.
+        assert!(info_pop_is_centered(Some(&InfoPop::QuickInstall {
+            index: 0,
+            machine: machine.clone(),
+        })));
         assert!(info_pop_is_centered(Some(&InfoPop::GroupDelete {
             id: "g1".to_owned()
         })));

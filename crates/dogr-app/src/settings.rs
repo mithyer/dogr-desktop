@@ -82,6 +82,11 @@ pub struct Settings {
     /// [`crate::quick`]). One list for every machine; cleaned by [`crate::quick::clean`].
     #[serde(rename = "quickCommands")]
     pub quick: Vec<crate::quick::QuickCommand>,
+    /// Whether the built-in quick commands were put into [`Settings::quick`] already. A file from before them has no such
+    /// key, so the first start that knows them adds them once ([`crate::quick::seed`]); a person who then removes them
+    /// keeps them removed. (A field's own `default` is `false`, not the struct's.)
+    #[serde(rename = "quickSeeded", default)]
+    pub quick_seeded: bool,
 }
 
 impl Default for Settings {
@@ -93,7 +98,8 @@ impl Default for Settings {
             ui_scale: DEFAULT_UI_SCALE,
             session: SessionKind::Own,
             session_name: DEFAULT_SESSION.to_owned(),
-            quick: Vec::new(),
+            quick: crate::tools::builtins(),
+            quick_seeded: true,
         }
     }
 }
@@ -248,6 +254,10 @@ impl Settings {
         self.font_size = clamp_font_size(self.font_size);
         self.ui_scale = clamp_ui_scale(self.ui_scale);
         self.session_name = clean_session_name(&self.session_name);
+        if !self.quick_seeded {
+            self.quick = crate::quick::seed(std::mem::take(&mut self.quick));
+            self.quick_seeded = true;
+        }
         self.quick = crate::quick::clean(std::mem::take(&mut self.quick));
         self
     }
@@ -323,6 +333,40 @@ mod tests {
         assert_eq!(d.session_name, DEFAULT_SESSION);
     }
 
+    // TEST:settings[a_fresh_start_has_the_built_in_buttons, an_old_file_gets_the_built_in_buttons_once]
+    #[test]
+    fn a_fresh_start_has_the_built_in_buttons() {
+        let scratch = Scratch::new("fresh-quick");
+        let loaded = Settings::load(&scratch.0).settings;
+        let commands: Vec<_> = loaded.quick.iter().map(|q| q.command.as_str()).collect();
+        assert_eq!(commands, ["lazygit", "yazi"]);
+        assert!(loaded.quick_seeded);
+    }
+
+    #[test]
+    fn an_old_file_gets_the_built_in_buttons_once() {
+        let scratch = Scratch::new("old-quick");
+        // A file written before the built-in buttons: an empty list and no marker.
+        std::fs::write(scratch.0.join(FILE), r#"{ "quickCommands": [] }"#).unwrap();
+        let mut loaded = Settings::load(&scratch.0).settings;
+        assert_eq!(loaded.quick.len(), 2);
+        assert!(loaded.quick_seeded);
+        // The person removes them: they stay removed after a save and a load.
+        loaded.quick.clear();
+        loaded.save(&scratch.0).unwrap();
+        let again = Settings::load(&scratch.0).settings;
+        assert!(again.quick.is_empty());
+        // A file that has its own list and no marker keeps it and gains the two buttons in front.
+        std::fs::write(
+            scratch.0.join(FILE),
+            r#"{ "quickCommands": [ { "name": "Top", "command": "htop" } ] }"#,
+        )
+        .unwrap();
+        let own = Settings::load(&scratch.0).settings;
+        let names: Vec<_> = own.quick.iter().map(|q| q.label()).collect();
+        assert_eq!(names, ["lazygit", "yazi", "Top"]);
+    }
+
     #[test]
     fn save_then_load_gives_the_same_settings() {
         let scratch = Scratch::new("roundtrip");
@@ -337,6 +381,7 @@ mod tests {
                 name: "Files".to_owned(),
                 command: "yazi".to_owned(),
             }],
+            quick_seeded: true,
         };
         settings.save(&scratch.0.join("deeper")).expect("save");
         let loaded = Settings::load(&scratch.0.join("deeper"));

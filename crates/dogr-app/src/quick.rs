@@ -64,6 +64,24 @@ pub fn clean(list: Vec<QuickCommand>) -> Vec<QuickCommand> {
         .collect()
 }
 
+/// Puts the built-in buttons (see [`crate::tools::builtins`]) in front of a list that has not had them yet. A built-in
+/// button is left out when the list already has a command that runs the same program, so nobody gets a button twice.
+///
+/// # Parameters
+/// - `list`: the person's list as it is (it may be empty).
+///
+/// # Returns
+/// The built-in buttons that the list lacks, then the list. It is not cut: [`clean`] keeps [`MAX_QUICK`] of them.
+// TEST:quick::tests[the_built_in_buttons_come_first_and_never_twice]
+pub fn seed(list: Vec<QuickCommand>) -> Vec<QuickCommand> {
+    let mut out: Vec<QuickCommand> = crate::tools::builtins()
+        .into_iter()
+        .filter(|built_in| !list.iter().any(|q| q.program() == built_in.program()))
+        .collect();
+    out.extend(list);
+    out
+}
+
 /// The bytes typed into the new shell for a command: the line on one row, then Enter. A line break inside the command
 /// would run its parts one by one, so breaks become spaces.
 ///
@@ -118,6 +136,23 @@ mod tests {
         assert_eq!(q("Files", "yazi").label(), "Files");
         assert_eq!(q("", "htop -d 5").program(), "htop");
         assert_eq!(q("", "").program(), "");
+    }
+
+    // TEST:quick[the_built_in_buttons_come_first_and_never_twice]
+    #[test]
+    fn the_built_in_buttons_come_first_and_never_twice() {
+        let programs = |list: &[QuickCommand]| -> Vec<String> {
+            list.iter().map(|q| q.program().to_owned()).collect()
+        };
+        // An empty list gets both, a list with its own commands gets them after the built-in ones.
+        assert_eq!(programs(&seed(vec![])), ["lazygit", "yazi"]);
+        assert_eq!(
+            programs(&seed(vec![q("", "htop")])),
+            ["lazygit", "yazi", "htop"]
+        );
+        // A command that already runs yazi (under its own name, with options, or by path) is not given a second button.
+        let own = vec![q("Files", "yazi --clear"), q("", "/usr/bin/lazygit")];
+        assert_eq!(seed(own.clone()), own);
     }
 
     // TEST:quick[a_command_is_typed_on_one_line_and_run]

@@ -1275,6 +1275,16 @@ impl DogrApp {
                 self.visible_groups().iter().any(|g| g.id == *id)
             }
             InfoPop::GroupMachine => self.merged_group().is_some(),
+            // The command must still be in the list (and still run a known program) on a machine that is still there.
+            InfoPop::QuickInstall { index, machine } => {
+                self.model.machine(machine).is_some()
+                    && self
+                        .settings
+                        .quick
+                        .get(*index)
+                        .and_then(crate::tools::tool_of)
+                        .is_some()
+            }
             _ => true,
         }
     }

@@ -24,6 +24,7 @@ pub mod settings_panel;
 pub mod split;
 pub mod store;
 pub mod theme_picker;
+pub mod tools;
 pub mod ui;
 pub mod unseen;
 pub mod workspaces;

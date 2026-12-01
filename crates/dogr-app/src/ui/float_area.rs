@@ -19,6 +19,8 @@ use super::*;
 use crate::quick::{self, QuickCommand};
 use crate::quick_panel::{QuickEvent, QuickPanel};
 use crate::store::SplitDir;
+use crate::tools::{self, Verdict};
+use dogr_hc::exec;
 use dogr_hc::git;
 use dogr_hc::programs;
 use dogr_hc::world::FLOAT_LABEL;
@@ -41,6 +43,15 @@ pub(super) const QUICK_WIDTH: f32 = 520.0;
 const QUICK_ICON: f32 = 14.0;
 /// The widest a quick button's name may be, in pixels at 100 %, before it is cut.
 const QUICK_NAME_MAX: f32 = 120.0;
+
+/// What a quick button's click does with a program it knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QuickRun {
+    /// Ask the machine whether the program is there; run the command when it is (or when the question has no answer).
+    Check,
+    /// Install the program in the floating terminal, then run the command.
+    Install,
+}
 
 /// Which kind of floating terminal this is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,15 +174,38 @@ impl DogrApp {
         }
     }
 
-    /// Starts a quick command: a new shell in a floating window over the shown tab, with the command typed into it.
-    ///
-    /// The shell starts in the chosen pane's folder when git can be asked about it (the same rule as a split); the
-    /// command is typed once the shell's screen is attached, so what it prints, an error too, stays on the screen.
+    /// Starts a quick command from its button: a new shell in a floating window over the shown tab, with the command typed
+    /// into it. A command that runs a known program (lazygit, yazi) is first checked on the machine; when the program is
+    /// missing, the person is asked whether to install it ([`DogrApp::tool_missing`]).
     ///
     /// # Parameters
     /// - `index`: which quick command (its place in the settings list).
     /// - `cx`: the view context.
     pub(super) fn start_quick(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.run_quick(index, QuickRun::Check, cx);
+    }
+
+    /// Starts a quick command by installing its program first, in the floating terminal, where the person can follow the
+    /// installation and type a password if the package manager asks for one; the command runs after a good installation.
+    ///
+    /// # Parameters
+    /// - `index`: which quick command (its place in the settings list).
+    /// - `cx`: the view context.
+    pub(super) fn install_quick(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.run_quick(index, QuickRun::Install, cx);
+    }
+
+    /// Opens the floating window, starts the shell and, once its screen is attached, types the line into it.
+    ///
+    /// The shell starts in the chosen pane's folder when git can be asked about it (the same rule as a split); what the
+    /// line prints, an error too, stays on the screen.
+    ///
+    /// # Parameters
+    /// - `index`: which quick command (its place in the settings list).
+    /// - `mode`: whether to check the program first, or to install it.
+    /// - `cx`: the view context.
+    // TEST:tools::tests (the check and the install line)
+    fn run_quick(&mut self, index: usize, mode: QuickRun, cx: &mut Context<Self>) {
         if self.float.is_some() {
             return;
         }
@@ -198,9 +232,19 @@ impl DogrApp {
         let argv = session::shell_argv(self.scratch, !machine_key.is_empty());
         // The label's value is this app's process number: a terminal left behind by an app that is gone is told by it.
         let labels = json!({ FLOAT_LABEL: std::process::id().to_string() });
+        // What is typed, and what is asked of the machine first: a known program is checked unless it is being installed.
+        let (line, probe) = match (mode, tools::tool_of(&entry)) {
+            (QuickRun::Install, Some(tool)) => {
+                (quick::typed(&tool.install_line(&entry.command)), None)
+            }
+            (QuickRun::Check, Some(tool)) => {
+                (quick::typed(&entry.command), Some(tool.probe_argv()))
+            }
+            (_, None) => (quick::typed(&entry.command), None),
+        };
         // The window shows at once (empty, "loading") so that a second click cannot start a second one.
         self.float = Some(Float {
-            machine: machine_key,
+            machine: machine_key.clone(),
             tab: shown.key,
             address: String::new(),
             kind: FloatKind::Quick,
@@ -211,6 +255,27 @@ impl DogrApp {
         self.swapping = None;
         self.close_preview_now();
         cx.spawn(async move |this, cx| {
+            if let Some(probe) = probe {
+                let (asked, name) = (core.clone(), machine_key);
+                let found = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let result = exec::exec(&asked, &name, &probe, None, tools::PROBE_TIMEOUT);
+                        // A call that failed, ran out of time or was ended by a signal gives no verdict.
+                        tools::verdict(result.ok().filter(|r| !r.timed_out).and_then(|r| r.code))
+                    })
+                    .await;
+                if found == Verdict::Missing {
+                    let _ = this.update(cx, |app, cx| app.tool_missing(index, cx));
+                    return;
+                }
+                // The wait for the check is over: the clock for the core's start begins now.
+                let _ = this.update(cx, |app, _| {
+                    if let Some(float) = app.float.as_mut() {
+                        float.since = Instant::now();
+                    }
+                });
+            }
             let result = cx
                 .background_executor()
                 .spawn(async move {
@@ -225,22 +290,115 @@ impl DogrApp {
                     .map_err(|e| format!("{e:#}"))
                 })
                 .await;
-            let _ = this.update(cx, |app, cx| app.quick_started(result, entry, cx));
+            let _ = this.update(cx, |app, cx| app.quick_started(result, line, cx));
         })
         .detach();
         cx.notify();
+    }
+
+    /// The check found that a quick command's program is not on the machine: the window that waited is closed and the
+    /// person is asked whether to install it.
+    ///
+    /// # Parameters
+    /// - `index`: which quick command.
+    /// - `cx`: the view context.
+    fn tool_missing(&mut self, index: usize, cx: &mut Context<Self>) {
+        let machine = self.float.as_ref().map(|f| f.machine.clone());
+        // Only the placeholder window is taken away; nothing else can have replaced it in the meantime.
+        if self
+            .float
+            .as_ref()
+            .is_some_and(|f| f.kind == FloatKind::Quick && f.address.is_empty())
+        {
+            self.float = None;
+        }
+        if let Some(machine) = machine {
+            self.add = None;
+            self.settings_panel = None;
+            self.quick_panel = None;
+            self.rename_input = None;
+            self.new_form = None;
+            self.group_form = None;
+            self.info_pop = Some(InfoPop::QuickInstall { index, machine });
+            // The question takes the keyboard at the next frame (this runs without a window at hand).
+            self.pop_focus_pending = true;
+        }
+        cx.notify();
+    }
+
+    /// The page that asks whether to install a missing program.
+    ///
+    /// # Parameters
+    /// - `pop`: the open window; only [`InfoPop::QuickInstall`] is drawn.
+    /// - `cx`: the view context.
+    ///
+    /// # Returns
+    /// The page; empty when the command or the machine is gone (the window closes at the next frame).
+    pub(super) fn quick_install_pop(&self, pop: &InfoPop, cx: &mut Context<Self>) -> AnyElement {
+        let p = &self.palette;
+        let InfoPop::QuickInstall { index, machine } = pop else {
+            return div().into_any_element();
+        };
+        let index = *index;
+        let (Some(tool), Some(machine)) = (
+            self.settings.quick.get(index).and_then(tools::tool_of),
+            self.model.machine(machine),
+        ) else {
+            return div().into_any_element();
+        };
+        let where_ = self.machine_title(machine);
+        v_flex()
+            .gap_3()
+            .p_4()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(tf("desktop.quick.install.title", &[&tool.program])),
+            )
+            .child(
+                div()
+                    .text_color(p.muted)
+                    .child(tf("desktop.quick.install.body", &[&tool.program, &where_])),
+            )
+            // The page that tells how to install by hand, as text (the app opens no web pages itself).
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(p.muted)
+                    .child(SharedString::from(tool.url)),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new("quick-install-cancel")
+                            .label(t("common.cancel"))
+                            .on_click(cx.listener(|this, _, _, cx| this.close_pop(cx))),
+                    )
+                    .child(
+                        Button::new("quick-install-go")
+                            .primary()
+                            .label(t("desktop.quick.install.button"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.close_pop(cx);
+                                this.install_quick(index, cx);
+                            })),
+                    ),
+            )
+            .into_any_element()
     }
 
     /// The core answered the start of a quick terminal.
     ///
     /// # Parameters
     /// - `result`: its address, or the core's words.
-    /// - `entry`: the quick command (its command is typed into the shell).
+    /// - `line`: what to type into the shell (the command, or the installation and then the command).
     /// - `cx`: the view context.
     fn quick_started(
         &mut self,
         result: Result<String, String>,
-        entry: QuickCommand,
+        line: Vec<u8>,
         cx: &mut Context<Self>,
     ) {
         match result {
@@ -258,7 +416,7 @@ impl DogrApp {
                     float.address = address.clone();
                 }
                 self.ensure_attached(cx);
-                self.type_when_ready(address, entry.command, cx);
+                self.type_when_ready(address, line, cx);
             }
             Err(why) => {
                 self.float = None;
@@ -268,14 +426,14 @@ impl DogrApp {
         cx.notify();
     }
 
-    /// Types a command into a quick terminal once its screen is attached (and the shell has had a moment to start).
+    /// Types a line into a quick terminal once its screen is attached (and the shell has had a moment to start).
     ///
     /// # Parameters
     /// - `address`: the quick terminal.
-    /// - `command`: the command line.
+    /// - `line`: the bytes to type, as made by [`quick::typed`].
     /// - `cx`: the view context.
     // TEST:quick::tests[a_command_is_typed_on_one_line_and_run]
-    fn type_when_ready(&mut self, address: String, command: String, cx: &mut Context<Self>) {
+    fn type_when_ready(&mut self, address: String, line: Vec<u8>, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let step = Duration::from_millis(100);
             let mut waited = Duration::ZERO;
@@ -293,7 +451,7 @@ impl DogrApp {
             cx.background_executor().timer(TYPE_DELAY).await;
             let _ = this.update(cx, |app, _| {
                 if let Some(pane) = app.panes.get(&address) {
-                    pane.core.input(pane.channel, &quick::typed(&command));
+                    pane.core.input(pane.channel, &line);
                 }
             });
         })
@@ -568,9 +726,14 @@ impl DogrApp {
         let side = self.ui(QUICK_ICON);
         let picture = match programs::program_for(entry.program()) {
             Some(program) => crate::icons::program_icon(program, side, ink),
-            None => Icon::new(IconName::SquareTerminal)
-                .size(side)
-                .into_any_element(),
+            // The two built-in tools have no program picture of their own: the branch (git) and a folder (files).
+            None => match entry.program() {
+                "lazygit" => crate::icons::branch_icon(side, ink),
+                "yazi" => Icon::new(IconName::Folder).size(side).into_any_element(),
+                _ => Icon::new(IconName::SquareTerminal)
+                    .size(side)
+                    .into_any_element(),
+            },
         };
         let base = div()
             .id(SharedString::from(id.clone()))

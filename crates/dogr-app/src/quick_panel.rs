@@ -6,8 +6,10 @@
 use crate::i18n::t;
 use crate::palette::Palette;
 use crate::quick::{MAX_QUICK, QuickCommand};
+use crate::tools;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{Disableable, IconName, h_flex, v_flex};
 use gpui_kit::*;
 
@@ -31,6 +33,8 @@ pub struct QuickPanel {
     palette: Palette,
     /// The rows, in the order of the buttons.
     rows: Vec<Row>,
+    /// Whether the small menu under the Add button is open (it offers the built-in commands and a custom one).
+    add_open: bool,
 }
 
 impl EventEmitter<QuickEvent> for QuickPanel {}
@@ -52,6 +56,7 @@ impl QuickPanel {
         let mut panel = QuickPanel {
             palette,
             rows: Vec::new(),
+            add_open: false,
         };
         for entry in list {
             panel.add_row(entry, window, cx);
@@ -91,6 +96,55 @@ impl QuickPanel {
         self.rows.push(Row { name, command });
     }
 
+    /// Whether a row already runs this program (a built-in command is offered once).
+    ///
+    /// # Parameters
+    /// - `program`: the program's name.
+    /// - `cx`: the panel's context (the fields are read).
+    fn has_program(&self, program: &str, cx: &App) -> bool {
+        self.rows.iter().any(|row| {
+            QuickCommand {
+                name: String::new(),
+                command: row.command.read(cx).value().to_string(),
+            }
+            .program()
+                == program
+        })
+    }
+
+    /// Adds the row of a built-in command (lazygit, yazi) and closes the small menu.
+    ///
+    /// # Parameters
+    /// - `program`: the built-in command's program.
+    /// - `window`: the window.
+    /// - `cx`: the panel's context.
+    // TEST:tools::tests[the_built_in_buttons_are_the_known_programs]
+    fn add_built_in(&mut self, program: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_open = false;
+        if self.rows.len() < MAX_QUICK
+            && let Some(entry) = tools::builtins()
+                .into_iter()
+                .find(|b| b.program() == program)
+        {
+            self.add_row(&entry, window, cx);
+            self.changed(cx);
+        }
+        cx.notify();
+    }
+
+    /// Adds an empty row for a command of the person's own and closes the small menu.
+    ///
+    /// # Parameters
+    /// - `window`: the window.
+    /// - `cx`: the panel's context.
+    fn add_custom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_open = false;
+        if self.rows.len() < MAX_QUICK {
+            self.add_row(&QuickCommand::default(), window, cx);
+        }
+        cx.notify();
+    }
+
     /// Tells the window the list as it is now.
     ///
     /// # Parameters
@@ -112,6 +166,13 @@ impl Render for QuickPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette.clone();
         let full = self.rows.len() >= MAX_QUICK;
+        // The small menu under Add: the built-in commands (off when a row has one already) and a custom one.
+        let known: Vec<(&'static str, bool)> = tools::all()
+            .iter()
+            .map(|tool| (tool.program, self.has_program(tool.program, cx)))
+            .collect();
+        let panel = cx.entity();
+        let for_open = panel.clone();
         let rows = self.rows.iter().enumerate().map(|(i, row)| {
             h_flex()
                 .gap_2()
@@ -149,17 +210,49 @@ impl Render for QuickPanel {
             .children(rows)
             .child(
                 h_flex().child(
-                    Button::new("quick-add")
-                        .outline()
-                        .icon(IconName::Plus)
-                        .label(t("common.add"))
-                        .disabled(full)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if this.rows.len() < MAX_QUICK {
-                                this.add_row(&QuickCommand::default(), window, cx);
+                    Popover::new("quick-add-menu")
+                        .open(self.add_open && !full)
+                        .appearance(true)
+                        .p_1()
+                        .on_open_change(move |open, _, cx| {
+                            let open = *open;
+                            for_open.update(cx, |panel, cx| {
+                                panel.add_open = open;
                                 cx.notify();
-                            }
-                        })),
+                            });
+                        })
+                        .trigger(
+                            Button::new("quick-add")
+                                .outline()
+                                .icon(IconName::Plus)
+                                .label(t("common.add"))
+                                .disabled(full),
+                        )
+                        .content(move |_, _, _| {
+                            let built_in = known.iter().map(|(program, taken)| {
+                                let (panel, program) = (panel.clone(), *program);
+                                Button::new(SharedString::from(format!("quick-add-{program}")))
+                                    .outline()
+                                    .w_full()
+                                    .label(SharedString::from(program))
+                                    .disabled(*taken)
+                                    .on_click(move |_, window, cx| {
+                                        panel.update(cx, |panel, cx| {
+                                            panel.add_built_in(program, window, cx)
+                                        });
+                                    })
+                            });
+                            let custom = panel.clone();
+                            v_flex().gap_1().w(rems(9.0)).children(built_in).child(
+                                Button::new("quick-add-custom")
+                                    .outline()
+                                    .w_full()
+                                    .label(t("desktop.quick.add.custom"))
+                                    .on_click(move |_, window, cx| {
+                                        custom.update(cx, |panel, cx| panel.add_custom(window, cx));
+                                    }),
+                            )
+                        }),
                 ),
             )
     }
