@@ -1,17 +1,14 @@
 //! The agent dots of a machine card: how all the agents of a machine are shown at once.
 //!
-//! While there are few agents each gets a dot; once there are too many for two tidy rows the card shows one dot with a
-//! count for each level ("dot x10, dot x5"). This is the same arrangement as `AgentDotPlan` of the iOS app
+//! While there are few agents each gets a dot; once there are too many for two rows the card shows one dot with a
+//! count for each level ("dot x10, dot x5"). The idea is the one of `AgentDotPlan` of the iOS app
 //! (`app-ios/CollieKit/Sources/CollieKit/Models/AgentDotPlan.swift`), written as plain code without a window so it can
-//! be tested. The view maps a level to a theme colour; shells are not agents and never count.
+//! be tested. Unlike the phone, a row is as long as the card is wide ([`dots_per_row`]): a row is filled first and the
+//! next one starts when it is full. The view maps a level to a theme colour; shells are not agents and never count.
 
 use dogr_hc::world::MachineWorld;
 
 use crate::unseen::Unseen;
-
-/// The most dots in one row. Eight dots with their gaps are about as wide as a short label, so a row never pushes the
-/// rest of the card around.
-pub const DOTS_PER_ROW: usize = 8;
 
 /// The most rows of dots on a card.
 pub const MAX_ROWS: usize = 2;
@@ -41,6 +38,27 @@ pub enum DotPlan {
     Dots(Vec<Vec<Level>>),
     /// One entry per level that has agents, most urgent first: the level and how many agents are at it.
     Counts(Vec<(Level, usize)>),
+}
+
+/// How many dots fit in a row of this width.
+///
+/// # Parameters
+/// - `width`: the room for the row in logical pixels (what the card leaves inside its padding).
+/// - `gap`: the space between two dots, in the same unit.
+///
+/// # Returns
+/// The number of dots that fit side by side, at least one (a card never has less than one dot of room).
+///
+/// TEST:agent_dots[a_row_holds_as_many_dots_as_the_width_allows]
+pub fn dots_per_row(width: f32, gap: f32) -> usize {
+    let side = crate::status_dot::DOT_SIDE;
+    // n dots take n * side + (n - 1) * gap, so n <= (width + gap) / (side + gap).
+    let n = ((width + gap) / (side + gap)).floor();
+    if n.is_finite() && n >= 1.0 {
+        n as usize
+    } else {
+        1
+    }
 }
 
 /// The level of every agent of a machine. Terminals that run a plain shell are not agents.
@@ -73,7 +91,7 @@ pub fn levels(machine: &MachineWorld, unseen: &Unseen) -> Vec<Level> {
 /// # Returns
 /// The dots, or the counts when there are too many agents.
 ///
-/// TEST:agent_dots[nine_dots_are_five_and_four, a_full_plan_turns_into_counts]
+/// TEST:agent_dots[a_row_is_filled_before_the_next_one_starts, a_full_plan_turns_into_counts]
 pub fn plan(levels: &[Level], per_row: usize, max_rows: usize) -> DotPlan {
     let per_row = per_row.max(1);
     // Most urgent first, so the dots that matter come first when reading from the top left.
@@ -104,7 +122,8 @@ pub fn tallies(levels: &[Level]) -> Vec<(Level, usize)> {
         .collect()
 }
 
-/// Splits dots into the fewest rows that fit, with the rows as even as possible (nine dots are 5 and 4, not 8 and 1).
+/// Splits dots into rows: a row is filled up to `per_row` before the next one starts (nine dots at eight a row are 8
+/// and 1; the card is as wide as it is, so the row takes all the room it has).
 ///
 /// # Parameters
 /// - `sorted`: the levels, most urgent first. At most as many as fit the rows.
@@ -113,18 +132,16 @@ pub fn tallies(levels: &[Level]) -> Vec<(Level, usize)> {
 /// # Returns
 /// The rows from the top; empty when there is nothing to show.
 fn rows(sorted: &[Level], per_row: usize) -> Vec<Vec<Level>> {
-    if sorted.is_empty() {
-        return Vec::new();
-    }
-    let row_count = sorted.len().div_ceil(per_row);
-    let even = sorted.len().div_ceil(row_count);
-    sorted.chunks(even).map(<[Level]>::to_vec).collect()
+    sorted.chunks(per_row).map(<[Level]>::to_vec).collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{DOTS_PER_ROW, DotPlan, Level, MAX_ROWS, Unseen, levels, plan, tallies};
+    use super::{DotPlan, Level, MAX_ROWS, Unseen, dots_per_row, levels, plan, tallies};
     use dogr_hc::world::{AgentStatus, MachineWorld, Pane, SHELL_AGENT, Space, Tab};
+
+    /// A row of eight dots (what a card of a middle width holds).
+    const EIGHT: usize = 8;
 
     /// A pane that runs `agent` with this status.
     fn pane(agent: &'static str, status: AgentStatus) -> Pane {
@@ -143,14 +160,14 @@ mod tests {
 
     #[test]
     fn nothing_to_show_is_no_rows() {
-        assert_eq!(plan(&[], DOTS_PER_ROW, MAX_ROWS), DotPlan::Dots(Vec::new()));
+        assert_eq!(plan(&[], EIGHT, MAX_ROWS), DotPlan::Dots(Vec::new()));
     }
 
     #[test]
     fn dots_are_sorted_most_urgent_first() {
         let got = plan(
             &[Level::Recent, Level::Needs, Level::Working, Level::Ready],
-            DOTS_PER_ROW,
+            EIGHT,
             MAX_ROWS,
         );
         assert_eq!(
@@ -165,16 +182,31 @@ mod tests {
     }
 
     #[test]
-    fn nine_dots_are_five_and_four() {
-        let DotPlan::Dots(rows) = plan(&[Level::Working; 9], DOTS_PER_ROW, MAX_ROWS) else {
+    fn a_row_is_filled_before_the_next_one_starts() {
+        let DotPlan::Dots(rows) = plan(&[Level::Working; 9], EIGHT, MAX_ROWS) else {
             panic!("nine agents still get a dot each");
         };
-        assert_eq!(rows.iter().map(Vec::len).collect::<Vec<_>>(), vec![5, 4]);
+        assert_eq!(rows.iter().map(Vec::len).collect::<Vec<_>>(), vec![8, 1]);
+    }
+
+    #[test]
+    fn a_row_holds_as_many_dots_as_the_width_allows() {
+        // Eight pixel dots with a four pixel gap: n dots need 12 n - 4 pixels.
+        assert_eq!(dots_per_row(8.0, 4.0), 1);
+        assert_eq!(dots_per_row(19.9, 4.0), 1);
+        assert_eq!(dots_per_row(20.0, 4.0), 2);
+        assert_eq!(dots_per_row(116.0, 4.0), 10);
+        assert_eq!(dots_per_row(127.9, 4.0), 10);
+        assert_eq!(dots_per_row(128.0, 4.0), 11);
+        // A card without room, or a width that is not a number, still gets one dot.
+        assert_eq!(dots_per_row(0.0, 4.0), 1);
+        assert_eq!(dots_per_row(-30.0, 4.0), 1);
+        assert_eq!(dots_per_row(f32::NAN, 4.0), 1);
     }
 
     #[test]
     fn sixteen_dots_fill_two_rows_of_eight() {
-        let DotPlan::Dots(rows) = plan(&[Level::Ready; 16], DOTS_PER_ROW, MAX_ROWS) else {
+        let DotPlan::Dots(rows) = plan(&[Level::Ready; 16], EIGHT, MAX_ROWS) else {
             panic!("sixteen agents still get a dot each");
         };
         assert_eq!(rows.iter().map(Vec::len).collect::<Vec<_>>(), vec![8, 8]);
@@ -186,7 +218,7 @@ mod tests {
         all.extend([Level::Needs; 5]);
         all.extend([Level::Recent; 2]);
         assert_eq!(
-            plan(&all, DOTS_PER_ROW, MAX_ROWS),
+            plan(&all, EIGHT, MAX_ROWS),
             DotPlan::Counts(vec![
                 (Level::Needs, 5),
                 (Level::Working, 10),

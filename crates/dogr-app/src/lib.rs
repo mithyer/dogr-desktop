@@ -23,6 +23,7 @@ pub mod session;
 pub mod settings;
 pub mod settings_panel;
 pub mod split;
+pub mod status_dot;
 pub mod store;
 pub mod theme_picker;
 pub mod tools;

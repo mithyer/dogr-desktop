@@ -17,9 +17,6 @@ use std::time::{Duration, Instant};
 /// How often the git facts are looked at (a fact is only fetched again when it is older than [`git::LIFE`]).
 const GIT_TICK: Duration = Duration::from_secs(2);
 
-/// Dots on the folded card of a workspace: one row, this many.
-const FOLD_DOTS: usize = 16;
-
 /// The anchor key of the plus in the column's header (the pop-up of a new workspace points at it).
 const NEW_SPACE_KEY: &str = "new-space";
 
@@ -627,7 +624,7 @@ impl DogrApp {
     ///
     /// # Returns
     /// The element, or `None` when there is no agent.
-    // TEST:agent_dots[nine_dots_are_five_and_four, a_full_plan_turns_into_counts]
+    // TEST:agent_dots[a_row_is_filled_before_the_next_one_starts, a_full_plan_turns_into_counts]
     pub(super) fn levels_view(
         &self,
         levels: &[Level],
@@ -644,9 +641,12 @@ impl DogrApp {
                 .gap_1()
                 .items_start()
                 .children(rows.into_iter().map(|row| {
-                    h_flex()
-                        .gap_1()
-                        .children(row.into_iter().map(|l| Self::dot(self.level_colour(l))))
+                    // `flex_wrap` is a safety net: a row that the estimate of the room let be one dot too long wraps
+                    // instead of running out of the card.
+                    h_flex().gap_1().flex_wrap().children(
+                        row.into_iter()
+                            .map(|l| Self::dot(self.level_colour(l), l == Level::Working)),
+                    )
                 }))
                 .into_any_element(),
             DotPlan::Counts(counts) => h_flex()
@@ -656,7 +656,7 @@ impl DogrApp {
                     h_flex()
                         .gap_1()
                         .items_center()
-                        .child(Self::dot(self.level_colour(level)))
+                        .child(Self::dot(self.level_colour(level), level == Level::Working))
                         .child(
                             div()
                                 .text_xs()
@@ -977,7 +977,13 @@ impl DogrApp {
                 );
             }
         } else {
-            column = column.children(self.levels_view(&card.fold_levels(), FOLD_DOTS, 1));
+            // The card's room: the column minus its border and the padding of the list and of the card (two of each).
+            let per_row = self.dots_in_row(self.column_px.1 - 1.0, 32.0);
+            column = column.children(self.levels_view(
+                &card.fold_levels(),
+                per_row,
+                agent_dots::MAX_ROWS,
+            ));
         }
         let outer = v_flex()
             .id(SharedString::from(format!("card-{}", card.id)))
@@ -1071,6 +1077,8 @@ impl DogrApp {
         } else {
             self.status_colour(row.status)
         };
+        // Only an agent that is working has the notched dot; a failed one shows its red whole.
+        let working = !row.failed && row.status == AgentStatus::Working;
         // The two marks at the left (urgency list only) and the two lines of text; `None` marks mean a row inside a card.
         let marks: Option<AnyElement> = mark.map(|(slot, initial)| {
             match &tag {
@@ -1116,7 +1124,7 @@ impl DogrApp {
                     .children(
                         row.level
                             .is_some()
-                            .then(|| div().flex_none().child(Self::dot(dot))),
+                            .then(|| div().flex_none().child(Self::dot(dot, working))),
                     ),
             )
             .child(

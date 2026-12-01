@@ -15,7 +15,7 @@
 //! from the core or from a program (names, folders, titles, why a machine is unreachable) are shown as they are.
 // TEST:model::tests, session::tests, add_panel::tests (the logic here is thin; the behaviour was checked live)
 use crate::add_panel::{AddEvent, AddPanel};
-use crate::agent_dots::{self, DOTS_PER_ROW, DotPlan, Level, MAX_ROWS};
+use crate::agent_dots::{self, DotPlan, Level, MAX_ROWS};
 use crate::core_io::CoreIo;
 use crate::i18n::{t, tf};
 use crate::icons::{ROW_SIDE, branch_icon, pencil_icon, program_icon, swap_icon};
@@ -224,6 +224,10 @@ pub struct DogrApp {
     terminal_theme: TerminalTheme,
     /// The widths the person dragged the machines and spaces columns to (in memory only).
     side_widths: layout::Wanted,
+    /// The widths the machines and the spaces column were drawn at in the frame being built, in logical pixels (the
+    /// width of a column after the window and the drag are taken into account; 0 for a column that is folded away).
+    /// The cards read it to know how many status dots fit in a row.
+    column_px: (f32, f32),
     /// Which side columns the person folded away (in memory only).
     folded: layout::Folded,
     /// The connection to the core, if it started.
@@ -493,6 +497,7 @@ impl DogrApp {
             palette,
             terminal_theme,
             side_widths: layout::Wanted::at(startup.settings.ui_factor()),
+            column_px: (layout::MACHINES_RANGE.0, layout::SPACES_RANGE.0),
             folded: layout::Folded::default(),
             core: None,
             watch: None,
@@ -1640,12 +1645,31 @@ impl DogrApp {
             .child(Icon::new(icon).size_4())
     }
 
-    /// A small coloured dot (status of a pane, state of a machine).
+    /// A small coloured status dot: a full circle, or the notched one of an agent that is working
+    /// (see [`crate::status_dot`]).
     ///
     /// # Parameters
     /// - `colour`: the dot's colour, a theme colour.
-    fn dot(colour: Hsla) -> Div {
-        div().size(px(8.0)).flex_none().rounded_full().bg(colour)
+    /// - `working`: whether the agent is working right now.
+    // TEST:status_dot[the_notch_is_the_wedge_from_zero_to_forty_five_degrees]
+    fn dot(colour: Hsla, working: bool) -> Div {
+        crate::status_dot::status_dot(colour, working)
+    }
+
+    /// How many status dots fit in one row of a card that sits in a column.
+    ///
+    /// # Parameters
+    /// - `column`: the width of the column in logical pixels.
+    /// - `inset`: what the card and the list around it take from both sides together, at a scale of 100 %.
+    ///
+    /// # Returns
+    /// The number of dots of a row (at least one).
+    // TEST:agent_dots[a_row_holds_as_many_dots_as_the_width_allows]
+    pub(super) fn dots_in_row(&self, column: f32, inset: f32) -> usize {
+        // The gap between dots is `gap_1`, a quarter of the text size, so it follows the interface scale; two more
+        // pixels are kept free so that a row the estimate lets fill the width cannot touch the card's edge.
+        let gap = self.scaled(4.0);
+        agent_dots::dots_per_row(column - self.scaled(inset) - 2.0, gap)
     }
 
     /// The theme colour of a pane's status.
@@ -1858,10 +1882,12 @@ impl DogrApp {
     /// # Returns
     /// The element, or `None` when the machine has no agent.
     ///
-    /// TEST:agent_dots[nine_dots_are_five_and_four, a_full_plan_turns_into_counts]
+    /// TEST:agent_dots[a_row_is_filled_before_the_next_one_starts, a_full_plan_turns_into_counts]
     fn agent_dots(&self, machine: &MachineWorld) -> Option<AnyElement> {
         let levels = agent_dots::levels(machine, &self.unseen);
-        self.levels_view(&levels, DOTS_PER_ROW, MAX_ROWS)
+        // The card's room: the column minus the list's padding and the card's padding and border (two of each side).
+        let per_row = self.dots_in_row(self.column_px.0, 34.0);
+        self.levels_view(&levels, per_row, MAX_ROWS)
     }
 
     /// One machine's card: its name and route, how far it can be reached, and what runs on it.
@@ -2429,6 +2455,10 @@ impl Render for DogrApp {
             f32::from(window.viewport_size().width),
             self.side_widths,
             self.folded,
+        );
+        self.column_px = (
+            columns.machines.unwrap_or(0.0),
+            columns.spaces.unwrap_or(0.0),
         );
         self.chrome_frame(columns.first(), window);
         // A folded machines column draws no buttons: forget where they were so a pop window does not point at the air.
