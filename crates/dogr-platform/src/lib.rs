@@ -3,4 +3,5 @@
 
 pub mod dirs;
 pub mod path;
+pub mod pointer;
 pub mod spawn;

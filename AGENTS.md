@@ -42,7 +42,7 @@ crates/dogr-theme/                # themes: herdr-app's colour code (from herdr-
 crates/dogr-term/                 # terminal screen state (vt.rs, links.rs) and its drawing, kitty graphics pictures included (images.rs, and pictures.rs: pictures of 24 KB and up kept on disk, once per content, with a blank stand-in) the pane scroll bar (scrollbar.rs) and the wait after a resize (settle.rs: the old arrangement stays on show under a waiting mark until the program has redrawn) (from herdr-app, see NOTICE)
 crates/dogr-hc/                   # the herdr-core client (framed JSON-RPC over `hc connect`, terminal streams) and what runs on a machine through `machine.exec`: git facts (git.rs), the check for installed coding agents and their launch (agents.rs), `git worktree add` (worktree.rs), the program table with names and match names (programs.rs), and the herdr-core version the app recommends with the automatic update through `hc update` (update.rs, `distribution/core-recommended`)
 crates/dogr-remote/               # adding machines, installing hc, the SSH flow (system `ssh`)
-crates/dogr-platform/             # one small module per OS difference (settings folder, process start, the PATH of a window app; later secrets, notifications, keep awake, links)
+crates/dogr-platform/             # one small module per OS difference (settings folder, process start, the PATH of a window app, whether the mouse button is held; later secrets, notifications, keep awake, links)
 crates/dogr-kit/                  # RESERVED for the chat view (Collie data layer in QuickJS); nothing may depend on it yet
 NOTICE                            # attribution for code copied from herdr-app and others
 ```

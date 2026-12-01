@@ -20,6 +20,8 @@ base64.workspace = true
 flate2.workspace = true
 # Fingerprint of a picture, to store the same picture once.
 sha2.workspace = true
+# Asks whether the mouse button is held, so a window border that is being dragged does not reflow the screen.
+dogr-platform = { path = "../dogr-platform" }
 
 [target.'cfg(unix)'.dependencies]
 # Asks whether the process that left a picture folder behind still runs.

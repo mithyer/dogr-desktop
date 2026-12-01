@@ -1384,6 +1384,7 @@ name = "dogr-term"
 version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
+ "dogr-platform",
  "fancy-regex",
  "flate2",
  "ghostty-sys",

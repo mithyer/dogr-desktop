@@ -146,6 +146,10 @@ const COMPRESS_STEP: Duration = Duration::from_millis(20);
 /// (see [`crate::settle`]), so the program's redraw and the new arrangement appear together.
 const RESIZE_REST: Duration = Duration::from_millis(150);
 
+/// How often the view looks again while the mouse button is held and a size waits (the release is not an event
+/// the view receives when the window frame owns the drag).
+const HELD_LOOK: Duration = Duration::from_millis(40);
+
 /// What the program was told about the screen's size, and what waits to be told once the size has rested.
 // TEST:view::tests[the_program_is_told_the_size_once_it_rests, a_size_that_goes_back_is_not_told, the_first_size_and_a_new_cell_are_told_at_once]
 #[derive(Debug)]
@@ -161,7 +165,7 @@ struct SizeToProgram {
 enum Rest {
     /// Nothing waits.
     Nothing,
-    /// The size has not rested long enough: look again after this long.
+    /// The size has not rested long enough, or the mouse button is still held: look again after this long.
     Wait(Duration),
     /// The size has rested: tell the program this grid.
     Tell((u16, u16)),
@@ -202,10 +206,18 @@ impl SizeToProgram {
     ///
     /// # Parameters
     /// - `now`: the time of asking.
-    fn due(&mut self, now: Instant) -> Rest {
+    /// - `held`: the primary mouse button is down. A window border that is being dragged pauses now and then, and
+    ///   every pause longer than [`RESIZE_REST`] would tell the program a size the person is still changing, so
+    ///   nothing is told while the button is held; the rest is counted again from the release.
+    fn due(&mut self, now: Instant, held: bool) -> Rest {
         let Some((grid, since)) = self.waiting else {
             return Rest::Nothing;
         };
+        if held {
+            // The release is not seen as an event here: look again soon, and count the rest from that moment.
+            self.waiting = Some((grid, now));
+            return Rest::Wait(HELD_LOOK);
+        }
         let quiet = now.saturating_duration_since(since);
         if quiet < RESIZE_REST {
             return Rest::Wait(RESIZE_REST - quiet);
@@ -844,12 +856,17 @@ impl TerminalView {
             loop {
                 cx.background_executor().timer(wait).await;
                 let rest = this
-                    .update(cx, |view, cx| match view.size.due(Instant::now()) {
-                        Rest::Tell(grid) => {
-                            view.apply_size(grid, cx);
-                            Rest::Nothing
+                    .update(cx, |view, cx| {
+                        match view.size.due(
+                            Instant::now(),
+                            dogr_platform::pointer::primary_button_down(),
+                        ) {
+                            Rest::Tell(grid) => {
+                                view.apply_size(grid, cx);
+                                Rest::Nothing
+                            }
+                            other => other,
                         }
-                        other => other,
                     })
                     .unwrap_or(Rest::Nothing);
                 match rest {
@@ -1406,8 +1423,8 @@ impl Render for TerminalView {
 mod tests {
     // Explicit imports: `use super::*` would also bring the toolkit's own `test` attribute, which shadows `#[test]`.
     use super::{
-        COMPRESS_IDLE, COMPRESS_STEP, KEY_CONTEXT, RESIZE_REST, Rest, SizeToProgram, compress_tick,
-        device_cell, terminal_bindings,
+        COMPRESS_IDLE, COMPRESS_STEP, HELD_LOOK, KEY_CONTEXT, RESIZE_REST, Rest, SizeToProgram,
+        compress_tick, device_cell, terminal_bindings,
     };
     use crate::vt::Vt;
     use gpui_kit::{KeyBinding, KeyContext, Keymap, Keystroke, actions, px, size};
@@ -1487,10 +1504,31 @@ mod tests {
             assert_eq!(size.change((cols, 24), t0 + ms(16 * i as u64), false), None);
         }
         let last = t0 + ms(16 * 9);
-        assert_eq!(size.due(last + ms(100)), Rest::Wait(ms(50)));
+        assert_eq!(size.due(last + ms(100), false), Rest::Wait(ms(50)));
         // Once the border rests, the program is told the last grid only, and once.
-        assert_eq!(size.due(last + RESIZE_REST), Rest::Tell((70, 24)));
-        assert_eq!(size.due(last + RESIZE_REST * 2), Rest::Nothing);
+        assert_eq!(size.due(last + RESIZE_REST, false), Rest::Tell((70, 24)));
+        assert_eq!(size.due(last + RESIZE_REST * 2, false), Rest::Nothing);
+    }
+
+    /// DOGR: a drag of the window border pauses; while the button is held nothing is told, and the rest is
+    /// counted from the release (the last look that saw the button down).
+    #[test]
+    fn a_size_is_not_told_while_the_button_is_held() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut size = SizeToProgram::new((80, 24));
+        assert_eq!(size.change((70, 24), t0, false), None);
+        // A long pause with the button down: asked many times, never told.
+        for step in 1..=20u64 {
+            assert_eq!(size.due(t0 + ms(100 * step), true), Rest::Wait(HELD_LOOK));
+        }
+        let released = t0 + ms(2000);
+        // Just after the release the rest starts over, then the size is told once.
+        assert_eq!(size.due(released + ms(50), false), Rest::Wait(ms(100)));
+        assert_eq!(
+            size.due(released + RESIZE_REST, false),
+            Rest::Tell((70, 24))
+        );
     }
 
     #[test]
@@ -1502,11 +1540,11 @@ mod tests {
             size.change((80, 24), t0 + Duration::from_millis(10), false),
             None
         );
-        assert_eq!(size.due(t0 + RESIZE_REST * 2), Rest::Nothing);
+        assert_eq!(size.due(t0 + RESIZE_REST * 2, false), Rest::Nothing);
         // A grid told some other way is what the program has: the old wish is gone.
         assert_eq!(size.change((60, 20), t0, false), None);
         size.told_now((60, 20));
-        assert_eq!(size.due(t0 + RESIZE_REST * 2), Rest::Nothing);
+        assert_eq!(size.due(t0 + RESIZE_REST * 2, false), Rest::Nothing);
     }
 
     /// DOGR: the screen keeps its arrangement until a size is told, so a click that tells the program the screen's
@@ -1517,7 +1555,7 @@ mod tests {
         let mut size = SizeToProgram::new((80, 24));
         assert_eq!(size.change((70, 24), t0, false), None);
         size.told_now((80, 24));
-        assert_eq!(size.due(t0 + RESIZE_REST), Rest::Tell((70, 24)));
+        assert_eq!(size.due(t0 + RESIZE_REST, false), Rest::Tell((70, 24)));
     }
 
     #[test]
@@ -1527,7 +1565,7 @@ mod tests {
         assert_eq!(size.change((70, 24), t0, false), None);
         // A new cell (a font change) is told at once, and it ends the wait for the earlier size.
         assert_eq!(size.change((90, 30), t0, true), Some((90, 30)));
-        assert_eq!(size.due(t0 + RESIZE_REST * 2), Rest::Nothing);
+        assert_eq!(size.due(t0 + RESIZE_REST * 2, false), Rest::Nothing);
     }
 
     #[test]
