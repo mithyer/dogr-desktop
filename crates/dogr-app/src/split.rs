@@ -153,17 +153,37 @@ pub fn fit(stored: Option<&SplitNode>, panes: &[String]) -> Option<SplitNode> {
 }
 
 /// Replaces one pane of a tree by a split of that pane and a new one.
-fn replace(node: SplitNode, target: &str, new: &str, dir: SplitDir) -> (SplitNode, bool) {
+///
+/// # Parameters
+/// - `node`: the tree or subtree.
+/// - `target`: the pane to split.
+/// - `new`: the pane to put next to it.
+/// - `dir`: the way the room is divided.
+/// - `before`: whether the new pane takes the first part (left or above) instead of the second.
+fn replace(
+    node: SplitNode,
+    target: &str,
+    new: &str,
+    dir: SplitDir,
+    before: bool,
+) -> (SplitNode, bool) {
     match node {
-        SplitNode::Leaf { pane } if pane == target => (
-            SplitNode::Split {
-                dir,
-                ratio: 0.5,
-                first: Box::new(SplitNode::Leaf { pane }),
-                second: Box::new(leaf(new)),
-            },
-            true,
-        ),
+        SplitNode::Leaf { pane } if pane == target => {
+            let (first, second) = if before {
+                (leaf(new), SplitNode::Leaf { pane })
+            } else {
+                (SplitNode::Leaf { pane }, leaf(new))
+            };
+            (
+                SplitNode::Split {
+                    dir,
+                    ratio: 0.5,
+                    first: Box::new(first),
+                    second: Box::new(second),
+                },
+                true,
+            )
+        }
         SplitNode::Leaf { .. } => (node, false),
         SplitNode::Split {
             dir: d,
@@ -171,11 +191,11 @@ fn replace(node: SplitNode, target: &str, new: &str, dir: SplitDir) -> (SplitNod
             first,
             second,
         } => {
-            let (first, done) = replace(*first, target, new, dir);
+            let (first, done) = replace(*first, target, new, dir, before);
             let (second, done) = if done {
                 (*second, true)
             } else {
-                replace(*second, target, new, dir)
+                replace(*second, target, new, dir, before)
             };
             (
                 SplitNode::Split {
@@ -210,13 +230,38 @@ pub fn add_pane(
     new: &str,
     dir: SplitDir,
 ) -> Option<SplitNode> {
+    add_pane_at(stored, panes, target, new, dir, false)
+}
+
+/// [`add_pane`] that can also put the new pane in front of the target (at its left, or above it): a floating terminal
+/// that is added to the pane area goes to either side of the chosen pane.
+///
+/// # Parameters
+/// - `stored`: the tree kept for the tab before the new pane, if any.
+/// - `panes`: the addresses of the tab's panes now, the new one included.
+/// - `target`: the pane the new one goes next to (the chosen one).
+/// - `new`: the pane to place.
+/// - `dir`: right (side by side) or down (one above the other).
+/// - `before`: `true` puts the new pane first (left of the target for `Right`, above it for `Down`).
+///
+/// # Returns
+/// The new tree; `None` when the tab still has fewer than two panes.
+// TEST:split::tests[a_new_pane_can_go_before_the_target, a_new_pane_before_a_leaf_inside_a_tree_keeps_the_rest]
+pub fn add_pane_at(
+    stored: Option<&SplitNode>,
+    panes: &[String],
+    target: &str,
+    new: &str,
+    dir: SplitDir,
+    before: bool,
+) -> Option<SplitNode> {
     // The tree as it was before the new pane existed (also drops a leaf the new pane may have got by itself).
-    let before: Vec<String> = panes.iter().filter(|p| *p != new).cloned().collect();
-    let base = match fit(stored, &before) {
+    let earlier: Vec<String> = panes.iter().filter(|p| *p != new).cloned().collect();
+    let base = match fit(stored, &earlier) {
         Some(tree) => tree,
-        None => leaf(before.first().map(String::as_str).unwrap_or(target)),
+        None => leaf(earlier.first().map(String::as_str).unwrap_or(target)),
     };
-    let (tree, found) = replace(base, target, new, dir);
+    let (tree, found) = replace(base, target, new, dir, before);
     let tree = if found { tree } else { add_right(tree, new) };
     fit(Some(&tree), panes)
 }
@@ -378,8 +423,8 @@ pub fn ratio_at(pointer: f32, origin: f32, total: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        DIVIDER, MIN_LEAF, Side, add_pane, clamp_ratio, fit, leaves, min_size, neighbour, node_at,
-        ratio_at, set_ratio, swap_leaves,
+        DIVIDER, MIN_LEAF, Side, add_pane, add_pane_at, clamp_ratio, fit, leaves, min_size,
+        neighbour, node_at, ratio_at, set_ratio, swap_leaves,
     };
     use crate::store::{SplitDir, SplitNode};
     use std::collections::HashSet;
@@ -490,6 +535,34 @@ mod tests {
     fn splitting_a_single_pane_makes_two() {
         let tree = add_pane(None, &names(&["a", "n"]), "a", "n", SplitDir::Down);
         assert_eq!(tree, Some(s(SplitDir::Down, 0.5, l("a"), l("n"))));
+    }
+
+    #[test]
+    fn a_new_pane_can_go_before_the_target() {
+        let tree = add_pane_at(None, &names(&["a", "n"]), "a", "n", SplitDir::Right, true);
+        assert_eq!(tree, Some(s(SplitDir::Right, 0.5, l("n"), l("a"))));
+    }
+
+    #[test]
+    fn a_new_pane_before_a_leaf_inside_a_tree_keeps_the_rest() {
+        let tree = s(SplitDir::Right, 0.3, l("a"), l("b"));
+        let after = add_pane_at(
+            Some(&tree),
+            &names(&["a", "b", "n"]),
+            "b",
+            "n",
+            SplitDir::Right,
+            true,
+        );
+        assert_eq!(
+            after,
+            Some(s(
+                SplitDir::Right,
+                0.3,
+                l("a"),
+                s(SplitDir::Right, 0.5, l("n"), l("b"))
+            ))
+        );
     }
 
     #[test]

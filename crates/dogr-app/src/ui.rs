@@ -23,6 +23,7 @@ use crate::layout;
 use crate::model::{Model, machine_key};
 use crate::palette::{self, Palette};
 use crate::pop_window::{self, ArrowDir, Hint, PopWindow};
+use crate::quick_panel::QuickPanel;
 use crate::reorder::{Carried, Over};
 use crate::session::{self, Backend};
 use crate::settings::{self, SessionKind, Settings};
@@ -56,6 +57,7 @@ use std::sync::Arc;
 mod chrome_area;
 mod columns_area;
 mod drag_area;
+mod float_area;
 mod groups_area;
 mod hover_area;
 mod new_area;
@@ -63,6 +65,7 @@ mod preview_area;
 mod spaces_area;
 mod terminal_area;
 pub use self::chrome_area::window_options;
+use self::float_area::Float;
 use self::hover_area::{AppTip as _, HoverState, Link as _};
 use self::new_area::{MenuPage, NewForm};
 use self::preview_area::Preview;
@@ -258,6 +261,10 @@ pub struct DogrApp {
     viewport: Size<Pixels>,
     /// The "add a machine" panel while it is open.
     add: Option<Entity<AddPanel>>,
+    /// The floating terminal, when there is one: a lifted pane or a quick command's terminal (see `float_area`).
+    float: Option<Float>,
+    /// The dialog that edits the quick commands while it is open (see `float_area`).
+    quick_panel: Option<Entity<QuickPanel>>,
     /// A problem to show over the terminal column (a failed call or a lost connection); empty while fine.
     status: String,
     /// The person's saved choices (the window is the one place that changes them).
@@ -478,6 +485,8 @@ impl DogrApp {
             preview_gone: Vec::new(),
             viewport: Size::default(),
             add: None,
+            float: None,
+            quick_panel: None,
             status: String::new(),
             settings: startup.settings,
             config_dir: startup.config_dir,
@@ -512,6 +521,8 @@ impl DogrApp {
             lights: 0.0,
             drag_from: None,
         };
+        // A quick terminal is ended when the app quits (nothing could show it any more).
+        Self::end_float_on_quit(cx);
         match backend {
             Ok(backend) => {
                 app.model = Model::new(backend.first);
@@ -604,6 +615,8 @@ impl DogrApp {
         );
         self.refresh_git(cx);
         self.resolve_pending(cx);
+        // The floating terminal follows the world (a lifted pane that is gone, a quick terminal that ended).
+        self.settle_float(cx);
         // With no pane chosen (the first world, or the chosen pane was closed) the window shows a terminal at once.
         self.model.select_first_pane();
         let alive: HashSet<String> = self
@@ -612,7 +625,10 @@ impl DogrApp {
             .into_iter()
             .map(str::to_owned)
             .collect();
-        self.panes.retain(|address, _| alive.contains(address));
+        // A quick terminal is in no space, so the world's pane list does not hold it: its screen stays while it floats.
+        let floating = self.float.as_ref().map(|f| f.address.clone());
+        self.panes
+            .retain(|address, _| alive.contains(address) || floating.as_deref() == Some(address));
         self.ensure_attached(cx);
         cx.notify();
     }
@@ -653,7 +669,15 @@ impl DogrApp {
         let Some(core) = self.core.clone() else {
             return;
         };
-        for address in self.shown_panes() {
+        let mut wanted = self.shown_panes();
+        // The floating window needs its screen too (a quick terminal is in no tab).
+        if let Some(float) = self.float_here()
+            && !float.address.is_empty()
+            && !wanted.contains(&float.address)
+        {
+            wanted.push(float.address.clone());
+        }
+        for address in wanted {
             if self.panes.contains_key(&address) || !self.attaching.insert(address.clone()) {
                 continue;
             }
@@ -700,7 +724,7 @@ impl DogrApp {
             }
         };
         // The pane went away while the call was running: leave the channel again.
-        if !self.model.addresses().contains(&address.as_str()) {
+        if !self.model.addresses().contains(&address.as_str()) && !self.is_float_address(&address) {
             core.detach(channel);
             return;
         }
@@ -779,6 +803,12 @@ impl DogrApp {
 
     /// The view of the chosen pane's terminal, once it is attached.
     fn chosen_view(&self) -> Option<&Entity<TerminalView>> {
+        // A floating window over the shown tab takes the keyboard.
+        if let Some(float) = self.float_here()
+            && !float.address.is_empty()
+        {
+            return self.panes.get(&float.address).map(|pane| &pane.view);
+        }
         let address = self.model.selection.pane.as_ref()?;
         self.panes.get(address).map(|pane| &pane.view)
     }
@@ -1059,6 +1089,7 @@ impl DogrApp {
             return;
         }
         self.add = None;
+        self.quick_panel = None;
         self.info_pop = None;
         self.pop_anchor = anchor;
         // The settings page has no input of its own that takes the keyboard, so the pop window does (Esc works then).
@@ -1243,6 +1274,7 @@ impl DogrApp {
             return;
         }
         self.settings_panel = None;
+        self.quick_panel = None;
         self.info_pop = None;
         self.pop_anchor = anchor;
         let palette = self.palette.clone();
@@ -1283,6 +1315,7 @@ impl DogrApp {
     fn close_pop(&mut self, cx: &mut Context<Self>) {
         self.add = None;
         self.settings_panel = None;
+        self.quick_panel = None;
         self.info_pop = None;
         self.rename_input = None;
         self.new_form = None;
@@ -1293,7 +1326,10 @@ impl DogrApp {
 
     /// Whether a pop window is open (the terminal does not take the keyboard back while one is).
     fn pop_open(&self) -> bool {
-        self.add.is_some() || self.settings_panel.is_some() || self.info_pop.is_some()
+        self.add.is_some()
+            || self.settings_panel.is_some()
+            || self.quick_panel.is_some()
+            || self.info_pop.is_some()
     }
 
     /// Whether the open pop window is a dialog in the middle of the window instead of a window with an arrow.
@@ -1309,7 +1345,7 @@ impl DogrApp {
     /// `true` when the open pop window should be drawn in the middle.
     // TEST:ui[pop_windows_are_centred_by_what_they_ask]
     fn pop_centered(&self) -> bool {
-        if self.add.is_some() || self.settings_panel.is_some() {
+        if self.add.is_some() || self.settings_panel.is_some() || self.quick_panel.is_some() {
             return true;
         }
         info_pop_is_centered(self.info_pop.as_ref())
@@ -1332,6 +1368,7 @@ impl DogrApp {
     ) {
         self.add = None;
         self.settings_panel = None;
+        self.quick_panel = None;
         self.rename_input = None;
         self.new_form = None;
         self.group_form = None;
@@ -1366,14 +1403,28 @@ impl DogrApp {
                 self.scaled(SETTINGS_WIDTH),
                 ArrowDir::Auto,
             )
+        } else if let Some(quick) = &self.quick_panel {
+            // The editor of the quick commands is a dialog in the middle too.
+            (
+                quick.clone().into_any_element(),
+                self.scaled(float_area::QUICK_WIDTH),
+                ArrowDir::Auto,
+            )
         } else {
             // A small pop window of a card or row; `?` ends the function when none is open.
             let info = self.info_pop.clone()?;
             // The small window of a "more" button is a short list under its button; the others are tall pages that
             // open to the right of the card or row.
             let (width, side) = match info {
-                InfoPop::PaneMore { .. } => {
-                    (self.scaled(terminal_area::PANE_MENU_WIDTH), ArrowDir::Auto)
+                // The menu of a quick terminal has a longer row ("Add to pane area").
+                InfoPop::PaneMore { ref address } => {
+                    let width = if self.float_kind_of(address) == Some(float_area::FloatKind::Quick)
+                    {
+                        terminal_area::QUICK_MENU_WIDTH
+                    } else {
+                        terminal_area::PANE_MENU_WIDTH
+                    };
+                    (self.scaled(width), ArrowDir::Auto)
                 }
                 // The machine picker of a merged list is a short list under its plus.
                 InfoPop::GroupMachine => (self.scaled(260.0), ArrowDir::Auto),

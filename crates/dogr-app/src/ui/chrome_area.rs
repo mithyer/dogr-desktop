@@ -237,17 +237,19 @@ impl DogrApp {
     }
 
     /// What stands at the left of the terminal column's bar: room for the window buttons, the picture and the name when
-    /// the terminal column is the first one drawn (the machines and spaces columns are folded away), else nothing.
+    /// the terminal column is the first one drawn (the machines and spaces columns are folded away), else nothing. It
+    /// takes only the room it needs: the quick-command buttons stand right after it, and the rest of the bar drags the
+    /// window.
     ///
     /// # Parameters
     /// - `cx`: the view context.
     pub(super) fn terminal_bar_start(&self, cx: &mut Context<Self>) -> Div {
         if !OWN_EDGE || self.first_column != First::Terminal {
-            return self.drag_handle(div().flex_1().h_full(), cx);
+            return div().flex_none();
         }
         self.drag_handle(
             h_flex()
-                .flex_1()
+                .flex_none()
                 .h_full()
                 .items_center()
                 .gap_1p5()

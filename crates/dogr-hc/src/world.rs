@@ -22,6 +22,10 @@ pub const SPACE_LABEL: &str = "herdr.space";
 pub const TAB_LABEL: &str = "herdr.tab";
 /// The label with herdr-app's display name of a terminal's place, `"<space> / <tab>"`.
 pub const WHERE_LABEL: &str = "where";
+/// The label of a floating terminal (a quick command's window, see `docs/design.md`, "Floating terminals"): such a terminal is
+/// not part of any space or tab, so no list shows it, until the person adds it to a tab (the label is then removed). Its value
+/// is the number of the process of the app that made it, so that a terminal left behind by an app that is gone can be told.
+pub const FLOAT_LABEL: &str = "dogr.float";
 /// The name of the layout document herdr-app writes on every machine.
 pub const LAYOUT_DOC: &str = "herdr-app";
 /// The space that holds the terminals herdr-app does not show (no labels).
@@ -276,6 +280,18 @@ impl MachineWorld {
 pub struct World {
     /// The machines.
     pub machines: Vec<MachineWorld>,
+    /// The live floating terminals ([`FLOAT_LABEL`]) of every machine, kept out of the spaces so that no list shows them; the
+    /// window finds a floating terminal here to know that it is still alive.
+    pub floats: Vec<Floating>,
+}
+
+/// A floating terminal: a pane that is in no space.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Floating {
+    /// The terminal, as a pane (its folder and program).
+    pub pane: Pane,
+    /// The value of the [`FLOAT_LABEL`] label: the process number of the app that made it.
+    pub owner: String,
 }
 
 impl World {
@@ -289,6 +305,15 @@ impl World {
             .flat_map(|m| m.spaces.iter())
             .flat_map(Space::panes)
             .find(|p| p.address == address)
+    }
+
+    /// The floating terminal with this address, if it is still alive.
+    ///
+    /// # Parameters
+    /// - `address`: `t7` or `box/t7`.
+    // TEST:world::tests[a_floating_terminal_is_kept_out_of_the_spaces]
+    pub fn float(&self, address: &str) -> Option<&Floating> {
+        self.floats.iter().find(|f| f.pane.address == address)
     }
 }
 
@@ -376,6 +401,35 @@ fn to_pane(terminal: &Value) -> Pane {
     }
 }
 
+/// Whether a terminal record is a floating one (it has the [`FLOAT_LABEL`] label with a text).
+fn is_float(terminal: &Value) -> bool {
+    terminal["labels"][FLOAT_LABEL]
+        .as_str()
+        .is_some_and(|v| !v.is_empty())
+}
+
+/// The live floating terminals of every machine.
+///
+/// # Parameters
+/// - `terminals`: the terminal records (`terminal.list` / the event stream).
+///
+/// # Returns
+/// One entry per live terminal that has the [`FLOAT_LABEL`] label.
+// TEST:world::tests[a_floating_terminal_is_kept_out_of_the_spaces]
+pub fn build_floats(terminals: &[Value]) -> Vec<Floating> {
+    terminals
+        .iter()
+        .filter(|t| t["state"] == "live" && is_float(t))
+        .map(|t| Floating {
+            pane: to_pane(t),
+            owner: t["labels"][FLOAT_LABEL]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        })
+        .collect()
+}
+
 /// Sorts one machine's terminals into spaces and tabs.
 ///
 /// Only live terminals of that machine become panes. Spaces and tabs keep the document's order; ids the document does not
@@ -397,7 +451,9 @@ pub fn build_spaces(
     let live: Vec<&Value> = terminals
         .iter()
         .filter(|t| {
-            t["state"] == "live" && on_machine(t["address"].as_str().unwrap_or_default(), machine)
+            t["state"] == "live"
+                && !is_float(t)
+                && on_machine(t["address"].as_str().unwrap_or_default(), machine)
         })
         .collect();
     let mut spaces: Vec<Draft> = Vec::new();
@@ -577,7 +633,10 @@ pub fn build_world(
             info: Some(info),
         });
     }
-    World { machines: out }
+    World {
+        machines: out,
+        floats: build_floats(terminals),
+    }
 }
 
 #[cfg(test)]
@@ -588,6 +647,33 @@ mod tests {
     /// A live terminal record with the labels of a space and a tab.
     fn term(address: &str, space: &str, tab: &str) -> Value {
         json!({"address": address, "state": "live", "cwd": "/work/app", "labels": {"herdr.space": space, "herdr.tab": tab}})
+    }
+
+    // TEST:world[a_floating_terminal_is_kept_out_of_the_spaces]
+    #[test]
+    fn a_floating_terminal_is_kept_out_of_the_spaces() {
+        let mut floating = json!({"address": "t2", "state": "live", "labels": {"dogr.float": "1"}});
+        let tabbed = term("t1", "sp1", "tb1");
+        // A float with the label emptied (the person added it to a tab) is an ordinary terminal again.
+        floating["labels"]["herdr.space"] = json!("sp1");
+        let mut adopted = floating.clone();
+        adopted["address"] = json!("t3");
+        adopted["labels"]["dogr.float"] = json!("");
+        let terminals = vec![tabbed, floating, adopted];
+        let spaces = build_spaces(&terminals, None, None);
+        let panes: Vec<&str> = spaces
+            .iter()
+            .flat_map(Space::panes)
+            .map(|p| p.address.as_str())
+            .collect();
+        assert_eq!(panes, ["t1", "t3"]);
+        let floats = build_floats(&terminals);
+        assert_eq!(floats.len(), 1);
+        assert_eq!(floats[0].pane.address, "t2");
+        assert_eq!(floats[0].owner, "1");
+        // A finished float is not a float any more.
+        let done = json!({"address": "t4", "state": "done", "labels": {"dogr.float": "1"}});
+        assert!(build_floats(&[done]).is_empty());
     }
 
     // TEST:world[since_is_the_last_status_change_else_the_start]

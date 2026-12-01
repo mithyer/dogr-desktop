@@ -39,6 +39,14 @@ pub const PENCIL_PATH: &str = "icons/pencil.svg";
 /// The text of the pencil picture.
 const PENCIL_FILE: &str = include_str!("../assets/icons/pencil.svg");
 
+/// The asset path of the float picture (Lucide's `picture-in-picture-2`, see `NOTICE`): the "Float" button in the small
+/// window of a pane's "more" button, which lifts the pane into a window over the pane area. The toolkit's own icon set
+/// does not carry it.
+pub const FLOAT_PATH: &str = "icons/picture-in-picture-2.svg";
+
+/// The text of the float picture.
+const FLOAT_FILE: &str = include_str!("../assets/icons/picture-in-picture-2.svg");
+
 /// The asset path of the "help" picture (Lucide's `circle-question-mark`, see `NOTICE`): a circle with a question mark, in
 /// front of a hover hint that explains what a button does.
 pub const HELP_PATH: &str = "icons/circle-question-mark.svg";
@@ -303,9 +311,10 @@ impl AssetSource for Assets {
     ///
     /// # Parameters
     /// - `path`: the asset path: `program-icons/<key>.svg` for a program's picture, [`BRANCH_PATH`] for the branch
-    ///   picture, [`SWAP_PATH`] for the swap picture, [`PENCIL_PATH`] for the pencil picture, [`HELP_PATH`],
+    ///   picture, [`SWAP_PATH`] for the swap picture, [`PENCIL_PATH`] for the pencil picture, [`FLOAT_PATH`] for the
+    ///   float picture, [`HELP_PATH`],
     ///   [`INFO_PATH`] and [`KEYBOARD_PATH`] for the three pictures of the hover hints, anything else is the toolkit's.
-    // TEST:icons[the_branch_picture_is_served, the_swap_picture_is_served, the_pencil_picture_is_served, the_hint_pictures_are_served, the_app_picture_is_served]
+    // TEST:icons[the_branch_picture_is_served, the_swap_picture_is_served, the_pencil_picture_is_served, the_float_picture_is_served, the_hint_pictures_are_served, the_app_picture_is_served]
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
         if path == BRANCH_PATH {
             return Ok(Some(Cow::Borrowed(BRANCH_FILE.as_bytes())));
@@ -315,6 +324,9 @@ impl AssetSource for Assets {
         }
         if path == PENCIL_PATH {
             return Ok(Some(Cow::Borrowed(PENCIL_FILE.as_bytes())));
+        }
+        if path == FLOAT_PATH {
+            return Ok(Some(Cow::Borrowed(FLOAT_FILE.as_bytes())));
         }
         if path == HELP_PATH {
             return Ok(Some(Cow::Borrowed(HELP_FILE.as_bytes())));
@@ -411,6 +423,15 @@ pub fn swap_icon() -> Icon {
 /// The icon; its size is chosen by whoever draws it.
 pub fn pencil_icon() -> Icon {
     Icon::empty().path(PENCIL_PATH)
+}
+
+/// The float picture (a small window inside a larger one), a one-colour line drawing that takes the text colour of the
+/// button it sits in.
+///
+/// # Returns
+/// The icon; its size is chosen by whoever draws it.
+pub fn float_icon() -> Icon {
+    Icon::empty().path(FLOAT_PATH)
 }
 
 /// The side of the small picture in a pane row, at an interface scale of 100 % (drawn through `DogrApp::ui`).
@@ -531,6 +552,14 @@ mod tests {
     fn the_pencil_picture_is_served() {
         use gpui_kit::AssetSource;
         let served = super::Assets.load(super::PENCIL_PATH).unwrap().unwrap();
+        let text = String::from_utf8(served.into_owned()).unwrap();
+        assert!(text.contains("<svg") && text.contains("currentColor"));
+    }
+
+    #[test]
+    fn the_float_picture_is_served() {
+        use gpui_kit::AssetSource;
+        let served = super::Assets.load(super::FLOAT_PATH).unwrap().unwrap();
         let text = String::from_utf8(served.into_owned()).unwrap();
         assert!(text.contains("<svg") && text.contains("currentColor"));
     }

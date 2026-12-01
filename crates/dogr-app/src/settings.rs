@@ -78,6 +78,10 @@ pub struct Settings {
     /// [`clean_session_name`]. A session of another name has its own terminals and machines.
     #[serde(rename = "sessionName")]
     pub session_name: String,
+    /// The quick commands: buttons in the terminal bar that open a floating terminal and run a command (see
+    /// [`crate::quick`]). One list for every machine; cleaned by [`crate::quick::clean`].
+    #[serde(rename = "quickCommands")]
+    pub quick: Vec<crate::quick::QuickCommand>,
 }
 
 impl Default for Settings {
@@ -89,6 +93,7 @@ impl Default for Settings {
             ui_scale: DEFAULT_UI_SCALE,
             session: SessionKind::Own,
             session_name: DEFAULT_SESSION.to_owned(),
+            quick: Vec::new(),
         }
     }
 }
@@ -243,6 +248,7 @@ impl Settings {
         self.font_size = clamp_font_size(self.font_size);
         self.ui_scale = clamp_ui_scale(self.ui_scale);
         self.session_name = clean_session_name(&self.session_name);
+        self.quick = crate::quick::clean(std::mem::take(&mut self.quick));
         self
     }
 
@@ -327,6 +333,10 @@ mod tests {
             ui_scale: 120,
             session: SessionKind::Temporary,
             session_name: "work".to_owned(),
+            quick: vec![crate::quick::QuickCommand {
+                name: "Files".to_owned(),
+                command: "yazi".to_owned(),
+            }],
         };
         settings.save(&scratch.0.join("deeper")).expect("save");
         let loaded = Settings::load(&scratch.0.join("deeper"));

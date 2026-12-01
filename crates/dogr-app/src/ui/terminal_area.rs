@@ -10,10 +10,12 @@
 //! the pure rules of [`crate::split`]; this file draws the tree, wires the pointer and keeps the stored layouts in step
 //! with the panes the core lists. It is a child module of `ui` so that it can reach the private fields of [`DogrApp`].
 // TEST:split::tests (the rules); drawing and dragging are checked in a window (see docs/design.md, "As built in G8")
+use super::float_area::FloatKind;
 use super::*;
 use crate::split::{self, DIVIDER, Path, Side};
 use crate::store::{SplitDir, SplitNode};
 use dogr_hc::git;
+use gpui_kit::component::Disableable as _;
 use std::time::{Duration, Instant};
 
 /// How long a split waits for its new pane to show up in the world before it is forgotten.
@@ -43,6 +45,9 @@ const MORE_BUTTON: f32 = 20.0;
 const BRANCH_MIN: f32 = 56.0;
 /// The width in pixels of the small window the "more" button opens (two buttons, one above the other).
 pub(super) const PANE_MENU_WIDTH: f32 = 150.0;
+/// The width in pixels of the small window of a quick terminal's "more" button ("Add to right", "Add to left" and
+/// "Close"): its rows are longer than the others, in some languages much longer.
+pub(super) const QUICK_MENU_WIDTH: f32 = 200.0;
 /// How opaque the accent is over a pane that waits to be picked for a swap, at rest and under the pointer, and over
 /// the pane the swap started from.
 const PICK_REST: f32 = 0.06;
@@ -81,27 +86,29 @@ impl Render for NoGhost {
 /// A split the person asked for whose new pane the core has not listed yet.
 pub(super) struct PendingSplit {
     /// The machine's key.
-    machine: String,
+    pub(super) machine: String,
     /// The tab's key in the store.
-    tab: String,
+    pub(super) tab: String,
     /// The pane that was split.
-    focus: String,
+    pub(super) focus: String,
     /// The pane the split made.
-    new: String,
+    pub(super) new: String,
     /// Which way the room was divided.
-    dir: SplitDir,
+    pub(super) dir: SplitDir,
+    /// Whether the new pane takes the first part (left or above) instead of the second.
+    pub(super) before: bool,
     /// When the split was asked for.
-    since: Instant,
+    pub(super) since: Instant,
 }
 
 /// The tab group the terminal column shows now.
-struct Shown {
+pub(super) struct Shown {
     /// The machine's key.
-    machine: String,
+    pub(super) machine: String,
     /// The tab's key in the store.
-    key: String,
+    pub(super) key: String,
     /// The addresses of its panes in the core's order.
-    panes: Vec<String>,
+    pub(super) panes: Vec<String>,
 }
 
 /// The text of a path for element ids: `a` for the first part, `b` for the second.
@@ -125,7 +132,7 @@ fn more_key(address: &str) -> String {
 
 impl DogrApp {
     /// The tab group of the chosen pane, if a pane is chosen.
-    fn shown(&self) -> Option<Shown> {
+    pub(super) fn shown(&self) -> Option<Shown> {
         let machine = self.model.selected_machine()?;
         let space = self.model.selected_space()?;
         let tab = self.model.selected_tab()?;
@@ -174,12 +181,13 @@ impl DogrApp {
         for ask in pending {
             let panes = self.panes_of(&ask.machine, &ask.tab);
             if panes.contains(&ask.new) {
-                let tree = split::add_pane(
+                let tree = split::add_pane_at(
                     self.store.splits(&ask.machine, &ask.tab),
                     &panes,
                     &ask.focus,
                     &ask.new,
                     ask.dir,
+                    ask.before,
                 );
                 self.store.set_splits(&ask.machine, &ask.tab, tree, now);
             } else if ask.since.elapsed() < PENDING_LIFE {
@@ -262,6 +270,7 @@ impl DogrApp {
                     focus,
                     new,
                     dir,
+                    before: false,
                     since: Instant::now(),
                 });
                 app.settle_splits();
@@ -379,12 +388,14 @@ impl DogrApp {
         let p = &self.palette;
         let pane = self.model.selected_pane();
         let shown = self.shown();
-        // A split needs a chosen pane and a machine that answers.
-        let can_split = shown.is_some()
+        // A split and a quick command need a chosen pane and a machine that answers.
+        let can_start = shown.is_some()
             && self
                 .model
                 .selected_machine()
                 .is_some_and(MachineWorld::connected);
+        // A floating terminal covers the panes: nothing can be split under it.
+        let can_split = can_start && self.float.is_none();
         let buttons = h_flex()
             .flex_none()
             .gap_1()
@@ -426,13 +437,15 @@ impl DogrApp {
             .bg(p.background)
             // The left of the bar is empty (it drags the window on macOS, and holds the window buttons, the app's picture
             // and its name when the other columns are folded away): the buttons are the whole bar.
-            .child(self.bar(self.terminal_bar_start(cx), Some(buttons), cx))
+            .child(self.bar(self.terminal_title(can_start, cx), Some(buttons), cx))
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .relative()
                     .child(content)
+                    // The floating terminal, when there is one over this tab: a window over the whole area.
+                    .children(self.float_overlay(cx))
                     .children(status.map(|problem| {
                         div()
                             .absolute()
@@ -445,6 +458,24 @@ impl DogrApp {
                     })),
             )
             .into_any_element()
+    }
+
+    /// The left part of the bar: room for the window buttons (when this column is the first), then the quick-command
+    /// buttons and the edit button, left-aligned; the rest of it drags the window on macOS.
+    ///
+    /// # Parameters
+    /// - `can_start`: whether a quick command can start now.
+    /// - `cx`: the view context.
+    fn terminal_title(&self, can_start: bool, cx: &mut Context<Self>) -> Div {
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .items_center()
+            .gap_2()
+            .child(self.terminal_bar_start(cx))
+            .child(self.quick_bar(can_start, cx))
+            .child(self.drag_handle(div().flex_1().h_full(), cx))
     }
 
     /// The terminals of a tab group: one pane alone, or the split layout.
@@ -554,13 +585,67 @@ impl DogrApp {
         let InfoPop::PaneMore { address } = pop else {
             return div().into_any_element();
         };
-        // Swapping needs a second pane in the same tab group.
+        // A quick terminal has its own menu: it is in no tab, so it can be added to one or closed.
+        if self.float_kind_of(address) == Some(FloatKind::Quick) {
+            let adopting = self.float.as_ref().is_some_and(|f| f.adopting);
+            return v_flex()
+                .p_2()
+                .gap_2()
+                .child(
+                    Button::new("float-add-right")
+                        .outline()
+                        .icon(IconName::PanelRight)
+                        .label(t("desktop.float.addRight"))
+                        .disabled(adopting)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.close_pop(cx);
+                            this.add_float_to_tab(false, cx);
+                        })),
+                )
+                .child(
+                    Button::new("float-add-left")
+                        .outline()
+                        .icon(IconName::PanelLeft)
+                        .label(t("desktop.float.addLeft"))
+                        .disabled(adopting)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.close_pop(cx);
+                            this.add_float_to_tab(true, cx);
+                        })),
+                )
+                .child(
+                    Button::new("float-close")
+                        .danger()
+                        .border_1()
+                        .border_color(self.palette.blocked)
+                        .icon(IconName::Close)
+                        .label(t("common.close"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.close_pop(cx);
+                            this.close_float(cx);
+                        })),
+                )
+                .into_any_element();
+        }
+        // Swapping needs a second pane in the same tab group, and no floating terminal over them.
         let panes = self.shown_panes();
-        let can_swap = panes.len() >= 2 && panes.contains(address);
-        let (swap, close) = (address.clone(), address.clone());
+        let can_swap = panes.len() >= 2 && panes.contains(address) && self.float.is_none();
+        // Only one terminal floats at a time.
+        let can_float = panes.contains(address) && self.float.is_none();
+        let (swap, close, lift) = (address.clone(), address.clone(), address.clone());
         v_flex()
             .p_2()
             .gap_2()
+            .children(can_float.then(|| {
+                Button::new("pane-more-float")
+                    .outline()
+                    .icon(crate::icons::float_icon())
+                    .label(t("desktop.float.float"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.close_pop(cx);
+                        this.lift_pane(&lift, cx);
+                    }))
+            }))
             .children(can_swap.then(|| {
                 Button::new("pane-more-swap")
                     .outline()
@@ -615,10 +700,27 @@ impl DogrApp {
     /// # Returns
     /// The line; `None` when the pane is not in the world (it has just gone).
     // TEST:hover_tip::tests[a_text_is_cut_when_the_drawn_text_differs]
-    fn pane_header(&self, address: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn pane_header(
+        &self,
+        address: &str,
+        in_float: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let p = &self.palette;
-        let (machine, _, _, pane) = self.find_pane(address)?;
-        let facts = spaces_area::askable_facts(self, machine_key(machine), &pane.cwd);
+        // A quick terminal is in no space: its machine and folder come from the floating terminal itself, and its
+        // folder and branch open no details window (there is no pane to describe).
+        let quick = self.float_kind_of(address) == Some(FloatKind::Quick);
+        let (machine, pane) = if quick {
+            let float = self.float.as_ref()?;
+            (
+                float.machine.clone(),
+                &self.model.world.float(address)?.pane,
+            )
+        } else {
+            let (machine, _, _, pane) = self.find_pane(address)?;
+            (machine_key(machine).to_owned(), pane)
+        };
+        let facts = spaces_area::askable_facts(self, &machine, &pane.cwd);
         let branch = workspaces::git_branch(facts);
         // The whole folder: the line gives it all the room it has, and a folder that does not fit loses its start.
         let path = pane.cwd.trim().to_owned();
@@ -627,6 +729,9 @@ impl DogrApp {
         // where it is drawn (`key`), so the window's arrow has something to point at. Each text gets its own handler.
         let (path_target, path_key) = (address.to_owned(), key.clone());
         let open_path = cx.listener(move |this, _: &ClickEvent, window, cx| {
+            if quick {
+                return;
+            }
             let pop = InfoPop::Pane {
                 address: path_target.clone(),
                 page: Page::Details,
@@ -636,6 +741,9 @@ impl DogrApp {
         });
         let (branch_target, branch_key) = (address.to_owned(), key.clone());
         let open_branch = cx.listener(move |this, _: &ClickEvent, window, cx| {
+            if quick {
+                return;
+            }
             let pop = InfoPop::Pane {
                 address: branch_target.clone(),
                 page: Page::Details,
@@ -653,7 +761,32 @@ impl DogrApp {
             Some(InfoPop::PaneMore { address: open }) if open == address
         );
         let lit = menu_open || self.swapping.as_deref() == Some(address);
-        let more_button = {
+        // A lifted pane, drawn in the floating window, has a close mark in place of the "more" button: it puts the pane back.
+        let put_back = in_float && self.float_kind_of(address) == Some(FloatKind::Lifted);
+        let more_button = if put_back {
+            div()
+                .id(SharedString::from(format!("pane-put-back-{address}")))
+                .size(self.ui(MORE_BUTTON))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_sm()
+                .cursor_pointer()
+                .text_color(p.muted)
+                .hover(|s| s.bg(p.hover).text_color(p.foreground))
+                .tip(
+                    self,
+                    cx,
+                    format!("pane-put-back-{address}"),
+                    t("desktop.float.putBack"),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.put_back(cx);
+                }))
+                .child(Icon::new(IconName::Close).size_4())
+        } else {
             let tip = t("desktop.pane.more");
             let start = address.to_owned();
             let button = div()
@@ -716,9 +849,9 @@ impl DogrApp {
                                 cx,
                                 format!("pane-path:{address}"),
                                 path,
-                                Some(t("pane.details.openHint")),
+                                (!quick).then(|| t("pane.details.openHint")),
                             )
-                            .link()
+                            .link_if(!quick)
                             .on_click(open_path),
                         )
                         .children(branch.as_ref().map(|_| div().flex_none().child("\u{b7}")))
@@ -729,9 +862,9 @@ impl DogrApp {
                                     format!("pane-branch:{address}"),
                                     b,
                                     1,
-                                    Some(t("pane.details.openHint")),
+                                    (!quick).then(|| t("pane.details.openHint")),
                                 )
-                                .link()
+                                .link_if(!quick)
                                 .on_click(open_branch)
                                 .min_w(self.ui(BRANCH_MIN));
                             // The folder has the room; the branch gives way eight times as fast (down to a short
@@ -753,7 +886,36 @@ impl DogrApp {
     /// - `ring`: whether to draw the ring (not for a pane that is alone).
     /// - `cx`: the view context.
     fn leaf_view(&self, address: &str, ring: bool, cx: &mut Context<Self>) -> AnyElement {
+        self.leaf_view_in(address, ring, false, cx)
+    }
+
+    /// [`Self::leaf_view`] in a place that says whether it is the floating window.
+    ///
+    /// A pane that floats leaves its place in the tab empty (the same terminal view is drawn in the window, never twice).
+    ///
+    /// # Parameters
+    /// - `address`: the pane (a quick terminal's address too, in the window).
+    /// - `ring`: whether to draw the ring (not for a pane that is alone, nor in the floating window).
+    /// - `in_float`: whether this is the floating window's drawing of the pane.
+    /// - `cx`: the view context.
+    pub(super) fn leaf_view_in(
+        &self,
+        address: &str,
+        ring: bool,
+        in_float: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = &self.palette;
+        // The place of a lifted pane: empty, with the page colour (the pane itself is in the floating window).
+        if !in_float && self.is_lifted(address) {
+            return div()
+                .id(SharedString::from(format!("lifted-{address}")))
+                .size_full()
+                .bg(p.background)
+                .into_any_element();
+        }
+        // A quick terminal is in no space: a click on it chooses nothing.
+        let quick = self.float_kind_of(address) == Some(FloatKind::Quick);
         let terminal = self.panes.get(address);
         let screen: AnyElement = match terminal {
             Some(terminal) => div()
@@ -762,7 +924,7 @@ impl DogrApp {
                 .into_any_element(),
             None => self.blank(t("common.loading")),
         };
-        let header = self.pane_header(address, cx);
+        let header = self.pane_header(address, in_float, cx);
         let focused = self.model.selection.pane.as_deref() == Some(address);
         let chosen = address.to_owned();
         // The leaf holds two boxes laid over each other, both placed by their distance from the leaf's edges: the
@@ -792,7 +954,7 @@ impl DogrApp {
             MouseButton::Left,
             cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
                 // The terminal view takes the keyboard itself; the window only learns which pane is chosen.
-                if this.model.selection.pane.as_deref() != Some(chosen.as_str()) {
+                if !quick && this.model.selection.pane.as_deref() != Some(chosen.as_str()) {
                     this.model.select_pane(&chosen);
                     cx.notify();
                 }

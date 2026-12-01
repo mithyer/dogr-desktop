@@ -491,6 +491,7 @@ mod tests {
                     vec![space("spb", vec![pane("box/t1", AgentStatus::Done)])],
                 ),
             ],
+            ..World::default()
         }
     }
 
@@ -573,6 +574,7 @@ mod tests {
         model.select_machine("box");
         model.apply(World {
             machines: vec![machine(None, vec![])],
+            ..World::default()
         });
         assert_eq!(model.selection.machine.as_deref(), Some(""));
     }
@@ -587,6 +589,7 @@ mod tests {
         assert_eq!(model.selection.pane.as_deref(), Some("t3"));
         let mut empty = Model::new(World {
             machines: vec![machine(None, vec![])],
+            ..World::default()
         });
         assert!(!empty.select_first_pane());
     }
@@ -621,6 +624,7 @@ mod tests {
                     vec![space("sp1", vec![pane("box/t1", AgentStatus::Done)])],
                 ),
             ],
+            ..World::default()
         }
     }
 
@@ -814,6 +818,7 @@ mod tests {
         model.select_pane("box/t1");
         model.apply(World {
             machines: vec![machine(None, vec![])],
+            ..World::default()
         });
         assert_eq!(model.selection.group.as_deref(), Some("g"));
         assert!(model.selection.machine.is_none() && model.selection.pane.is_none());

@@ -1,0 +1,661 @@
+//! Floating terminals (docs/design.md, "Floating terminals").
+//!
+//! A floating terminal is a terminal drawn as a window over the whole terminal area of ONE tab, with a veil over the panes
+//! below. There is at most one at a time (the person's decision of 2026-12-01). It comes in two kinds:
+//!
+//! - **Lifted**: an ordinary pane that the person lifted out of its place with "Float" in the pane's menu. The place stays
+//!   empty while it floats; the "more" button of the floating pane becomes a close mark that puts it back.
+//! - **Quick**: a new terminal that a quick-command button started: a shell, with the command typed into it. It is in no
+//!   space and no tab (the core labels it [`FLOAT_LABEL`], which keeps every list from showing it). It stays when the
+//!   program ends, so an error can be read; its "more" menu has "Close" and "Add to pane area", which makes it a pane at
+//!   the right of the pane that was chosen.
+//!
+//! A float belongs to the tab it was made over: the window is only drawn while that tab is shown, and comes back with it.
+//! This file is a child module of `ui` so that it reaches the private fields of [`DogrApp`]; the pane line and its menu
+//! are in `terminal_area.rs`, the editor of the quick commands is [`crate::quick_panel`].
+// TEST:world::tests[a_floating_terminal_is_kept_out_of_the_spaces]; quick::tests; drawing and clicking are checked in a
+// window (docs/design.md, "Floating terminals")
+use super::*;
+use crate::quick::{self, QuickCommand};
+use crate::quick_panel::{QuickEvent, QuickPanel};
+use crate::store::SplitDir;
+use dogr_hc::git;
+use dogr_hc::programs;
+use dogr_hc::world::FLOAT_LABEL;
+use std::time::{Duration, Instant};
+
+/// The space in pixels (at 100 %) between the edge of the terminal area and the floating window.
+const FLOAT_MARGIN: f32 = 12.0;
+/// How much of the page colour is laid over the panes below a floating window (0 = none, 1 = hides them).
+const FLOAT_VEIL: f32 = 0.6;
+/// How long a floating terminal may stay out of the core's list after it was asked for before it is forgotten (a start
+/// that failed without an answer, or a terminal that ended at once).
+const FLOAT_LIFE: Duration = Duration::from_secs(15);
+/// The wait after a quick command's screen is attached and before the command is typed: the shell is then ready for it.
+const TYPE_DELAY: Duration = Duration::from_millis(350);
+/// How long the typing waits for the screen to be attached before it gives up.
+const TYPE_PATIENCE: Duration = Duration::from_secs(6);
+/// The width in pixels (at 100 %) of the dialog that edits the quick commands.
+pub(super) const QUICK_WIDTH: f32 = 520.0;
+/// The side in pixels (at 100 %) of the program's small picture on a quick button.
+const QUICK_ICON: f32 = 14.0;
+/// The widest a quick button's name may be, in pixels at 100 %, before it is cut.
+const QUICK_NAME_MAX: f32 = 120.0;
+
+/// Which kind of floating terminal this is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FloatKind {
+    /// An ordinary pane lifted out of its place.
+    Lifted,
+    /// A terminal that a quick command started; in no tab.
+    Quick,
+}
+
+/// The floating terminal, when there is one.
+pub(super) struct Float {
+    /// The machine's key.
+    pub(super) machine: String,
+    /// The key of the tab it floats over (see [`store::splits_key`]).
+    pub(super) tab: String,
+    /// The terminal's address; empty while the core starts a quick terminal.
+    pub(super) address: String,
+    /// Which kind it is.
+    pub(super) kind: FloatKind,
+    /// Whether the core's list has shown a quick terminal at least once (one that is gone after that has ended).
+    pub(super) seen: bool,
+    /// When it was asked for.
+    pub(super) since: Instant,
+    /// A quick terminal that is being made a pane (its labels are being written): it stays drawn until the world lists
+    /// it in the tab.
+    pub(super) adopting: bool,
+}
+
+impl DogrApp {
+    /// The floating terminal that is drawn now: the one made over the tab that is shown.
+    ///
+    /// # Returns
+    /// The float, or `None` when there is none or it belongs to another tab.
+    pub(super) fn float_here(&self) -> Option<&Float> {
+        let shown = self.shown()?;
+        self.float
+            .as_ref()
+            .filter(|f| f.machine == shown.machine && f.tab == shown.key)
+    }
+
+    /// Whether this terminal is the floating one (whatever tab is shown). Its screen is kept attached.
+    ///
+    /// # Parameters
+    /// - `address`: the terminal's address.
+    pub(super) fn is_float_address(&self, address: &str) -> bool {
+        self.float
+            .as_ref()
+            .is_some_and(|f| !f.address.is_empty() && f.address == address)
+    }
+
+    /// Whether this pane is the one that was lifted: its place in the tab stays empty meanwhile.
+    ///
+    /// # Parameters
+    /// - `address`: the pane's address.
+    pub(super) fn is_lifted(&self, address: &str) -> bool {
+        self.float
+            .as_ref()
+            .is_some_and(|f| f.kind == FloatKind::Lifted && f.address == address)
+    }
+
+    /// Which kind of floating terminal this address is, if it is the floating one.
+    ///
+    /// # Parameters
+    /// - `address`: the terminal's address.
+    pub(super) fn float_kind_of(&self, address: &str) -> Option<FloatKind> {
+        self.float
+            .as_ref()
+            .filter(|f| !f.address.is_empty() && f.address == address)
+            .map(|f| f.kind)
+    }
+
+    /// Lifts a pane out of its place: it floats over the whole terminal area (called from the pane's "Float" row).
+    ///
+    /// # Parameters
+    /// - `address`: the pane (it must be in the tab that is shown).
+    /// - `cx`: the view context.
+    pub(super) fn lift_pane(&mut self, address: &str, cx: &mut Context<Self>) {
+        if self.float.is_some() {
+            return;
+        }
+        let Some(shown) = self.shown() else {
+            return;
+        };
+        if !shown.panes.iter().any(|a| a == address) {
+            return;
+        }
+        // The lifted pane is the chosen one, so the keyboard and the "chosen" look stay with it.
+        self.model.select_pane(address);
+        self.float = Some(Float {
+            machine: shown.machine,
+            tab: shown.key,
+            address: address.to_owned(),
+            kind: FloatKind::Lifted,
+            seen: true,
+            since: Instant::now(),
+            adopting: false,
+        });
+        self.swapping = None;
+        self.close_preview_now();
+        self.focus_pending = true;
+        cx.notify();
+    }
+
+    /// Puts a lifted pane back in its place (the close mark of its line). A quick terminal is not put back by this: it has
+    /// no place; its menu closes it or adds it to the pane area.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    pub(super) fn put_back(&mut self, cx: &mut Context<Self>) {
+        if self
+            .float
+            .as_ref()
+            .is_some_and(|f| f.kind == FloatKind::Lifted)
+        {
+            self.float = None;
+            self.close_preview_now();
+            self.focus_pending = true;
+            cx.notify();
+        }
+    }
+
+    /// Starts a quick command: a new shell in a floating window over the shown tab, with the command typed into it.
+    ///
+    /// The shell starts in the chosen pane's folder when git can be asked about it (the same rule as a split); the
+    /// command is typed once the shell's screen is attached, so what it prints, an error too, stays on the screen.
+    ///
+    /// # Parameters
+    /// - `index`: which quick command (its place in the settings list).
+    /// - `cx`: the view context.
+    pub(super) fn start_quick(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.float.is_some() {
+            return;
+        }
+        let Some(entry) = self.settings.quick.get(index).cloned() else {
+            return;
+        };
+        let (Some(shown), Some(machine), Some(core)) = (
+            self.shown(),
+            self.model.selected_machine(),
+            self.core.clone(),
+        ) else {
+            return;
+        };
+        if !machine.connected() {
+            return;
+        }
+        let cwd = self
+            .model
+            .selected_pane()
+            .map(|p| p.cwd.clone())
+            .filter(|c| git::askable(c));
+        let machine_key = shown.machine.clone();
+        let on = (!machine_key.is_empty()).then(|| machine_key.clone());
+        let argv = session::shell_argv(self.scratch, !machine_key.is_empty());
+        // The label's value is this app's process number: a terminal left behind by an app that is gone is told by it.
+        let labels = json!({ FLOAT_LABEL: std::process::id().to_string() });
+        // The window shows at once (empty, "loading") so that a second click cannot start a second one.
+        self.float = Some(Float {
+            machine: machine_key,
+            tab: shown.key,
+            address: String::new(),
+            kind: FloatKind::Quick,
+            seen: false,
+            since: Instant::now(),
+            adopting: false,
+        });
+        self.swapping = None;
+        self.close_preview_now();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    core.run(
+                        argv,
+                        cwd,
+                        labels,
+                        on.as_deref(),
+                        Some(session::START_SIZE),
+                        json!({}),
+                    )
+                    .map_err(|e| format!("{e:#}"))
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| app.quick_started(result, entry, cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The core answered the start of a quick terminal.
+    ///
+    /// # Parameters
+    /// - `result`: its address, or the core's words.
+    /// - `entry`: the quick command (its command is typed into the shell).
+    /// - `cx`: the view context.
+    fn quick_started(
+        &mut self,
+        result: Result<String, String>,
+        entry: QuickCommand,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(address) => {
+                // The float was closed in the meantime (nothing can do that yet, but a late answer must not leak a terminal).
+                let waiting = self
+                    .float
+                    .as_ref()
+                    .is_some_and(|f| f.kind == FloatKind::Quick && f.address.is_empty());
+                if !waiting {
+                    self.close_pane(address, cx);
+                    return;
+                }
+                if let Some(float) = self.float.as_mut() {
+                    float.address = address.clone();
+                }
+                self.ensure_attached(cx);
+                self.type_when_ready(address, entry.command, cx);
+            }
+            Err(why) => {
+                self.float = None;
+                self.set_status(format!("float: {why}"), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Types a command into a quick terminal once its screen is attached (and the shell has had a moment to start).
+    ///
+    /// # Parameters
+    /// - `address`: the quick terminal.
+    /// - `command`: the command line.
+    /// - `cx`: the view context.
+    // TEST:quick::tests[a_command_is_typed_on_one_line_and_run]
+    fn type_when_ready(&mut self, address: String, command: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let step = Duration::from_millis(100);
+            let mut waited = Duration::ZERO;
+            // The attach runs on the core's connection; the typing waits for the screen it makes.
+            while waited < TYPE_PATIENCE {
+                cx.background_executor().timer(step).await;
+                waited += step;
+                let ready = this
+                    .update(cx, |app, _| app.panes.contains_key(&address))
+                    .unwrap_or(false);
+                if ready {
+                    break;
+                }
+            }
+            cx.background_executor().timer(TYPE_DELAY).await;
+            let _ = this.update(cx, |app, _| {
+                if let Some(pane) = app.panes.get(&address) {
+                    pane.core.input(pane.channel, &quick::typed(&command));
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Closes the floating terminal: a quick one is ended (its program too), a lifted pane goes back.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    pub(super) fn close_float(&mut self, cx: &mut Context<Self>) {
+        let Some(float) = self.float.take() else {
+            return;
+        };
+        if float.kind == FloatKind::Quick && !float.address.is_empty() {
+            self.panes.remove(&float.address);
+            self.close_pane(float.address, cx);
+        }
+        self.close_preview_now();
+        self.focus_pending = true;
+        cx.notify();
+    }
+
+    /// Makes the quick terminal a pane: it gets the labels of the tab it floats over (and loses the float label), and the
+    /// tab's layout puts it next to the pane that is chosen, on its right or on its left.
+    ///
+    /// # Parameters
+    /// - `left`: `true` puts the new pane at the left of the chosen pane, `false` at its right.
+    /// - `cx`: the view context.
+    // TEST:split::tests[a_new_pane_can_go_before_the_target, a_new_pane_before_a_leaf_inside_a_tree_keeps_the_rest]
+    pub(super) fn add_float_to_tab(&mut self, left: bool, cx: &mut Context<Self>) {
+        let Some(core) = self.core.clone() else {
+            return;
+        };
+        let (Some(shown), Some(space), Some(tab), Some(focus)) = (
+            self.shown(),
+            self.model.selected_space().map(|s| s.id.clone()),
+            self.model.selected_tab().map(|t| t.id.clone()),
+            self.model.selected_pane().map(|p| p.address.clone()),
+        ) else {
+            return;
+        };
+        let Some(float) = self.float.as_mut() else {
+            return;
+        };
+        if float.kind != FloatKind::Quick
+            || float.address.is_empty()
+            || float.adopting
+            || float.machine != shown.machine
+            || float.tab != shown.key
+        {
+            return;
+        }
+        float.adopting = true;
+        let address = float.address.clone();
+        // An empty value removes a label: the float label goes, the space and the tab come.
+        let mut labels = session::labels_in(&space, &tab);
+        labels[FLOAT_LABEL] = json!("");
+        let (machine, key) = (shown.machine, shown.key);
+        cx.spawn(async move |this, cx| {
+            let target = address.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    core.call(
+                        "terminal.label",
+                        json!({"terminal": target, "labels": labels}),
+                    )
+                    .map(|_| ())
+                    .map_err(|e| format!("{e:#}"))
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match result {
+                Ok(()) => {
+                    app.pending_splits.push(PendingSplit {
+                        machine: machine.clone(),
+                        tab: key,
+                        focus,
+                        new: address.clone(),
+                        dir: SplitDir::Right,
+                        before: left,
+                        since: Instant::now(),
+                    });
+                    // The new pane is chosen as soon as the world lists it.
+                    app.pending_select = Some((machine, address));
+                    app.settle_splits();
+                    app.resolve_pending(cx);
+                    cx.notify();
+                }
+                Err(why) => {
+                    if let Some(float) = app.float.as_mut() {
+                        float.adopting = false;
+                    }
+                    app.set_status(format!("add to pane area: {why}"), cx);
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Keeps the floating terminal in step with the world, and ends terminals that an earlier run left behind. Called
+    /// whenever a new world arrives.
+    ///
+    /// A lifted pane that is gone from the world is forgotten; a quick terminal that the core listed once and no longer
+    /// lists has ended (its shell was closed); one that was never listed within [`FLOAT_LIFE`] is forgotten too; one that
+    /// is being added to the pane area is forgotten once the world lists it as a pane.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    pub(super) fn settle_float(&mut self, cx: &mut Context<Self>) {
+        // A float made by an app that no longer runs has no window to show it: end it.
+        if self.float.is_none() {
+            let left: Vec<String> = self
+                .model
+                .world
+                .floats
+                .iter()
+                .filter(|f| {
+                    f.owner
+                        .parse::<u32>()
+                        .is_ok_and(|pid| !dogr_platform::process::alive(pid))
+                })
+                .map(|f| f.pane.address.clone())
+                .collect();
+            for address in left {
+                self.close_pane(address, cx);
+            }
+            return;
+        }
+        let Some(float) = self.float.as_mut() else {
+            return;
+        };
+        let address = float.address.clone();
+        let as_pane = self.model.addresses().contains(&address.as_str());
+        let gone = match float.kind {
+            // A lifted pane stays only while the world lists it.
+            FloatKind::Lifted => !as_pane,
+            // The core has not answered the start yet.
+            FloatKind::Quick if address.is_empty() => float.since.elapsed() > FLOAT_LIFE,
+            FloatKind::Quick => {
+                if as_pane && float.adopting {
+                    // It is a pane now: the window ends and the pane takes its place in the tab.
+                    true
+                } else if self.model.world.float(&address).is_some() {
+                    float.seen = true;
+                    false
+                } else {
+                    // Listed once and gone (its shell ended), or never listed at all.
+                    float.seen || float.since.elapsed() > FLOAT_LIFE
+                }
+            }
+        };
+        if gone {
+            self.float = None;
+            self.focus_pending = true;
+            cx.notify();
+        }
+    }
+
+    /// The window of the floating terminal, laid over the terminal area while its tab is shown.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    ///
+    /// # Returns
+    /// The overlay, or `None` when there is no float or it belongs to another tab.
+    pub(super) fn float_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let float = self.float_here()?;
+        let p = &self.palette;
+        let inner = if float.address.is_empty() {
+            self.blank(t("common.loading"))
+        } else {
+            self.leaf_view_in(&float.address, false, true, cx)
+        };
+        // The veil takes every mouse event: the panes below cannot be reached while a window floats.
+        Some(
+            div()
+                .id("float-veil")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .occlude()
+                .bg(p.background.opacity(FLOAT_VEIL))
+                .p(self.ui(FLOAT_MARGIN))
+                .child(
+                    div()
+                        .id("float-window")
+                        .size_full()
+                        .relative()
+                        .overflow_hidden()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(p.border)
+                        .bg(p.background)
+                        .shadow_lg()
+                        .child(inner),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The left of the terminal bar: one button per quick command, then the edit button.
+    ///
+    /// # Parameters
+    /// - `can_run`: whether a quick command can start now (a pane is shown on a machine that answers).
+    /// - `cx`: the view context.
+    pub(super) fn quick_bar(&self, can_run: bool, cx: &mut Context<Self>) -> AnyElement {
+        let p = &self.palette;
+        let busy = self.float.is_some();
+        // Built before the edit button: each one borrows the view context for its handlers.
+        let buttons: Vec<_> = self
+            .settings
+            .quick
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| self.quick_button(index, entry, can_run && !busy, busy, cx))
+            .collect();
+        let edit = div()
+            .id("quick-edit")
+            .size(self.ui(24.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_sm()
+            .text_color(p.muted)
+            .hover(|s| s.bg(p.hover).text_color(p.foreground))
+            .cursor_pointer()
+            .tip(self, cx, "quick-edit", t("desktop.quick.edit"))
+            .on_click(cx.listener(|this, _, window, cx| {
+                let anchor = this.trigger("quick-edit", window);
+                this.open_quick(anchor, window, cx);
+            }))
+            .child(crate::icons::pencil_icon().size_4())
+            .child(self.track("quick-edit"));
+        h_flex()
+            .flex_none()
+            .gap_1()
+            .items_center()
+            .children(buttons)
+            .child(edit)
+            .into_any_element()
+    }
+
+    /// One quick button: the program's small picture (a terminal picture for a program with none) and the name.
+    ///
+    /// # Parameters
+    /// - `index`: its place in the list.
+    /// - `entry`: the command.
+    /// - `enabled`: whether a click starts it.
+    /// - `busy`: whether it is off because a floating terminal exists (the hint then says to close it first).
+    /// - `cx`: the view context.
+    fn quick_button(
+        &self,
+        index: usize,
+        entry: &QuickCommand,
+        enabled: bool,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = &self.palette;
+        let id = format!("quick-{index}");
+        // The hint shows the whole command (it may be cut on the button), or why the button is off.
+        let tip = if busy {
+            t("desktop.float.busy")
+        } else {
+            SharedString::from(entry.command.clone())
+        };
+        let ink = if enabled { p.muted } else { p.dim };
+        let side = self.ui(QUICK_ICON);
+        let picture = match programs::program_for(entry.program()) {
+            Some(program) => crate::icons::program_icon(program, side, ink),
+            None => Icon::new(IconName::SquareTerminal)
+                .size(side)
+                .into_any_element(),
+        };
+        let base = div()
+            .id(SharedString::from(id.clone()))
+            .h(self.ui(24.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .rounded_sm()
+            .text_xs()
+            .text_color(ink)
+            .tip(self, cx, id, tip)
+            .child(picture)
+            .child(
+                div()
+                    .max_w(self.ui(QUICK_NAME_MAX))
+                    .truncate()
+                    .child(entry.label()),
+            );
+        if enabled {
+            base.hover(|s| s.bg(p.hover).text_color(p.foreground))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.start_quick(index, cx);
+                }))
+        } else {
+            base
+        }
+    }
+
+    /// Opens the dialog that edits the quick commands (a dialog in the middle of the window, like the settings).
+    ///
+    /// # Parameters
+    /// - `anchor`: the element that was used (the dialog is centred; the anchor is only kept for the pop window).
+    /// - `window`: the window (the fields need it).
+    /// - `cx`: the view context.
+    pub(super) fn open_quick(
+        &mut self,
+        anchor: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.quick_panel.is_some() {
+            return;
+        }
+        self.add = None;
+        self.settings_panel = None;
+        self.info_pop = None;
+        self.pop_anchor = anchor;
+        window.focus(&self.pop_focus, cx);
+        let (list, palette) = (self.settings.quick.clone(), self.palette.clone());
+        let panel = cx.new(|cx| QuickPanel::new(&list, palette, window, cx));
+        // Every change is kept at once, so a list left with Esc or a click outside is not lost.
+        cx.subscribe(&panel, |this, _, event: &QuickEvent, cx| match event {
+            QuickEvent::Changed(list) => {
+                this.settings.quick = quick::clean(list.clone());
+                this.save_settings();
+                cx.notify();
+            }
+        })
+        .detach();
+        self.quick_panel = Some(panel);
+        cx.notify();
+    }
+
+    /// Ends a floating quick terminal when the app quits, so that it is not left running with no window to show it.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context (the hook belongs to this window).
+    pub(super) fn end_float_on_quit(cx: &mut Context<Self>) {
+        cx.on_app_quit(|this, _| {
+            let target = this
+                .float
+                .as_ref()
+                .filter(|f| f.kind == FloatKind::Quick && !f.address.is_empty())
+                .map(|f| f.address.clone());
+            let core = this.core.clone();
+            async move {
+                if let (Some(address), Some(core)) = (target, core) {
+                    let _ = core.call("terminal.kill", json!({ "terminal": address }));
+                }
+            }
+        })
+        .detach();
+    }
+}
