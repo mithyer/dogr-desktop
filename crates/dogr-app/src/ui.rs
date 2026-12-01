@@ -1651,7 +1651,7 @@ impl DogrApp {
     /// # Parameters
     /// - `colour`: the dot's colour, a theme colour.
     /// - `working`: whether the agent is working right now.
-    // TEST:status_dot[the_notch_is_the_wedge_from_zero_to_forty_five_degrees]
+    // TEST:status_dot[the_notch_is_the_wedge_from_twelve_o_clock_to_forty_five_degrees]
     fn dot(colour: Hsla, working: bool) -> Div {
         crate::status_dot::status_dot(colour, working)
     }
