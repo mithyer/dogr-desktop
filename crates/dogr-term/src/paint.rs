@@ -114,6 +114,26 @@ pub fn paint_frame(
     window: &mut Window,
     cx: &mut App,
 ) {
+    // DOGR: the whole screen is cut off at the view's edge. A screen that keeps its old arrangement while the window
+    // is narrower than it (see `settle`) has more columns and rows than fit, and its text must not reach into the
+    // neighbouring panes or the window's margin.
+    window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+        paint_frame_clipped(frame, images, clip, metrics, font, origin, window, cx);
+    });
+}
+
+/// [`paint_frame`] inside the clip: the order of the layers is described there.
+#[allow(clippy::too_many_arguments)]
+fn paint_frame_clipped(
+    frame: &Frame,
+    images: &[DrawnImage],
+    clip: Bounds<Pixels>,
+    metrics: &CellMetrics,
+    font: &GridFont,
+    origin: Point<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let (cw, ch) = (metrics.size.width, metrics.size.height);
     // Backgrounds first, so text and sprites land on top. A wide character's background covers two cells.
     for (y, row) in frame.rows.iter().enumerate() {
@@ -155,6 +175,45 @@ pub fn paint_frame(
             },
             window,
         );
+    }
+}
+
+/// Draws the waiting mark over a screen that is kept on show while the program redraws for a new size: a veil in the
+/// page colour (the iOS app's `LoadingOverlay` does the same with its canvas colour) and three blocks like a terminal
+/// cursor in the middle, one lit at a time (the iOS `CursorBlocksMark`). The blocks are sized from the cell, so they
+/// follow the terminal's text size.
+///
+/// # Parameters
+/// - `area`: the whole view; the veil covers it and the blocks are centred in it.
+/// - `page`: the screen's page colour (the veil's colour).
+/// - `ink`: the theme's text colour (the blocks that are not lit, faintly).
+/// - `accent`: the theme's cursor colour (the lit block).
+/// - `lit`: which of the three blocks is lit (0, 1 or 2).
+/// - `cell`: the cell size in logical pixels.
+/// - `window`: the paint context.
+// TEST: none; checked by eye in a real window (docs/design.md, "Pane resize")
+pub fn paint_wait(
+    area: Bounds<Pixels>,
+    page: Hsla,
+    ink: Hsla,
+    accent: Hsla,
+    lit: usize,
+    cell: Size<Pixels>,
+    window: &mut Window,
+) {
+    window.paint_quad(fill(area, page.opacity(crate::settle::VEIL)));
+    let (width, height, gap) = (cell.width, cell.height * 0.85, cell.width * 0.5);
+    let total = width * 3.0 + gap * 2.0;
+    let left = area.origin.x + (area.size.width - total) / 2.0;
+    let top = area.origin.y + (area.size.height - height) / 2.0;
+    for block in 0..3 {
+        let colour = if block == lit {
+            accent
+        } else {
+            ink.opacity(0.28)
+        };
+        let at = point(left + (width + gap) * block as f32, top);
+        window.paint_quad(fill(Bounds::new(at, size(width, height)), colour).corner_radii(px(1.5)));
     }
 }
 

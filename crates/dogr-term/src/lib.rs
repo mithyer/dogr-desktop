@@ -37,6 +37,7 @@ pub mod input;
 pub mod paint;
 pub mod pictures;
 pub mod scrollbar;
+pub mod settle;
 pub mod view;
 
 /// The bundled terminal font (JetBrains Mono, SIL Open Font License, see `assets/fonts`).

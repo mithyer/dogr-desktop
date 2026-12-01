@@ -19,10 +19,11 @@ use crate::input::{
     selection_scroll_lines, shortcut, track_mouse_button,
 };
 use crate::keys::key_bytes;
-use crate::paint::{GridFont, hsla_of, paint_frame, paint_marked};
+use crate::paint::{GridFont, hsla_of, paint_frame, paint_marked, paint_wait};
 use crate::pictures::Decoded;
 use crate::scrollbar;
-use crate::vt::{Compression, Select, Theme, Vt, theme};
+use crate::settle::{Settle, Step};
+use crate::vt::{Compression, Frame, Select, Theme, Vt, theme};
 use ghostty_sys::*;
 use gpui_kit::*;
 use std::rc::Rc;
@@ -178,12 +179,15 @@ impl SizeToProgram {
     }
 
     /// The program was told this grid some other way (a click makes the window the leader of a shared program).
+    /// A different size that waits for the window to rest still waits.
     ///
     /// # Parameters
     /// - `grid`: what the program got.
     fn told_now(&mut self, grid: (u16, u16)) {
         self.told = grid;
-        self.waiting = None;
+        if self.waiting.is_some_and(|(wanted, _)| wanted == grid) {
+            self.waiting = None;
+        }
     }
 }
 
@@ -226,6 +230,16 @@ const BAR_ALPHA: f32 = 0.3;
 /// How strongly the thumb shows while it is hovered or dragged.
 const BAR_STRONG_ALPHA: f32 = 0.55;
 
+/// A screen as it was painted: the cells and the pictures over them. The view keeps the last one, and shows it
+/// unchanged while the program redraws for a new size (see [`crate::settle`]).
+#[derive(Clone)]
+struct Painted {
+    /// The cells.
+    frame: Rc<Frame>,
+    /// The pictures, placed for the cells of `frame`.
+    pictures: Vec<DrawnImage>,
+}
+
 /// The GPUI view of one terminal. Put it in an `Entity` and give it output with [`TerminalView::feed`].
 pub struct TerminalView {
     /// The screen state of the program. Public so an app can read the frame (tests, status line).
@@ -254,6 +268,19 @@ pub struct TerminalView {
     size: SizeToProgram,
     /// The timer that tells the program the grid once it has rested (replaced at every change).
     size_task: Option<Task<()>>,
+    /// The wait for the program's redraw after it was told a new grid; while it lasts `frozen` is on show.
+    settle: Option<Settle>,
+    /// The task that ends `settle` and lights the blocks of the waiting mark (dropped with it).
+    settle_task: Option<Task<()>>,
+    /// The screen kept on show while `settle` waits: how it looked before the program was told the new grid. A
+    /// second grid told before the first redraw is in keeps the first picture, so a half-drawn screen never shows.
+    frozen: Option<Painted>,
+    /// The last screen painted live: what `frozen` becomes when the program is told a new grid.
+    last_drawn: Option<Painted>,
+    /// The theme's text colour (the dim blocks of the waiting mark).
+    ink: Hsla,
+    /// The theme's cursor colour (the lit block of the waiting mark).
+    accent: Hsla,
     /// The kitty graphics pictures that are uploaded for drawing.
     images: ImageCache,
     /// The pictures of the last frame (what a click is tested against).
@@ -330,6 +357,12 @@ impl TerminalView {
             cell_device: (0, 0),
             size: SizeToProgram::new((cols, rows)),
             size_task: None,
+            settle: None,
+            settle_task: None,
+            frozen: None,
+            last_drawn: None,
+            ink: hsla_of(theme().fg),
+            accent: hsla_of(theme().cursor),
             images: ImageCache::default(),
             pictures: Vec::new(),
             area: Size::default(),
@@ -370,6 +403,8 @@ impl TerminalView {
     /// - `cx`: the view context (asks for a redraw).
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.background = hsla_of(theme.bg);
+        self.ink = hsla_of(theme.fg);
+        self.accent = hsla_of(theme.cursor);
         self.vt.set_theme(theme);
         cx.notify();
     }
@@ -397,6 +432,10 @@ impl TerminalView {
     /// - `bytes`: what the program wrote.
     /// - `cx`: the view context (asks for a redraw).
     pub fn feed(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        // The redraw the program was waited for is coming in: its rest starts again.
+        if let Some(settle) = &mut self.settle {
+            settle.wrote(Instant::now(), bytes.len());
+        }
         self.vt.write(bytes);
         self.compress_wake(cx);
         self.io.credit(bytes.len());
@@ -612,11 +651,15 @@ impl TerminalView {
         if self.bar_drag.is_some() {
             return;
         }
-        // A program shared with other windows takes the size of the one used last: say what this one has (at once,
-        // and what waited for the size to rest is told with it).
+        // A program shared with other windows takes the size of the one used last: say what this one has (at once;
+        // a window size that still waits to rest is told when it has).
         self.io.resize(self.vt.cols, self.vt.rows);
         self.size.told_now((self.vt.cols, self.vt.rows));
-        self.size_task = None;
+        // While the old picture waits for the program's redraw, the screen under the pointer is not the one the
+        // cells of the screen state describe: no report to the program, no selection, no picture click.
+        if self.frozen.is_some() {
+            return;
+        }
         if self.mouse(
             GHOSTTY_MOUSE_ACTION_PRESS,
             Some(ev.button),
@@ -762,9 +805,9 @@ impl TerminalView {
             loop {
                 cx.background_executor().timer(wait).await;
                 let rest = this
-                    .update(cx, |view, _| match view.size.due(Instant::now()) {
-                        Rest::Tell((cols, rows)) => {
-                            view.io.resize(cols, rows);
+                    .update(cx, |view, cx| match view.size.due(Instant::now()) {
+                        Rest::Tell(grid) => {
+                            view.apply_size(grid, cx);
                             Rest::Nothing
                         }
                         other => other,
@@ -774,6 +817,82 @@ impl TerminalView {
                     // Woke a little early: look again when the rest is over.
                     Rest::Wait(more) => wait = more,
                     _ => break,
+                }
+            }
+        }));
+    }
+
+    /// Gives the screen state a new grid, and answers what the program asked of it meanwhile.
+    ///
+    /// # Parameters
+    /// - `cols`, `rows`: the grid in cells; the cell is the one last measured (`cell_device`).
+    fn resize_screen(&mut self, cols: u16, rows: u16) {
+        self.vt
+            .resize(cols, rows, self.cell_device.0, self.cell_device.1);
+        // A program that asked for size reports (mode 2048) is answered by the resize itself.
+        let replies = self.vt.take_replies();
+        if !replies.is_empty() {
+            self.io.automatic_input(&replies);
+        }
+    }
+
+    /// The window's size has rested: the program is told the grid and the screen takes it. The screen as it was
+    /// stays on show, under the waiting mark once the wait is long enough, until the program's redraw is in (see
+    /// [`crate::settle`]), then the new arrangement replaces it at once.
+    ///
+    /// # Parameters
+    /// - `grid`: columns and rows the window has room for.
+    /// - `cx`: the view context (the wait runs on it).
+    // TEST:settle::tests; checked in a real window (docs/design.md, "Pane resize")
+    fn apply_size(&mut self, grid: (u16, u16), cx: &mut Context<Self>) {
+        // A second size told before the first redraw is in keeps the first picture: what is on show never changes
+        // to a half-drawn screen.
+        if self.frozen.is_none() {
+            self.frozen = self.last_drawn.clone();
+        }
+        self.io.resize(grid.0, grid.1);
+        self.resize_screen(grid.0, grid.1);
+        if self.frozen.is_some() {
+            self.settle = Some(Settle::new(Instant::now()));
+            self.settle_wake(cx);
+        }
+        cx.notify();
+    }
+
+    /// Starts the task that ends the wait for the program's redraw and lights the blocks of the waiting mark (a newer
+    /// wait replaces it, which cancels the older task).
+    ///
+    /// # Parameters
+    /// - `cx`: the view context (the task runs on it and ends with the view).
+    // TEST:settle::tests
+    fn settle_wake(&mut self, cx: &mut Context<Self>) {
+        self.settle_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let wait = this
+                    .update(cx, |view, cx| {
+                        let settle = view.settle.as_mut()?;
+                        let now = Instant::now();
+                        match settle.step(now) {
+                            Step::Reveal => {
+                                view.settle = None;
+                                view.frozen = None;
+                                cx.notify();
+                                None
+                            }
+                            Step::Wait(more) => {
+                                // The mark appeared or the next block lit: the screen needs a frame.
+                                if settle.mark_changed(now) {
+                                    cx.notify();
+                                }
+                                Some(more)
+                            }
+                        }
+                    })
+                    .ok()
+                    .flatten();
+                match wait {
+                    Some(more) => cx.background_executor().timer(more).await,
+                    None => break,
                 }
             }
         }));
@@ -955,35 +1074,33 @@ impl TerminalView {
         let cols = ((inner.width / metrics.size.width).floor() as u16).max(2);
         let rows = ((inner.height / metrics.size.height).floor() as u16).max(1);
         let cell = device_cell(metrics.size, self.scale);
-        if (cols, rows) != self.grid || cell != self.cell_device {
-            // The cell first: a program woken by the new size asks for it right away.
-            let new_cell = cell != self.cell_device;
-            if new_cell {
-                self.cell_device = cell;
-                self.io.cell_size(cell.0, cell.1);
-            }
+        if cell != self.cell_device {
+            // The first size, and a new cell (a font change): the screen and the program take the grid at once, and
+            // nothing waits for a redraw. The cell first: a program woken by the new size asks for it right away.
+            self.cell_device = cell;
+            self.io.cell_size(cell.0, cell.1);
             self.grid = (cols, rows);
-            // DOGR: our own screen follows the window at once; the program is told at once only for the first size
-            // and for a new cell, otherwise when the size has rested (see `RESIZE_REST`).
-            match self.size.change((cols, rows), Instant::now(), new_cell) {
-                Some((c, r)) => {
-                    self.size_task = None;
-                    self.io.resize(c, r);
-                }
-                None => self.size_wake(cx),
+            self.size_task = None;
+            self.settle = None;
+            self.settle_task = None;
+            self.frozen = None;
+            if let Some((c, r)) = self.size.change((cols, rows), Instant::now(), true) {
+                self.io.resize(c, r);
             }
-            self.vt.resize(cols, rows, cell.0, cell.1);
-            // A program that asked for size reports (mode 2048) is answered by the resize itself.
-            let replies = self.vt.take_replies();
-            if !replies.is_empty() {
-                self.io.automatic_input(&replies);
-            }
+            self.resize_screen(cols, rows);
+        } else if (cols, rows) != self.grid {
+            // DOGR: a new size of the window changes nothing on the screen yet: it keeps the arrangement it has (blank
+            // space at the right of a wider window, a cut-off edge in a narrower one). Once the size has rested the
+            // program is told and the screen takes the grid (see `apply_size`, `RESIZE_REST` and `crate::settle`).
+            self.grid = (cols, rows);
+            self.size.change((cols, rows), Instant::now(), false);
+            self.size_wake(cx);
         }
         // Pictures kept on disk that nobody can scroll back to any more are dropped before anything is decoded for them.
         self.vt.sweep_pictures();
-        let frame = self.vt.frame();
-        self.painted += 1;
-        let pictures = self.images.prepare(&self.vt, metrics.size, self.scale);
+        // The pictures of the live screen are made (and decoded) even while the old picture is on show, so they are
+        // ready when it goes.
+        let live_pictures = self.images.prepare(&self.vt, metrics.size, self.scale);
         // The window keeps a painted picture in its atlas until told otherwise: drop the ones nobody shows any more,
         // this terminal's and those of panes that were closed.
         for old in self
@@ -998,18 +1115,49 @@ impl TerminalView {
             // A picture kept on disk is being decoded: look again next frame (the decoding does not wake the view).
             window.request_animation_frame();
         }
+        // What is on show: the picture kept from before the program was told the new size while it redraws for it,
+        // otherwise the live screen (which is then kept for the next time a size is told).
+        let shown = match self.frozen.clone() {
+            Some(old) => old,
+            None => {
+                let live = Painted {
+                    frame: Rc::new(self.vt.frame()),
+                    pictures: live_pictures,
+                };
+                self.last_drawn = Some(live.clone());
+                live
+            }
+        };
+        self.painted += 1;
+        let frame = shown.frame.clone();
+        // The screen is cut off at its own area (inside the padding): an arrangement that is wider or taller than
+        // the window must not reach into the margin or the neighbouring panes.
         paint_frame(
             &frame,
-            &pictures,
-            bounds,
+            &shown.pictures,
+            Bounds::new(self.origin, inner),
             &metrics,
             &self.font,
             self.origin,
             window,
             cx,
         );
+        // The waiting mark over the kept picture, once the redraw has taken longer than a blink.
+        if self.frozen.is_some()
+            && let Some(lit) = self.settle.as_ref().and_then(|s| s.mark(Instant::now()))
+        {
+            paint_wait(
+                bounds,
+                self.background,
+                self.ink,
+                self.accent,
+                lit,
+                metrics.size,
+                window,
+            );
+        }
         // What a click is tested against, and how much room the app has for a preview.
-        self.pictures = pictures;
+        self.pictures = shown.pictures;
         // The scroll bar's thumb is drawn from this height: a new height needs one more render to show it.
         if self.area.height != bounds.size.height {
             cx.notify();
@@ -1280,6 +1428,17 @@ mod tests {
         assert_eq!(size.change((60, 20), t0, false), None);
         size.told_now((60, 20));
         assert_eq!(size.due(t0 + RESIZE_REST * 2), Rest::Nothing);
+    }
+
+    /// DOGR: the screen keeps its arrangement until a size is told, so a click that tells the program the screen's
+    /// own grid (it makes the window the leader of a shared program) must leave a different window size waiting.
+    #[test]
+    fn a_click_does_not_drop_a_window_size_that_still_waits() {
+        let t0 = Instant::now();
+        let mut size = SizeToProgram::new((80, 24));
+        assert_eq!(size.change((70, 24), t0, false), None);
+        size.told_now((80, 24));
+        assert_eq!(size.due(t0 + RESIZE_REST), Rest::Tell((70, 24)));
     }
 
     #[test]
