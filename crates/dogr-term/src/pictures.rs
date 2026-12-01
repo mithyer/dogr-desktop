@@ -2019,6 +2019,91 @@ mod tests {
         assert!(kept.picture(1).unwrap().original.path.is_file());
     }
 
+    /// What pi's terminal library sends for a picture: chunks of 4096 base64 characters, `C=1`, `q=2`, an image id and the
+    /// size in cells, inside a synchronized-output block, then blank lines for the picture's rows.
+    fn pi_like(png: &[u8], id: u32, columns: u32, rows: u32) -> Vec<u8> {
+        let b64 = BASE64.encode(png);
+        let params = format!("a=T,f=100,q=2,C=1,c={columns},r={rows},i={id}");
+        let mut out = b"\x1b[?2026h".to_vec();
+        let mut offset = 0;
+        while offset < b64.len() {
+            let end = (offset + 4096).min(b64.len());
+            let part = &b64[offset..end];
+            let command = if offset == 0 && end == b64.len() {
+                format!("\x1b_G{params};{part}\x1b\\")
+            } else if offset == 0 {
+                format!("\x1b_G{params},m=1;{part}\x1b\\")
+            } else if end == b64.len() {
+                format!("\x1b_Gm=0;{part}\x1b\\")
+            } else {
+                format!("\x1b_Gm=1;{part}\x1b\\")
+            };
+            out.extend_from_slice(command.as_bytes());
+            offset = end;
+        }
+        for _ in 0..rows {
+            out.extend_from_slice(b"\r\n");
+        }
+        out.extend_from_slice(b"\x1b[?2026l");
+        out
+    }
+
+    /// A PNG of noise (it does not compress), so that it is far above the minimum for a stored original.
+    fn noise_png(w: u32, h: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut out, w, h);
+            encoder.set_color(png::ColorType::Rgb);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            let mut x: u32 = 12345;
+            let data: Vec<u8> = (0..w * h * 3)
+                .map(|_| {
+                    x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (x >> 24) as u8
+                })
+                .collect();
+            writer.write_image_data(&data).unwrap();
+        }
+        out
+    }
+
+    /// The picture pi draws for a tool result must be on screen: placed once, as the plain terminal places it.
+    // TEST:vt[a_picture_sent_the_way_pi_sends_it_is_placed]
+    #[test]
+    fn a_picture_sent_the_way_pi_sends_it_is_placed() {
+        for (name, png) in [
+            ("pi-big", noise_png(200, 200)),
+            ("pi-small", png_bytes(40, 40)),
+        ] {
+            let (mut plain, unused) = pair(name);
+            // The real minimum, not the test's zero.
+            drop(unused);
+            let mut kept = crate::vt::Vt::new(40, 20);
+            assert!(kept.keep_pictures(options(name, MIN_ORIGINAL_BYTES)));
+            kept.resize(40, 20, 8, 16);
+            let bytes = pi_like(&png, 4242, 24, 10);
+            plain.write(&bytes);
+            kept.write(&bytes);
+            assert_eq!(
+                plain.placements().len(),
+                1,
+                "{name}: the plain terminal places it"
+            );
+            assert_eq!(
+                kept.placements().len(),
+                1,
+                "{name}: the store places it too"
+            );
+            let (a, b) = (&plain.placements()[0], &kept.placements()[0]);
+            assert_eq!(
+                (a.col, a.row, a.width, a.height),
+                (b.col, b.row, b.width, b.height),
+                "{name}"
+            );
+        }
+    }
+
     #[test]
     fn a_picture_nobody_can_scroll_back_to_is_dropped() {
         let (_, mut kept) = pair("scrolled-out");
