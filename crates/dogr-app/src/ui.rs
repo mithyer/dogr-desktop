@@ -39,7 +39,7 @@ use dogr_hc::world::{AgentStatus, Connection, MachineWorld, Pane, Space, World};
 use dogr_hc::{Attached, Core, Stream};
 use dogr_term::fonts;
 use dogr_term::paint::GridFont;
-use dogr_term::view::{PictureClicked, TerminalView};
+use dogr_term::view::{Copied, PictureClicked, TerminalView};
 use dogr_term::vt::{OptionAsAlt, Theme as TerminalTheme, Vt};
 use dogr_theme::catalog::Catalog;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -139,6 +139,8 @@ pub fn bind_keys(cx: &mut App) {
     ]);
     pop_window::bind_keys(cx);
     preview_area::bind_keys(cx);
+    // Tab, Shift+Tab and Ctrl+C belong to the program in a terminal, not to the toolkit's focus movement.
+    dogr_term::view::bind_keys(cx);
 }
 
 /// The key caps of the text size shortcuts (larger, smaller, reset), for the settings panel's hint.
@@ -195,6 +197,8 @@ struct PaneTerminal {
     problem: Option<String>,
     /// Listens for a click on a picture in the terminal (ends with the pane).
     _picture: Subscription,
+    /// Listens for the terminal copying text (a selection) to the clipboard (ends with the pane).
+    _copied: Subscription,
 }
 
 impl Drop for PaneTerminal {
@@ -312,6 +316,11 @@ pub struct DogrApp {
     hover: Option<HoverState>,
     /// The wait before the hint shows; dropping it cancels the wait.
     hover_task: Option<Task<()>>,
+    /// The pane (its address) that just copied text to the clipboard and shows "Copied" at the bottom of its screen
+    /// (see `ui/terminal_area.rs`, `show_copied`).
+    copied: Option<String>,
+    /// The wait before the "Copied" note goes away; dropping it cancels the wait, so a newer copy starts a full turn.
+    copied_task: Option<Task<()>>,
     /// The first column that is drawn, which carries the window buttons (see `ui/chrome_area.rs`); set every frame.
     first_column: layout::First,
     /// The room the window buttons take from the left edge of the first column, in logical pixels (0 off macOS and in
@@ -421,11 +430,13 @@ fn info_pop_is_centered(pop: Option<&InfoPop>) -> bool {
         Some(InfoPop::NewSpace { .. } | InfoPop::GroupEdit | InfoPop::GroupDelete { .. }) => true,
         Some(InfoPop::Menu { page, .. }) => *page != MenuPage::Start,
         Some(InfoPop::Details { removing, .. }) => *removing,
-        Some(InfoPop::Space { page, .. } | InfoPop::Pane { page, .. }) => *page == Page::Remove,
+        // Only a space still asks before it is removed; a pane is closed at once.
+        Some(InfoPop::Space { page, .. }) => *page == Page::Remove,
         Some(
             InfoPop::Why { .. }
             | InfoPop::Rename { .. }
             | InfoPop::PaneMore { .. }
+            | InfoPop::Pane { .. }
             | InfoPop::Group { .. }
             | InfoPop::GroupMachine,
         )
@@ -495,6 +506,8 @@ impl DogrApp {
             list_hover: Rc::new(Cell::new(false)),
             hover: None,
             hover_task: None,
+            copied: None,
+            copied_task: None,
             first_column: layout::First::Machines,
             lights: 0.0,
             drag_from: None,
@@ -719,6 +732,11 @@ impl DogrApp {
         let picture = cx.subscribe(&view, move |this, _, clicked: &PictureClicked, cx| {
             this.show_preview(&pane, clicked, cx);
         });
+        // The terminal copied a selection: the pane shows "Copied" for a moment.
+        let pane = address.clone();
+        let copied = cx.subscribe(&view, move |this, _, _: &Copied, cx| {
+            this.show_copied(&pane, cx);
+        });
         let screen = view.downgrade();
         let key = address.clone();
         let reader = cx.spawn(async move |app, cx| {
@@ -752,6 +770,7 @@ impl DogrApp {
                 channel,
                 problem: None,
                 _picture: picture,
+                _copied: copied,
             },
         );
         self.focus_pending = true;
@@ -2405,9 +2424,10 @@ mod tests {
             removing: true,
         })));
         assert!(info_pop_is_centered(Some(&space_page(Page::Remove))));
-        assert!(info_pop_is_centered(Some(&InfoPop::Pane {
+        // A pane is closed at once, so its windows keep the arrow.
+        assert!(!info_pop_is_centered(Some(&InfoPop::Pane {
             address: "a".to_owned(),
-            page: Page::Remove,
+            page: Page::Details,
         })));
         // The group's form and its "delete it?" question are dialogs too; its details keep the arrow.
         assert!(info_pop_is_centered(Some(&InfoPop::GroupEdit)));

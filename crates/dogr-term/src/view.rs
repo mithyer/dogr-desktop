@@ -97,6 +97,43 @@ pub struct PictureClicked {
 }
 impl EventEmitter<PictureClicked> for TerminalView {}
 
+/// The view copied text to the clipboard (a finished mouse selection with copy-on-select, or Cmd+C / Ctrl+Shift+C).
+/// The app shows a short note on the pane.
+// TEST:view::tests[the_terminal_keeps_tab_and_shift_tab_for_the_program]; checked in a real window (docs/design.md, "Keys and copying")
+#[derive(Clone, Copy)]
+pub struct Copied;
+impl EventEmitter<Copied> for TerminalView {}
+
+/// The key context of the terminal's element: key bindings written for it win over the ones of the window around it.
+pub const KEY_CONTEXT: &str = "Terminal";
+
+/// Keeps the keys that belong to the program away from the toolkit's window bindings.
+///
+/// The toolkit's window root binds Tab and Shift+Tab (move the keyboard focus on) and, where Ctrl+C is not the
+/// system's copy key, Ctrl+C (copy the toolkit's own selected text). A key binding is dispatched before the
+/// element's key listener, and the root's action ends the key, so a program in a terminal never saw Tab or
+/// Shift+Tab (no completion in a shell, no mode switch in Pi). `NoAction` bound in [`KEY_CONTEXT`] is deeper than
+/// the root's context, so it cancels those bindings while the terminal has the keyboard, and the key reaches
+/// [`TerminalView`]'s own key handler. Call it once at start, after `gpui_kit::init`.
+///
+/// # Parameters
+/// - `cx`: the application context the bindings are added to.
+// TEST:view::tests[the_terminal_keeps_tab_and_shift_tab_for_the_program]
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys(terminal_bindings());
+}
+
+/// The bindings [`bind_keys`] adds (a function of its own so a test can build a keymap from them).
+fn terminal_bindings() -> Vec<KeyBinding> {
+    vec![
+        KeyBinding::new("tab", NoAction, Some(KEY_CONTEXT)),
+        KeyBinding::new("shift-tab", NoAction, Some(KEY_CONTEXT)),
+        // Where Ctrl+C is the copy key of the toolkit it would end the program's interrupt; it is harmless where
+        // the toolkit does not bind it (macOS uses Cmd+C, which the view handles itself).
+        KeyBinding::new("ctrl-c", NoAction, Some(KEY_CONTEXT)),
+    ]
+}
+
 /// How long the screen's output and scrolling must rest before the scrollback is compressed (libghostty 1.0.2 packs
 /// the history pages that are not on screen; the text reads the same afterwards).
 const COMPRESS_IDLE: Duration = Duration::from_secs(2);
@@ -105,8 +142,8 @@ const COMPRESS_STEP: Duration = Duration::from_millis(20);
 
 /// How long the window's size must rest before the program is told the new grid. A drag of the window's border changes
 /// the size many times a second, and a program such as Pi redraws everything, pictures included (ten megabytes and
-/// more), at every size it is told; our own screen follows the window at once, so only the program's redraw waits
-/// (and may not fit the grid for that moment).
+/// more), at every size it is told. Our own screen waits for the same moment and keeps its arrangement meanwhile
+/// (see [`crate::settle`]), so the program's redraw and the new arrangement appear together.
 const RESIZE_REST: Duration = Duration::from_millis(150);
 
 /// What the program was told about the screen's size, and what waits to be told once the size has rested.
@@ -307,7 +344,8 @@ pub struct TerminalView {
     compress_supported: bool,
     /// The user's scroll speed factor (1.0 = as Ghostty).
     pub scroll_speed: f32,
-    /// Copy a mouse selection to the clipboard as soon as the button is released.
+    /// Copy a mouse selection to the clipboard as soon as the button is released (on by default, as in herdr-app; the
+    /// app shows a short "Copied" note when it happens).
     pub copy_on_select: bool,
     /// The part of a scroll step left over between wheel and touchpad events.
     scrolled: Point<f32>,
@@ -375,7 +413,7 @@ impl TerminalView {
             compress_running: false,
             compress_supported: true,
             scroll_speed: 1.0,
-            copy_on_select: false,
+            copy_on_select: true,
             scrolled: Point::default(),
             buttons_down: Vec::new(),
             selecting: false,
@@ -481,6 +519,7 @@ impl TerminalView {
             return false;
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
+        cx.emit(Copied);
         true
     }
     /// Selects the whole screen and its history.
@@ -1342,6 +1381,7 @@ impl Render for TerminalView {
             .size_full()
             .relative()
             .bg(self.background)
+            .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
             .on_scroll(cx.listener(Self::scroll))
@@ -1366,11 +1406,50 @@ impl Render for TerminalView {
 mod tests {
     // Explicit imports: `use super::*` would also bring the toolkit's own `test` attribute, which shadows `#[test]`.
     use super::{
-        COMPRESS_IDLE, COMPRESS_STEP, RESIZE_REST, Rest, SizeToProgram, compress_tick, device_cell,
+        COMPRESS_IDLE, COMPRESS_STEP, KEY_CONTEXT, RESIZE_REST, Rest, SizeToProgram, compress_tick,
+        device_cell, terminal_bindings,
     };
     use crate::vt::Vt;
-    use gpui_kit::{px, size};
+    use gpui_kit::{KeyBinding, KeyContext, Keymap, Keystroke, actions, px, size};
     use std::time::{Duration, Instant};
+
+    actions!(view_tests, [WindowTab]);
+
+    /// DOGR: the toolkit's window root takes Tab, Shift+Tab and Ctrl+C before the terminal's key handler; with the
+    /// terminal's own bindings in place, the terminal's context cancels them, and every other context still gets them.
+    // TEST:view::{bind_keys, terminal_bindings}
+    #[test]
+    fn the_terminal_keeps_tab_and_shift_tab_for_the_program() {
+        let window = KeyContext::parse("Root").unwrap();
+        let terminal = KeyContext::parse(KEY_CONTEXT).unwrap();
+        let mut bindings = vec![
+            KeyBinding::new("tab", WindowTab, Some("Root")),
+            KeyBinding::new("shift-tab", WindowTab, Some("Root")),
+            KeyBinding::new("ctrl-c", WindowTab, Some("Root")),
+        ];
+        // Without the terminal's bindings the window wins everywhere (the bug).
+        let before = Keymap::new(bindings.clone());
+        let in_terminal = [window.clone(), terminal.clone()];
+        for key in ["tab", "shift-tab", "ctrl-c"] {
+            let stroke = [Keystroke::parse(key).unwrap()];
+            assert_eq!(
+                before.bindings_for_input(&stroke, &in_terminal).0.len(),
+                1,
+                "{key}"
+            );
+        }
+        bindings.extend(terminal_bindings());
+        let after = Keymap::new(bindings);
+        for key in ["tab", "shift-tab", "ctrl-c"] {
+            let stroke = [Keystroke::parse(key).unwrap()];
+            // In the terminal: nothing is bound, so the key reaches the view's key handler.
+            let (hit, _) = after.bindings_for_input(&stroke, &in_terminal);
+            assert!(hit.is_empty(), "{key} must reach the program");
+            // Anywhere else in the window (a form, a text field) the window's binding still works.
+            let (hit, _) = after.bindings_for_input(&stroke, std::slice::from_ref(&window));
+            assert_eq!(hit.len(), 1, "{key} must still move the focus in a form");
+        }
+    }
 
     /// DOGR: the idle compression waits while the screen changes, packs in bounded steps once it is quiet, stops when
     /// the pass is finished and starts again after new output.

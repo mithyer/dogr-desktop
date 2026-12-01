@@ -49,6 +49,10 @@ const PICK_SOURCE: f32 = 0.22;
 /// How opaque the fill of that line is: half, so the screen's own background shows through a little (the owner's
 /// choice of 2026-11-28).
 const PANE_HEAD_FILL: f32 = 0.5;
+/// How long the "Copied" note stays at the bottom of a pane after text was copied.
+const COPIED_SHOW: Duration = Duration::from_millis(1600);
+/// The gap between the "Copied" note and the bottom edge of the pane's screen, in points at 100 %.
+const COPIED_GAP: f32 = 14.0;
 /// How much of the screen's page colour is laid over a pane that does not have the keyboard (0 = none, 1 = hides it).
 const INACTIVE_VEIL: f32 = 0.45;
 
@@ -505,6 +509,25 @@ impl DogrApp {
         cx.notify();
     }
 
+    /// Shows "Copied" at the bottom of a pane for a moment: the pane's terminal put a selection on the clipboard (the
+    /// mouse button went up with copy-on-select on, or Cmd+C was pressed).
+    ///
+    /// # Parameters
+    /// - `address`: the pane that copied.
+    /// - `cx`: the view context (the wait runs on it; a newer copy replaces it and so starts a full turn again).
+    // TEST: none; checked in a real window (docs/design.md, "Keys and copying")
+    pub(super) fn show_copied(&mut self, address: &str, cx: &mut Context<Self>) {
+        self.copied = Some(address.to_owned());
+        self.copied_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED_SHOW).await;
+            let _ = this.update(cx, |app, cx| {
+                app.copied = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     /// Ends the wait of a swap when it cannot go on: the pane it started from is no longer on screen (another tab or
     /// space was chosen, the pane closed) or the tab has fewer than two panes. Called at every frame.
     pub(super) fn settle_swap(&mut self) {
@@ -767,6 +790,32 @@ impl DogrApp {
         );
         // A pane without the keyboard is veiled with the screen's own page colour, so the focused one stands out even
         // where the accent is pale. The veil takes no mouse events, so a click still reaches the terminal.
+        // The "Copied" note: a small dark bubble at the bottom centre of the screen, only on the pane that copied. It has
+        // no handlers, so a click goes through it to the screen. The colours are the hover hints' (rule 5: from the theme).
+        let copied = self
+            .copied
+            .as_deref()
+            .filter(|copied| *copied == address)
+            .map(|_| {
+                let (fill, ink) = crate::hover_tip::bubble_colours(p.background, p.foreground);
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(self.ui(COPIED_GAP))
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .px_3()
+                            .py_1()
+                            .rounded_md()
+                            .bg(fill)
+                            .text_color(ink)
+                            .text_sm()
+                            .child(t("common.copied")),
+                    )
+            });
         let veil = (ring && !focused).then(|| {
             div()
                 .absolute()
@@ -840,10 +889,14 @@ impl DogrApp {
                 .children(header)
                 // The terminal fills what the line leaves; its problem sits in the corner of the screen, under the line.
                 .child(
-                    div().flex_1().min_h_0().relative().child(screen).children(
-                        terminal
-                            .and_then(|terminal| terminal.problem.clone())
-                            .map(|problem| {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .relative()
+                        .child(screen)
+                        .children(copied)
+                        .children(terminal.and_then(|terminal| terminal.problem.clone()).map(
+                            |problem| {
                                 div()
                                     .absolute()
                                     .top_0()
@@ -852,8 +905,8 @@ impl DogrApp {
                                     .text_xs()
                                     .text_color(p.blocked)
                                     .child(problem)
-                            }),
-                    ),
+                            },
+                        )),
                 )
                 .children(veil),
         )

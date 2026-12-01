@@ -1699,17 +1699,9 @@ impl DogrApp {
         let title = workspaces::row_title(pane, tab, self.store.pane_alias(address));
         match page {
             Page::Rename => self.name_page(pop, "names.rename.pane.title", original, cx),
-            Page::Remove => {
-                let address = address.to_owned();
-                self.close_page(
-                    pop,
-                    t("manage.closePane.confirm.title"),
-                    t("manage.closePane.confirm.message"),
-                    move |this, cx| this.close_pane(address.clone(), cx),
-                    cx,
-                )
-            }
-            Page::Details => {
+            // A pane has no "remove" question any more: the button of its details window closes it at once (below), so
+            // that page is never asked for; it falls back to the details if it ever is.
+            Page::Details | Page::Remove => {
                 let facts = askable_facts(self, key, &pane.cwd);
                 let status = match self.unseen.level(pane) {
                     Some(level) => t(level_text(level)),
@@ -1769,7 +1761,8 @@ impl DogrApp {
                     pane.address.clone().into_any_element(),
                 ));
                 let rename = pop.with_page(Page::Rename);
-                let remove = pop.with_page(Page::Remove);
+                // The pane to close, kept for the button's handler.
+                let closing = address.to_owned();
                 let current = self
                     .store
                     .pane_alias(address)
@@ -1808,12 +1801,13 @@ impl DogrApp {
                     )
                     .children(rows)
                     .child(
-                        Button::new("pane-remove")
+                        // "Close" ends the pane's program at once, with no question, like the pane's own "..." menu.
+                        Button::new("pane-close")
                             .danger()
-                            .label(t("pane.details.remove"))
+                            .label(t("common.close"))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.info_pop = Some(remove.clone());
-                                cx.notify();
+                                this.close_pop(cx);
+                                this.close_pane(closing.clone(), cx);
                             })),
                     )
                     .into_any_element()
