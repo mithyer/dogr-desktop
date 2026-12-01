@@ -3008,6 +3008,42 @@ mod tests {
         eprintln!("copy on request: {} bytes", text.len());
     }
 
+    /// Manual check (run with `--release`): what one keystroke costs the screen once the scrollback is full,
+    /// compared with a fresh screen. The scrollback is capped (`SCROLLBACK_MAX_LINES`), so the cost must not grow
+    /// with how much a program has printed. Not a pass/fail timing test (timings differ per machine); it prints the
+    /// numbers: `cargo test --release -p dogr-term typing_cost_with_a_full_scrollback -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "manual performance check, prints timings"]
+    fn typing_cost_with_a_full_scrollback() {
+        let line = format!("{}\r\n", "x".repeat(200));
+        let measure = |vt: &mut Vt| {
+            let started = Instant::now();
+            for i in 0..2000u32 {
+                // A keystroke's echo plus one drawn frame, the work of one paint after one keypress.
+                vt.write(format!("{}", (b'a' + (i % 26) as u8) as char).as_bytes());
+                let _ = vt.frame();
+                let _ = vt.scrollbar();
+            }
+            started.elapsed() / 2000
+        };
+        let mut fresh = Vt::new(200, 50);
+        let empty = measure(&mut fresh);
+        let mut full = Vt::new(200, 50);
+        for _ in 0..200_000 {
+            full.write(line.as_bytes());
+        }
+        let total = full.scrollbar().total;
+        let loaded = measure(&mut full);
+        // Output while a program is "working": a screenful rewritten in place, as a spinner or a status line does.
+        let started = Instant::now();
+        for i in 0..500u32 {
+            full.write(format!("\x1b[H{}\r\n", i).as_bytes());
+            let _ = full.frame();
+        }
+        let redraw = started.elapsed() / 500;
+        eprintln!("per keystroke: fresh screen {empty:?}, full scrollback ({total} rows) {loaded:?}; per status redraw {redraw:?}");
+    }
+
     #[test]
     fn dragging_selects_and_copies_text() {
         let mut vt = Vt::new(20, 3);
