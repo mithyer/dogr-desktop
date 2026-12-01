@@ -27,6 +27,47 @@ pub const FILL: f32 = 0.85;
 /// its fill is close to the window's own.
 pub const EDGE: f32 = 0.3;
 
+/// What a hover hint says, which decides the picture in front of its text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// An explanation of what a button does: a circle with a question mark in front.
+    Help,
+    /// A text that the screen could only show cut, shown whole: a circle with an i in front.
+    Full,
+}
+
+impl Kind {
+    /// The asset path of the picture that goes in front of the hint's text.
+    ///
+    /// # Returns
+    /// The path of a one-colour picture (see `icons::HELP_PATH` and `icons::INFO_PATH`).
+    // TEST:hover_tip::tests[each_kind_has_its_own_picture]
+    pub fn picture(self) -> &'static str {
+        match self {
+            Kind::Help => crate::icons::HELP_PATH,
+            Kind::Full => crate::icons::INFO_PATH,
+        }
+    }
+}
+
+/// The text of a shortcut that is the command key (Cmd on macOS, Ctrl elsewhere) and one more key, as shown in the
+/// shortcut line of a hover hint.
+///
+/// # Parameters
+/// - `key`: the second key, such as `,`.
+///
+/// # Returns
+/// `Cmd+,` on macOS and `Ctrl+,` elsewhere.
+// TEST:hover_tip::tests[the_command_key_is_named_for_the_system]
+pub fn command_caps(key: &str) -> String {
+    let command = if cfg!(target_os = "macos") {
+        "Cmd"
+    } else {
+        "Ctrl"
+    };
+    format!("{command}+{key}")
+}
+
 /// The colours of the bubble: the fill (translucent) and the text.
 ///
 /// The darker of the two theme colours is the fill and the lighter one the text, so the bubble is dark with light text
@@ -64,8 +105,28 @@ pub fn is_cut(given: &str, drawn: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{FILL, bubble_colours, is_cut};
+    use super::{FILL, Kind, bubble_colours, command_caps, is_cut};
     use gpui_kit::hsla;
+
+    /// The two kinds of hint use two different pictures, both of them ones the app serves.
+    // TEST:hover_tip[Kind::picture]
+    #[test]
+    fn each_kind_has_its_own_picture() {
+        use gpui_kit::AssetSource;
+        assert_ne!(Kind::Help.picture(), Kind::Full.picture());
+        for kind in [Kind::Help, Kind::Full] {
+            assert!(crate::icons::Assets.load(kind.picture()).unwrap().is_some());
+        }
+    }
+
+    /// The command key is Cmd on macOS and Ctrl elsewhere, followed by the other key.
+    // TEST:hover_tip[command_caps]
+    #[test]
+    fn the_command_key_is_named_for_the_system() {
+        let caps = command_caps(",");
+        assert!(caps.ends_with("+,"));
+        assert_eq!(caps.starts_with("Cmd"), cfg!(target_os = "macos"));
+    }
 
     /// A light theme (dark text on a light background) and a dark one both get a dark fill and light text.
     // TEST:hover_tip[bubble_colours]

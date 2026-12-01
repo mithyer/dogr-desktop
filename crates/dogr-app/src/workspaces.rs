@@ -493,44 +493,6 @@ pub fn git_branch(facts: Option<&GitFacts>) -> Option<String> {
     (!facts.branch.is_empty()).then(|| facts.branch.clone())
 }
 
-/// How many trailing parts of a pane's folder the line on top of the pane keeps.
-const PATH_PARTS: usize = 2;
-
-/// The folder of a pane for the line on top of the pane: the last [`PATH_PARTS`] parts, with `…/` in front when the
-/// folder is longer (the pane may be narrow, and the end of a path says where you are).
-///
-/// # Parameters
-/// - `path`: the folder, such as `/Users/ray/code/herdr` (`\` separates parts too, for a Windows machine).
-///
-/// # Returns
-/// `…/code/herdr`; the whole folder when it has no more parts than that (`/tmp/x`); `/` for the root; empty for an
-/// empty path.
-// TEST:workspaces[the_pane_line_keeps_the_end_of_the_path]
-pub fn path_label(path: &str) -> String {
-    let trimmed = path.trim();
-    let parts: Vec<&str> = trimmed
-        .split(['/', '\\'])
-        .filter(|part| !part.is_empty())
-        .collect();
-    if parts.is_empty() {
-        return if trimmed.is_empty() {
-            String::new()
-        } else {
-            "/".into()
-        };
-    }
-    if parts.len() <= PATH_PARTS {
-        let joined = parts.join("/");
-        // A path that starts at the root keeps its first slash.
-        return if trimmed.starts_with(['/', '\\']) {
-            format!("/{joined}")
-        } else {
-            joined
-        };
-    }
-    format!("\u{2026}/{}", parts[parts.len() - PATH_PARTS..].join("/"))
-}
-
 /// The letter in a card's colour square: the first character, capitalised; `?` for an empty name.
 ///
 /// # Parameters
@@ -862,8 +824,8 @@ mod tests {
 
     use super::{
         Card, Child, Inputs, PaneRow, addresses, age_text, agent_title, branch_line, build,
-        folder_tail, git_branch, git_line, initial, path_label, program_name, row_title,
-        space_count, tab_key, urgent, worktree_key,
+        folder_tail, git_branch, git_line, initial, program_name, row_title, space_count, tab_key,
+        urgent, worktree_key,
     };
     use crate::agent_dots::Level;
     use crate::store::Store;
@@ -969,21 +931,6 @@ mod tests {
         assert_eq!(folder_tail("/"), "/");
         assert_eq!(folder_tail("~"), "~");
         assert_eq!(folder_tail("  "), "");
-    }
-
-    #[test]
-    fn the_pane_line_keeps_the_end_of_the_path() {
-        assert_eq!(path_label("/Users/ray/code/herdr"), "\u{2026}/code/herdr");
-        assert_eq!(path_label("/Users/ray/code/herdr/"), "\u{2026}/code/herdr");
-        // A short path is shown whole, the root slash kept.
-        assert_eq!(path_label("/tmp/x"), "/tmp/x");
-        assert_eq!(path_label("/tmp"), "/tmp");
-        assert_eq!(path_label("~/code"), "~/code");
-        assert_eq!(path_label("~/code/herdr"), "\u{2026}/code/herdr");
-        assert_eq!(path_label("/"), "/");
-        assert_eq!(path_label("  "), "");
-        // A Windows folder is cut the same way.
-        assert_eq!(path_label("C:\\Users\\ray\\code"), "\u{2026}/ray/code");
     }
 
     #[test]

@@ -12,8 +12,10 @@
 //! panel's chrome, the arrow and the closing. The arithmetic of the arrow is plain `f32` code at the top of the file so
 //! that it can be tested without a window.
 
+use crate::hover_tip::Kind;
 use crate::palette::Palette;
 use gpui_kit::base::{Align, POPUP_PRIORITY, Placement, Positioner, ResolvedPosition};
+use gpui_kit::component::h_flex;
 use gpui_kit::*;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -318,6 +320,11 @@ pub struct Hint {
     compact: bool,
     /// A second, smaller line under the text (what a click on the thing does), if any.
     note: Option<SharedString>,
+    /// What the text is, which puts a picture in front of it (a question mark for an explanation, an i for a text
+    /// shown whole); `None` for the plain text of the swap hint.
+    kind: Option<Kind>,
+    /// The shortcut of the thing, as a last line with a keyboard picture in front, if it has one.
+    shortcut: Option<SharedString>,
 }
 
 impl Hint {
@@ -342,6 +349,8 @@ impl Hint {
             text,
             compact: false,
             note: None,
+            kind: None,
+            shortcut: None,
         }
     }
 
@@ -354,6 +363,30 @@ impl Hint {
     /// The hint, with the line.
     pub fn with_note(mut self, note: Option<SharedString>) -> Self {
         self.note = note;
+        self
+    }
+
+    /// Puts a picture in front of the text that says what kind of text it is.
+    ///
+    /// # Parameters
+    /// - `kind`: an explanation of a button ([`Kind::Help`]) or a text shown whole ([`Kind::Full`]).
+    ///
+    /// # Returns
+    /// The hint, with the picture.
+    pub fn with_kind(mut self, kind: Kind) -> Self {
+        self.kind = Some(kind);
+        self
+    }
+
+    /// Adds the shortcut of the thing as the last line of the bubble, with a keyboard picture in front.
+    ///
+    /// # Parameters
+    /// - `shortcut`: the keys, such as `Cmd+,`, or `None` for no line.
+    ///
+    /// # Returns
+    /// The hint, with the line.
+    pub fn with_shortcut(mut self, shortcut: Option<SharedString>) -> Self {
+        self.shortcut = shortcut;
         self
     }
 
@@ -378,6 +411,8 @@ impl Hint {
             text,
             compact: true,
             note: None,
+            kind: None,
+            shortcut: None,
         }
     }
 }
@@ -412,14 +447,56 @@ impl RenderOnce for Hint {
             .bg(self.fill)
             .text_sm()
             .text_color(self.ink)
-            .child(self.text)
-            // The line that says what a click does: smaller and dimmer than the text it belongs to.
+            // The text, with its picture in front when it has a kind. The picture sits in a box as tall as one line of
+            // the text, so it stays beside the first line when the text wraps.
+            .child(
+                h_flex()
+                    .gap(px(HINT_PICTURE_GAP))
+                    .items_start()
+                    .children(
+                        self.kind
+                            .map(|kind| hint_picture(kind.picture(), HINT_LINE, self.ink)),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .line_height(rems(HINT_LINE))
+                            .child(self.text),
+                    ),
+            )
+            // The line that says what a click does: smaller and dimmer than the text it belongs to, and lined up with
+            // the text (not under the picture).
             .children(self.note.map(|note| {
                 div()
                     .mt_1()
+                    .pl(rems(if self.kind.is_some() {
+                        HINT_TEXT_INDENT
+                    } else {
+                        0.0
+                    }))
                     .text_xs()
                     .text_color(self.ink.opacity(0.7))
                     .child(note)
+            }))
+            // The shortcut: a keyboard picture and the keys, in the same column as the first picture.
+            .children(self.shortcut.map(|keys| {
+                h_flex()
+                    .mt_1()
+                    .gap(px(HINT_PICTURE_GAP))
+                    .items_start()
+                    .child(hint_picture(
+                        crate::icons::KEYBOARD_PATH,
+                        HINT_NOTE_LINE,
+                        self.ink.opacity(0.85),
+                    ))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .line_height(rems(HINT_NOTE_LINE))
+                            .text_xs()
+                            .text_color(self.ink.opacity(0.85))
+                            .child(keys),
+                    )
             }));
         let positioned = Positioner::side(anchor)
             .placement(Placement::Bottom)
@@ -433,6 +510,50 @@ impl RenderOnce for Hint {
             .inset_0()
             .child(deferred(positioned).with_priority(POPUP_PRIORITY))
     }
+}
+
+/// The height of one line of the hint's text, in rem (the pictures and the line height follow the interface scale).
+const HINT_LINE: f32 = 1.25;
+
+/// The height of one line of the hint's smaller lines (the note and the shortcut), in rem.
+const HINT_NOTE_LINE: f32 = 1.0;
+
+/// The width of the column that holds the pictures in front of a hint's lines, in rem; the pictures are as wide as the
+/// column (a smaller keyboard picture loses its keys).
+const HINT_PICTURE_WIDTH: f32 = 0.875;
+
+/// The space between a picture and its text, in logical pixels.
+const HINT_PICTURE_GAP: f32 = 6.0;
+
+/// How far the note is moved in so that it lines up with the text: the picture column plus the gap, in rem (the gap
+/// is 6 px, 0.375 rem at the default size).
+const HINT_TEXT_INDENT: f32 = HINT_PICTURE_WIDTH + 0.375;
+
+/// A one-colour picture in front of a line of a hint: a column of fixed width, as tall as the line, with the picture
+/// in its middle.
+///
+/// # Parameters
+/// - `path`: the asset path of the picture.
+/// - `line`: the height of the line it belongs to, in rem.
+/// - `ink`: its colour.
+///
+/// # Returns
+/// The element; it does not shrink.
+fn hint_picture(path: &'static str, line: f32, ink: Hsla) -> Div {
+    div()
+        .w(rems(HINT_PICTURE_WIDTH))
+        .h(rems(line))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            svg()
+                .path(path)
+                .size(rems(HINT_PICTURE_WIDTH))
+                .flex_none()
+                .text_color(ink),
+        )
 }
 
 /// What closes a pop window: it gets the window and the application, and does whatever the owner of the panel needs.

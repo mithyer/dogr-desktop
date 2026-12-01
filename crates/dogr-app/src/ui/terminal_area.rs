@@ -39,6 +39,8 @@ const GRAB: f32 = DIVIDER + 2.0 * GAP;
 const PANE_HEAD: f32 = 22.0;
 /// The side in pixels of the "more" (three dots) button at the right end of that line.
 const MORE_BUTTON: f32 = 20.0;
+/// The least width in pixels the branch keeps on that line (about eight letters) when the folder needs the room.
+const BRANCH_MIN: f32 = 56.0;
 /// The width in pixels of the small window the "more" button opens (two buttons, one above the other).
 pub(super) const PANE_MENU_WIDTH: f32 = 150.0;
 /// How opaque the accent is over a pane that waits to be picked for a swap, at rest and under the pointer, and over
@@ -599,7 +601,8 @@ impl DogrApp {
             .then(|| Hint::new(anchor, self.palette.clone(), t("desktop.swap.tip")))
     }
 
-    /// The line on top of a pane: its folder, a dot, and its branch. The line itself is not a button: only the folder
+    /// The line on top of a pane: its whole folder (cut at the start, `…/dogr-desktop`, when the line is too narrow),
+    /// a dot, and its branch. The line itself is not a button: only the folder
     /// text and the branch text are clickable (underlined under the pointer) and open the pane's details (the same
     /// window as a right click on its row in the workspace list); a click on the rest of the line only chooses the
     /// pane, like a click anywhere in it. The right end of the line holds the "more" button (three dots), which opens a
@@ -611,13 +614,14 @@ impl DogrApp {
     ///
     /// # Returns
     /// The line; `None` when the pane is not in the world (it has just gone).
-    // TEST:workspaces[the_pane_line_keeps_the_end_of_the_path]
+    // TEST:hover_tip::tests[a_text_is_cut_when_the_drawn_text_differs]
     fn pane_header(&self, address: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = &self.palette;
         let (machine, _, _, pane) = self.find_pane(address)?;
         let facts = spaces_area::askable_facts(self, machine_key(machine), &pane.cwd);
         let branch = workspaces::git_branch(facts);
-        let path = workspaces::path_label(&pane.cwd);
+        // The whole folder: the line gives it all the room it has, and a folder that does not fit loses its start.
+        let path = pane.cwd.trim().to_owned();
         let key = format!("pane-head:{address}");
         // What a click on the folder or on the branch does: opens the details, pointing at the line. The line notes
         // where it is drawn (`key`), so the window's arrow has something to point at. Each text gets its own handler.
@@ -698,8 +702,9 @@ impl DogrApp {
                 .text_xs()
                 .text_color(p.muted)
                 .child(self.track(key.clone()))
-                // The folder and the branch each give way (are cut) when the pane is narrow, neither pushes the other out;
-                // together they take what the "more" button leaves.
+                // The folder and the branch each give way (are cut) when the pane is narrow; the folder keeps the room it
+                // needs and the branch is cut first, down to [`BRANCH_MIN`]. Together they take what the "more" button
+                // leaves.
                 .child(
                     h_flex()
                         .flex_1()
@@ -707,11 +712,10 @@ impl DogrApp {
                         .gap_1()
                         .items_center()
                         .child(
-                            self.clipped(
+                            self.clipped_head(
                                 cx,
                                 format!("pane-path:{address}"),
                                 path,
-                                1,
                                 Some(t("pane.details.openHint")),
                             )
                             .link()
@@ -719,15 +723,21 @@ impl DogrApp {
                         )
                         .children(branch.as_ref().map(|_| div().flex_none().child("\u{b7}")))
                         .children(branch.map(|b| {
-                            self.clipped(
-                                cx,
-                                format!("pane-branch:{address}"),
-                                b,
-                                1,
-                                Some(t("pane.details.openHint")),
-                            )
-                            .link()
-                            .on_click(open_branch)
+                            let mut branch = self
+                                .clipped(
+                                    cx,
+                                    format!("pane-branch:{address}"),
+                                    b,
+                                    1,
+                                    Some(t("pane.details.openHint")),
+                                )
+                                .link()
+                                .on_click(open_branch)
+                                .min_w(self.ui(BRANCH_MIN));
+                            // The folder has the room; the branch gives way eight times as fast (down to a short
+                            // stub, so it never vanishes), because the folder tells more about where the pane is.
+                            branch.style().flex_shrink = Some(8.0);
+                            branch
                         })),
                 )
                 .child(more_button)

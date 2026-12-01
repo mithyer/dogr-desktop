@@ -173,7 +173,13 @@ impl DogrApp {
             .text_color(p.muted)
             .hover(|s| s.bg(p.hover).text_color(p.foreground))
             .cursor_pointer()
-            .tip(self, cx, "open-settings", t("settings.title"))
+            .tip_keys(
+                self,
+                cx,
+                "open-settings",
+                t("settings.title"),
+                Some(crate::hover_tip::command_caps(",").into()),
+            )
             .on_click(cx.listener(|this, _, window, cx| {
                 let anchor = this.trigger(GEAR_KEY, window);
                 this.open_settings(anchor, window, cx);

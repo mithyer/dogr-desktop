@@ -39,6 +39,27 @@ pub const PENCIL_PATH: &str = "icons/pencil.svg";
 /// The text of the pencil picture.
 const PENCIL_FILE: &str = include_str!("../assets/icons/pencil.svg");
 
+/// The asset path of the "help" picture (Lucide's `circle-question-mark`, see `NOTICE`): a circle with a question mark, in
+/// front of a hover hint that explains what a button does.
+pub const HELP_PATH: &str = "icons/circle-question-mark.svg";
+
+/// The text of the help picture.
+const HELP_FILE: &str = include_str!("../assets/icons/circle-question-mark.svg");
+
+/// The asset path of the "info" picture (Lucide's `info`, see `NOTICE`): a circle with an i, in front of a hover hint
+/// that shows a text in full because the screen could only show it cut.
+pub const INFO_PATH: &str = "icons/info.svg";
+
+/// The text of the info picture.
+const INFO_FILE: &str = include_str!("../assets/icons/info.svg");
+
+/// The asset path of the keyboard picture (Lucide's `keyboard`, see `NOTICE`): in front of the shortcut line of a hover
+/// hint.
+pub const KEYBOARD_PATH: &str = "icons/keyboard.svg";
+
+/// The text of the keyboard picture.
+const KEYBOARD_FILE: &str = include_str!("../assets/icons/keyboard.svg");
+
 /// The asset path of the app's own picture (the iOS app icon: the dog's head on the mint ground), drawn in the strip at
 /// the top of the first column. It is artwork with its own colours, not a theme colour, and is not an icon of the toolkit.
 pub const APP_PATH: &str = "icons/dogr-app.svg";
@@ -282,9 +303,9 @@ impl AssetSource for Assets {
     ///
     /// # Parameters
     /// - `path`: the asset path: `program-icons/<key>.svg` for a program's picture, [`BRANCH_PATH`] for the branch
-    ///   picture, [`SWAP_PATH`] for the swap picture, [`PENCIL_PATH`] for the pencil picture, anything else is the
-    ///   toolkit's.
-    // TEST:icons[the_branch_picture_is_served, the_swap_picture_is_served, the_pencil_picture_is_served, the_app_picture_is_served]
+    ///   picture, [`SWAP_PATH`] for the swap picture, [`PENCIL_PATH`] for the pencil picture, [`HELP_PATH`],
+    ///   [`INFO_PATH`] and [`KEYBOARD_PATH`] for the three pictures of the hover hints, anything else is the toolkit's.
+    // TEST:icons[the_branch_picture_is_served, the_swap_picture_is_served, the_pencil_picture_is_served, the_hint_pictures_are_served, the_app_picture_is_served]
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
         if path == BRANCH_PATH {
             return Ok(Some(Cow::Borrowed(BRANCH_FILE.as_bytes())));
@@ -294,6 +315,15 @@ impl AssetSource for Assets {
         }
         if path == PENCIL_PATH {
             return Ok(Some(Cow::Borrowed(PENCIL_FILE.as_bytes())));
+        }
+        if path == HELP_PATH {
+            return Ok(Some(Cow::Borrowed(HELP_FILE.as_bytes())));
+        }
+        if path == INFO_PATH {
+            return Ok(Some(Cow::Borrowed(INFO_FILE.as_bytes())));
+        }
+        if path == KEYBOARD_PATH {
+            return Ok(Some(Cow::Borrowed(KEYBOARD_FILE.as_bytes())));
         }
         if path == APP_PATH {
             return Ok(Some(Cow::Borrowed(APP_FILE.as_bytes())));
@@ -503,6 +533,19 @@ mod tests {
         let served = super::Assets.load(super::PENCIL_PATH).unwrap().unwrap();
         let text = String::from_utf8(served.into_owned()).unwrap();
         assert!(text.contains("<svg") && text.contains("currentColor"));
+    }
+
+    #[test]
+    fn the_hint_pictures_are_served() {
+        use gpui_kit::AssetSource;
+        for path in [super::HELP_PATH, super::INFO_PATH, super::KEYBOARD_PATH] {
+            let served = super::Assets.load(path).unwrap().unwrap();
+            let text = String::from_utf8(served.into_owned()).unwrap();
+            assert!(
+                text.contains("<svg") && text.contains("currentColor"),
+                "{path}"
+            );
+        }
     }
 
     #[test]

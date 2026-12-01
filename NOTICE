@@ -59,7 +59,9 @@ Lucide (https://lucide.dev), ISC License, Copyright (c) Lucide Icons and Contrib
   crates/dogr-app/assets/icons/git-branch.svg  <-  icons/git-branch.svg of the `gpui-kit-assets` 0.11.0 crate (unchanged;
   the toolkit's default icon set does not carry it), and crates/dogr-app/assets/icons/arrow-left-right.svg  <-
   icons/arrow-left-right.svg of the same crate (unchanged; same reason), and crates/dogr-app/assets/icons/pencil.svg
-  <-  icons/pencil.svg of the same crate (unchanged; same reason). The other icons are drawn from the toolkit's own set.
+  <-  icons/pencil.svg of the same crate (unchanged; same reason), and crates/dogr-app/assets/icons/circle-question-mark.svg,
+  info.svg and keyboard.svg  <-  the files of the same names in the same crate (unchanged; the pictures of the hover hints).
+  The other icons are drawn from the toolkit's own set.
 
 Ghostty (https://github.com/ghostty-org/ghostty), MIT License
   vendor/ghostty is a git submodule (tag vt-1.0.2, libghostty-vt 1.0.2; herdr-app is on an older commit); `libghostty-vt` is built from it by

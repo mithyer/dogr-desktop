@@ -9,20 +9,35 @@
 //! A text that is cut with an ellipsis asks for the same hint through [`DogrApp::clipped`]: the hint shows the whole
 //! text, and, when a click on the text does something, a second line says what. A text that fits shows nothing.
 //!
+//! The hint says what kind of thing it is with a picture in front of the text: a circle with a question mark for the
+//! explanation of a button ([`Kind::Help`]), a circle with an i for a text shown whole ([`Kind::Full`]). A button that
+//! has a keyboard shortcut ([`AppTip::tip_keys`]) gets one more line at the end, with a keyboard picture in front.
+//!
 //! A text whose click opens a window (the details of a machine, a space or a pane) is underlined while the pointer is
 //! on it ([`Link::link`]); a text whose click only chooses or unfolds something is not.
 
 use super::*;
-use crate::hover_tip::{self, SHOW_DELAY};
+use crate::hover_tip::{self, Kind, SHOW_DELAY};
+
+/// What a hint says: the text, what kind of text it is, and the lines that may follow it.
+#[derive(Clone)]
+pub(super) struct Say {
+    /// What the button does (or, for a cut text, the whole text).
+    text: SharedString,
+    /// The kind of text, which decides the picture in front of it.
+    kind: Kind,
+    /// What a click does, shown as a second line (only a cut text that can be clicked has one).
+    note: Option<SharedString>,
+    /// The keyboard shortcut of the button, shown as the last line (only a button that has one).
+    shortcut: Option<SharedString>,
+}
 
 /// The button the pointer is on (and, once the wait is over, whose hint is on screen).
 pub(super) struct HoverState {
     /// The name of the button's tracked place (see `DogrApp::track`), where the arrow points.
     key: String,
-    /// What the button does (or, for a cut text, the whole text).
-    text: SharedString,
-    /// What a click does, shown as a second line (only a cut text that can be clicked has one).
-    note: Option<SharedString>,
+    /// What the hint says.
+    say: Say,
     /// Whether the wait is over and the hint is drawn.
     shown: bool,
 }
@@ -46,10 +61,38 @@ pub(super) trait AppTip: StatefulInteractiveElement + ParentElement + Sized {
         key: impl Into<String>,
         text: SharedString,
     ) -> Self {
+        self.tip_keys(app, cx, key, text, None)
+    }
+
+    /// [`AppTip::tip`] for a button that has a keyboard shortcut: the hint ends with a line that names it.
+    ///
+    /// # Parameters
+    /// - `app`: the window's state (it notes where the element is drawn).
+    /// - `cx`: the view context (the hover handler).
+    /// - `key`: a name that is unique among what is on screen.
+    /// - `text`: what the button does.
+    /// - `shortcut`: the keys, such as `Cmd+,`, or `None` for a button without one.
+    ///
+    /// # Returns
+    /// The element, with the hint attached.
+    fn tip_keys(
+        self,
+        app: &DogrApp,
+        cx: &mut Context<DogrApp>,
+        key: impl Into<String>,
+        text: SharedString,
+        shortcut: Option<SharedString>,
+    ) -> Self {
         let key = format!("tip:{}", key.into());
+        let say = Say {
+            text,
+            kind: Kind::Help,
+            note: None,
+            shortcut,
+        };
         self.child(app.track(key.clone())).on_hover(cx.listener(
             move |this, hovered: &bool, _window, cx| {
-                this.hover_changed(&key, &text, None, *hovered, cx);
+                this.hover_changed(&key, &say, *hovered, cx);
             },
         ))
     }
@@ -91,26 +134,17 @@ impl DogrApp {
     ///
     /// # Parameters
     /// - `key`: the button's name (as made by [`AppTip::tip`]).
-    /// - `text`: what the button does (the whole text of a cut text).
-    /// - `note`: what a click does, if it needs saying.
+    /// - `say`: what the hint says.
     /// - `hovered`: `true` when the pointer came onto the button, `false` when it left.
     /// - `cx`: the view context (the timer, the redraw).
-    fn hover_changed(
-        &mut self,
-        key: &str,
-        text: &SharedString,
-        note: Option<&SharedString>,
-        hovered: bool,
-        cx: &mut Context<Self>,
-    ) {
+    fn hover_changed(&mut self, key: &str, say: &Say, hovered: bool, cx: &mut Context<Self>) {
         if hovered {
             if self.hover.as_ref().is_some_and(|h| h.key == key) {
                 return;
             }
             self.hover = Some(HoverState {
                 key: key.to_owned(),
-                text: text.clone(),
-                note: note.cloned(),
+                say: say.clone(),
                 shown: false,
             });
             let waiting = key.to_owned();
@@ -151,8 +185,11 @@ impl DogrApp {
         let hover = self.hover.as_ref().filter(|h| h.shown)?;
         let anchor = *self.anchors.borrow().get(&hover.key)?;
         (anchor.size.width > px(0.0)).then(|| {
-            Hint::hover(anchor, self.palette.clone(), hover.text.clone())
-                .with_note(hover.note.clone())
+            let say = &hover.say;
+            Hint::hover(anchor, self.palette.clone(), say.text.clone())
+                .with_kind(say.kind)
+                .with_note(say.note.clone())
+                .with_shortcut(say.shortcut.clone())
         })
     }
 
@@ -180,6 +217,52 @@ impl DogrApp {
         lines: usize,
         note: Option<SharedString>,
     ) -> Stateful<Div> {
+        self.clipped_from(cx, key, text, lines, note, false)
+    }
+
+    /// [`DogrApp::clipped`] for a text whose end matters more than its start (a folder): when it does not fit, the
+    /// start is cut and the ellipsis stands in front (`…/herdogr-v2/dogr-desktop`). It keeps one line.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context (the hover handler).
+    /// - `key`: a name that is unique among what is on screen.
+    /// - `text`: the whole text.
+    /// - `note`: what a click on the text does, as a second line of the hint, or `None`.
+    ///
+    /// # Returns
+    /// The element.
+    // TEST:hover_tip::tests[a_text_is_cut_when_the_drawn_text_differs]
+    pub(super) fn clipped_head(
+        &self,
+        cx: &mut Context<Self>,
+        key: impl Into<String>,
+        text: impl Into<SharedString>,
+        note: Option<SharedString>,
+    ) -> Stateful<Div> {
+        self.clipped_from(cx, key, text, 1, note, true)
+    }
+
+    /// The common part of [`DogrApp::clipped`] and [`DogrApp::clipped_head`].
+    ///
+    /// # Parameters
+    /// - `cx`: the view context (the hover handler).
+    /// - `key`: a name that is unique among what is on screen.
+    /// - `text`: the whole text.
+    /// - `lines`: how many lines the text may take (more than one only when `head` is false).
+    /// - `note`: what a click on the text does, or `None`.
+    /// - `head`: whether the start is cut instead of the end.
+    ///
+    /// # Returns
+    /// The element.
+    fn clipped_from(
+        &self,
+        cx: &mut Context<Self>,
+        key: impl Into<String>,
+        text: impl Into<SharedString>,
+        lines: usize,
+        note: Option<SharedString>,
+        head: bool,
+    ) -> Stateful<Div> {
         let text: SharedString = text.into();
         let key = format!("tip:clip:{}", key.into());
         // The engine shapes the text and, when it does not fit, replaces it with the cut one (with the ellipsis); the
@@ -187,10 +270,21 @@ impl DogrApp {
         let styled = StyledText::new(text.clone());
         let layout = styled.layout().clone();
         let place = div().id(SharedString::from(key.clone())).min_w_0();
-        let place = if lines > 1 {
+        let place = if head {
+            place
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis_start()
+        } else if lines > 1 {
             place.text_ellipsis().line_clamp(lines)
         } else {
             place.truncate()
+        };
+        let say = Say {
+            text: text.clone(),
+            kind: Kind::Full,
+            note,
+            shortcut: None,
         };
         place
             .child(styled)
@@ -199,7 +293,7 @@ impl DogrApp {
                 if *hovered && !hover_tip::is_cut(&text, &layout.text()) {
                     return;
                 }
-                this.hover_changed(&key, &text, note.as_ref(), *hovered, cx);
+                this.hover_changed(&key, &say, *hovered, cx);
             }))
     }
 }
