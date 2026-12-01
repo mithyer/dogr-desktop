@@ -18,8 +18,11 @@ herdr-app (https://github.com/herdrdev/herdr-app), Apache License 2.0
       (same clone and commit; comments and tests added). `Composition` and `shortcut` are ours, not copies.
     crates/dogr-term/src/view.rs  <-  the mouse, wheel, selection, copy, paste and input method handling of src/terminal.rs
       (same; rewritten as one `TerminalView` with a `TerminalIo` trait instead of herdr-app's shared `Grid` state, so it
-      is a port of the behaviour, not a line by line copy; links, scrollbar, context menu, middle click and drops
+      is a port of the behaviour, not a line by line copy; links, scrollbar, context menu and middle click
       are left out for now)
+    crates/dogr-term/src/paste.rs  <-  `paste`, `dropped`, `stage_temporary_screenshot`, `image_file`, `paste_image_bytes` of
+      src/terminal.rs and `quote_paths`, `validate_paths`, `upload_refusal` of src/terminal/drag_paths.rs (same clone and
+      commit; rewritten as pure functions with tests; the sending itself is the app's `terminal.put` call)
     crates/dogr-term/src/paint.rs `paint_marked`  <-  the marked text drawing of src/terminal.rs (same; rewritten)
     crates/dogr-term/src/images.rs and the picture layers of `paint_frame`  <-  the kitty image part of `paint_grid` and
       `device_cell` / `fit` of src/terminal.rs (same clone and commit; rewritten as a cache type and a pure geometry

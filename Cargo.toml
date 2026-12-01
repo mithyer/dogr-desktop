@@ -18,8 +18,9 @@ serde_json = "1"
 fancy-regex = "0.19"
 # Decodes the kitty graphics images a program draws.
 png = "0.17"
-# The pixel buffer a kitty graphics image is handed to the engine in (the engine itself uses this crate).
-image = { version = "0.25", default-features = false }
+# The pixel buffer a kitty graphics image is handed to the engine in (the engine itself uses this crate), and the
+# TIFF and BMP pictures a clipboard may hold, which a paste saves as PNG (the engine already builds these decoders).
+image = { version = "0.25", default-features = false, features = ["png", "tiff", "bmp"] }
 # Inflates the zlib-compressed raw pixels of a kitty picture that is kept on disk (pure Rust backend).
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # Fingerprints a kitty picture so the same picture sent again is stored once on disk.

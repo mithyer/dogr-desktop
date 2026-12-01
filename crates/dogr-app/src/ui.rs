@@ -40,7 +40,7 @@ use dogr_hc::world::{AgentStatus, Connection, MachineWorld, Pane, Space, World};
 use dogr_hc::{Attached, Core, Stream};
 use dogr_term::fonts;
 use dogr_term::paint::GridFont;
-use dogr_term::view::{Copied, PictureClicked, TerminalView};
+use dogr_term::view::{Copied, PasteNote, PictureClicked, TerminalView};
 use dogr_term::vt::{OptionAsAlt, Theme as TerminalTheme, Vt};
 use dogr_theme::catalog::Catalog;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -203,6 +203,8 @@ struct PaneTerminal {
     _picture: Subscription,
     /// Listens for the terminal copying text (a selection) to the clipboard (ends with the pane).
     _copied: Subscription,
+    /// Listens for news about a paste of files or a picture: sending, done, refused (ends with the pane).
+    _paste: Subscription,
 }
 
 impl Drop for PaneTerminal {
@@ -335,11 +337,11 @@ pub struct DogrApp {
     hover: Option<HoverState>,
     /// The wait before the hint shows; dropping it cancels the wait.
     hover_task: Option<Task<()>>,
-    /// The pane (its address) that just copied text to the clipboard and shows "Copied" at the bottom of its screen
-    /// (see `ui/terminal_area.rs`, `show_copied`).
-    copied: Option<String>,
-    /// The wait before the "Copied" note goes away; dropping it cancels the wait, so a newer copy starts a full turn.
-    copied_task: Option<Task<()>>,
+    /// The pane (its address) that shows a short note at the bottom of its screen, and the key of the note's text:
+    /// "Copied" after a copy, or the news of a paste of files (see `ui/terminal_area.rs`, `show_note`).
+    note: Option<(String, &'static str)>,
+    /// The wait before the note goes away; dropping it cancels the wait, so a newer note starts a full turn.
+    note_task: Option<Task<()>>,
     /// The first column that is drawn, which carries the window buttons (see `ui/chrome_area.rs`); set every frame.
     first_column: layout::First,
     /// The room the window buttons take from the left edge of the first column, in logical pixels (0 off macOS and in
@@ -545,8 +547,8 @@ impl DogrApp {
             list_hover: Rc::new(Cell::new(false)),
             hover: None,
             hover_task: None,
-            copied: None,
-            copied_task: None,
+            note: None,
+            note_task: None,
             first_column: layout::First::Machines,
             lights: 0.0,
             drag_from: None,
@@ -773,6 +775,7 @@ impl DogrApp {
         let io = Rc::new(CoreIo {
             core: core.clone(),
             channel,
+            terminal: address.clone(),
         });
         let font = GridFont {
             family: fonts::FAMILY,
@@ -793,6 +796,11 @@ impl DogrApp {
         let pane = address.clone();
         let copied = cx.subscribe(&view, move |this, _, _: &Copied, cx| {
             this.show_copied(&pane, cx);
+        });
+        // A paste of files or a picture: the pane tells that it is sending, or why something was not pasted.
+        let pane = address.clone();
+        let pasted = cx.subscribe(&view, move |this, _, note: &PasteNote, cx| {
+            this.show_paste_note(&pane, *note, cx);
         });
         let screen = view.downgrade();
         let key = address.clone();
@@ -828,6 +836,7 @@ impl DogrApp {
                 problem: None,
                 _picture: picture,
                 _copied: copied,
+                _paste: pasted,
             },
         );
         self.focus_pending = true;

@@ -15,6 +15,7 @@ use super::*;
 use crate::split::{self, DIVIDER, Path, Side};
 use crate::store::{SplitDir, SplitNode};
 use dogr_hc::git;
+use dogr_term::paste::Refusal;
 use gpui_kit::component::Disableable as _;
 use std::time::{Duration, Instant};
 
@@ -58,6 +59,12 @@ const PICK_SOURCE: f32 = 0.22;
 const PANE_HEAD_FILL: f32 = 0.5;
 /// How long the "Copied" note stays at the bottom of a pane after text was copied.
 const COPIED_SHOW: Duration = Duration::from_millis(1600);
+/// How long a note about a refused paste stays: it is a sentence to read, so it stays longer than "Copied".
+const REFUSED_SHOW: Duration = Duration::from_millis(4000);
+/// The longest the "Sending the file" note stays when no end of the sending is heard (it ends with the sending).
+const SENDING_SHOW: Duration = Duration::from_secs(90);
+/// The text key of the note that tells a file is being sent to another machine.
+const SENDING_KEY: &str = "desktop.paste.sending";
 /// The gap between the "Copied" note and the bottom edge of the pane's screen, in points at 100 %.
 const COPIED_GAP: f32 = 14.0;
 /// How much of the screen's page colour is laid over a pane that does not have the keyboard (0 = none, 1 = hides it).
@@ -550,15 +557,64 @@ impl DogrApp {
     /// - `cx`: the view context (the wait runs on it; a newer copy replaces it and so starts a full turn again).
     // TEST: none; checked in a real window (docs/design.md, "Keys and copying")
     pub(super) fn show_copied(&mut self, address: &str, cx: &mut Context<Self>) {
-        self.copied = Some(address.to_owned());
-        self.copied_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(COPIED_SHOW).await;
+        self.show_note(address, "common.copied", COPIED_SHOW, cx);
+    }
+
+    /// Shows a short note at the bottom of a pane (a small dark bubble) and takes it away after `hold`.
+    ///
+    /// # Parameters
+    /// - `address`: the pane that shows it; one note at a time on the whole window, the newest wins.
+    /// - `key`: the localisation key of the text.
+    /// - `hold`: how long it stays.
+    /// - `cx`: the view context (the wait runs on it).
+    fn show_note(
+        &mut self,
+        address: &str,
+        key: &'static str,
+        hold: Duration,
+        cx: &mut Context<Self>,
+    ) {
+        self.note = Some((address.to_owned(), key));
+        self.note_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(hold).await;
             let _ = this.update(cx, |app, cx| {
-                app.copied = None;
+                app.note = None;
                 cx.notify();
             });
         }));
         cx.notify();
+    }
+
+    /// Shows what became of a paste of files or a picture: a note while a file is being sent to another machine
+    /// (it ends with the sending), and the reason when something was not pasted.
+    ///
+    /// # Parameters
+    /// - `address`: the pane that pasted.
+    /// - `note`: the news from the terminal view.
+    /// - `cx`: the view context.
+    // TEST:terminal_area::tests[every_refusal_has_its_own_text]; checked in a real window (docs/design.md, "Pasting files and pictures")
+    pub(super) fn show_paste_note(
+        &mut self,
+        address: &str,
+        note: PasteNote,
+        cx: &mut Context<Self>,
+    ) {
+        match note {
+            PasteNote::Sending => self.show_note(address, SENDING_KEY, SENDING_SHOW, cx),
+            PasteNote::Done => {
+                // Only the sending note ends here; a "Copied" or a refusal that came meanwhile stays its time.
+                let sending = self
+                    .note
+                    .as_ref()
+                    .is_some_and(|(pane, key)| pane == address && *key == SENDING_KEY);
+                if sending {
+                    self.note = None;
+                    self.note_task = None;
+                    cx.notify();
+                }
+            }
+            PasteNote::Refused(why) => self.show_note(address, refusal_key(why), REFUSED_SHOW, cx),
+        }
     }
 
     /// Ends the wait of a swap when it cannot go on: the pane it started from is no longer on screen (another tab or
@@ -993,10 +1049,10 @@ impl DogrApp {
         // The "Copied" note: a small dark bubble at the bottom centre of the screen, only on the pane that copied. It has
         // no handlers, so a click goes through it to the screen. The colours are the hover hints' (rule 5: from the theme).
         let copied = self
-            .copied
-            .as_deref()
-            .filter(|copied| *copied == address)
-            .map(|_| {
+            .note
+            .as_ref()
+            .filter(|(pane, _)| pane == address)
+            .map(|(_, key)| {
                 let (fill, ink) = crate::hover_tip::bubble_colours(p.background, p.foreground);
                 div()
                     .absolute()
@@ -1013,7 +1069,7 @@ impl DogrApp {
                             .bg(fill)
                             .text_color(ink)
                             .text_sm()
-                            .child(t("common.copied")),
+                            .child(t(key)),
                     )
             });
         let veil = (ring && !focused).then(|| {
@@ -1225,5 +1281,39 @@ impl DogrApp {
             .child(divider)
             .child(part(b, 1.0 - ratio, split::min_size(second)))
             .into_any_element()
+    }
+}
+
+/// The text key of the note that tells why a paste of files or a picture left something out.
+///
+/// # Parameters
+/// - `why`: the reason the terminal view gave.
+// TEST:terminal_area::tests[every_refusal_has_its_own_text]
+fn refusal_key(why: Refusal) -> &'static str {
+    match why {
+        Refusal::Unsafe => "desktop.paste.unsafe",
+        Refusal::Folder => "desktop.paste.folder",
+        Refusal::TooBig => "desktop.paste.tooBig",
+        Refusal::Failed => "desktop.paste.failed",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Refusal, refusal_key};
+
+    #[test]
+    fn every_refusal_has_its_own_text() {
+        let keys = [
+            Refusal::Unsafe,
+            Refusal::Folder,
+            Refusal::TooBig,
+            Refusal::Failed,
+        ]
+        .map(refusal_key);
+        for (i, key) in keys.iter().enumerate() {
+            assert!(key.starts_with("desktop.paste."));
+            assert!(!keys[..i].contains(key), "{key} is used twice");
+        }
     }
 }

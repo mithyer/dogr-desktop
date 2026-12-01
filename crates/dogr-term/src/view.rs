@@ -9,7 +9,7 @@
 //! DOGR: the event logic follows herdr-app `src/terminal.rs` at 2d1464e (Apache-2.0, see NOTICE): wheel
 //! (`scroll`), mouse buttons (`mouse`), selection with edge auto-scroll (`start_selection`), input method
 //! (`impl EntityInputHandler`). Left out for now: Cmd-click links, the context menu, middle-click
-//! paste, dropping files, pasting images, the find bar. Where the code differs, it is written for `gpui-fast`'s
+//! paste, the find bar. Where the code differs, it is written for `gpui-fast`'s
 //! public API and for one view per `Entity` instead of herdr-app's shared `Rc<RefCell<Grid>>`.
 use crate::cell_metrics::{CellMetrics, measure};
 use crate::fonts;
@@ -20,12 +20,15 @@ use crate::input::{
 };
 use crate::keys::key_bytes;
 use crate::paint::{GridFont, hsla_of, paint_frame, paint_marked, paint_wait};
+use crate::paste::{self, Clip, Refusal, Upload};
 use crate::pictures::Decoded;
 use crate::scrollbar;
 use crate::settle::{self, Settle, Step};
 use crate::vt::{Compression, Frame, Select, Theme, Vt, theme};
 use ghostty_sys::*;
 use gpui_kit::*;
+use std::cell::Cell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -63,6 +66,15 @@ pub trait TerminalIo {
     /// - `width`, `height`: the cell in device pixels (at least 1).
     fn cell_size(&self, width: u32, height: u32) {
         let _ = (width, height);
+    }
+    /// How a file gets to the machine the program runs on, when that is not this computer: a pasted file or
+    /// picture is sent there first and its path there is pasted ([`paste`]). The default is `None`: the program
+    /// runs here and a local path means the same to it.
+    ///
+    /// # Returns
+    /// The sender, or `None` when the program runs on this computer.
+    fn uploader(&self) -> Option<Upload> {
+        None
     }
 }
 
@@ -103,6 +115,20 @@ impl EventEmitter<PictureClicked> for TerminalView {}
 #[derive(Clone, Copy)]
 pub struct Copied;
 impl EventEmitter<Copied> for TerminalView {}
+
+/// News about a paste of files, folders or a picture that the pane should show for a moment. The pasting itself
+/// has happened (or not) when this comes; the view never shows text.
+// TEST:paste::tests[a_path_with_a_control_character_is_refused]; checked in a real window (docs/design.md, "Pasting files and pictures")
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasteNote {
+    /// Files are being sent to the program's machine and it is taking a while (more than a second).
+    Sending,
+    /// The sending is over, whatever came of it.
+    Done,
+    /// Something was not pasted, for this reason.
+    Refused(Refusal),
+}
+impl EventEmitter<PasteNote> for TerminalView {}
 
 /// The key context of the terminal's element: key bindings written for it win over the ones of the window around it.
 pub const KEY_CONTEXT: &str = "Terminal";
@@ -511,17 +537,149 @@ impl TerminalView {
         self.vt.scroll_to_bottom();
         self.io.input(bytes);
     }
-    /// Pastes the clipboard text into the program (wrapped as the program asked: bracketed paste or not).
+    /// Pastes the clipboard into the program, wrapped as the program asked (bracketed paste or not): text as it is;
+    /// copied files and folders as their full paths; a copied picture (a screenshot) as the path of a file it was
+    /// saved to. On a program that runs on another machine the files are sent there first and their paths there
+    /// are pasted (see [`paste`]).
     ///
     /// # Parameters
     /// - `cx`: the view context (for the clipboard and a redraw).
+    // TEST:paste::tests (the reading, quoting and saving); the view itself is checked in a real window (docs/design.md, "Pasting files and pictures")
     pub fn paste(&mut self, cx: &mut Context<Self>) {
-        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+        let Some(item) = cx.read_from_clipboard() else {
             return;
         };
-        let bytes = self.vt.paste_bytes(&text);
-        self.send(&bytes);
-        cx.notify();
+        match paste::read(&item) {
+            Clip::Files(paths) => self.paste_files(paths, false, cx),
+            Clip::Text(text) => {
+                let bytes = self.vt.paste_bytes(&text);
+                self.send(&bytes);
+                cx.notify();
+            }
+            Clip::Picture(format, bytes) => {
+                match paste::picture_file(&paste::temp_base(), format, &bytes) {
+                    Some(file) => self.paste_files(vec![file], true, cx),
+                    None => cx.emit(PasteNote::Refused(Refusal::Failed)),
+                }
+            }
+            Clip::Nothing => {}
+        }
+    }
+    /// Ctrl+V on a program that runs on another machine, with a picture on the clipboard: sends the picture there as
+    /// a file and pastes its path (see [`TerminalView::paste_files`]).
+    ///
+    /// # Parameters
+    /// - `cx`: the view context (for the clipboard).
+    ///
+    /// # Returns
+    /// `true` when it took the key; `false` when the program runs here or the clipboard holds no picture, so the key
+    /// goes to the program as it always did.
+    // TEST:paste::tests[a_picture_is_found_next_to_text]; checked in a real window (docs/design.md, "Pasting files and pictures")
+    fn paste_remote_picture(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.io.uploader().is_none() {
+            return false;
+        }
+        let Some((format, bytes)) = cx
+            .read_from_clipboard()
+            .and_then(|item| paste::picture(&item))
+        else {
+            return false;
+        };
+        match paste::picture_file(&paste::temp_base(), format, &bytes) {
+            Some(file) => self.paste_files(vec![file], true, cx),
+            None => cx.emit(PasteNote::Refused(Refusal::Failed)),
+        }
+        true
+    }
+    /// Pastes the paths of local files: as they are when the program runs here, or after sending each file to the
+    /// program's machine when it runs elsewhere. A file that cannot go (a folder, too big, a failure) is left
+    /// out, the others still go, and the first reason is told in a [`PasteNote`].
+    ///
+    /// # Parameters
+    /// - `paths`: the local files and folders.
+    /// - `temporary`: the files were made only for this paste (a clipboard picture): they are removed once sent.
+    /// - `cx`: the view context.
+    fn paste_files(&mut self, paths: Vec<PathBuf>, temporary: bool, cx: &mut Context<Self>) {
+        let Some(upload) = self.io.uploader() else {
+            // The program runs here. A screenshot thumbnail's file is gone in seconds and the program could not
+            // open it anyway: it gets a copy.
+            let paths = if temporary {
+                paths
+            } else {
+                paste::stage_temporary_screenshot(&paste::temp_base(), &paths).unwrap_or(paths)
+            };
+            let text = paths
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect();
+            self.paste_paths(text, cx);
+            return;
+        };
+        // Another machine: sending can take a while, so the screen says so once a second has passed.
+        let finished = Rc::new(Cell::new(false));
+        let waiting = finished.clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            if !waiting.get() {
+                let _ = this.update(cx, |_, cx| cx.emit(PasteNote::Sending));
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            let (there, refused) = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut there = Vec::new();
+                    let mut refused = None;
+                    for path in &paths {
+                        let sent = match paste::upload_refusal(path) {
+                            Some(why) => Err(why),
+                            None => upload(path).map_err(|why| {
+                                tracing::warn!(target: "paste", "sending a file failed: {why}");
+                                Refusal::Failed
+                            }),
+                        };
+                        match sent {
+                            Ok(path_there) => there.push(path_there),
+                            Err(why) => refused = refused.or(Some(why)),
+                        }
+                    }
+                    if temporary {
+                        for path in &paths {
+                            let _ = std::fs::remove_file(path);
+                        }
+                    }
+                    (there, refused)
+                })
+                .await;
+            // The pane may have closed meanwhile: then there is nothing to paste into.
+            let _ = this.update(cx, |this, cx| {
+                finished.set(true);
+                cx.emit(PasteNote::Done);
+                if !there.is_empty() {
+                    this.paste_paths(there, cx);
+                }
+                if let Some(why) = refused {
+                    cx.emit(PasteNote::Refused(why));
+                }
+            });
+        })
+        .detach();
+    }
+    /// Pastes paths into the program, quoted for the shell and with a space after the last one (never Enter).
+    ///
+    /// # Parameters
+    /// - `paths`: the paths as the program's machine knows them.
+    /// - `cx`: the view context; a path that cannot be pasted safely is reported as a [`PasteNote`].
+    fn paste_paths(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
+        match paste::quote_paths(&paths) {
+            Ok(text) => {
+                let bytes = self.vt.paste_bytes(&text);
+                self.send(&bytes);
+                cx.notify();
+            }
+            Err(why) => cx.emit(PasteNote::Refused(why)),
+        }
     }
     /// Copies the selection to the clipboard.
     ///
@@ -635,6 +793,17 @@ impl TerminalView {
         }
         // Other Cmd chords (quit, window, menu) belong to the app, never to the program.
         if k.modifiers.platform {
+            return;
+        }
+        // Ctrl+V asks a program to read the clipboard itself. A program on another machine reads that machine's
+        // clipboard, not this one, so a picture on this one goes there as a file and its path is pasted instead.
+        if k.key == "v"
+            && k.modifiers.control
+            && !k.modifiers.shift
+            && !k.modifiers.alt
+            && self.paste_remote_picture(cx)
+        {
+            cx.stop_propagation();
             return;
         }
         // Typing clears a selection; pressing a modifier alone does not.
@@ -1410,6 +1579,10 @@ impl Render for TerminalView {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::left_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::other_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::other_down))
+            // Files or folders dropped from a file manager are pasted as their paths, like a Cmd+V of them.
+            .on_drop(cx.listener(|this, dropped: &ExternalPaths, _, cx| {
+                this.paste_files(dropped.paths().to_vec(), false, cx)
+            }))
             .on_mouse_move(cx.listener(Self::hover))
             .child(
                 canvas(

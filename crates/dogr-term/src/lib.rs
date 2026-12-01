@@ -35,6 +35,7 @@ pub(crate) fn test_tmp() -> std::path::PathBuf {
 pub mod images;
 pub mod input;
 pub mod paint;
+pub mod paste;
 pub mod pictures;
 pub mod scrollbar;
 pub mod settle;

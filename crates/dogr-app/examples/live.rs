@@ -162,7 +162,11 @@ fn start(
     let mut vt = Vt::new(80, 24);
     // The Mac default composes characters with Option; a shell user wants Alt (word jumps), so both Option keys send Alt.
     vt.option_as_alt = OptionAsAlt::Both;
-    let io = Rc::new(CoreIo { core, channel });
+    let io = Rc::new(CoreIo {
+        core,
+        channel,
+        terminal: address.clone(),
+    });
     let font = GridFont {
         family: fonts::FAMILY,
         size: FONT_SIZE,
