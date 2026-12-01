@@ -1,7 +1,7 @@
 //! The terminal column of the main window (step G8 of `docs/design.md`).
 //!
-//! The column has a thin bar (where the chosen pane is, the screen / chat switch, and two buttons that split the
-//! focused pane) and, below it, the terminals of the chosen tab group. One pane fills the column; several panes are
+//! The column has a thin bar (the quick-command buttons, and the window's own corner when this column is the first one
+//! drawn) and, below it, the terminals of the chosen tab group. One pane fills the column; several panes are
 //! drawn as a split layout: a binary tree whose leaves are panes and whose nodes divide their room side by side or one
 //! above the other, with a draggable divider between the parts. Every pane of the tab group is attached at once, and the
 //! one that was clicked last (or chosen in the workspaces column) has the keyboard and a ring in the accent colour.
@@ -16,7 +16,6 @@ use crate::split::{self, DIVIDER, Path, Side};
 use crate::store::{SplitDir, SplitNode};
 use dogr_hc::git;
 use dogr_term::paste::Refusal;
-use gpui_kit::component::Disableable as _;
 use std::time::{Duration, Instant};
 
 /// How long a split waits for its new pane to show up in the world before it is forgotten.
@@ -40,17 +39,13 @@ const GRAB: f32 = DIVIDER + 2.0 * GAP;
 
 /// The height in pixels of the line on top of every pane (folder and branch).
 const PANE_HEAD: f32 = 22.0;
-/// The side in pixels of the small button at the right end of that line (the "put back" mark of a lifted pane's
-/// window).
+/// The height in pixels of the pill of buttons at the right end of that line: it shows while the pointer is on the
+/// line (the buttons act on the pane the line belongs to).
 const HEAD_BUTTON: f32 = 20.0;
+/// The side in pixels of one button in that pill (the pill's own 1 px border takes the rest of [`HEAD_BUTTON`]).
+const TOOL_SIDE: f32 = 18.0;
 /// The least width in pixels the branch keeps on that line (about eight letters) when the folder needs the room.
 const BRANCH_MIN: f32 = 56.0;
-/// The width in pixels of the menu a right click on a pane opens (five buttons, one above the other; the German and
-/// Russian names of the splits are the longest).
-pub(super) const PANE_MENU_WIDTH: f32 = 190.0;
-/// The width in pixels of the menu a right click on a quick terminal opens ("Hide", "Add to right", "Add to left" and
-/// "Close"): its rows are longer than the others, in some languages much longer.
-pub(super) const QUICK_MENU_WIDTH: f32 = 200.0;
 /// How opaque the accent is over a pane that waits to be picked for a swap, at rest and under the pointer, and over
 /// the pane the swap started from.
 const PICK_REST: f32 = 0.06;
@@ -130,24 +125,82 @@ fn path_key(path: &[Side]) -> String {
         .collect()
 }
 
-/// The id of the bar's swap button, which is also the name under which it notes where it is drawn
+/// The name under which the lit swap button of the pane that started a swap notes where it is drawn
 /// ([`DogrApp::track`]): the hint of a swap points at it.
-const SWAP_BUTTON: &str = "bar-swap";
+const SWAP_BUTTON: &str = "pane-swap-source";
 
-/// What a button of the bar does to the chosen pane.
-#[derive(Clone, Copy)]
-enum BarAction {
-    /// Splits the pane (right: side by side, down: one above the other).
-    Split(SplitDir),
+/// What a button on a pane's line does to that pane.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum HeadAction {
     /// Starts the wait of a swap: the next click on a pane changes places with it.
     Swap,
     /// Lifts the pane into the floating window.
     Float,
+    /// Splits the pane: a new terminal at its right.
+    SplitRight,
+    /// Splits the pane: a new terminal below it.
+    SplitDown,
+    /// Ends the pane's program at once (no question; the details window's "Remove pane" still asks).
+    Close,
+    /// Gives a lifted pane back its place.
+    PutBack,
+    /// Hides a quick terminal's window (the program keeps running; its quick button brings the window back).
+    Hide,
+    /// Makes a quick terminal a pane of the tab, at the right of the pane that was chosen.
+    AddRight,
+    /// Makes a quick terminal a pane of the tab, at the left of the pane that was chosen.
+    AddLeft,
 }
 
-/// How a button of the bar looks and whether a click works.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BarState {
+impl HeadAction {
+    /// The button's element id (without the pane): also the name of its hover hint.
+    fn id(self) -> &'static str {
+        match self {
+            Self::Swap => "swap",
+            Self::Float => "float",
+            Self::SplitRight => "split-right",
+            Self::SplitDown => "split-down",
+            Self::Close => "close",
+            Self::PutBack => "put-back",
+            Self::Hide => "hide",
+            Self::AddRight => "add-right",
+            Self::AddLeft => "add-left",
+        }
+    }
+
+    /// The button's picture.
+    fn icon(self) -> Icon {
+        match self {
+            Self::Swap => swap_icon(),
+            Self::Float => crate::icons::float_icon(),
+            Self::SplitRight | Self::AddRight => Icon::new(IconName::PanelRight),
+            Self::SplitDown => Icon::new(IconName::PanelBottom),
+            Self::AddLeft => Icon::new(IconName::PanelLeft),
+            Self::Close => Icon::new(IconName::Close),
+            Self::PutBack => Icon::new(IconName::Undo2),
+            Self::Hide => Icon::new(IconName::Minus),
+        }
+    }
+
+    /// The localisation key of the button's name (its hover hint).
+    fn text_key(self) -> &'static str {
+        match self {
+            Self::Swap => "desktop.pane.swap",
+            Self::Float => "desktop.float.float",
+            Self::SplitRight => "desktop.split.right",
+            Self::SplitDown => "desktop.split.down",
+            Self::Close => "common.close",
+            Self::PutBack => "desktop.float.putBack",
+            Self::Hide => "desktop.float.hide",
+            Self::AddRight => "desktop.float.addRight",
+            Self::AddLeft => "desktop.float.addLeft",
+        }
+    }
+}
+
+/// How a button on a pane's line looks and whether a click works.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ToolState {
     /// Dimmed: a click does nothing.
     Off,
     /// Normal: a click works.
@@ -156,7 +209,7 @@ enum BarState {
     Lit,
 }
 
-impl BarState {
+impl ToolState {
     /// `On` when `enabled`, else `Off`.
     ///
     /// # Parameters
@@ -166,6 +219,84 @@ impl BarState {
     /// The state of an ordinary (never lit) button.
     fn from_enabled(enabled: bool) -> Self {
         if enabled { Self::On } else { Self::Off }
+    }
+}
+
+/// Where a pane is drawn, which decides its buttons.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PaneRole {
+    /// An ordinary pane in its place in the tab's layout.
+    Placed,
+    /// An ordinary pane that was lifted into the floating window.
+    Lifted,
+    /// A quick terminal's window.
+    Quick,
+}
+
+/// How a pane stands to the wait of a swap.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SwapWait {
+    /// No swap waits.
+    No,
+    /// A swap waits and it started from this pane.
+    Here,
+    /// A swap waits and it started from another pane (this one only waits to be picked).
+    Elsewhere,
+}
+
+/// What decides which buttons a pane's line has and which of them work.
+#[derive(Clone, Copy, Debug)]
+struct ToolFacts {
+    /// Where the pane is drawn.
+    role: PaneRole,
+    /// The swap wait.
+    swap: SwapWait,
+    /// Whether a floating terminal lies over the panes (nothing under it can be swapped, lifted or split).
+    covered: bool,
+    /// How many panes the tab group on show has.
+    tab_panes: usize,
+    /// Whether the machine of the panes answers (a split starts a new terminal there).
+    connected: bool,
+    /// Whether a quick terminal is already being made a pane.
+    adopting: bool,
+}
+
+/// The buttons of a pane's line, left to right, with their state.
+///
+/// A pane in its place has swap, float, split right, split down and close. A lifted pane has put back and close. A quick
+/// terminal has hide, add to right, add to left and close. While a swap waits only the pane it started from has a button
+/// (the lit swap one, which the hint of the wait points at); the others have none.
+///
+/// # Parameters
+/// - `f`: what is known about the pane.
+///
+/// # Returns
+/// The buttons in drawing order.
+// TEST:terminal_area::tests[a_pane_in_its_place_has_five_buttons, a_swap_wait_leaves_one_lit_button, a_lifted_pane_and_a_quick_terminal_have_their_own]
+fn tools_for(f: &ToolFacts) -> Vec<(HeadAction, ToolState)> {
+    use HeadAction::*;
+    match (f.swap, f.role) {
+        (SwapWait::Elsewhere, _) => Vec::new(),
+        (SwapWait::Here, _) => vec![(Swap, ToolState::Lit)],
+        (SwapWait::No, PaneRole::Quick) => vec![
+            (Hide, ToolState::On),
+            (AddRight, ToolState::from_enabled(!f.adopting)),
+            (AddLeft, ToolState::from_enabled(!f.adopting)),
+            (Close, ToolState::On),
+        ],
+        (SwapWait::No, PaneRole::Lifted) => {
+            vec![(PutBack, ToolState::On), (Close, ToolState::On)]
+        }
+        (SwapWait::No, PaneRole::Placed) => {
+            let free = !f.covered;
+            vec![
+                (Swap, ToolState::from_enabled(free && f.tab_panes >= 2)),
+                (Float, ToolState::from_enabled(free)),
+                (SplitRight, ToolState::from_enabled(free && f.connected)),
+                (SplitDown, ToolState::from_enabled(free && f.connected)),
+                (Close, ToolState::On),
+            ]
+        }
     }
 }
 
@@ -372,79 +503,180 @@ impl DogrApp {
         }
     }
 
-    /// One of the small icon buttons of the bar: swap, float, split right and split down. Each acts on the chosen pane.
-    /// The button notes where it is drawn under its id ([`DogrApp::track`]), so a hint can point at it.
+    /// What decides the buttons of one pane's line (see [`tools_for`]).
     ///
     /// # Parameters
-    /// - `id`: the element's id (also its name in the anchor book).
-    /// - `icon`: the picture.
-    /// - `tip`: the tooltip text.
-    /// - `state`: whether a click does anything, and whether the button is drawn in the accent (its action is waiting
-    ///   for the next click).
-    /// - `action`: what a click does.
-    /// - `cx`: the view context.
-    // TEST:split::tests[two_panes_swap_places_and_nothing_else_moves]
-    fn bar_button(
-        &self,
-        id: &'static str,
-        icon: Icon,
-        tip: SharedString,
-        state: BarState,
-        action: BarAction,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let p = &self.palette;
-        let base = div()
-            .id(id)
-            .relative()
-            .size(self.ui(24.0))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_sm()
-            .tip(self, cx, id, tip);
-        if state != BarState::Off {
-            let base = if state == BarState::Lit {
-                base.bg(p.accent).text_color(p.accent_foreground)
-            } else {
-                base.text_color(p.muted)
-                    .hover(|s| s.bg(p.hover).text_color(p.foreground))
-            };
-            base.cursor_pointer()
-                .on_click(cx.listener(move |this, _, _window, cx| {
-                    cx.stop_propagation();
-                    this.run_bar_action(action, cx);
-                }))
-        } else {
-            base.text_color(p.dim)
+    /// - `address`: the pane (a quick terminal's address too).
+    ///
+    /// # Returns
+    /// The facts about the pane and the window it is drawn in.
+    fn tool_facts(&self, address: &str) -> ToolFacts {
+        let role = match self.float_kind_of(address) {
+            Some(FloatKind::Quick) => PaneRole::Quick,
+            Some(FloatKind::Lifted) => PaneRole::Lifted,
+            None => PaneRole::Placed,
+        };
+        let swap = match self.swapping.as_deref() {
+            None => SwapWait::No,
+            Some(source) if source == address => SwapWait::Here,
+            Some(_) => SwapWait::Elsewhere,
+        };
+        ToolFacts {
+            role,
+            swap,
+            covered: self.float.is_some(),
+            tab_panes: self.shown_panes().len(),
+            connected: self
+                .model
+                .selected_machine()
+                .is_some_and(MachineWorld::connected),
+            adopting: self.float.as_ref().is_some_and(|f| f.adopting),
         }
-        .child(icon.size_4())
-        .child(self.track(id))
     }
 
-    /// Does what a button of the bar asks, to the chosen pane.
+    /// The pill of small buttons at the right end of a pane's line: what a right click on the pane used to open and
+    /// what the bar used to have. It is only seen while the pointer is on the line (the line's group is hovered), except
+    /// the lit swap button of the pane a swap started from, which stays on so the hint of the wait has something to
+    /// point at. A press on the pill never reaches the folder or branch text under it.
+    ///
+    /// # Parameters
+    /// - `address`: the pane (a quick terminal's address too); every button acts on it.
+    /// - `group`: the name of the line's hover group.
+    /// - `cx`: the view context (the click handlers).
+    ///
+    /// # Returns
+    /// The pill; `None` when the pane has no button now (another pane started a swap).
+    // TEST:terminal_area::tests (which buttons and their state); shown and clicked in a window (docs/design.md, "Pane buttons on the line")
+    fn head_toolbar(
+        &self,
+        address: &str,
+        group: &SharedString,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let p = &self.palette;
+        let facts = self.tool_facts(address);
+        let tools = tools_for(&facts);
+        if tools.is_empty() {
+            return None;
+        }
+        let bar = div()
+            .id(SharedString::from(format!("pane-tools-{address}")))
+            .absolute()
+            .top(self.ui(1.0))
+            .right(self.ui(2.0))
+            .h(self.ui(HEAD_BUTTON))
+            .flex()
+            .items_center()
+            .gap_0p5()
+            .px_0p5()
+            .rounded_md()
+            .border_1()
+            .border_color(p.border)
+            // Opaque, so the folder text under the pill does not show through.
+            .bg(p.chrome)
+            // The pill is not `occlude`d (that would take the pointer from the line and hide the pill again), so it
+            // stops the press itself: the text links under it never see it.
+            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_mouse_up(MouseButton::Left, |_: &MouseUpEvent, _, cx| {
+                cx.stop_propagation();
+            });
+        let mut bar = if facts.swap == SwapWait::Here {
+            bar
+        } else {
+            bar.invisible()
+                .group_hover(group.clone(), |style| style.visible())
+        };
+        for (action, state) in tools {
+            let id = format!("pane-{}-{address}", action.id());
+            let target = address.to_owned();
+            let button = div()
+                .id(SharedString::from(id.clone()))
+                .relative()
+                .size(self.ui(TOOL_SIDE))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_sm()
+                .tip(self, cx, id, t(action.text_key()));
+            let button = match state {
+                ToolState::Off => button.text_color(p.dim),
+                ToolState::Lit => button
+                    .bg(p.accent)
+                    .text_color(p.accent_foreground)
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        cx.stop_propagation();
+                        this.run_head_action(action, &target, cx);
+                    })),
+                ToolState::On => button
+                    .text_color(if action == HeadAction::Close {
+                        p.blocked
+                    } else {
+                        p.muted
+                    })
+                    .hover(|s| s.bg(p.hover).text_color(p.foreground))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        cx.stop_propagation();
+                        this.run_head_action(action, &target, cx);
+                    })),
+            };
+            // The lit swap button is where the hint of the wait points; no other swap button may take that name.
+            let button = if state == ToolState::Lit {
+                button.child(self.track(SWAP_BUTTON))
+            } else {
+                button
+            };
+            bar = bar.child(button.child(action.icon().size_3p5()));
+        }
+        Some(bar)
+    }
+
+    /// Does what a button on a pane's line asks, to that pane.
     ///
     /// # Parameters
     /// - `action`: what to do.
+    /// - `address`: the pane whose line the button is on.
     /// - `cx`: the view context.
-    fn run_bar_action(&mut self, action: BarAction, cx: &mut Context<Self>) {
-        let Some(address) = self.model.selected_pane().map(|p| p.address.clone()) else {
-            return;
-        };
+    // TEST:split::tests[two_panes_swap_places_and_nothing_else_moves]
+    fn run_head_action(&mut self, action: HeadAction, address: &str, cx: &mut Context<Self>) {
         match action {
-            BarAction::Split(dir) => self.split_focused(dir, cx),
-            BarAction::Swap => self.start_swap(&address, cx),
-            BarAction::Float => self.lift_pane(&address, cx),
+            HeadAction::Swap => self.start_swap(address, cx),
+            HeadAction::Float => self.lift_pane(address, cx),
+            HeadAction::SplitRight | HeadAction::SplitDown => {
+                // A split goes next to the chosen pane, so the pane whose line was used is chosen first.
+                if self.model.selection.pane.as_deref() != Some(address) {
+                    self.model.select_pane(address);
+                }
+                let dir = if action == HeadAction::SplitRight {
+                    SplitDir::Right
+                } else {
+                    SplitDir::Down
+                };
+                self.split_focused(dir, cx);
+            }
+            // A quick terminal is in no tab: its close ends the floating terminal, not a pane of the world.
+            HeadAction::Close if self.float_kind_of(address) == Some(FloatKind::Quick) => {
+                self.close_float(cx);
+            }
+            HeadAction::Close => self.close_pane(address.to_owned(), cx),
+            HeadAction::PutBack => self.put_back(cx),
+            HeadAction::Hide => self.minimize_float(cx),
+            HeadAction::AddRight => self.add_float_to_tab(false, cx),
+            HeadAction::AddLeft => self.add_float_to_tab(true, cx),
         }
+        cx.notify();
     }
 
-    /// The terminal column: a bar with only the function buttons (swap, float and the two split buttons, all acting on
-    /// the chosen pane) and the terminals of the chosen tab group below. What is known about a pane (its folder and branch) is on the pane's own top line, see
-    /// [`Self::pane_header`].
+    /// The terminal column: a bar with the quick-command buttons (on the left) and the terminals of the chosen tab
+    /// group below. What is known about a pane (its folder and branch) and what can be done to it (swap, float, split,
+    /// close) is on the pane's own top line, see [`Self::pane_header`].
     ///
     /// The iOS app has one more button in its bar, the switch between the screen and the chat. It is left out until the
-    /// chat view exists (the desktop has only the screen in this version); it would be one more button here.
+    /// chat view exists (the desktop has only the screen in this version).
     ///
     /// # Parameters
     /// - `cx`: the view context.
@@ -452,63 +684,18 @@ impl DogrApp {
         let p = &self.palette;
         let pane = self.model.selected_pane();
         let shown = self.shown();
-        // A split and a quick command need a chosen pane and a machine that answers.
+        // A quick command needs a chosen pane and a machine that answers.
         let can_start = shown.is_some()
             && self
                 .model
                 .selected_machine()
                 .is_some_and(MachineWorld::connected);
-        // A floating terminal covers the panes: nothing can be split, swapped or lifted under it.
-        let free = self.float.is_none();
-        let can_split = can_start && free;
-        // Swap and float act on the chosen pane when it is in the tab group on show; a swap needs a second pane.
-        let chosen_in_tab = pane
-            .zip(shown.as_ref())
-            .is_some_and(|(pn, shown)| shown.panes.contains(&pn.address));
-        let can_float = chosen_in_tab && free;
-        let can_swap = can_float && shown.as_ref().is_some_and(|s| s.panes.len() >= 2);
+        // The settings gear, when the terminal column is the first one drawn (see `ui/chrome_area.rs`), is all the bar has
+        // on the right.
         let buttons = h_flex()
             .flex_none()
             .gap_1()
-            // The settings gear, when the terminal column is the first one drawn (see `ui/chrome_area.rs`).
             .children(self.terminal_bar_gear(cx))
-            // Swap is lit (accent) while its wait for the next click lasts; the hint of the wait points at it.
-            .child(self.bar_button(
-                SWAP_BUTTON,
-                swap_icon(),
-                t("desktop.pane.swap"),
-                if self.swapping.is_some() {
-                    BarState::Lit
-                } else {
-                    BarState::from_enabled(can_swap)
-                },
-                BarAction::Swap,
-                cx,
-            ))
-            .child(self.bar_button(
-                "bar-float",
-                crate::icons::float_icon(),
-                t("desktop.float.float"),
-                BarState::from_enabled(can_float),
-                BarAction::Float,
-                cx,
-            ))
-            .child(self.bar_button(
-                "split-right",
-                Icon::new(IconName::PanelRight),
-                t("desktop.split.right"),
-                BarState::from_enabled(can_split),
-                BarAction::Split(SplitDir::Right),
-                cx,
-            ))
-            .child(self.bar_button(
-                "split-down",
-                Icon::new(IconName::PanelBottom),
-                t("desktop.split.down"),
-                BarState::from_enabled(can_split),
-                BarAction::Split(SplitDir::Down),
-                cx,
-            ))
             .into_any_element();
         let content: AnyElement = match &shown {
             Some(shown) => self.tab_content(shown, cx),
@@ -792,198 +979,12 @@ impl DogrApp {
         }
     }
 
-    /// Opens the menu of a pane at the pointer: what a right click anywhere on the pane does. The pane is chosen first
-    /// (as a left click does), so the menu and the bar's buttons act on the same pane.
-    ///
-    /// # Parameters
-    /// - `address`: the pane that was clicked.
-    /// - `at`: where the pointer is, in window coordinates (the menu's arrow points there).
-    /// - `window`: the window (the keyboard goes to the menu, so Esc works).
-    /// - `cx`: the view context.
-    fn open_pane_menu(
-        &mut self,
-        address: &str,
-        at: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // A quick terminal is in no space: there is nothing to choose.
-        if self.float_kind_of(address) != Some(FloatKind::Quick)
-            && self.model.selection.pane.as_deref() != Some(address)
-        {
-            self.model.select_pane(address);
-        }
-        self.clear_hover(cx);
-        let pop = InfoPop::PaneMenu {
-            address: address.to_owned(),
-        };
-        self.open_info(pop, pop_window::around(at), window, cx);
-    }
-
-    /// The menu a right click on a pane opens: five bordered buttons, one above the other, each with a picture and its
-    /// name. "Swap" starts the wait of a swap and shows its hint (it needs a second pane in the tab), "Float" lifts the
-    /// pane into the floating window (a lifted pane has "Put back" in its place), "Split right" and "Split down"
-    /// split the pane, and "Close" (in the colour of the details window's "Remove pane" button) ends the pane's
-    /// program at once (no question; the details window's "Remove pane" still asks). A button that cannot work now
-    /// (no second pane, a floating terminal over the panes, the machine is not reachable) is drawn disabled. A quick
-    /// terminal has its own three buttons instead (it is in no tab).
-    ///
-    /// # Parameters
-    /// - `pop`: the window (a [`InfoPop::PaneMenu`]).
-    /// - `cx`: the view context.
-    // TEST:split::tests[two_panes_swap_places_and_nothing_else_moves]
-    pub(super) fn pane_menu_pop(&self, pop: &InfoPop, cx: &mut Context<Self>) -> AnyElement {
-        let InfoPop::PaneMenu { address } = pop else {
-            return div().into_any_element();
-        };
-        // A quick terminal has its own menu: it is in no tab, so it can be added to one or closed.
-        if self.float_kind_of(address) == Some(FloatKind::Quick) {
-            let adopting = self.float.as_ref().is_some_and(|f| f.adopting);
-            return v_flex()
-                .p_2()
-                .gap_2()
-                // "Hide" (the minus picture, what the window's own minus button used to be): the window goes away, the
-                // terminal keeps running, and its quick button on the bar brings the window back.
-                .child(
-                    Button::new("float-hide")
-                        .outline()
-                        .icon(IconName::Minus)
-                        .label(t("desktop.float.hide"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.close_pop(cx);
-                            this.minimize_float(cx);
-                        })),
-                )
-                .child(
-                    Button::new("float-add-right")
-                        .outline()
-                        .icon(IconName::PanelRight)
-                        .label(t("desktop.float.addRight"))
-                        .disabled(adopting)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.close_pop(cx);
-                            this.add_float_to_tab(false, cx);
-                        })),
-                )
-                .child(
-                    Button::new("float-add-left")
-                        .outline()
-                        .icon(IconName::PanelLeft)
-                        .label(t("desktop.float.addLeft"))
-                        .disabled(adopting)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.close_pop(cx);
-                            this.add_float_to_tab(true, cx);
-                        })),
-                )
-                .child(
-                    Button::new("float-close")
-                        .danger()
-                        .border_1()
-                        .border_color(self.palette.blocked)
-                        .icon(IconName::Close)
-                        .label(t("common.close"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.close_pop(cx);
-                            this.close_float(cx);
-                        })),
-                )
-                .into_any_element();
-        }
-        // Swapping needs a second pane in the same tab group, and no floating terminal over them.
-        let panes = self.shown_panes();
-        let free = self.float.is_none();
-        let can_swap = panes.len() >= 2 && panes.contains(address) && free;
-        // Only one terminal floats at a time.
-        let can_float = panes.contains(address) && free;
-        // A split starts a terminal on the pane's machine; the chosen pane is this one (the right click chose it).
-        let can_split = can_float
-            && self.model.selection.pane.as_deref() == Some(address.as_str())
-            && self
-                .model
-                .selected_machine()
-                .is_some_and(MachineWorld::connected);
-        let lifted = self.is_lifted(address);
-        let (swap, close, lift) = (address.clone(), address.clone(), address.clone());
-        v_flex()
-            .p_2()
-            .gap_2()
-            .child(
-                Button::new("pane-menu-swap")
-                    .outline()
-                    .icon(swap_icon())
-                    .label(t("desktop.pane.swap"))
-                    .disabled(!can_swap)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        // The window closes first (it gives the keyboard back to the terminal), then the wait starts.
-                        this.close_pop(cx);
-                        this.start_swap(&swap, cx);
-                    })),
-            )
-            .child(if lifted {
-                // The pane already floats: the button gives it back its place.
-                Button::new("pane-menu-float")
-                    .outline()
-                    .icon(IconName::Close)
-                    .label(t("desktop.float.putBack"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.close_pop(cx);
-                        this.put_back(cx);
-                    }))
-            } else {
-                Button::new("pane-menu-float")
-                    .outline()
-                    .icon(crate::icons::float_icon())
-                    .label(t("desktop.float.float"))
-                    .disabled(!can_float)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.close_pop(cx);
-                        this.lift_pane(&lift, cx);
-                    }))
-            })
-            .child(
-                Button::new("pane-menu-split-right")
-                    .outline()
-                    .icon(IconName::PanelRight)
-                    .label(t("desktop.split.right"))
-                    .disabled(!can_split)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.close_pop(cx);
-                        this.split_focused(SplitDir::Right, cx);
-                    })),
-            )
-            .child(
-                Button::new("pane-menu-split-down")
-                    .outline()
-                    .icon(IconName::PanelBottom)
-                    .label(t("desktop.split.down"))
-                    .disabled(!can_split)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.close_pop(cx);
-                        this.split_focused(SplitDir::Down, cx);
-                    })),
-            )
-            .child(
-                Button::new("pane-menu-close")
-                    .danger()
-                    // The same fill as "Remove pane"; the border is the red of the text, so both buttons have one.
-                    .border_1()
-                    .border_color(self.palette.blocked)
-                    .icon(IconName::Close)
-                    .label(t("common.close"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.close_pop(cx);
-                        this.close_pane(close.clone(), cx);
-                    })),
-            )
-            .into_any_element()
-    }
-
-    /// The hint of a swap: a bubble under the bar's swap button, with an arrow that points at the button. It takes no
-    /// click, so the click that picks the other pane (or ends the wait) goes through it, and it goes away with the wait.
+    /// The hint of a swap: a bubble under the lit swap button on the line of the pane the swap started from, with an
+    /// arrow that points at the button. It takes no click, so the click that picks the other pane (or ends the wait)
+    /// goes through it, and it goes away with the wait.
     ///
     /// # Returns
-    /// The hint, or `None` when no swap waits or the button is not on screen (its column is folded away).
+    /// The hint, or `None` when no swap waits or the button is not on screen.
     pub(super) fn swap_hint(&self) -> Option<Hint> {
         self.swapping.as_deref()?;
         let anchor = *self.anchors.borrow().get(SWAP_BUTTON)?;
@@ -995,9 +996,9 @@ impl DogrApp {
     /// a dot, and its branch. The line itself is not a button: only the folder
     /// text and the branch text are clickable (underlined under the pointer) and open the pane's details (the same
     /// window as a right click on its row in the workspace list); a click on the rest of the line only chooses the
-    /// pane, like a click anywhere in it. The line has no button of its own (the actions are the bar's buttons and the
-    /// menu of a right click on the pane, see [`Self::pane_menu_pop`]); only a floating window's pane has one at the
-    /// right end (the close mark of a lifted pane that puts it back).
+    /// pane, like a click anywhere in it. At the right end the line has a pill of buttons for the pane (swap, float, split
+    /// right, split down, close; a floating window's pane has its own set), which is only seen while the pointer is on
+    /// the line, see [`Self::head_toolbar`].
     ///
     /// # Parameters
     /// - `address`: the pane.
@@ -1006,12 +1007,7 @@ impl DogrApp {
     /// # Returns
     /// The line; `None` when the pane is not in the world (it has just gone).
     // TEST:hover_tip::tests[a_text_is_cut_when_the_drawn_text_differs]
-    fn pane_header(
-        &self,
-        address: &str,
-        in_float: bool,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    fn pane_header(&self, address: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = &self.palette;
         // A quick terminal is in no space: its machine and folder come from the floating terminal itself, and its
         // folder and branch open no details window (there is no pane to describe).
@@ -1057,37 +1053,15 @@ impl DogrApp {
             let anchor = this.trigger(&branch_key, window);
             this.open_info(pop, anchor, window, cx);
         });
-        // A pane has no button on its line: its actions are the bar's buttons and the menu of a right click
-        // ([`Self::pane_menu_pop`]). Only a lifted pane, drawn in the floating window, has one: a close mark at the
-        // right end of the line that puts the pane back. A quick terminal's window has none (its "Hide" is in its menu).
-        let put_back = in_float && self.float_kind_of(address) == Some(FloatKind::Lifted);
-        let put_back_button = put_back.then(|| {
-            div()
-                .id(SharedString::from(format!("pane-put-back-{address}")))
-                .size(self.ui(HEAD_BUTTON))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_sm()
-                .cursor_pointer()
-                .text_color(p.muted)
-                .hover(|s| s.bg(p.hover).text_color(p.foreground))
-                .tip(
-                    self,
-                    cx,
-                    format!("pane-put-back-{address}"),
-                    t("desktop.float.putBack"),
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.put_back(cx);
-                }))
-                .child(Icon::new(IconName::Close).size_4())
-        });
+        // The buttons for the pane sit at the right end of the line and show while the pointer is on the line: the
+        // line and the pill share a hover group. The pane's role (placed, lifted, quick) says which set it has.
+        let group = SharedString::from(format!("pane-head-group-{address}"));
+        let toolbar = self.head_toolbar(address, &group, cx);
         Some(
             h_flex()
                 .id(SharedString::from(format!("pane-head-{address}")))
+                .group(group)
+                .relative()
                 .h(self.ui(PANE_HEAD))
                 .flex_none()
                 .px_2()
@@ -1137,7 +1111,7 @@ impl DogrApp {
                             branch
                         })),
                 )
-                .children(put_back_button)
+                .children(toolbar)
                 .into_any_element(),
         )
     }
@@ -1188,10 +1162,9 @@ impl DogrApp {
                 .into_any_element(),
             None => self.blank(t("common.loading")),
         };
-        let header = self.pane_header(address, in_float, cx);
+        let header = self.pane_header(address, cx);
         let focused = self.model.selection.pane.as_deref() == Some(address);
         let chosen = address.to_owned();
-        let menu_target = address.to_owned();
         // The leaf holds two boxes laid over each other, both placed by their distance from the leaf's edges: the
         // content (the screen, what a click chooses) is `GAP + RING` px in, the outline is `GAP` px in. The gap and the
         // outline take no click, so the grab strip of a divider can lie over them without choosing a pane. A pane that
@@ -1224,19 +1197,7 @@ impl DogrApp {
                     cx.notify();
                 }
             }),
-        )
-        // A right click anywhere on the pane (its top line and its screen) opens the pane's menu. It is taken in the
-        // capture phase, before the terminal view sees it, so a program that asks for mouse reports does not get
-        // the right button (the owner's choice: the menu is on any area). While a swap waits, the cover over the pane
-        // hides this box from the pointer, so the right click only ends the wait.
-        .capture_any_mouse_down(cx.listener(
-            move |this, ev: &MouseDownEvent, window, cx| {
-                if ev.button == MouseButton::Right {
-                    cx.stop_propagation();
-                    this.open_pane_menu(&menu_target, ev.position, window, cx);
-                }
-            },
-        ));
+        );
         // A pane without the keyboard is veiled with the screen's own page colour, so the focused one stands out even
         // where the accent is pale. The veil takes no mouse events, so a click still reaches the terminal.
         // The "Copied" note: a small dark bubble at the bottom centre of the screen, only on the pane that copied. It has
@@ -1302,12 +1263,15 @@ impl DogrApp {
                             ),
                     )
             });
+        // The veil lies under the pane's line, not over it: the buttons on the line must keep their own colours (a veiled
+        // close mark would look grey and a veiled button disabled).
         let veil = (ring && !focused).then(|| {
             div()
                 .absolute()
-                .top_0()
+                .top(self.ui(PANE_HEAD))
                 .left_0()
-                .size_full()
+                .right_0()
+                .bottom_0()
                 .bg(p.background.opacity(INACTIVE_VEIL))
         });
         // The outline is a rounded border without a fill, painted after the content: a rounded border cannot clip
@@ -1531,7 +1495,114 @@ fn refusal_key(why: Refusal) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{Refusal, refusal_key};
+    use super::{
+        HeadAction, PaneRole, Refusal, SwapWait, ToolFacts, ToolState, refusal_key, tools_for,
+    };
+
+    /// A pane in its place in a tab of three panes, on a machine that answers, with nothing floating or waiting.
+    fn placed() -> ToolFacts {
+        ToolFacts {
+            role: PaneRole::Placed,
+            swap: SwapWait::No,
+            covered: false,
+            tab_panes: 3,
+            connected: true,
+            adopting: false,
+        }
+    }
+
+    /// The actions of a list of buttons, in order.
+    fn actions(tools: &[(HeadAction, ToolState)]) -> Vec<HeadAction> {
+        tools.iter().map(|(a, _)| *a).collect()
+    }
+
+    #[test]
+    fn a_pane_in_its_place_has_five_buttons() {
+        use HeadAction::*;
+        let tools = tools_for(&placed());
+        assert_eq!(actions(&tools), [Swap, Float, SplitRight, SplitDown, Close]);
+        assert!(tools.iter().all(|(_, state)| *state == ToolState::On));
+        // A lone pane has nobody to swap with.
+        let lone = tools_for(&ToolFacts {
+            tab_panes: 1,
+            ..placed()
+        });
+        assert_eq!(lone[0], (Swap, ToolState::Off));
+        // A machine that does not answer cannot start a terminal; swapping and lifting still work.
+        let offline = tools_for(&ToolFacts {
+            connected: false,
+            ..placed()
+        });
+        assert_eq!(offline[1], (Float, ToolState::On));
+        assert_eq!(offline[2], (SplitRight, ToolState::Off));
+        assert_eq!(offline[3], (SplitDown, ToolState::Off));
+        // A floating terminal over the panes: only closing works.
+        let covered = tools_for(&ToolFacts {
+            covered: true,
+            ..placed()
+        });
+        let working: Vec<_> = covered
+            .iter()
+            .filter(|(_, s)| *s == ToolState::On)
+            .map(|(a, _)| *a)
+            .collect();
+        assert_eq!(working, [Close]);
+    }
+
+    #[test]
+    fn a_swap_wait_leaves_one_lit_button() {
+        use HeadAction::*;
+        // The pane the swap started from keeps one lit button (the hint points at it); the others have none.
+        let here = tools_for(&ToolFacts {
+            swap: SwapWait::Here,
+            ..placed()
+        });
+        assert_eq!(here, [(Swap, ToolState::Lit)]);
+        let elsewhere = tools_for(&ToolFacts {
+            swap: SwapWait::Elsewhere,
+            ..placed()
+        });
+        assert!(elsewhere.is_empty());
+    }
+
+    #[test]
+    fn a_lifted_pane_and_a_quick_terminal_have_their_own() {
+        use HeadAction::*;
+        let lifted = tools_for(&ToolFacts {
+            role: PaneRole::Lifted,
+            covered: true,
+            ..placed()
+        });
+        assert_eq!(lifted, [(PutBack, ToolState::On), (Close, ToolState::On)]);
+        let quick = tools_for(&ToolFacts {
+            role: PaneRole::Quick,
+            covered: true,
+            ..placed()
+        });
+        assert_eq!(actions(&quick), [Hide, AddRight, AddLeft, Close]);
+        assert!(quick.iter().all(|(_, state)| *state == ToolState::On));
+        // While another terminal is being added to the tab, adding this one waits.
+        let busy = tools_for(&ToolFacts {
+            role: PaneRole::Quick,
+            adopting: true,
+            ..placed()
+        });
+        assert_eq!(busy[1], (AddRight, ToolState::Off));
+        assert_eq!(busy[2], (AddLeft, ToolState::Off));
+        assert_eq!(busy[0], (Hide, ToolState::On));
+    }
+
+    #[test]
+    fn every_button_has_a_text_and_an_id_of_its_own() {
+        use HeadAction::*;
+        let all = [
+            Swap, Float, SplitRight, SplitDown, Close, PutBack, Hide, AddRight, AddLeft,
+        ];
+        for (i, a) in all.iter().enumerate() {
+            assert!(!all[..i].iter().any(|b| b.id() == a.id()), "{a:?} id");
+            assert!(crate::i18n::t(a.text_key()) != a.text_key(), "{a:?} text");
+        }
+    }
 
     #[test]
     fn every_refusal_has_its_own_text() {

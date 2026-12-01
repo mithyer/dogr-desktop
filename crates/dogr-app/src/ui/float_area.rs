@@ -3,16 +3,16 @@
 //! A floating terminal is a terminal drawn as a window over the whole terminal area of ONE tab, with a veil over the panes
 //! below. There is at most one at a time (the person's decision of 2026-12-01). It comes in two kinds:
 //!
-//! - **Lifted**: an ordinary pane that the person lifted out of its place with the bar's float button or "Float" in the
-//!   pane's menu (a right click). The place stays empty while it floats; the floating pane has a close mark on its line
-//!   that puts it back (and "Put back" in its menu).
+//! - **Lifted**: an ordinary pane that the person lifted out of its place with the float button on the pane's line.
+//!   The place stays empty while it floats; the floating pane's line has "Put back" and "Close" buttons (seen while the
+//!   pointer is on the line).
 //! - **Quick**: a new terminal that a quick-command button started: a shell, with the command typed into it. It is in no
 //!   space and no tab (the core labels it [`FLOAT_LABEL`], which keeps every list from showing it). It stays when the
-//!   program ends, so an error can be read; the menu of a right click on it has "Close" and "Add to pane area", which
-//!   makes it a pane at the right of the pane that was chosen.
+//!   program ends, so an error can be read; the buttons on its line are "Hide", "Add to right", "Add to left" (it
+//!   becomes a pane next to the pane that was chosen) and "Close".
 //!
 //! A float belongs to the tab it was made over: the window is only drawn while that tab is shown, and comes back with it.
-//! This file is a child module of `ui` so that it reaches the private fields of [`DogrApp`]; the pane line and its menu
+//! This file is a child module of `ui` so that it reaches the private fields of [`DogrApp`]; the pane line and its buttons
 //! are in `terminal_area.rs`, the editor of the quick commands is [`crate::quick_panel`].
 // TEST:world::tests[a_floating_terminal_is_kept_out_of_the_spaces]; quick::tests; drawing and clicking are checked in a
 // window (docs/design.md, "Floating terminals")
