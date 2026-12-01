@@ -725,10 +725,20 @@ The owner asked for three changes in the Machines and Spaces columns, then refin
 | Hide and show | `Float::minimized` (quick floats only; a lifted pane keeps its X). `float_area::minimize_float` sets it, `show_float` clears it; a hidden float is not drawn (`float_drawn()`) but stays attached (`ensure_attached` uses `float_here()`), so its program keeps running and its screen is current when it comes back. `quick_clicked(index)` shows the hidden float of that button, and when its tab is not the shown one it first chooses a pane of that tab. `Float::entry` remembers which quick command started it, so `owns_hidden_float(index)` can tell which button to draw bold (`FontWeight::SEMIBOLD`, text colour `foreground`). |
 | One float at a time | Unchanged: while a float exists, hidden or not, the other quick buttons stay greyed with the hint "Close the floating terminal first". A hidden float whose tab has gone is closed by `settle_float`, so it cannot outlive its tab. |
 | Dialog height | `pop_window::DIALOG_HEIGHT_SHARE` = 0.8: `dialog_size` limits the height to 80 % of the viewport; `pop_window()` in `ui.rs` passes no height limit of its own to a centred dialog. The content scrolls inside the dialog (`render_dialog`), with the toolkit's `Scrollbar` in `ScrollbarMode::Always` so that the bar does not fade away. Small dialogs keep their own height. |
-| Texts | One new key, `desktop.float.minimize` ("Hide (minimize)", twelve languages). |
+| Texts | One new key, `desktop.float.minimize` ("Hide (minimize)", twelve languages); replaced on 2026-12-02 by `desktop.float.hide` ("Hide"), see "Hide moved into the menu" below. |
 | Tests | `pop_window::tests[a_dialog_keeps_its_margin_to_the_window, a_dialog_takes_at_most_four_fifths_of_the_height]`. |
 | Checked in a real window | A quick float was hidden with the minus button, the quick button turned bold and dark, a click showed the float again with its output; the settings dialog grew and shrank with the window and showed its scroll bar. |
 | Limits | Only quick floats can be hidden. A hidden float does not feed the urgency list. |
+
+#### Hide moved into the menu (2026-12-02)
+
+| Item | Content |
+|---|---|
+| What the owner asked | The minus button at the top right of a quick terminal's window goes; the same function becomes an item of that window's menu. The owner left picture and name to us. |
+| Built | `pane_header` no longer draws the minus button, so the line of a quick window has nothing at its right end (a lifted pane's window keeps its close mark). The menu of a right click on a quick window (`pane_menu_pop`, the quick branch, `QUICK_MENU_WIDTH`) now starts with **Hide** (`Button::outline`, `IconName::Minus` as the old button, id `float-hide`) that calls `close_pop` and then `minimize_float`; below it Add to right, Add to left and Close as before. |
+| Why this picture and name | The minus is what the button looked like, and what people know from window title bars. "Hide" is one short word that fits the menu in every language (the old tooltip "Hide (minimize)" was too long for a row); the quick button of the bar still brings the window back. |
+| Texts | `desktop.float.hide` ("Hide", twelve languages) replaces `desktop.float.minimize` in `app-ios/Herdogr/l10n/strings.csv`. |
+| Checked in a real window | Scratch session, yazi from its quick button: the window's line has no button at the right end; a right click on it shows Hide (minus picture), Add to right, Add to left and Close; Hide hides the window (the yazi button turns bold) and a click on the yazi button shows the same window again with its screen intact. Not checked: lazygit's window (same code) and the label widths in the other eleven languages. |
 
 ### Notifications on this computer (2026-12-01)
 

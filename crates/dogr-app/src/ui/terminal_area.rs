@@ -40,15 +40,15 @@ const GRAB: f32 = DIVIDER + 2.0 * GAP;
 
 /// The height in pixels of the line on top of every pane (folder and branch).
 const PANE_HEAD: f32 = 22.0;
-/// The side in pixels of a small button at the right end of that line (the minimize button of a quick terminal's window,
-/// the "put back" mark of a lifted pane's window).
+/// The side in pixels of the small button at the right end of that line (the "put back" mark of a lifted pane's
+/// window).
 const HEAD_BUTTON: f32 = 20.0;
 /// The least width in pixels the branch keeps on that line (about eight letters) when the folder needs the room.
 const BRANCH_MIN: f32 = 56.0;
 /// The width in pixels of the menu a right click on a pane opens (five buttons, one above the other; the German and
 /// Russian names of the splits are the longest).
 pub(super) const PANE_MENU_WIDTH: f32 = 190.0;
-/// The width in pixels of the menu a right click on a quick terminal opens ("Add to right", "Add to left" and
+/// The width in pixels of the menu a right click on a quick terminal opens ("Hide", "Add to right", "Add to left" and
 /// "Close"): its rows are longer than the others, in some languages much longer.
 pub(super) const QUICK_MENU_WIDTH: f32 = 200.0;
 /// How opaque the accent is over a pane that waits to be picked for a swap, at rest and under the pointer, and over
@@ -842,6 +842,18 @@ impl DogrApp {
             return v_flex()
                 .p_2()
                 .gap_2()
+                // "Hide" (the minus picture, what the window's own minus button used to be): the window goes away, the
+                // terminal keeps running, and its quick button on the bar brings the window back.
+                .child(
+                    Button::new("float-hide")
+                        .outline()
+                        .icon(IconName::Minus)
+                        .label(t("desktop.float.hide"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.close_pop(cx);
+                            this.minimize_float(cx);
+                        })),
+                )
                 .child(
                     Button::new("float-add-right")
                         .outline()
@@ -985,7 +997,7 @@ impl DogrApp {
     /// window as a right click on its row in the workspace list); a click on the rest of the line only chooses the
     /// pane, like a click anywhere in it. The line has no button of its own (the actions are the bar's buttons and the
     /// menu of a right click on the pane, see [`Self::pane_menu_pop`]); only a floating window's pane has one at the
-    /// right end (minimize, or put back).
+    /// right end (the close mark of a lifted pane that puts it back).
     ///
     /// # Parameters
     /// - `address`: the pane.
@@ -1046,36 +1058,9 @@ impl DogrApp {
             this.open_info(pop, anchor, window, cx);
         });
         // A pane has no button on its line: its actions are the bar's buttons and the menu of a right click
-        // ([`Self::pane_menu_pop`]). Only the window of a floating terminal has one, at the right end of the line.
-        // A lifted pane, drawn in the floating window, has a close mark: it puts the pane back.
+        // ([`Self::pane_menu_pop`]). Only a lifted pane, drawn in the floating window, has one: a close mark at the
+        // right end of the line that puts the pane back. A quick terminal's window has none (its "Hide" is in its menu).
         let put_back = in_float && self.float_kind_of(address) == Some(FloatKind::Lifted);
-        // A quick terminal's window has a minus button: it hides the window (the terminal keeps running) and its quick
-        // button brings it back.
-        let minimize =
-            (in_float && self.float_kind_of(address) == Some(FloatKind::Quick)).then(|| {
-                div()
-                    .id(SharedString::from(format!("pane-minimize-{address}")))
-                    .size(self.ui(HEAD_BUTTON))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .text_color(p.muted)
-                    .hover(|s| s.bg(p.hover).text_color(p.foreground))
-                    .tip(
-                        self,
-                        cx,
-                        format!("pane-minimize-{address}"),
-                        t("desktop.float.minimize"),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.minimize_float(cx);
-                    }))
-                    .child(Icon::new(IconName::Minus).size_4())
-            });
         let put_back_button = put_back.then(|| {
             div()
                 .id(SharedString::from(format!("pane-put-back-{address}")))
@@ -1152,7 +1137,6 @@ impl DogrApp {
                             branch
                         })),
                 )
-                .children(minimize)
                 .children(put_back_button)
                 .into_any_element(),
         )
