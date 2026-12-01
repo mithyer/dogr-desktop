@@ -22,7 +22,7 @@ use crate::keys::key_bytes;
 use crate::paint::{GridFont, hsla_of, paint_frame, paint_marked, paint_wait};
 use crate::pictures::Decoded;
 use crate::scrollbar;
-use crate::settle::{Settle, Step};
+use crate::settle::{self, Settle, Step};
 use crate::vt::{Compression, Frame, Select, Theme, Vt, theme};
 use ghostty_sys::*;
 use gpui_kit::*;
@@ -321,6 +321,9 @@ pub struct TerminalView {
     settle: Option<Settle>,
     /// The task that ends `settle` and lights the blocks of the waiting mark (dropped with it).
     settle_task: Option<Task<()>>,
+    /// Whether the program wrote anything during the last wait (`None` before there was one): a program that
+    /// ignored the last size is not waited for long the next time (see [`settle::patience`]).
+    answers: Option<bool>,
     /// The screen kept on show while `settle` waits: how it looked before the program was told the new grid. A
     /// second grid told before the first redraw is in keeps the first picture, so a half-drawn screen never shows.
     frozen: Option<Painted>,
@@ -409,6 +412,7 @@ impl TerminalView {
             size_task: None,
             settle: None,
             settle_task: None,
+            answers: None,
             frozen: None,
             last_drawn: None,
             ink: hsla_of(theme().fg),
@@ -909,7 +913,7 @@ impl TerminalView {
         self.io.resize(grid.0, grid.1);
         self.resize_screen(grid.0, grid.1);
         if self.frozen.is_some() {
-            self.settle = Some(Settle::new(Instant::now()));
+            self.settle = Some(Settle::new(Instant::now(), settle::patience(self.answers)));
             self.settle_wake(cx);
         }
         cx.notify();
@@ -930,6 +934,7 @@ impl TerminalView {
                         let now = Instant::now();
                         match settle.step(now) {
                             Step::Reveal => {
+                                view.answers = Some(settle.answered());
                                 view.settle = None;
                                 view.frozen = None;
                                 cx.notify();
