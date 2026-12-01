@@ -61,8 +61,22 @@ tui.addChild(spinner);
 tui.start();
 tui.renderNow(true); // first full draw
 const payload = uniques[0].length;
+const mb = (n) => (n / 1e6).toFixed(2);
 let before = performance.now();
+let bytes0 = written;
 for (let i = 0; i < 20; i++) { spinner.setText(`working ${i}`); tui.renderNow(); }
 const per = (performance.now() - before) / 20;
-console.log(`images=${images} textLines=${textLines} (one picture = ${(payload / 1000).toFixed(0)} KB base64, ${(images * payload / 1e6).toFixed(0)} MB in all): one render after a spinner tick = ${per.toFixed(1)} ms, bytes written per render ~${Math.round(written / 21)}`);
+console.log(`images=${images} textLines=${textLines} (one picture = ${(payload / 1000).toFixed(0)} KB base64, ${(images * payload / 1e6).toFixed(0)} MB in all): one render after a spinner tick = ${per.toFixed(1)} ms, written per render ${mb((written - bytes0) / 20)} MB`);
+
+// A streaming answer that is taller than the screen: its top row sits above the viewport, so pi may repaint everything
+// (earendil-works/pi#9255). Reports how much it writes to the terminal per frame in that case.
+const tall = new Text("", 1, 0);
+tui.addChild(tall);
+before = performance.now();
+bytes0 = written;
+for (let i = 0; i < 6; i++) {
+  tall.setText(Array.from({ length: 80 + i }, (_, k) => `streaming line ${k} frame ${i}`).join("\n"));
+  tui.renderNow();
+}
+console.log(`a streaming tail taller than the screen: ${((performance.now() - before) / 6).toFixed(1)} ms per frame, written per frame ${mb((written - bytes0) / 6)} MB`);
 process.exit(0);

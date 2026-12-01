@@ -2104,6 +2104,46 @@ mod tests {
         }
     }
 
+    /// Manual check (run with `--release`): what the terminal itself pays when pi repaints a whole transcript that holds
+    /// many pictures, as it does every frame while a streaming answer is taller than the screen
+    /// (earendil-works/pi#9255). One such frame is `ESC[2J ESC[H ESC[3J` and every picture again. It prints the time of
+    /// one frame for a plain terminal and for the picture store; it asserts nothing (timings differ per machine):
+    /// `cargo test --release -p dogr-term a_full_repaint_of_a_picture_heavy_transcript -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "manual performance check, prints timings"]
+    fn a_full_repaint_of_a_picture_heavy_transcript() {
+        use std::time::Instant;
+        let png = noise_png(260, 260);
+        for count in [20u32, 100, 400] {
+            let mut frame = b"\x1b[2J\x1b[H\x1b[3J".to_vec();
+            for i in 0..count {
+                frame.extend_from_slice(&pi_like(&png, 1000 + i, 24, 10));
+            }
+            let (mut plain, unused) = pair("flood");
+            drop(unused);
+            let mut kept = crate::vt::Vt::new(120, 50);
+            assert!(kept.keep_pictures(options("flood-kept", MIN_ORIGINAL_BYTES)));
+            plain.resize(120, 50, 8, 16);
+            kept.resize(120, 50, 8, 16);
+            let time = |vt: &mut crate::vt::Vt| {
+                // The first frame stores the pictures; the later ones are repeats of the same pictures, as in real life.
+                vt.write(&frame);
+                let started = Instant::now();
+                for _ in 0..3 {
+                    vt.write(&frame);
+                    let _ = vt.frame();
+                }
+                started.elapsed() / 3
+            };
+            let plain_time = time(&mut plain);
+            let kept_time = time(&mut kept);
+            eprintln!(
+                "{count} pictures, {:.1} MB per frame: plain terminal {plain_time:?}, with the picture store {kept_time:?}",
+                frame.len() as f64 / 1e6
+            );
+        }
+    }
+
     #[test]
     fn a_picture_nobody_can_scroll_back_to_is_dropped() {
         let (_, mut kept) = pair("scrolled-out");
