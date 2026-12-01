@@ -28,6 +28,7 @@ use crate::reorder::{Carried, Over};
 use crate::session::{self, Backend};
 use crate::settings::{self, SessionKind, Settings};
 use crate::settings_panel::{PanelState, SettingsEvent, SettingsPanel, ThemeRow};
+use crate::size_note::SizeNotes;
 use crate::split;
 use crate::store::{self, Store};
 use crate::unseen::Unseen;
@@ -346,6 +347,12 @@ pub struct DogrApp {
     note: Option<(String, &'static str)>,
     /// The wait before the note goes away; dropping it cancels the wait, so a newer note starts a full turn.
     note_task: Option<Task<()>>,
+    /// The panes whose terminal the core keeps at another size than this window's grid, and for how long
+    /// (see `size_note.rs`): another window was active last and set the size. Filled once per frame.
+    size_notes: SizeNotes,
+    /// When the next look at `size_notes` is due and the wait that makes it: a difference shows its note only after
+    /// it has lasted a while, and nothing else would draw the window then. Dropping it cancels the wait.
+    size_wake: Option<(std::time::Instant, Task<()>)>,
     /// The first column that is drawn, which carries the window buttons (see `ui/chrome_area.rs`); set every frame.
     first_column: layout::First,
     /// The room the window buttons take from the left edge of the first column, in logical pixels (0 off macOS and in
@@ -554,6 +561,8 @@ impl DogrApp {
             hover_task: None,
             note: None,
             note_task: None,
+            size_notes: SizeNotes::default(),
+            size_wake: None,
             first_column: layout::First::Machines,
             lights: 0.0,
             drag_from: None,
@@ -2477,6 +2486,7 @@ impl Render for DogrApp {
         // A wait for the second pane of a swap ends when its tab or its panes are gone.
         self.settle_swap();
         self.settle_preview();
+        self.look_at_sizes(cx);
         let p = self.palette.clone();
         div()
             .size_full()

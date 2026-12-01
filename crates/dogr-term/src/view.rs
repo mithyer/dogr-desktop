@@ -59,6 +59,16 @@ pub trait TerminalIo {
     /// # Parameters
     /// - `cols`, `rows`: the new size in cells.
     fn resize(&self, cols: u16, rows: u16);
+    /// The view gained or lost the keyboard focus (and so does the whole window when it is activated or put
+    /// behind another one). A program that several windows show takes the size of the window that was active last,
+    /// and "gained focus" counts as being active, so a window that is only looked at and clicked away from the keys
+    /// still takes the size back. The default does nothing.
+    ///
+    /// # Parameters
+    /// - `focused`: true when the view has the focus now.
+    fn focus(&self, focused: bool) {
+        let _ = focused;
+    }
     /// One cell is now this many device pixels. The view calls it before [`TerminalIo::resize`] whenever the cell
     /// changes (first paint, font size, moving to a screen with another scale), so a program that asks how big a
     /// cell is (to size a picture) gets the answer of this screen. The default does nothing.
@@ -324,6 +334,9 @@ pub struct TerminalView {
     io: Rc<dyn TerminalIo>,
     /// Keyboard focus of the view.
     focus: FocusHandle,
+    /// The listeners that tell the program when the focus comes and goes (see [`TerminalIo::focus`]). They need the
+    /// window, which the constructor does not have, so the first frame makes them; empty until then.
+    focus_listeners: Vec<Subscription>,
     /// The font the screen is drawn with.
     font: GridFont,
     /// Space around the screen, in logical pixels.
@@ -433,6 +446,7 @@ impl TerminalView {
             vt,
             io,
             focus: cx.focus_handle(),
+            focus_listeners: Vec::new(),
             font,
             padding: px(padding),
             background: hsla_of(theme().bg),
@@ -479,6 +493,45 @@ impl TerminalView {
     /// The keyboard focus handle, to focus the view from outside.
     pub fn focus_handle(&self) -> &FocusHandle {
         &self.focus
+    }
+
+    /// Makes this window the one that sets the size of a program that several windows show (herdr-core lets the
+    /// window that was active last decide): the program is told this view's grid at once. A window size that still
+    /// waits to rest is told when it has.
+    ///
+    /// Called by a click on the screen, and by the app when the person asks for it (the note that says another
+    /// window has set the size).
+    // TEST: none; checked in a real window (docs/design.md, "Several windows on one terminal")
+    pub fn take_size(&mut self) {
+        self.io.resize(self.vt.cols, self.vt.rows);
+        self.size.told_now((self.vt.cols, self.vt.rows));
+    }
+
+    /// Makes the listeners that tell the program when the focus comes and goes ([`TerminalIo::focus`]). Done once,
+    /// at the first frame, because it needs the window.
+    ///
+    /// herdr-core counts "gained focus" as being active, so the size the program gets follows the window the person
+    /// looks at, with no click or key needed. A window that is put behind another one counts as losing it.
+    ///
+    /// # Parameters
+    /// - `window`: the window the view is in.
+    /// - `cx`: the view context.
+    // TEST: none; checked in a real window (docs/design.md, "Several windows on one terminal")
+    fn wire_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus_listeners.is_empty() {
+            return;
+        }
+        let this = cx.weak_entity();
+        let gained = window.on_focus_in(&self.focus, cx, {
+            let this = this.clone();
+            move |_, cx| {
+                let _ = this.update(cx, |view, _| view.io.focus(true));
+            }
+        });
+        let lost = window.on_focus_out(&self.focus, cx, move |_, _, cx| {
+            let _ = this.update(cx, |view, _| view.io.focus(false));
+        });
+        self.focus_listeners = vec![gained, lost];
     }
     /// Frames painted so far.
     pub fn painted(&self) -> u64 {
@@ -945,10 +998,8 @@ impl TerminalView {
         if self.bar_drag.is_some() {
             return;
         }
-        // A program shared with other windows takes the size of the one used last: say what this one has (at once;
-        // a window size that still waits to rest is told when it has).
-        self.io.resize(self.vt.cols, self.vt.rows);
-        self.size.told_now((self.vt.cols, self.vt.rows));
+        // A program shared with other windows takes the size of the one used last: say what this one has.
+        self.take_size();
         // While the old picture waits for the program's redraw, the screen under the pointer is not the one the
         // cells of the screen state describe: no report to the program, no selection, no picture click.
         if self.frozen.is_some() {
@@ -1595,6 +1646,7 @@ impl EntityInputHandler for TerminalView {
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
+        self.wire_focus(window, cx);
         // The thumb shows only for a few seconds after the history moved (or while it is held), then fades away.
         let shown = self.bar_alpha();
         if shown > 0.0 && shown < 1.0 {

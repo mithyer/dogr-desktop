@@ -617,6 +617,85 @@ impl DogrApp {
         }
     }
 
+    /// The grid the core says a terminal has now: its pane in a space, or a floating terminal.
+    ///
+    /// # Parameters
+    /// - `address`: the terminal's address.
+    ///
+    /// # Returns
+    /// Columns and rows, or `None` when the terminal is not listed or the core gave no size.
+    fn core_grid(&self, address: &str) -> Option<(u16, u16)> {
+        let world = &self.model.world;
+        let pane = world.pane(address).or_else(|| {
+            world
+                .floats
+                .iter()
+                .map(|f| &f.pane)
+                .find(|p| p.address == address)
+        })?;
+        (pane.cols > 0 && pane.rows > 0).then_some((pane.cols, pane.rows))
+    }
+
+    /// Compares the size the core gives each terminal on show with the grid of this window's view, once per frame
+    /// (see [`crate::size_note`]), and makes sure the window is drawn again when a difference has lasted long enough
+    /// for its note to show.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context (the wait runs on it).
+    // TEST:size_note::tests (the rule); drawn and clicked in a real window (docs/design.md, "Several windows on one terminal")
+    pub(super) fn look_at_sizes(&mut self, cx: &mut Context<Self>) {
+        let mut addresses = self.shown_panes();
+        addresses.extend(
+            self.model
+                .world
+                .floats
+                .iter()
+                .map(|f| f.pane.address.clone()),
+        );
+        let looks: Vec<_> = addresses
+            .into_iter()
+            .filter_map(|address| {
+                let view = self.panes.get(&address)?.view.read(cx);
+                let here = (view.vt.cols, view.vt.rows);
+                let core = self.core_grid(&address);
+                Some((address, core, here))
+            })
+            .collect();
+        let Some(wait) = self.size_notes.look(looks, Instant::now()) else {
+            return;
+        };
+        // A wait that is already set and ends sooner stays: when it ends the window is drawn and this runs again.
+        let due = Instant::now() + wait;
+        if self.size_wake.as_ref().is_some_and(|(at, _)| *at <= due) {
+            return;
+        }
+        self.size_wake = Some((
+            due,
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |app, cx| {
+                    app.size_wake = None;
+                    cx.notify();
+                });
+            }),
+        ));
+    }
+
+    /// The person clicked the note "another window sets the size": this window's grid is told to the program, which
+    /// makes this window the one the core follows, and the note goes away at once.
+    ///
+    /// # Parameters
+    /// - `address`: the pane that showed the note.
+    /// - `cx`: the view context.
+    // TEST:size_note::tests[forgetting_a_pane_hides_its_note_and_restarts_the_wait]; clicked in a real window
+    fn take_pane_size(&mut self, address: &str, cx: &mut Context<Self>) {
+        if let Some(terminal) = self.panes.get(address) {
+            terminal.view.update(cx, |view, _| view.take_size());
+        }
+        self.size_notes.forget(address);
+        cx.notify();
+    }
+
     /// Ends the wait of a swap when it cannot go on: the pane it started from is no longer on screen (another tab or
     /// space was chosen, the pane closed) or the tab has fewer than two panes. Called at every frame.
     pub(super) fn settle_swap(&mut self) {
@@ -1072,6 +1151,43 @@ impl DogrApp {
                             .child(t(key)),
                     )
             });
+        // The note "another window sets the size": a small bubble at the bottom right of the screen. The strip around it
+        // takes no click (as the "Copied" note); the bubble itself does, and a click makes this window the one the
+        // core follows. The colours are the hover hints' (rule 5: from the theme).
+        let size_note = terminal
+            .and_then(|_| self.size_notes.shown(address, Instant::now()))
+            .map(|(cols, rows)| {
+                let (fill, ink) = crate::hover_tip::bubble_colours(p.background, p.foreground);
+                let pane = address.to_owned();
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(self.ui(COPIED_GAP))
+                    .px_2()
+                    .flex()
+                    .justify_end()
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("size-note-{address}")))
+                            .px_3()
+                            .py_1()
+                            .rounded_md()
+                            .bg(fill)
+                            .text_color(ink)
+                            .text_sm()
+                            .cursor_pointer()
+                            .occlude()
+                            .child(tf("desktop.pane.sizeElsewhere", &[&cols, &rows]))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.take_pane_size(&pane, cx);
+                                }),
+                            ),
+                    )
+            });
         let veil = (ring && !focused).then(|| {
             div()
                 .absolute()
@@ -1151,6 +1267,7 @@ impl DogrApp {
                         .relative()
                         .child(screen)
                         .children(copied)
+                        .children(size_note)
                         .children(terminal.and_then(|terminal| terminal.problem.clone()).map(
                             |problem| {
                                 div()

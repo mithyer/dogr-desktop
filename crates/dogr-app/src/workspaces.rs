@@ -843,6 +843,8 @@ mod tests {
             title: String::new(),
             command: String::new(),
             since_ms: 0,
+            cols: 0,
+            rows: 0,
         }
     }
 

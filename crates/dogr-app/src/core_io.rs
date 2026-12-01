@@ -72,6 +72,10 @@ impl TerminalIo for CoreIo {
     fn resize(&self, cols: u16, rows: u16) {
         self.core.resize(self.channel, cols, rows);
     }
+    fn focus(&self, focused: bool) {
+        // The core counts "gained focus" as being active, which gives this window the size of a shared terminal.
+        self.core.focus(self.channel, focused);
+    }
     fn cell_size(&self, width: u32, height: u32) {
         // Only the cell: the core keeps the colours it was given at attach (none yet, see docs/design.md).
         self.core

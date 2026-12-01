@@ -129,6 +129,11 @@ pub struct Pane {
     /// When the program last said what it does, else when the terminal started: milliseconds since the epoch, 0 when the
     /// core gave neither. The age text of a pane row counts from it.
     pub since_ms: u64,
+    /// The columns of the terminal's grid as the core has it now (the window that was active last sets it), or 0 when
+    /// the core did not say. The note "another window sets the size" compares it with this window's grid.
+    pub cols: u16,
+    /// The rows of the terminal's grid as the core has it now, or 0 when the core did not say.
+    pub rows: u16,
 }
 
 /// One tab of a space: the panes that share a `herdr.tab` label.
@@ -397,6 +402,15 @@ fn to_pane(terminal: &Value) -> Pane {
         since_ms: terminal["status_ms"]
             .as_u64()
             .or_else(|| terminal["created_ms"].as_u64())
+            .unwrap_or(0),
+        // The core's current grid; a missing or absurd number counts as unknown.
+        cols: terminal["cols"]
+            .as_u64()
+            .and_then(|n| u16::try_from(n).ok())
+            .unwrap_or(0),
+        rows: terminal["rows"]
+            .as_u64()
+            .and_then(|n| u16::try_from(n).ok())
             .unwrap_or(0),
     }
 }
@@ -830,6 +844,27 @@ mod tests {
             (pane.agent, pane.status),
             (SHELL_AGENT, AgentStatus::Unknown)
         );
+    }
+
+    #[test]
+    fn a_pane_keeps_the_grid_the_core_reports() {
+        let mut t = term("t1", "sp1", "tb1");
+        t["cols"] = json!(132);
+        t["rows"] = json!(43);
+        let pane = &build_spaces(&[t], None, None)[0].tabs[0].panes[0];
+        assert_eq!((pane.cols, pane.rows), (132, 43));
+    }
+
+    #[test]
+    fn a_missing_or_absurd_grid_counts_as_unknown() {
+        // No size at all (an older core), and a number that does not fit a grid.
+        let mut t = term("t1", "sp1", "tb1");
+        let plain = build_spaces(&[t.clone()], None, None)[0].tabs[0].panes[0].clone();
+        assert_eq!((plain.cols, plain.rows), (0, 0));
+        t["cols"] = json!(70000);
+        t["rows"] = json!(-3);
+        let odd = &build_spaces(&[t], None, None)[0].tabs[0].panes[0];
+        assert_eq!((odd.cols, odd.rows), (0, 0));
     }
 
     #[test]
