@@ -9,6 +9,7 @@
 //! twelve language names are the languages' own names (data, not UI text), the same as the iOS app shows.
 // TEST:settings_panel::tests (this file)
 use crate::i18n::{LANGUAGES, t, tf};
+use crate::notify::{self, Field, Rules};
 use crate::palette::Palette;
 use crate::session::{CoreVersions, Upgrade};
 use crate::settings::{
@@ -22,6 +23,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::searchable_list::SearchableListItem;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, IconName, IndexPath, h_flex, v_flex};
 use gpui_kit::*;
 
@@ -38,6 +40,8 @@ pub enum SettingsEvent {
     FontSize(f32),
     /// The person asked for another interface scale, in percent.
     UiScale(u32),
+    /// The person changed the notification rules (the whole new set; the window keeps it tidy and saves it).
+    Notify(Rules),
     /// The person picked which herdr-core to use.
     Session(SessionKind),
     /// The person typed the name of the session of their own herdr-core (already cleaned by
@@ -390,6 +394,101 @@ impl SettingsPanel {
     fn hint(&self, text: SharedString) -> Div {
         div().text_xs().text_color(self.palette.muted).child(text)
     }
+
+    /// A switch that changes one flag of the notification rules.
+    ///
+    /// # Parameters
+    /// - `id`: the element id.
+    /// - `label`: the words beside the switch (none for a bare switch).
+    /// - `rules`: the rules now.
+    /// - `get`: reads the flag from the rules.
+    /// - `set`: writes the flag into a copy of the rules.
+    /// - `cx`: the panel's context.
+    // TEST:notify[a_step_stops_at_the_limit_and_the_clock_goes_round]
+    fn notify_switch(
+        &self,
+        id: &'static str,
+        label: Option<SharedString>,
+        rules: Rules,
+        get: fn(&Rules) -> bool,
+        set: fn(&mut Rules, bool),
+        cx: &mut Context<Self>,
+    ) -> Switch {
+        let switch = Switch::new(id).checked(get(&rules)).on_click(cx.listener(
+            move |_, checked: &bool, _, cx| {
+                let mut next = rules;
+                set(&mut next, *checked);
+                cx.emit(SettingsEvent::Notify(next));
+            },
+        ));
+        match label {
+            Some(label) => switch.label(label),
+            None => switch,
+        }
+    }
+
+    /// A line with a name on the left and, on the right, a number with a minus and a plus.
+    ///
+    /// # Parameters
+    /// - `id`: the base of the two buttons' ids.
+    /// - `name`: what the number is.
+    /// - `value`: the number as shown.
+    /// - `field`: which number of the rules the buttons change.
+    /// - `rules`: the rules now.
+    /// - `cx`: the panel's context.
+    // TEST:notify[a_step_stops_at_the_limit_and_the_clock_goes_round]
+    fn notify_stepper(
+        &self,
+        id: &'static str,
+        name: SharedString,
+        value: SharedString,
+        field: Field,
+        rules: Rules,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        // The rules after each button; `None` at the limit, which disables the button.
+        let less = rules.step(field, false);
+        let more = rules.step(field, true);
+        h_flex()
+            .justify_between()
+            .items_center()
+            .gap_2()
+            .text_sm()
+            .child(div().text_color(self.palette.muted).child(name))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        Button::new(SharedString::from(format!("{id}-less")))
+                            .icon(IconName::Minus)
+                            .disabled(less.is_none())
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                if let Some(next) = less {
+                                    cx.emit(SettingsEvent::Notify(next));
+                                }
+                            })),
+                    )
+                    .child(
+                        div()
+                            .min_w(px(64.0))
+                            .flex()
+                            .justify_center()
+                            .text_color(self.palette.foreground)
+                            .child(value),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("{id}-more")))
+                            .icon(IconName::Plus)
+                            .disabled(more.is_none())
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                if let Some(next) = more {
+                                    cx.emit(SettingsEvent::Notify(next));
+                                }
+                            })),
+                    ),
+            )
+    }
 }
 
 impl Render for SettingsPanel {
@@ -517,6 +616,122 @@ impl Render for SettingsPanel {
                     &state.shortcuts[2],
                 ],
             )));
+        // Notifications: the main switch; when it is on, the rules of the iOS notification page (needs you, finished, a
+        // wait, reminders, quiet hours) applied by this computer.
+        let rules = state.settings.notify;
+        let mut notifications = v_flex().gap_2().child(
+            h_flex()
+                .justify_between()
+                .items_center()
+                .child(self.heading(t("notify.title")))
+                .child(self.notify_switch(
+                    "notify-on",
+                    None,
+                    rules,
+                    |r| r.on,
+                    |r, on| r.on = on,
+                    cx,
+                )),
+        );
+        if rules.on {
+            let seconds = |n: u32| tf("notify.seconds %lld", &[&n]);
+            notifications = notifications
+                .child(self.hint(t("desktop.notify.explain")))
+                .child(self.notify_switch(
+                    "notify-blocked",
+                    Some(t("notify.event.blocked")),
+                    rules,
+                    |r| r.blocked.on,
+                    |r, on| r.blocked.on = on,
+                    cx,
+                ))
+                .children(rules.blocked.on.then(|| {
+                    self.notify_stepper(
+                        "notify-blocked-still",
+                        t("desktop.notify.still"),
+                        seconds(rules.blocked.still_sec),
+                        Field::BlockedStill,
+                        rules,
+                        cx,
+                    )
+                }))
+                .child(self.notify_switch(
+                    "notify-done",
+                    Some(t("notify.event.done")),
+                    rules,
+                    |r| r.done.on,
+                    |r, on| r.done.on = on,
+                    cx,
+                ))
+                .children(rules.done.on.then(|| {
+                    self.notify_stepper(
+                        "notify-done-still",
+                        t("desktop.notify.still"),
+                        seconds(rules.done.still_sec),
+                        Field::DoneStill,
+                        rules,
+                        cx,
+                    )
+                }))
+                .child(self.hint(t("desktop.notify.still.hint")))
+                .child(self.notify_switch(
+                    "notify-repeat",
+                    Some(t("notify.repeat")),
+                    rules,
+                    |r| r.repeat.on,
+                    |r, on| r.repeat.on = on,
+                    cx,
+                ))
+                .children(rules.repeat.on.then(|| {
+                    v_flex()
+                        .gap_2()
+                        .child(self.notify_stepper(
+                            "notify-every",
+                            t("notify.repeat.every"),
+                            tf("notify.minutes %lld", &[&rules.repeat.every_min]),
+                            Field::RepeatEvery,
+                            rules,
+                            cx,
+                        ))
+                        .child(self.notify_stepper(
+                            "notify-count",
+                            t("notify.repeat.count"),
+                            tf("notify.times %lld", &[&rules.repeat.count]),
+                            Field::RepeatCount,
+                            rules,
+                            cx,
+                        ))
+                }))
+                .child(self.notify_switch(
+                    "notify-quiet",
+                    Some(t("notify.quiet")),
+                    rules,
+                    |r| r.quiet.on,
+                    |r, on| r.quiet.on = on,
+                    cx,
+                ))
+                .children(rules.quiet.on.then(|| {
+                    v_flex()
+                        .gap_2()
+                        .child(self.notify_stepper(
+                            "notify-from",
+                            t("notify.quiet.from"),
+                            SharedString::from(notify::clock_text(rules.quiet.from_min)),
+                            Field::QuietFrom,
+                            rules,
+                            cx,
+                        ))
+                        .child(self.notify_stepper(
+                            "notify-to",
+                            t("notify.quiet.to"),
+                            SharedString::from(notify::clock_text(rules.quiet.to_min)),
+                            Field::QuietTo,
+                            rules,
+                            cx,
+                        ))
+                }))
+                .child(self.hint(t("desktop.notify.system")));
+        }
         let chosen = state.settings.session;
         let session = v_flex()
             .gap_2()
@@ -647,6 +862,7 @@ impl Render for SettingsPanel {
             .child(language)
             .child(ui_scale)
             .child(text_size)
+            .child(notifications)
             .child(session)
             .child(core)
             .children(

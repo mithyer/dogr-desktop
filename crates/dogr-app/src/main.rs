@@ -83,6 +83,8 @@ fn main() {
         .with_assets(dogr_app::icons::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            // The name the system shows for the app's notifications (the bundle's own name wins on macOS).
+            cx.set_app_identity("dev.dogr.desktop", "Dogr");
             cx.text_system()
                 .add_fonts(vec![
                     Cow::Borrowed(fonts::REGULAR),

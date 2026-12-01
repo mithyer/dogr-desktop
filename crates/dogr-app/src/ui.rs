@@ -61,6 +61,7 @@ mod float_area;
 mod groups_area;
 mod hover_area;
 mod new_area;
+mod notify_area;
 mod preview_area;
 mod spaces_area;
 mod terminal_area;
@@ -315,6 +316,14 @@ pub struct DogrApp {
     reorder_over: Option<Over>,
     /// Keeps the timer that refreshes the git facts alive.
     _git_timer: Option<Task<()>>,
+    /// What the notification rules remember about each agent pane (see `ui/notify_area.rs`).
+    tracker: crate::notify::Tracker,
+    /// Whether the window was the one in front at the last draw (the chosen pane is only "looked at" then).
+    window_active: bool,
+    /// The origin of the clock the notification rules count on (they only need a clock that goes forward).
+    clock: std::time::Instant,
+    /// Keeps the once-a-second look of the notifications alive.
+    _notify_timer: Option<Task<()>>,
     /// The workspaces list shows only what needs the person (the header's bell switch). In memory only.
     only_needs: bool,
     /// The order of the urgency list while the pointer rests over it (the list holds still so a row does not move under a
@@ -527,6 +536,10 @@ impl DogrApp {
             group_form: None,
             reorder_over: None,
             _git_timer: None,
+            tracker: crate::notify::Tracker::new(),
+            window_active: false,
+            clock: std::time::Instant::now(),
+            _notify_timer: None,
             only_needs: false,
             held: RefCell::new(Vec::new()),
             list_hover: Rc::new(Cell::new(false)),
@@ -540,6 +553,8 @@ impl DogrApp {
         };
         // A quick terminal is ended when the app quits (nothing could show it any more).
         Self::end_float_on_quit(cx);
+        // A click on a system notification brings the app to the front on its pane.
+        Self::listen_to_notifications(cx);
         match backend {
             Ok(backend) => {
                 app.model = Model::new(backend.first);
@@ -565,6 +580,7 @@ impl DogrApp {
                 }));
                 app.ensure_attached(cx);
                 app.start_git_timer(cx);
+                app.start_notify_timer(cx);
                 // A scratch core starts empty: give the window a first shell so it never opens blank. The owner's own
                 // core is never given a terminal unasked.
                 if app.scratch && app.model.world.machines.iter().all(|m| m.pane_count() == 0) {
@@ -820,8 +836,8 @@ impl DogrApp {
 
     /// The view of the chosen pane's terminal, once it is attached.
     fn chosen_view(&self) -> Option<&Entity<TerminalView>> {
-        // A floating window over the shown tab takes the keyboard.
-        if let Some(float) = self.float_here()
+        // A floating window over the shown tab takes the keyboard (a hidden one does not).
+        if let Some(float) = self.float_drawn()
             && !float.address.is_empty()
         {
             return self.panes.get(&float.address).map(|pane| &pane.view);
@@ -1159,6 +1175,11 @@ impl DogrApp {
             }
             SettingsEvent::FontSize(size) => self.set_font_size(*size, cx),
             SettingsEvent::UiScale(percent) => self.set_ui_scale(*percent, cx),
+            SettingsEvent::Notify(rules) => {
+                // The panel only offers steps in range, but a stored value is cleaned the same way on load.
+                self.settings.notify = (*rules).valid();
+                self.save_settings();
+            }
             SettingsEvent::Session(kind) => {
                 self.settings.session = *kind;
                 self.save_settings();
@@ -1466,7 +1487,11 @@ impl DogrApp {
         )
         .width(width)
         // The pages grow with the interface scale; the window still caps the height (and the page scrolls past it).
-        .max_height(self.scaled(POP_MAX_HEIGHT))
+        .max_height(if self.pop_centered() {
+            f32::MAX
+        } else {
+            self.scaled(POP_MAX_HEIGHT)
+        })
         .arrow(side);
         // Forms and questions open in the middle of the window, not next to the element that was pressed.
         Some(if self.pop_centered() {
@@ -2342,6 +2367,8 @@ impl Render for DogrApp {
             window.set_rem_size(rem);
         }
         self.viewport = window.viewport_size();
+        // The notification rules stay silent about the pane in front of the person; a window that is not in front is not looked at.
+        self.window_active = window.is_window_active();
         // Give the chosen terminal the keyboard once it exists; while the add panel is open its inputs keep it, and
         // while a picture is shown big it keeps it.
         // A pop window that was opened without a window at hand (the answer of a check) takes the keyboard now, so that

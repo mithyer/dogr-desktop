@@ -79,6 +79,12 @@ pub(super) struct Float {
     /// A quick terminal that is being made a pane (its labels are being written): it stays drawn until the world lists
     /// it in the tab.
     pub(super) adopting: bool,
+    /// Whether the window is hidden by its minus button: the terminal stays alive and attached, only the window is not
+    /// drawn, and the quick button that made it shows it again.
+    pub(super) minimized: bool,
+    /// The quick command that made it (a lifted pane has none); its button shows that the window is hidden, and a click
+    /// on that button brings the window back.
+    pub(super) entry: Option<QuickCommand>,
 }
 
 impl DogrApp {
@@ -91,6 +97,91 @@ impl DogrApp {
         self.float
             .as_ref()
             .filter(|f| f.machine == shown.machine && f.tab == shown.key)
+    }
+
+    /// The floating window that is on the screen now: the one made over the tab that is shown, unless it is hidden by its
+    /// minus button.
+    ///
+    /// # Returns
+    /// The float, or `None` when there is none, it belongs to another tab or it is hidden.
+    pub(super) fn float_drawn(&self) -> Option<&Float> {
+        self.float_here().filter(|f| !f.minimized)
+    }
+
+    /// Hides the floating window (the minus button of its line): the terminal goes on running in the background and
+    /// stays attached, so what it prints is not lost; its quick button shows the window again.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    // TEST:checked in a window (docs/design.md, "Hiding a floating window")
+    pub(super) fn minimize_float(&mut self, cx: &mut Context<Self>) {
+        let Some(float) = self.float.as_mut() else {
+            return;
+        };
+        if float.kind != FloatKind::Quick || float.address.is_empty() {
+            return;
+        }
+        float.minimized = true;
+        // The keyboard goes back to the pane that was chosen.
+        self.focus_pending = true;
+        cx.notify();
+    }
+
+    /// Shows a hidden floating window again. When it was made over another tab, that tab is shown first (its first pane is
+    /// chosen), because a window only ever floats over its own tab.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    pub(super) fn show_float(&mut self, cx: &mut Context<Self>) {
+        let Some((machine, tab)) = self
+            .float
+            .as_ref()
+            .filter(|f| f.minimized)
+            .map(|f| (f.machine.clone(), f.tab.clone()))
+        else {
+            return;
+        };
+        let here = self
+            .shown()
+            .is_some_and(|s| s.machine == machine && s.key == tab);
+        if !here {
+            // A tab that is gone has no first pane: the window stays hidden (the next world clears it, see `settle_float`).
+            let Some(first) = self.panes_of(&machine, &tab).into_iter().next() else {
+                return;
+            };
+            self.model.select_pane(&first);
+        }
+        if let Some(float) = self.float.as_mut() {
+            float.minimized = false;
+        }
+        self.focus_pending = true;
+        cx.notify();
+    }
+
+    /// What a click on a quick button does: brings back the hidden window that this very button made, or starts the
+    /// command.
+    ///
+    /// # Parameters
+    /// - `index`: which quick command (its place in the settings list).
+    /// - `cx`: the view context.
+    pub(super) fn quick_clicked(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.owns_hidden_float(index) {
+            self.show_float(cx);
+        } else {
+            self.start_quick(index, cx);
+        }
+    }
+
+    /// Whether the floating window that is hidden now was made by this quick button.
+    ///
+    /// # Parameters
+    /// - `index`: which quick command (its place in the settings list).
+    fn owns_hidden_float(&self, index: usize) -> bool {
+        self.float
+            .as_ref()
+            .filter(|f| f.minimized && f.kind == FloatKind::Quick)
+            .and_then(|f| f.entry.as_ref())
+            .is_some_and(|entry| self.settings.quick.get(index) == Some(entry))
     }
 
     /// Whether this terminal is the floating one (whatever tab is shown). Its screen is kept attached.
@@ -149,6 +240,8 @@ impl DogrApp {
             seen: true,
             since: Instant::now(),
             adopting: false,
+            minimized: false,
+            entry: None,
         });
         self.swapping = None;
         self.close_preview_now();
@@ -251,6 +344,8 @@ impl DogrApp {
             seen: false,
             since: Instant::now(),
             adopting: false,
+            minimized: false,
+            entry: Some(entry.clone()),
         });
         self.swapping = None;
         self.close_preview_now();
@@ -582,6 +677,18 @@ impl DogrApp {
             }
             return;
         }
+        // A window that is hidden can outlive its tab (the tab was closed meanwhile): nothing could show it again and
+        // its button would stay off, so it ends with its terminal. A machine that is away is not a closed tab.
+        let tab_gone = self.float.as_ref().is_some_and(|f| {
+            f.kind == FloatKind::Quick
+                && !f.adopting
+                && self.model.machine(&f.machine).is_some()
+                && self.panes_of(&f.machine, &f.tab).is_empty()
+        });
+        if tab_gone {
+            self.close_float(cx);
+            return;
+        }
         let Some(float) = self.float.as_mut() else {
             return;
         };
@@ -620,7 +727,7 @@ impl DogrApp {
     /// # Returns
     /// The overlay, or `None` when there is no float or it belongs to another tab.
     pub(super) fn float_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let float = self.float_here()?;
+        let float = self.float_drawn()?;
         let p = &self.palette;
         let inner = if float.address.is_empty() {
             self.blank(t("common.loading"))
@@ -669,7 +776,18 @@ impl DogrApp {
             .quick
             .iter()
             .enumerate()
-            .map(|(index, entry)| self.quick_button(index, entry, can_run && !busy, busy, cx))
+            .map(|(index, entry)| {
+                // The button of a hidden window can always be pressed (it shows the window); the others wait for it.
+                let hidden = self.owns_hidden_float(index);
+                self.quick_button(
+                    index,
+                    entry,
+                    hidden || (can_run && !busy),
+                    busy && !hidden,
+                    hidden,
+                    cx,
+                )
+            })
             .collect();
         let edit = div()
             .id("quick-edit")
@@ -705,6 +823,8 @@ impl DogrApp {
     /// - `entry`: the command.
     /// - `enabled`: whether a click starts it.
     /// - `busy`: whether it is off because a floating terminal exists (the hint then says to close it first).
+    /// - `hidden`: whether the floating window this button made is hidden: the name is then bold and dark, and a click
+    ///   shows the window.
     /// - `cx`: the view context.
     fn quick_button(
         &self,
@@ -712,6 +832,7 @@ impl DogrApp {
         entry: &QuickCommand,
         enabled: bool,
         busy: bool,
+        hidden: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = &self.palette;
@@ -722,7 +843,13 @@ impl DogrApp {
         } else {
             SharedString::from(entry.command.clone())
         };
-        let ink = if enabled { p.muted } else { p.dim };
+        let ink = if hidden {
+            p.foreground
+        } else if enabled {
+            p.muted
+        } else {
+            p.dim
+        };
         let side = self.ui(QUICK_ICON);
         let picture = match programs::program_for(entry.program()) {
             Some(program) => crate::icons::program_icon(program, side, ink),
@@ -754,12 +881,18 @@ impl DogrApp {
                     .truncate()
                     .child(entry.label()),
             );
+        // A hidden window shows in its button: bold, in the dark colour.
+        let base = if hidden {
+            base.font_weight(FontWeight::SEMIBOLD)
+        } else {
+            base
+        };
         if enabled {
             base.hover(|s| s.bg(p.hover).text_color(p.foreground))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    this.start_quick(index, cx);
+                    this.quick_clicked(index, cx);
                 }))
         } else {
             base

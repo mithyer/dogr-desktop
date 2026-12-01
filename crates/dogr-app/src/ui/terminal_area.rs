@@ -159,7 +159,7 @@ impl DogrApp {
     /// # Parameters
     /// - `machine`: the machine's key.
     /// - `key`: the tab's key in the store.
-    fn panes_of(&self, machine: &str, key: &str) -> Vec<String> {
+    pub(super) fn panes_of(&self, machine: &str, key: &str) -> Vec<String> {
         let Some(machine) = self.model.machine(machine) else {
             return Vec::new();
         };
@@ -763,6 +763,33 @@ impl DogrApp {
         let lit = menu_open || self.swapping.as_deref() == Some(address);
         // A lifted pane, drawn in the floating window, has a close mark in place of the "more" button: it puts the pane back.
         let put_back = in_float && self.float_kind_of(address) == Some(FloatKind::Lifted);
+        // A quick terminal's window has a minus button in front of its "more" button: it hides the window (the terminal
+        // keeps running) and its quick button brings it back.
+        let minimize =
+            (in_float && self.float_kind_of(address) == Some(FloatKind::Quick)).then(|| {
+                div()
+                    .id(SharedString::from(format!("pane-minimize-{address}")))
+                    .size(self.ui(MORE_BUTTON))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .text_color(p.muted)
+                    .hover(|s| s.bg(p.hover).text_color(p.foreground))
+                    .tip(
+                        self,
+                        cx,
+                        format!("pane-minimize-{address}"),
+                        t("desktop.float.minimize"),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.minimize_float(cx);
+                    }))
+                    .child(Icon::new(IconName::Minus).size_4())
+            });
         let more_button = if put_back {
             div()
                 .id(SharedString::from(format!("pane-put-back-{address}")))
@@ -873,6 +900,7 @@ impl DogrApp {
                             branch
                         })),
                 )
+                .children(minimize)
                 .child(more_button)
                 .into_any_element(),
         )

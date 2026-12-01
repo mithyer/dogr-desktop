@@ -87,6 +87,8 @@ pub struct Settings {
     /// keeps them removed. (A field's own `default` is `false`, not the struct's.)
     #[serde(rename = "quickSeeded", default)]
     pub quick_seeded: bool,
+    /// When to send a system notification about an agent (see [`crate::notify`]); off until the person turns it on.
+    pub notify: crate::notify::Rules,
 }
 
 impl Default for Settings {
@@ -100,6 +102,7 @@ impl Default for Settings {
             session_name: DEFAULT_SESSION.to_owned(),
             quick: crate::tools::builtins(),
             quick_seeded: true,
+            notify: crate::notify::Rules::default(),
         }
     }
 }
@@ -259,6 +262,7 @@ impl Settings {
             self.quick_seeded = true;
         }
         self.quick = crate::quick::clean(std::mem::take(&mut self.quick));
+        self.notify = self.notify.valid();
         self
     }
 
@@ -368,6 +372,25 @@ mod tests {
     }
 
     #[test]
+    fn a_file_from_before_notifications_has_them_off_and_a_wild_one_is_tidied() {
+        let scratch = Scratch::new("old-notify");
+        std::fs::create_dir_all(&scratch.0).unwrap();
+        std::fs::write(scratch.0.join(FILE), r#"{ "theme": "Dracula" }"#).unwrap();
+        let loaded = Settings::load(&scratch.0).settings;
+        assert!(!loaded.notify.on);
+        assert_eq!(loaded.notify, crate::notify::Rules::default());
+        // A hand-edited number outside its range is brought back.
+        std::fs::write(
+            scratch.0.join(FILE),
+            r#"{ "notify": { "on": true, "blocked": { "stillSec": 999 } } }"#,
+        )
+        .unwrap();
+        let wild = Settings::load(&scratch.0).settings;
+        assert!(wild.notify.on);
+        assert_eq!(wild.notify.blocked.still_sec, crate::notify::STILL_MAX);
+    }
+
+    #[test]
     fn save_then_load_gives_the_same_settings() {
         let scratch = Scratch::new("roundtrip");
         let settings = Settings {
@@ -382,6 +405,10 @@ mod tests {
                 command: "yazi".to_owned(),
             }],
             quick_seeded: true,
+            notify: crate::notify::Rules {
+                on: true,
+                ..crate::notify::Rules::default()
+            },
         };
         settings.save(&scratch.0.join("deeper")).expect("save");
         let loaded = Settings::load(&scratch.0.join("deeper"));

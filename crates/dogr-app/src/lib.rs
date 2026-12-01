@@ -13,6 +13,7 @@ pub mod icons;
 pub mod layout;
 pub mod menu;
 pub mod model;
+pub mod notify;
 pub mod palette;
 pub mod pop_window;
 pub mod quick;

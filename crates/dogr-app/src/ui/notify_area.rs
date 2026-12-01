@@ -1,0 +1,180 @@
+//! Local system notifications: the once-a-second look at the agent panes that feeds [`notify::Tracker`] and posts what
+//! the rules decide to the system's notification centre; a click on a message brings the app to the front on that pane.
+//!
+//! The rules (what counts, how long to wait, reminders, quiet hours) are in `crate::notify` and are pure; this module
+//! only gathers the facts (the agent panes, the chosen pane while the window is in front, the clock) and does the
+//! posting. Only the installed app bundle can post: a binary run from `cargo run` has no bundle, and the platform layer
+//! then ignores the calls.
+
+use super::*;
+use crate::notify::{Alert, Kind, Seen};
+use std::time::Duration;
+
+/// How often the panes are looked at. The shortest wait the rules know is 0 s, and the steps are 5 s, so one second is
+/// plenty; the look costs a walk over the panes of the world.
+const NOTIFY_TICK: Duration = Duration::from_secs(1);
+
+/// What a pane is called in a message: the program's name, else the agent key.
+///
+/// # Parameters
+/// - `agent`: the pane's agent key.
+fn program_name(agent: &str) -> String {
+    dogr_hc::programs::program_for(agent)
+        .map(|program| program.name.to_owned())
+        .unwrap_or_else(|| agent.to_owned())
+}
+
+/// The title of a message.
+///
+/// # Parameters
+/// - `kind`: what the message is about.
+/// - `agent`: the pane's agent key.
+// TEST:notify_area[the_title_names_the_program]
+fn title_of(kind: Kind, agent: &str) -> SharedString {
+    let key = match kind {
+        Kind::Blocked => "desktop.notify.agentBlocked",
+        Kind::Done => "desktop.notify.agentDone",
+    };
+    tf(key, &[&program_name(agent)])
+}
+
+impl DogrApp {
+    /// Starts the clock of the notifications. It runs for as long as the window lives, whether or not the person has
+    /// switched notifications on (the rules decide; the memory of what each pane did must not have gaps).
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    pub(super) fn start_notify_timer(&mut self, cx: &mut Context<Self>) {
+        self._notify_timer = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(NOTIFY_TICK).await;
+                if this.update(cx, |app, cx| app.notify_tick(cx)).is_err() {
+                    return;
+                }
+            }
+        }));
+    }
+
+    /// Registers the handler of a click on a message: the app comes to the front on the pane the message was about.
+    /// Called once when the window is built.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    pub(super) fn listen_to_notifications(cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        cx.on_system_notification_response(move |response, app| {
+            app.activate(true);
+            let address = response.tag.to_string();
+            this.update(app, |app, cx| app.show_notified_pane(&address, cx))
+                .ok();
+        });
+    }
+
+    /// Chooses the pane a message was about, if it still exists, and gives it the keyboard.
+    ///
+    /// # Parameters
+    /// - `address`: the pane's address (the message's tag).
+    /// - `cx`: the view context.
+    fn show_notified_pane(&mut self, address: &str, cx: &mut Context<Self>) {
+        let machine = self.model.world.machines.iter().find_map(|m| {
+            m.spaces
+                .iter()
+                .flat_map(Space::panes)
+                .any(|p| p.address == address)
+                .then(|| machine_key(m).to_owned())
+        });
+        let Some(machine) = machine else {
+            return;
+        };
+        self.model.reach_machine(&machine);
+        self.model.select_pane(address);
+        self.focus_pending = true;
+        self.ensure_attached(cx);
+        cx.notify();
+    }
+
+    /// One look: gathers the agent panes, asks the rules what to send and takes back what is out of date.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    // TEST:notify[a_question_is_told_once_after_the_wait]
+    fn notify_tick(&mut self, cx: &mut Context<Self>) {
+        let now_ms = self.clock.elapsed().as_millis() as u64;
+        let minute = dogr_platform::clock::local_minute_of_day();
+        // The person is looking at the chosen pane only while the window is the one in front.
+        let looking = if self.window_active {
+            self.model.selection.pane.clone()
+        } else {
+            None
+        };
+        let panes: Vec<Seen<'_>> = self
+            .model
+            .world
+            .machines
+            .iter()
+            .flat_map(|m| m.spaces.iter())
+            .flat_map(Space::panes)
+            .filter(|p| p.agent != dogr_hc::world::SHELL_AGENT)
+            .map(|p| Seen {
+                address: &p.address,
+                status: p.status,
+            })
+            .collect();
+        let outcome = self.tracker.update(
+            now_ms,
+            &self.settings.notify,
+            minute,
+            &panes,
+            looking.as_deref(),
+        );
+        drop(panes);
+        for address in &outcome.cleared {
+            cx.dismiss_system_notification(address).detach();
+        }
+        for alert in &outcome.alerts {
+            self.post(alert, cx);
+        }
+    }
+
+    /// Posts one message.
+    ///
+    /// # Parameters
+    /// - `alert`: what to say and about which pane.
+    /// - `cx`: the view context.
+    fn post(&self, alert: &Alert, cx: &mut Context<Self>) {
+        let found = self.model.world.machines.iter().find_map(|m| {
+            m.spaces.iter().find_map(|s| {
+                s.panes()
+                    .find(|p| p.address == alert.address)
+                    .map(|p| (s, p))
+            })
+        });
+        let Some((space, pane)) = found else {
+            return;
+        };
+        // The tag is the address: a reminder replaces the message before it, and a click names the pane.
+        cx.show_system_notification(SystemNotification {
+            tag: alert.address.clone().into(),
+            title: title_of(alert.kind, pane.agent),
+            body: tf("desktop.notify.place", &[&space.label]),
+            actions: Vec::new(),
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Explicit imports: `use super::*` would pull in the toolkit's `test` attribute and break `#[test]`.
+    use super::{Kind, title_of};
+
+    /// The title names the program with its proper name and the kind of message picks the wording.
+    // TEST:notify_area[the_title_names_the_program]
+    #[test]
+    fn the_title_names_the_program() {
+        crate::i18n::set_from_setting("en");
+        assert_eq!(title_of(Kind::Blocked, "pi"), "Pi needs you");
+        assert_eq!(title_of(Kind::Done, "pi"), "Pi is done");
+        // An agent that has no entry in the program table is named by its key.
+        assert_eq!(title_of(Kind::Done, "nosuch"), "nosuch is done");
+    }
+}

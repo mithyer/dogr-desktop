@@ -16,6 +16,7 @@ use crate::hover_tip::Kind;
 use crate::palette::Palette;
 use gpui_kit::base::{Align, POPUP_PRIORITY, Placement, Positioner, ResolvedPosition};
 use gpui_kit::component::h_flex;
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarAxis, ScrollbarMode};
 use gpui_kit::*;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -54,17 +55,22 @@ pub const DIALOG_MARGIN: f32 = 24.0;
 /// How strongly the veil behind a centred dialog hides the window (the canvas colour at this opacity).
 pub const DIALOG_VEIL: f32 = 0.6;
 
+/// The most of the window's height a centred dialog may take; a page that is taller scrolls, with a scroll bar that
+/// stays in sight (the owner's rule of 2026-12-01: a settings page grows with the window, up to 80 %).
+pub const DIALOG_HEIGHT_SHARE: f32 = 0.8;
+
 /// The size of a centred dialog: the wanted size, made smaller when the window leaves less room.
 ///
 /// # Parameters
 /// - `width`: the wanted width.
-/// - `max_height`: the wanted height limit (the content scrolls beyond it).
+/// - `max_height`: the wanted height limit (the content scrolls beyond it); pass `f32::MAX` to let the window decide.
 /// - `viewport_width`: the window's width.
 /// - `viewport_height`: the window's height.
 ///
 /// # Returns
-/// The width and the height limit, each keeping [`DIALOG_MARGIN`] from the window's edges and never below zero.
-// TEST:pop_window[a_dialog_keeps_its_margin_to_the_window]
+/// The width and the height limit. The width keeps [`DIALOG_MARGIN`] from the window's edges; the height is at most
+/// [`DIALOG_HEIGHT_SHARE`] of the window's height and also keeps the margin; neither is ever below zero.
+// TEST:pop_window[a_dialog_keeps_its_margin_to_the_window, a_dialog_takes_at_most_four_fifths_of_the_height]
 pub fn dialog_size(
     width: f32,
     max_height: f32,
@@ -74,6 +80,7 @@ pub fn dialog_size(
     (
         width.min(viewport_width - 2.0 * DIALOG_MARGIN).max(0.0),
         max_height
+            .min(viewport_height * DIALOG_HEIGHT_SHARE)
             .min(viewport_height - 2.0 * DIALOG_MARGIN)
             .max(0.0),
     )
@@ -669,9 +676,9 @@ impl PopWindow {
 }
 
 impl RenderOnce for PopWindow {
-    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         if self.centered {
-            return self.render_dialog(window).into_any_element();
+            return self.render_dialog(window, cx).into_any_element();
         }
         let p = self.palette;
         let viewport = window.viewport_size();
@@ -757,13 +764,17 @@ impl PopWindow {
     /// further, like the click outside a pop window; a click on the dialog itself does not reach the veil because the
     /// dialog occludes it.
     ///
+    /// A page taller than the room scrolls, and its scroll bar is always in sight (not only while scrolling): the person
+    /// sees at once that there is more below.
+    ///
     /// # Parameters
     /// - `self`: the pop window (its anchor is not used).
-    /// - `window`: the window, for its size.
+    /// - `window`: the window, for its size and for the scroll position kept between frames.
+    /// - `cx`: the application.
     ///
     /// # Returns
     /// The element to put over the screen.
-    fn render_dialog(self, window: &Window) -> impl IntoElement {
+    fn render_dialog(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = self.palette;
         let viewport = window.viewport_size();
         let (width, max_height) = dialog_size(
@@ -773,17 +784,40 @@ impl PopWindow {
             f32::from(viewport.height),
         );
         let close = self.on_close.clone();
+        // The scroll position lives in the window's own state, so it survives the redraws of the page.
+        let scroll = window
+            .use_keyed_state("pop-window-scroll", cx, |_, _| ScrollHandle::default())
+            .read(cx)
+            .clone();
+        // The outer box has the border and the fill; the scroll area inside it is as high as the page, up to the limit
+        // (the two border lines are taken off it). The scroll bar is laid over the box and, unlike the toolkit's own
+        // scroll areas, is always shown when the page can scroll.
         let panel = div()
             .id("pop-window")
+            .relative()
             .w(px(width))
-            .max_h(px(max_height))
-            .overflow_y_scroll()
             .rounded(px(CORNER_RADIUS))
             .border_1()
             .border_color(p.border)
             .bg(p.popover)
             .text_color(p.foreground)
-            .child(self.content);
+            .child(
+                div()
+                    .id("pop-window-scroll")
+                    .max_h(px((max_height - 2.0 * BORDER).max(0.0)))
+                    .overflow_y_scroll()
+                    .track_scroll(&scroll)
+                    .child(self.content),
+            )
+            .child(
+                div().absolute().inset_0().child(
+                    Scrollbar::new(&scroll)
+                        .id("pop-window-scrollbar")
+                        .axis(ScrollbarAxis::Vertical)
+                        .viewport_from_layout()
+                        .mode(ScrollbarMode::Always),
+                ),
+            );
         let shell = div()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
@@ -838,14 +872,29 @@ mod tests {
     #[test]
     fn a_dialog_keeps_its_margin_to_the_window() {
         // Room enough: the wanted size.
-        assert_eq!(dialog_size(520.0, 800.0, 1100.0, 900.0), (520.0, 800.0));
-        // A lower and narrower window: each size is the window minus a margin on both sides.
+        assert_eq!(dialog_size(520.0, 600.0, 1100.0, 900.0), (520.0, 600.0));
+        // A lower and narrower window: each size is the window minus a margin on both sides (the height is in fact
+        // held by the margin only when the window is that low; otherwise the share of it is the limit).
         assert_eq!(
-            dialog_size(520.0, 800.0, 400.0, 500.0),
-            (400.0 - 2.0 * DIALOG_MARGIN, 500.0 - 2.0 * DIALOG_MARGIN)
+            dialog_size(520.0, 800.0, 400.0, 100.0),
+            (400.0 - 2.0 * DIALOG_MARGIN, 100.0 - 2.0 * DIALOG_MARGIN)
         );
         // A window smaller than the margins leaves nothing, never a negative size.
         assert_eq!(dialog_size(520.0, 800.0, 20.0, 20.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_dialog_takes_at_most_four_fifths_of_the_height() {
+        // The window decides when no limit is asked for: 80 % of a 900 px window.
+        let (_, tall) = dialog_size(520.0, f32::MAX, 1100.0, 900.0);
+        assert!((tall - 720.0).abs() < 0.01, "{tall}");
+        // A taller window gives a taller dialog (no fixed cap of its own).
+        let (_, taller) = dialog_size(520.0, f32::MAX, 1100.0, 1400.0);
+        assert!((taller - 1120.0).abs() < 0.01, "{taller}");
+        // A wanted limit below the share is kept.
+        assert_eq!(dialog_size(520.0, 300.0, 1100.0, 900.0).1, 300.0);
+        // In a very low window the margin is what limits it, not the share.
+        assert_eq!(dialog_size(520.0, f32::MAX, 1100.0, 100.0).1, 52.0);
     }
 
     #[test]
