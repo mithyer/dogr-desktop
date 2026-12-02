@@ -555,6 +555,62 @@ fn tab_groups(space: &Space, inputs: &Inputs) -> Vec<TabGroup> {
         .collect()
 }
 
+/// The first pane of a workspace as its card lists it: the first row of the first tab group in the person's order. A
+/// worktree is another workspace, so its panes do not count for the card it hangs in.
+///
+/// # Parameters
+/// - `space`: the workspace.
+/// - `store`: holds the order of the tab groups the person made.
+/// - `key`: the machine's key in the store (see [`machine_key`]).
+///
+/// # Returns
+/// The pane's address; `None` when the workspace holds no pane.
+// TEST:workspaces[the_first_pane_of_a_workspace_follows_the_saved_tab_order]
+pub fn first_pane(space: &Space, store: &Store, key: &str) -> Option<String> {
+    let present: Vec<String> = space
+        .tabs
+        .iter()
+        .filter(|t| !t.panes.is_empty())
+        .map(|t| tab_key(&t.id))
+        .collect();
+    // `tab_order` keeps only the ids that are present, so the worktree keys of a card's order do not get in the way.
+    store
+        .tab_order(key, &space.id, &present)
+        .iter()
+        .find_map(|k| space.tabs.iter().find(|t| tab_key(&t.id) == *k))
+        .and_then(|t| t.panes.first())
+        .map(|p| p.address.clone())
+}
+
+/// The pane that is chosen after the chosen pane was closed.
+///
+/// A pane that shared its tab group with others hands over to the first of them (a child pane goes to its siblings).
+/// A pane that was alone in its tab group hands over to the first pane of its workspace. When the workspace went with
+/// the pane (it was the last one, a worktree's too) there is none, and nothing is chosen.
+///
+/// # Parameters
+/// - `order`: the addresses of the closed pane's tab group before it closed, in the core's order.
+/// - `gone`: the closed pane.
+/// - `alive`: the panes that still exist.
+/// - `space`: the closed pane's workspace as it is now; `None` when it is gone.
+/// - `store`: holds the order of the tab groups the person made.
+/// - `key`: the machine's key in the store (see [`machine_key`]).
+///
+/// # Returns
+/// The pane to choose; `None` when nothing is to be chosen.
+// TEST:workspaces[a_closed_pane_hands_over_to_its_siblings_then_its_workspace_then_nobody]
+pub fn after_close(
+    order: &[String],
+    gone: &str,
+    alive: &HashSet<&str>,
+    space: Option<&Space>,
+    store: &Store,
+    key: &str,
+) -> Option<String> {
+    crate::split::first_sibling(order, gone, alive)
+        .or_else(|| space.and_then(|space| first_pane(space, store, key)))
+}
+
 /// One space as a card, without its worktrees.
 fn make_card(space: &Space, facts: Option<&GitFacts>, nested: bool, inputs: &Inputs) -> Card {
     let key = machine_key(inputs.machine);
@@ -839,13 +895,15 @@ pub fn addresses(rows: &[UrgentRow]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use dogr_hc::git::GitFacts;
     use dogr_hc::world::{AgentStatus, MachineWorld, Pane, SHELL_AGENT, Space, Tab};
 
     use super::{
-        Card, Child, Inputs, PaneRow, addresses, age_text, agent_title, branch_line, build,
-        folder_tail, git_branch, git_line, initial, program_name, row_title, space_count, tab_key,
-        urgent, worktree_key,
+        Card, Child, Inputs, PaneRow, addresses, after_close, age_text, agent_title, branch_line,
+        build, first_pane, folder_tail, git_branch, git_line, initial, program_name, row_title,
+        space_count, tab_key, urgent, worktree_key,
     };
     use crate::agent_dots::Level;
     use crate::store::Store;
@@ -1281,6 +1339,86 @@ mod tests {
         };
         let keys: Vec<String> = kid.children.iter().map(Child::key).collect();
         assert_eq!(keys, vec![tab_key("fix-t2"), tab_key("fix-t1")]);
+    }
+
+    #[test]
+    fn the_first_pane_of_a_workspace_follows_the_saved_tab_order() {
+        let mut two = space("w", "/w/w", Vec::new());
+        two.tabs = vec![
+            tab(
+                "w-t1",
+                vec![
+                    pane("t1", "pi", AgentStatus::Idle, "/w/w"),
+                    pane("t2", "pi", AgentStatus::Idle, "/w/w"),
+                ],
+            ),
+            tab("w-t2", vec![pane("t3", "pi", AgentStatus::Idle, "/w/w")]),
+        ];
+        let mut store = Store::empty(None);
+        // No saved order: the core's, so the first row of the first tab group.
+        assert_eq!(first_pane(&two, &store, ""), Some("t1".to_owned()));
+        // The person moved the second tab group to the top (a worktree key in the same order is not a tab).
+        store.set_tab_order(
+            "",
+            "w",
+            vec![tab_key("w-t2"), worktree_key("fix"), tab_key("w-t1")],
+            1,
+        );
+        assert_eq!(first_pane(&two, &store, ""), Some("t3".to_owned()));
+        // A workspace with no pane has no first pane.
+        assert_eq!(
+            first_pane(&space("e", "/w/e", Vec::new()), &store, ""),
+            None
+        );
+    }
+
+    #[test]
+    fn a_closed_pane_hands_over_to_its_siblings_then_its_workspace_then_nobody() {
+        let store = Store::empty(None);
+        let mut two = space("w", "/w/w", Vec::new());
+        two.tabs = vec![
+            tab(
+                "w-t1",
+                vec![
+                    pane("t1", "pi", AgentStatus::Idle, "/w/w"),
+                    pane("t2", "pi", AgentStatus::Idle, "/w/w"),
+                    pane("t3", "pi", AgentStatus::Idle, "/w/w"),
+                ],
+            ),
+            tab("w-t2", vec![pane("t4", "pi", AgentStatus::Idle, "/w/w")]),
+        ];
+        let order = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        // A child pane (t3 of three in its tab group) hands over to the first sibling that is left, t1.
+        let alive: HashSet<&str> = ["t1", "t2", "t4"].into_iter().collect();
+        assert_eq!(
+            after_close(
+                &order(&["t1", "t2", "t3"]),
+                "t3",
+                &alive,
+                Some(&two),
+                &store,
+                ""
+            ),
+            Some("t1".to_owned())
+        );
+        // The pane that was alone in its tab group (t4) hands over to the first pane of the workspace.
+        let alive: HashSet<&str> = ["t1", "t2", "t3"].into_iter().collect();
+        assert_eq!(
+            after_close(&order(&["t4"]), "t4", &alive, Some(&two), &store, ""),
+            Some("t1".to_owned())
+        );
+        // The last pane of a workspace (a worktree's too) leaves nothing to choose.
+        let none: HashSet<&str> = HashSet::new();
+        assert_eq!(
+            after_close(&order(&["t4"]), "t4", &none, None, &store, ""),
+            None
+        );
+        // A workspace that is still there but holds no pane leaves nothing to choose either.
+        let empty = space("e", "/w/e", Vec::new());
+        assert_eq!(
+            after_close(&order(&["t9"]), "t9", &none, Some(&empty), &store, ""),
+            None
+        );
     }
 
     #[test]

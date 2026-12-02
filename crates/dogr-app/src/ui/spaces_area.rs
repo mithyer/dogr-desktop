@@ -783,9 +783,9 @@ impl DogrApp {
                     .flex()
                     .items_center()
                     .child(if card.nested {
-                        // A worktree is a branch of the card it sits in: the branch picture in the card's colour,
-                        // not a letter.
-                        branch_icon(self.ui(16.0), p.space[card.slot % p.space.len()])
+                        // A worktree grows out of the card it sits in: the fork picture (one stem splitting in two,
+                        // not the branch picture, which marks a git branch) in the card's colour, not a letter.
+                        fork_icon(self.ui(16.0), p.space[card.slot % p.space.len()])
                     } else {
                         self.avatar(card.slot, &card.initial, self.scaled(18.0))
                             .into_any_element()

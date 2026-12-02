@@ -19,7 +19,7 @@ use crate::agent_dots::{self, DotPlan, Level, MAX_ROWS};
 use crate::choice::ChoiceMemory;
 use crate::core_io::CoreIo;
 use crate::i18n::{t, tf};
-use crate::icons::{ROW_SIDE, branch_icon, pencil_icon, program_icon, swap_icon};
+use crate::icons::{ROW_SIDE, branch_icon, fork_icon, pencil_icon, program_icon, swap_icon};
 use crate::layout;
 use crate::model::{Model, machine_key};
 use crate::palette::{self, Palette};
@@ -30,7 +30,6 @@ use crate::session::{self, Backend};
 use crate::settings::{self, SessionKind, Settings};
 use crate::settings_panel::{PanelState, SettingsEvent, SettingsPanel, ThemeRow};
 use crate::size_note::SizeNotes;
-use crate::split;
 use crate::store::{self, Store};
 use crate::unseen::Unseen;
 use crate::workspaces::{self, Card, Child, Inputs, PaneRow, UrgentRow};
@@ -257,6 +256,10 @@ pub struct DogrApp {
     attaching: HashSet<String>,
     /// A terminal that was just started: choose it (machine key, address) as soon as the world shows it.
     pending_select: Option<(String, String)>,
+    /// Set when the chosen pane was closed and nothing took its place (its workspace went with it): the terminal column
+    /// stays blank, and the new worlds do not choose a pane by themselves, until the person chooses one. Cleared as soon
+    /// as a pane is chosen again.
+    left_blank: bool,
     /// Give the chosen terminal the keyboard focus at the next frame (a hidden view lost it).
     focus_pending: bool,
     /// The keyboard goes to the pop window at the next frame (set when the window was opened by an answer that came
@@ -541,6 +544,7 @@ impl DogrApp {
             panes: HashMap::new(),
             attaching: HashSet::new(),
             pending_select: None,
+            left_blank: false,
             focus_pending: true,
             pop_focus_pending: false,
             pending_splits: Vec::new(),
@@ -664,27 +668,44 @@ impl DogrApp {
     fn apply_world(&mut self, world: World, cx: &mut Context<Self>) {
         // A choice made since the last world is the person's: keep it before the world changes anything.
         self.note_choice();
-        // The chosen pane and the panes of its tab group before the change: when the pane is closed, the keyboard goes
-        // to one of its neighbours instead of jumping to the first pane of the machine.
-        let before = self
-            .model
-            .selection
-            .pane
-            .clone()
-            .zip(self.model.selected_tab().map(|t| {
-                t.panes
-                    .iter()
-                    .map(|p| p.address.clone())
-                    .collect::<Vec<_>>()
-            }));
+        // A chosen pane again (the person chose one, or a terminal that was just started): the blank state is over.
+        if self.model.selection.pane.is_some() {
+            self.left_blank = false;
+        }
+        // The chosen pane, its machine, and the panes of its tab group before the change: when the pane is closed, the
+        // next pane is picked from where it was (see below) instead of jumping to the first pane of the machine.
+        let before = self.model.selection.pane.clone().map(|gone| {
+            let order: Vec<String> = self
+                .model
+                .selected_tab()
+                .map(|t| t.panes.iter().map(|p| p.address.clone()).collect())
+                .unwrap_or_default();
+            (gone, self.model.selection.machine.clone(), order)
+        });
         self.model.apply(world);
-        if let Some((gone, order)) = before
+        if let Some((gone, machine, order)) = before
             && self.model.selection.pane.is_none()
+            && self.model.selection.machine == machine
+            && self.model.selected_machine().is_some_and(|m| m.connected())
         {
+            // The pane is gone and its machine still answers: it was closed (a machine that dropped out is not this).
+            // The next pane is the first of its tab group, else the first of its workspace, and when the workspace
+            // went with it nothing is chosen and the terminal column stays blank.
             let alive: HashSet<&str> = self.model.addresses().into_iter().collect();
-            if let Some(next) = split::neighbour(&order, &gone, &alive) {
-                self.model.select_pane(&next);
-                self.focus_pending = true;
+            let next = workspaces::after_close(
+                &order,
+                &gone,
+                &alive,
+                self.model.selected_space(),
+                &self.store,
+                machine.as_deref().unwrap_or_default(),
+            );
+            match next {
+                Some(next) => {
+                    self.model.select_pane(&next);
+                    self.focus_pending = true;
+                }
+                None => self.left_blank = true,
             }
         }
         // Dogr's own entries follow what exists now (colours for new spaces, `seen` times); written only on a change.
@@ -704,8 +725,11 @@ impl DogrApp {
         self.resolve_pending(cx);
         // The floating terminal follows the world (a lifted pane that is gone, a quick terminal that ended).
         self.settle_float(cx);
-        // With no pane chosen (the first world, or the chosen pane was closed) the window shows a terminal at once.
-        self.model.select_first_pane();
+        // With no pane chosen (the first world, or a machine that was just chosen) the window shows a terminal at once;
+        // after a close that took the workspace with it the person decides what comes next.
+        if !self.left_blank {
+            self.model.select_first_pane();
+        }
         // The pane of the last time comes back as soon as its machine is there; what the app picked is kept.
         self.settle_choice(cx);
         let alive: HashSet<String> = self

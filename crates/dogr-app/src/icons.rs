@@ -18,12 +18,19 @@ use std::borrow::Cow;
 /// The folder part of the asset path of every picture (`program-icons/<key>.svg`).
 pub const PREFIX: &str = "program-icons/";
 
-/// The asset path of the branch picture (Lucide's `git-branch`, see `NOTICE`): the mark of a worktree card and the line of
-/// a branch. The toolkit's own icon set does not carry it.
+/// The asset path of the branch picture (Lucide's `git-branch`, see `NOTICE`): the line of a branch under a card's title
+/// and the button of the built-in git tool. The toolkit's own icon set does not carry it.
 pub const BRANCH_PATH: &str = "icons/git-branch.svg";
 
 /// The text of the branch picture.
 const BRANCH_FILE: &str = include_str!("../assets/icons/git-branch.svg");
+
+/// The asset path of the fork picture (Lucide's `git-fork`, see `NOTICE`): one stem that splits into two branches, the
+/// mark of a worktree card. The toolkit's own icon set does not carry it.
+pub const FORK_PATH: &str = "icons/git-fork.svg";
+
+/// The text of the fork picture.
+const FORK_FILE: &str = include_str!("../assets/icons/git-fork.svg");
 
 /// The asset path of the swap picture (Lucide's `arrow-left-right`, see `NOTICE`): the "Swap" button in the small window
 /// of a pane's "more" button, which swaps the pane's place with another pane. The toolkit's own icon set does not carry it.
@@ -311,13 +318,16 @@ impl AssetSource for Assets {
     ///
     /// # Parameters
     /// - `path`: the asset path: `program-icons/<key>.svg` for a program's picture, [`BRANCH_PATH`] for the branch
-    ///   picture, [`SWAP_PATH`] for the swap picture, [`PENCIL_PATH`] for the pencil picture, [`FLOAT_PATH`] for the
+    ///   picture, [`FORK_PATH`] for the fork picture of a worktree card, [`SWAP_PATH`] for the swap picture, [`PENCIL_PATH`] for the pencil picture, [`FLOAT_PATH`] for the
     ///   float picture, [`HELP_PATH`],
     ///   [`INFO_PATH`] and [`KEYBOARD_PATH`] for the three pictures of the hover hints, anything else is the toolkit's.
-    // TEST:icons[the_branch_picture_is_served, the_swap_picture_is_served, the_pencil_picture_is_served, the_float_picture_is_served, the_hint_pictures_are_served, the_app_picture_is_served]
+    // TEST:icons[the_branch_picture_is_served, the_fork_picture_is_served, the_swap_picture_is_served, the_pencil_picture_is_served, the_float_picture_is_served, the_hint_pictures_are_served, the_app_picture_is_served]
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
         if path == BRANCH_PATH {
             return Ok(Some(Cow::Borrowed(BRANCH_FILE.as_bytes())));
+        }
+        if path == FORK_PATH {
+            return Ok(Some(Cow::Borrowed(FORK_FILE.as_bytes())));
         }
         if path == SWAP_PATH {
             return Ok(Some(Cow::Borrowed(SWAP_FILE.as_bytes())));
@@ -402,6 +412,25 @@ pub fn program_icon(program: &Program, side: Pixels, ink: Hsla) -> AnyElement {
 pub fn branch_icon(side: Pixels, ink: Hsla) -> AnyElement {
     svg()
         .path(BRANCH_PATH)
+        .size(side)
+        .flex_none()
+        .text_color(ink)
+        .into_any_element()
+}
+
+/// Draws the fork picture (one stem that splits in two), a one-colour line drawing that takes the colour it is given: the
+/// mark of a worktree card.
+///
+/// # Parameters
+/// - `side`: the side of the square it is drawn in.
+/// - `ink`: its colour.
+///
+/// # Returns
+/// The element; it does not shrink.
+// TEST:icons[the_fork_picture_is_served]
+pub fn fork_icon(side: Pixels, ink: Hsla) -> AnyElement {
+    svg()
+        .path(FORK_PATH)
         .size(side)
         .flex_none()
         .text_color(ink)
@@ -538,6 +567,16 @@ mod tests {
         assert!(text.contains("<svg") && text.contains("currentColor"));
         // A path that is not ours falls through to the toolkit's own set.
         assert!(super::Assets.load("icons/plus.svg").unwrap().is_some());
+    }
+
+    #[test]
+    fn the_fork_picture_is_served() {
+        use gpui_kit::AssetSource;
+        let served = super::Assets.load(super::FORK_PATH).unwrap().unwrap();
+        let text = String::from_utf8(served.into_owned()).unwrap();
+        // A line drawing in the text colour, and not the branch picture.
+        assert!(text.contains("<svg") && text.contains("currentColor"));
+        assert_ne!(text, super::BRANCH_FILE);
     }
 
     #[test]

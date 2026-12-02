@@ -439,8 +439,8 @@ impl Model {
     }
 
     /// Chooses the first pane when no pane is chosen (the window shows a terminal at once): the first pane of the
-    /// chosen space when a space is chosen and still there (so closing the last pane of a tab group stays in its
-    /// workspace), else the first pane of the chosen machine.
+    /// chosen space when a space is chosen and still there, else the first pane of the chosen machine. (A closed pane
+    /// has its own rule, see `workspaces::after_close`.)
     ///
     /// # Returns
     /// Whether a pane was chosen now.

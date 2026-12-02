@@ -60,7 +60,8 @@ herdr-app (https://github.com/herdrdev/herdr-app), Apache License 2.0
 
 Lucide (https://lucide.dev), ISC License, Copyright (c) Lucide Icons and Contributors
   crates/dogr-app/assets/icons/git-branch.svg  <-  icons/git-branch.svg of the `gpui-kit-assets` 0.11.0 crate (unchanged;
-  the toolkit's default icon set does not carry it), and crates/dogr-app/assets/icons/arrow-left-right.svg  <-
+  the toolkit's default icon set does not carry it), and crates/dogr-app/assets/icons/git-fork.svg  <-  icons/git-fork.svg
+  of the same crate (unchanged; same reason: the mark of a worktree card), and crates/dogr-app/assets/icons/arrow-left-right.svg  <-
   icons/arrow-left-right.svg of the same crate (unchanged; same reason), and crates/dogr-app/assets/icons/pencil.svg
   <-  icons/pencil.svg of the same crate (unchanged; same reason), and crates/dogr-app/assets/icons/picture-in-picture-2.svg
   <-  icons/picture-in-picture-2.svg of the same crate (unchanged; same reason: the "Float" button), and
