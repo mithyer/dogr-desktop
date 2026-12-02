@@ -351,6 +351,8 @@ pub struct DogrApp {
     clock: std::time::Instant,
     /// Keeps the once-a-second look of the notifications alive.
     _notify_timer: Option<Task<()>>,
+    /// The timer that redraws the window while a working status dot is on show (see `start_blink_timer`).
+    _blink_timer: Option<Task<()>>,
     /// The workspaces list shows only what needs the person (the header's bell switch). In memory only.
     only_needs: bool,
     /// The order of the urgency list while the pointer rests over it (the list holds still so a row does not move under a
@@ -588,6 +590,7 @@ impl DogrApp {
             window_active: false,
             clock: std::time::Instant::now(),
             _notify_timer: None,
+            _blink_timer: None,
             only_needs: false,
             held: RefCell::new(Vec::new()),
             list_hover: Rc::new(Cell::new(false)),
@@ -637,6 +640,7 @@ impl DogrApp {
                 app.ensure_attached(cx);
                 app.start_git_timer(cx);
                 app.start_notify_timer(cx);
+                app.start_blink_timer(cx);
                 // A scratch core starts empty: give the window a first shell so it never opens blank. The owner's own
                 // core is never given a terminal unasked.
                 if app.scratch && app.model.world.machines.iter().all(|m| m.pane_count() == 0) {
@@ -1750,13 +1754,13 @@ impl DogrApp {
             .child(Icon::new(icon).size_4())
     }
 
-    /// A small coloured status dot: a full circle, or the ring of an agent that is working
+    /// A small coloured status dot: a full circle, which blinks when the agent is working
     /// (see [`crate::status_dot`]).
     ///
     /// # Parameters
     /// - `colour`: the dot's colour, a theme colour.
     /// - `working`: whether the agent is working right now.
-    // TEST:status_dot[the_ring_leaves_a_hole_in_the_middle]
+    // TEST:status_dot[a_drawn_working_dot_asks_for_the_next_frame_once]
     fn dot(colour: Hsla, working: bool) -> Div {
         crate::status_dot::status_dot(colour, working)
     }

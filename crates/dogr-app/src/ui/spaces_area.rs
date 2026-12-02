@@ -150,6 +150,27 @@ impl DogrApp {
         }));
     }
 
+    /// Starts the timer that makes a working status dot blink: every [`status_dot::BLINK_STEP`] it asks for a redraw, but
+    /// only when a working dot was drawn since the last step, so a window with no working agent stays idle.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    // TEST:status_dot[a_drawn_working_dot_asks_for_the_next_frame_once]
+    pub(super) fn start_blink_timer(&mut self, cx: &mut Context<Self>) {
+        self._blink_timer = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(crate::status_dot::BLINK_STEP)
+                    .await;
+                if crate::status_dot::take_blink_asked()
+                    && this.update(cx, |_, cx| cx.notify()).is_err()
+                {
+                    return;
+                }
+            }
+        }));
+    }
+
     /// Asks every connected machine for the git facts of the folders its cards show, when the last answer is old.
     /// One question per machine runs at a time and its answer redraws the column.
     ///
@@ -1098,7 +1119,7 @@ impl DogrApp {
         } else {
             self.status_colour(row.status)
         };
-        // Only an agent that is working has the ring (a dot with its middle cut out); a failed one shows its red whole.
+        // Only an agent that is working blinks; a failed one shows its red still.
         let working = !row.failed && row.status == AgentStatus::Working;
         // The two marks at the left (urgency list only) and the two lines of text; `None` marks mean a row inside a card.
         let marks: Option<AnyElement> = mark.map(|(slot, initial)| {
