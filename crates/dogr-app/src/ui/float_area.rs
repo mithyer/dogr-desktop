@@ -83,8 +83,8 @@ pub(super) struct Float {
     /// A quick terminal that is being made a pane (its labels are being written): it stays drawn until the world lists
     /// it in the tab.
     pub(super) adopting: bool,
-    /// The quick command that made it (a lifted pane has none); while the window is hidden its button is bold, and a
-    /// click on that button brings the window back.
+    /// The quick command that made it (a lifted pane has none); while the window is on the screen its button is bold,
+    /// while it is hidden its button is underlined, and a click on that button hides or shows the window.
     pub(super) entry: Option<QuickCommand>,
 }
 
@@ -169,6 +169,38 @@ fn quick_click(
         return QuickClick::Hide;
     }
     QuickClick::Start
+}
+
+/// How a quick button shows the state of the window it made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QuickMark {
+    /// No window of this button exists: the plain button.
+    Idle,
+    /// The window is on the screen (a quick terminal drawn over the pane area): the name is bold and dark.
+    Shown,
+    /// The window is hidden: the name is underlined and dark.
+    Hidden,
+}
+
+/// What a quick button's name looks like, without the app.
+///
+/// # Parameters
+/// - `float`: the window that is drawn on the screen now (a lifted pane or another button's window counts for nothing).
+/// - `hidden`: the hidden quick windows.
+/// - `entry`: the quick command of the button.
+///
+/// # Returns
+/// [`QuickMark::Hidden`] when a hidden window was made by this command, [`QuickMark::Shown`] when the window on the
+/// screen is a quick terminal made by it, else [`QuickMark::Idle`]. A lifted pane marks no button.
+// TEST:float_area::tests[a_button_marks_its_window_hidden_or_shown]
+fn quick_mark(float: Option<&Float>, hidden: &[Float], entry: &QuickCommand) -> QuickMark {
+    if hidden.iter().any(|f| f.entry.as_ref() == Some(entry)) {
+        return QuickMark::Hidden;
+    }
+    if float.is_some_and(|f| f.kind == FloatKind::Quick && f.entry.as_ref() == Some(entry)) {
+        return QuickMark::Shown;
+    }
+    QuickMark::Idle
 }
 
 impl Float {
@@ -285,18 +317,8 @@ impl DogrApp {
         }
     }
 
-    /// Whether a window that was made by this quick button is hidden now.
-    ///
-    /// # Parameters
-    /// - `index`: which quick command (its place in the settings list).
-    fn owns_hidden_float(&self, index: usize) -> bool {
-        self.settings
-            .quick
-            .get(index)
-            .is_some_and(|entry| self.hidden.iter().any(|f| f.entry.as_ref() == Some(entry)))
-    }
-
-    /// Whether the window on the screen was made by this quick button.
+    /// Whether the window on the screen was made by this quick button (also when it is of another tab than the shown
+    /// one, so it is not drawn: the button still hides it).
     ///
     /// # Parameters
     /// - `index`: which quick command (its place in the settings list).
@@ -931,9 +953,9 @@ impl DogrApp {
             .map(|(index, entry)| {
                 // The button of a window that exists (hidden, or on the screen) can always be pressed; a new command needs
                 // a pane on a machine that answers.
-                let hidden = self.owns_hidden_float(index);
-                let exists = hidden || self.owns_shown_float(index);
-                self.quick_button(index, entry, !waiting && (exists || can_run), hidden, cx)
+                let mark = quick_mark(self.float_here(), &self.hidden, entry);
+                let exists = mark != QuickMark::Idle || self.owns_shown_float(index);
+                self.quick_button(index, entry, !waiting && (exists || can_run), mark, cx)
             })
             .collect();
         let edit = div()
@@ -979,22 +1001,22 @@ impl DogrApp {
     /// - `index`: its place in the list.
     /// - `entry`: the command.
     /// - `enabled`: whether a click works (see [`DogrApp::quick_clicked`]).
-    /// - `hidden`: whether the floating window this button made is hidden: the name is then bold and dark, and a click
-    ///   shows the window.
+    /// - `mark`: the state of the window this button made: bold and dark while it is on the screen (a click hides it),
+    ///   underlined and dark while it is hidden (a click shows it), plain when there is none.
     /// - `cx`: the view context.
     fn quick_button(
         &self,
         index: usize,
         entry: &QuickCommand,
         enabled: bool,
-        hidden: bool,
+        mark: QuickMark,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = &self.palette;
         let id = format!("quick-{index}");
         // The hint shows the whole command (it may be cut on the button).
         let tip = SharedString::from(entry.command.clone());
-        let ink = if hidden {
+        let ink = if mark != QuickMark::Idle {
             p.foreground
         } else if enabled {
             p.muted
@@ -1013,6 +1035,10 @@ impl DogrApp {
                     .into_any_element(),
             },
         };
+        let name = div()
+            .max_w(self.ui(QUICK_NAME_MAX))
+            .truncate()
+            .child(entry.label());
         let base = div()
             .id(SharedString::from(id.clone()))
             .h(self.ui(24.0))
@@ -1026,18 +1052,13 @@ impl DogrApp {
             .text_color(ink)
             .tip(self, cx, id, tip)
             .child(picture)
-            .child(
-                div()
-                    .max_w(self.ui(QUICK_NAME_MAX))
-                    .truncate()
-                    .child(entry.label()),
-            );
-        // A hidden window shows in its button: bold, in the dark colour.
-        let base = if hidden {
-            base.font_weight(FontWeight::SEMIBOLD)
-        } else {
-            base
-        };
+            .child(match mark {
+                // The window is on the screen: bold, in the dark colour.
+                QuickMark::Shown => name.font_weight(FontWeight::SEMIBOLD),
+                // The window is hidden: underlined, in the dark colour.
+                QuickMark::Hidden => name.underline(),
+                QuickMark::Idle => name,
+            });
         if enabled {
             base.hover(|s| s.bg(p.hover).text_color(p.foreground))
                 .cursor_pointer()
@@ -1114,7 +1135,7 @@ impl DogrApp {
 
 #[cfg(test)]
 mod tests {
-    use super::{Float, FloatKind, QuickClick, quick_click};
+    use super::{Float, FloatKind, QuickClick, QuickMark, quick_click, quick_mark};
     use crate::quick::QuickCommand;
     use std::time::Instant;
 
@@ -1185,6 +1206,28 @@ mod tests {
             quick_click(Some(&lifted), &hidden, Some(&yazi)),
             QuickClick::Show(0)
         );
+    }
+
+    // TEST:float_area::quick_mark
+    #[test]
+    fn a_button_marks_its_window_hidden_or_shown() {
+        let (yazi, lazygit) = (command("yazi"), command("lazygit"));
+        let hidden = [window(FloatKind::Quick, "t1", Some(&yazi))];
+        let shown = window(FloatKind::Quick, "t2", Some(&lazygit));
+        // Nothing exists: plain.
+        assert_eq!(quick_mark(None, &[], &yazi), QuickMark::Idle);
+        // Its own hidden window: underlined; the other button stays plain.
+        assert_eq!(quick_mark(None, &hidden, &yazi), QuickMark::Hidden);
+        assert_eq!(quick_mark(None, &hidden, &lazygit), QuickMark::Idle);
+        // Its own window on the screen: bold, also while another button's window is hidden.
+        assert_eq!(
+            quick_mark(Some(&shown), &hidden, &lazygit),
+            QuickMark::Shown
+        );
+        assert_eq!(quick_mark(Some(&shown), &hidden, &yazi), QuickMark::Hidden);
+        // A lifted pane on the screen marks no button.
+        let lifted = window(FloatKind::Lifted, "t3", None);
+        assert_eq!(quick_mark(Some(&lifted), &[], &yazi), QuickMark::Idle);
     }
 
     // TEST:float_area::quick_click
