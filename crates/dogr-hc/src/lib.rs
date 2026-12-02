@@ -10,6 +10,7 @@ pub use hc::*;
 
 pub mod agents;
 pub mod exec;
+pub mod folder;
 pub mod git;
 pub mod scratch;
 pub mod update;

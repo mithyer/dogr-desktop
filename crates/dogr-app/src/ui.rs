@@ -63,6 +63,7 @@ mod columns_area;
 mod drag_area;
 mod find_area;
 mod float_area;
+mod folder_area;
 mod groups_area;
 mod hover_area;
 mod new_area;
@@ -316,6 +317,11 @@ pub struct DogrApp {
     choices: ChoiceMemory,
     /// The name field of the rename page while it is open.
     rename_input: Option<Entity<InputState>>,
+    /// The change-folder page of a workspace while it is open (see `ui/folder_area.rs`).
+    folder_form: Option<folder_area::FolderForm>,
+    /// The folders the core gave to the workspaces that have a folder of the person's own (key: machine key and space id),
+    /// so that going back to the core's folder is possible. Rebuilt with every world.
+    core_folders: HashMap<(String, String), String>,
     /// The mark picked on the rename page while it is open (`None` is the automatic mark); the Save button keeps it.
     rename_emoji: Option<&'static str>,
     /// The settings panel while it is open.
@@ -508,7 +514,8 @@ fn info_pop_is_centered(pop: Option<&InfoPop>) -> bool {
         Some(InfoPop::Menu { page, .. }) => *page != MenuPage::Start,
         Some(InfoPop::Details { removing, .. }) => *removing,
         // Only a space still asks before it is removed; a pane is closed at once.
-        Some(InfoPop::Space { page, .. }) => *page == Page::Remove,
+        // The folder page is a form like the "new workspace" page.
+        Some(InfoPop::Space { page, .. }) => matches!(page, Page::Remove | Page::Folder),
         Some(
             InfoPop::Why { .. }
             | InfoPop::Rename { .. }
@@ -573,6 +580,8 @@ impl DogrApp {
             choices: ChoiceMemory::new(startup.store.choice().cloned(), std::time::Instant::now()),
             store: startup.store,
             rename_input: None,
+            folder_form: None,
+            core_folders: HashMap::new(),
             rename_emoji: None,
             settings_panel: None,
             pop_anchor: Bounds::default(),
@@ -614,7 +623,9 @@ impl DogrApp {
         Self::listen_to_notifications(cx);
         match backend {
             Ok(backend) => {
-                app.model = Model::new(backend.first);
+                // The folders the person gave to workspaces are laid over the first world, as over every later one.
+                let first = app.with_folders(backend.first);
+                app.model = Model::new(first);
                 app.model.select_first_pane();
                 // The pane that was chosen when the window was closed comes back (when it is there already).
                 app.settle_choice(cx);
@@ -670,6 +681,8 @@ impl DogrApp {
     /// - `world`: the newest world.
     /// - `cx`: the view context.
     fn apply_world(&mut self, world: World, cx: &mut Context<Self>) {
+        // The folders the person gave to workspaces replace the core's (see `ui/folder_area.rs`).
+        let world = self.with_folders(world);
         // A choice made since the last world is the person's: keep it before the world changes anything.
         self.note_choice();
         // A chosen pane again (the person chose one, or a terminal that was just started): the blank state is over.
@@ -1479,6 +1492,7 @@ impl DogrApp {
         self.quick_panel = None;
         self.info_pop = None;
         self.rename_input = None;
+        self.folder_form = None;
         self.new_form = None;
         self.group_form = None;
         self.focus_pending = true;
@@ -1590,11 +1604,12 @@ impl DogrApp {
                 // The machine picker of a merged list is a short list under its plus.
                 InfoPop::GroupMachine => (self.scaled(260.0), ArrowDir::Auto),
                 // A form is wider than a question; neither has an arrow (see `pop_centered`).
-                InfoPop::NewSpace { .. } | InfoPop::Menu { .. } | InfoPop::GroupEdit
-                    if self.pop_centered() =>
-                {
-                    (self.scaled(FORM_WIDTH), ArrowDir::Auto)
-                }
+                InfoPop::NewSpace { .. }
+                | InfoPop::Menu { .. }
+                | InfoPop::GroupEdit
+                | InfoPop::Space {
+                    page: Page::Folder, ..
+                } if self.pop_centered() => (self.scaled(FORM_WIDTH), ArrowDir::Auto),
                 _ if self.pop_centered() => (self.scaled(QUESTION_WIDTH), ArrowDir::Auto),
                 _ => (self.scaled(340.0), ArrowDir::Left),
             };
@@ -2683,6 +2698,8 @@ mod tests {
             removing: true,
         })));
         assert!(info_pop_is_centered(Some(&space_page(Page::Remove))));
+        // The page that changes a workspace's folder is a form.
+        assert!(info_pop_is_centered(Some(&space_page(Page::Folder))));
         // A pane is closed at once, so its windows keep the arrow.
         assert!(!info_pop_is_centered(Some(&InfoPop::Pane {
             address: "a".to_owned(),

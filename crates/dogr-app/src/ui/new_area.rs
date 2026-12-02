@@ -966,7 +966,7 @@ impl DogrApp {
     ///
     /// # Parameters
     /// - `key`: the text's key.
-    fn section(&self, key: &'static str) -> Div {
+    pub(super) fn section(&self, key: &'static str) -> Div {
         div()
             .px_2()
             .text_xs()
@@ -990,7 +990,7 @@ impl DogrApp {
     ///
     /// # Parameters
     /// - `problem`: what went wrong, if anything.
-    fn problem_view(&self, problem: &Option<Problem>) -> Option<Div> {
+    pub(super) fn problem_view(&self, problem: &Option<Problem>) -> Option<Div> {
         let words = menu::words(problem.as_ref()?);
         Some(
             v_flex()

@@ -1,0 +1,448 @@
+//! The page that changes a workspace's folder (the "Change" button of a workspace's details window).
+//!
+//! It looks like the "new workspace" page: a text field with the folder, and under it the folders the workspace's panes are
+//! in now, to pick from with one click. The folder is checked on the machine that owns it (`dogr_hc::folder`) before it is
+//! kept. It is kept in `workspace.json` ([`crate::store::Store::set_folder_override`]) and laid over every world that
+//! arrives ([`DogrApp::with_folders`]), because the layout document of the core is shared with herdr-app and Dogr never
+//! writes it. What a page may accept is decided in [`crate::folder`].
+//!
+//! Already running terminals stay where they are; new terminals and agents of the card, the git line and the worktrees
+//! of the card follow the new folder.
+// TEST:folder::tests, store::tests[a_workspaces_own_folder_is_kept_and_written_only_when_it_changes], menu::tests[every_problem_has_words]
+use super::*;
+use crate::folder::{self, Choice, Refused};
+use crate::menu::Problem;
+use gpui_kit::component::Disableable as _;
+
+/// What the page keeps while it is open.
+pub(super) struct FolderForm {
+    /// The folder field.
+    pub(super) input: Entity<InputState>,
+    /// What went wrong the last time Save was pressed, if anything.
+    pub(super) problem: Option<Problem>,
+    /// Whether the machine is being asked if the folder exists (the Save button waits).
+    pub(super) busy: bool,
+}
+
+impl DogrApp {
+    /// Lays the folders the person gave to workspaces over a world from the core, and remembers the core's own folders so
+    /// that "use the original" can bring them back.
+    ///
+    /// # Parameters
+    /// - `world`: the world as the core reports it.
+    ///
+    /// # Returns
+    /// The same world with the person's folders in the spaces that have one.
+    // TEST:store::tests[a_workspaces_own_folder_is_kept_and_written_only_when_it_changes]
+    pub(super) fn with_folders(&mut self, mut world: World) -> World {
+        self.core_folders.clear();
+        for machine in &mut world.machines {
+            let key = machine_key(machine).to_owned();
+            for space in &mut machine.spaces {
+                if let Some(own) = self.store.folder_override(&key, &space.id) {
+                    let core = std::mem::replace(&mut space.folder, own.to_owned());
+                    self.core_folders
+                        .insert((key.clone(), space.id.clone()), core);
+                }
+            }
+        }
+        world
+    }
+
+    /// The folder a workspace has when the person's own folder is taken away: the core's folder, else the folder of its
+    /// first pane.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's key.
+    /// - `space`: the workspace.
+    fn original_folder(&self, machine: &str, space: &Space) -> String {
+        let core = self
+            .core_folders
+            .get(&(machine.to_owned(), space.id.clone()))
+            .map_or(space.folder.as_str(), String::as_str);
+        workspaces::folder_or_pane(core, space)
+    }
+
+    /// Whether the person gave a workspace its own folder.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's key.
+    /// - `space`: the workspace's id.
+    pub(super) fn has_own_folder(&self, machine: &str, space: &str) -> bool {
+        self.store.folder_override(machine, space).is_some()
+    }
+
+    /// Whether the folder of a workspace can be changed: the machine answers (the folder is checked there) and the space
+    /// is a real one (the implicit space of terminals without labels has no folder of its own).
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's key.
+    /// - `space`: the workspace.
+    pub(super) fn can_change_folder(&self, machine: &str, space: &Space) -> bool {
+        !space.is_implicit() && self.model.machine(machine).is_some_and(|m| m.connected())
+    }
+
+    /// The note under the folder of a workspace that has its own folder: where the core's one is.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's key.
+    /// - `space`: the workspace.
+    ///
+    /// # Returns
+    /// The note; `None` when the workspace uses the core's folder.
+    pub(super) fn own_folder_note(&self, machine: &str, space: &Space) -> Option<Div> {
+        if !self.has_own_folder(machine, &space.id) {
+            return None;
+        }
+        let original = self.original_folder(machine, space);
+        Some(
+            div()
+                .text_xs()
+                .text_color(self.palette.muted)
+                // The folder is data: it is put into the sentence as it is.
+                .child(tf("desktop.folder.changed", &[&original])),
+        )
+    }
+
+    /// Opens the change-folder page of a workspace inside its open window: the field holds the folder now and has the
+    /// keyboard.
+    ///
+    /// # Parameters
+    /// - `pop`: the workspace's window (it is stored, on the folder page, as the open window).
+    /// - `window`: the window (the input needs it).
+    /// - `cx`: the view context.
+    pub(super) fn open_folder_page(
+        &mut self,
+        pop: InfoPop,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let InfoPop::Space { machine, space, .. } = &pop else {
+            return;
+        };
+        let Some(found) = self
+            .model
+            .machine(machine)
+            .and_then(|m| m.spaces.iter().find(|s| s.id == *space))
+        else {
+            return;
+        };
+        let current = workspaces::space_folder(found);
+        let original = self.original_folder(machine, found);
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder(original);
+            state.set_value(current, window, cx);
+            state
+        });
+        // Enter saves, like the Save button.
+        let target = pop.with_page(Page::Folder);
+        cx.subscribe_in(
+            &input,
+            window,
+            move |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.save_folder(&target, window, cx);
+                }
+            },
+        )
+        .detach();
+        let focus = input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        self.folder_form = Some(FolderForm {
+            input,
+            problem: None,
+            busy: false,
+        });
+        self.info_pop = Some(pop.with_page(Page::Folder));
+        cx.notify();
+    }
+
+    /// The change-folder page.
+    ///
+    /// # Parameters
+    /// - `pop`: the window (on its folder page).
+    /// - `machine`: the machine's key.
+    /// - `found`: the workspace.
+    /// - `cx`: the view context.
+    pub(super) fn folder_page(
+        &self,
+        pop: &InfoPop,
+        machine: &str,
+        found: &Space,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = &self.palette;
+        let form = self.folder_form.as_ref();
+        let busy = form.is_some_and(|f| f.busy);
+        let problem = form.and_then(|f| f.problem.clone());
+        // One row for each folder a pane of the workspace is in now; a click puts it into the field.
+        let rows: Vec<_> = folder::pane_folders(found)
+            .into_iter()
+            .enumerate()
+            .map(|(i, folder)| {
+                let fill = folder.clone();
+                let hover = p.hover;
+                div()
+                    .id(("pane-folder", i))
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .text_xs()
+                    .min_w_0()
+                    .truncate()
+                    .hover(move |s| s.bg(hover))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.use_folder(fill.clone(), window, cx);
+                    }))
+                    // A folder is data: shown as it is.
+                    .child(folder)
+            })
+            .collect();
+        let original = self.original_folder(machine, found);
+        let back = pop.clone();
+        let save = pop.clone();
+        let reset = pop.clone();
+        let mut page = v_flex()
+            .gap_3()
+            .p_4()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(t("desktop.folder.title")),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(p.muted)
+                    .child(t("desktop.folder.hint")),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(p.muted)
+                            .child(t("space.details.folder")),
+                    )
+                    .children(form.map(|f| Input::new(&f.input))),
+            );
+        if !rows.is_empty() {
+            page = page.child(
+                v_flex()
+                    .gap_1()
+                    .child(self.section("desktop.folder.panes"))
+                    .child(
+                        v_flex()
+                            .id("pane-folders")
+                            .max_h(px(180.0))
+                            .overflow_y_scroll()
+                            .children(rows),
+                    ),
+            );
+        }
+        page = page.children(self.problem_view(&problem));
+        if self.has_own_folder(machine, &found.id) && !original.is_empty() {
+            page = page.child(
+                Button::new("folder-use-original")
+                    .outline()
+                    .w_full()
+                    .icon(IconName::Undo2)
+                    .disabled(busy)
+                    // The folder is data: put into the label as it is.
+                    .label(tf("names.rename.useOriginal %@", &[&original]))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.keep_folder(&reset, None, window, cx);
+                    })),
+            );
+        }
+        page.child(
+            h_flex()
+                .gap_2()
+                .justify_end()
+                .child(
+                    Button::new("folder-cancel")
+                        .label(t("common.cancel"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.back_to_details(&back, window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("folder-save")
+                        .primary()
+                        .disabled(busy)
+                        .label(t("machines.rename.save"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.save_folder(&save, window, cx);
+                        })),
+                ),
+        )
+        .into_any_element()
+    }
+
+    /// Puts a folder of the list into the field and gives the keyboard to it.
+    ///
+    /// # Parameters
+    /// - `folder`: the folder.
+    /// - `window`: the window.
+    /// - `cx`: the view context.
+    fn use_folder(&mut self, folder: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.folder_form else {
+            return;
+        };
+        form.problem = None;
+        let input = form.input.clone();
+        input.update(cx, |state, cx| state.set_value(folder, window, cx));
+        let focus = input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    /// Shows (or, with `None`, clears) the problem of the page.
+    ///
+    /// # Parameters
+    /// - `problem`: what went wrong.
+    /// - `cx`: the view context.
+    fn set_folder_problem(&mut self, problem: Option<Problem>, cx: &mut Context<Self>) {
+        if let Some(form) = &mut self.folder_form {
+            form.busy = false;
+            form.problem = problem;
+        }
+        cx.notify();
+    }
+
+    /// The Save button (and Enter): reads the field, asks the machine whether the folder exists, and keeps it.
+    ///
+    /// # Parameters
+    /// - `pop`: the workspace's window (on its folder page).
+    /// - `window`: the window.
+    /// - `cx`: the view context.
+    fn save_folder(&mut self, pop: &InfoPop, window: &mut Window, cx: &mut Context<Self>) {
+        let InfoPop::Space { machine, space, .. } = pop else {
+            return;
+        };
+        let Some(form) = &self.folder_form else {
+            return;
+        };
+        if form.busy {
+            return;
+        }
+        let text = form.input.read(cx).value().to_string();
+        let Some(original) = self
+            .model
+            .machine(machine)
+            .and_then(|m| m.spaces.iter().find(|s| s.id == *space))
+            .map(|found| self.original_folder(machine, found))
+        else {
+            return;
+        };
+        match folder::parse(&text, &original) {
+            Err(why) => self.set_folder_problem(Some(Problem::Folder(why)), cx),
+            Ok(Choice::Original) => self.keep_folder(pop, None, window, cx),
+            Ok(Choice::Folder(folder)) => self.check_folder(pop, folder, window, cx),
+        }
+    }
+
+    /// Asks the machine that owns the workspace whether the folder exists, then keeps it.
+    ///
+    /// # Parameters
+    /// - `pop`: the workspace's window.
+    /// - `folder`: the folder to keep (a plain absolute path).
+    /// - `window`: the window (the answer arrives in it).
+    /// - `cx`: the view context.
+    fn check_folder(
+        &mut self,
+        pop: &InfoPop,
+        folder: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let InfoPop::Space { machine, .. } = pop else {
+            return;
+        };
+        let Some(core) = self.core.clone() else {
+            self.set_folder_problem(Some(Problem::Folder(Refused::Unchecked)), cx);
+            return;
+        };
+        if let Some(form) = &mut self.folder_form {
+            form.busy = true;
+            form.problem = None;
+        }
+        cx.notify();
+        let (pop, machine) = (pop.clone(), machine.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            let (asked, on) = (folder.clone(), machine);
+            let found = cx
+                .background_executor()
+                .spawn(async move { dogr_hc::folder::is_directory(&core, &on, &asked) })
+                .await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                // The page was left while the machine answered: nothing is kept, nothing is shown.
+                if app.info_pop.as_ref() != Some(&pop) {
+                    return;
+                }
+                match found {
+                    Ok(true) => app.keep_folder(&pop, Some(folder), window, cx),
+                    Ok(false) => {
+                        app.set_folder_problem(Some(Problem::Folder(Refused::Missing)), cx);
+                    }
+                    Err(_) => {
+                        app.set_folder_problem(Some(Problem::Folder(Refused::Unchecked)), cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Keeps the folder of a workspace (or, with `None`, goes back to the core's) and returns to the details.
+    ///
+    /// # Parameters
+    /// - `pop`: the workspace's window.
+    /// - `folder`: the folder, or `None` for the core's own.
+    /// - `window`: the window (the keyboard goes back to the pop window).
+    /// - `cx`: the view context.
+    fn keep_folder(
+        &mut self,
+        pop: &InfoPop,
+        folder: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let InfoPop::Space { machine, space, .. } = pop else {
+            return;
+        };
+        if self
+            .store
+            .set_folder_override(machine, space, folder.as_deref(), store::now_secs())
+        {
+            self.flush_store();
+        }
+        // The world in the model changes now, so the cards, the menus and new terminals use the folder at once; the next
+        // world from the core gets the same treatment in `with_folders`.
+        let key = (machine.clone(), space.clone());
+        for m in &mut self.model.world.machines {
+            if machine_key(m) != machine {
+                continue;
+            }
+            for s in m.spaces.iter_mut().filter(|s| s.id == *space) {
+                match &folder {
+                    Some(own) => {
+                        // The first change keeps the core's folder; a second one replaces only the person's.
+                        let before = std::mem::replace(&mut s.folder, own.clone());
+                        self.core_folders.entry(key.clone()).or_insert(before);
+                    }
+                    None => {
+                        if let Some(core) = self.core_folders.remove(&key) {
+                            s.folder = core;
+                        }
+                    }
+                }
+            }
+        }
+        // Git is asked about the new folder at once (the branch line, the worktrees under the card).
+        self.refresh_git(cx);
+        self.back_to_details(pop, window, cx);
+    }
+}

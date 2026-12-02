@@ -121,6 +121,11 @@ pub struct SpaceData {
     /// hold the same repository (see `workspaces::build`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// The folder the person gave the workspace in Dogr, instead of the one the core's layout document says (the
+    /// document is shared with herdr-app, so Dogr never writes it). Applied to every world that arrives, see
+    /// `DogrApp::with_folders`; none while the core's own folder is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
     /// The order of the tab groups and the worktrees inside its card (keys `tab:<id>` and `worktree:<id>`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tab_order: Vec<String>,
@@ -1091,6 +1096,54 @@ impl Store {
         true
     }
 
+    /// The folder the person gave a workspace, if any.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `space`: the space's id.
+    ///
+    /// # Returns
+    /// The folder that replaces the core's, or `None` when the core's own is used.
+    // TEST:store::tests[a_workspaces_own_folder_is_kept_and_written_only_when_it_changes]
+    pub fn folder_override(&self, machine: &str, space: &str) -> Option<&str> {
+        self.data
+            .machines
+            .get(machine)?
+            .spaces
+            .get(space)?
+            .folder
+            .as_deref()
+    }
+
+    /// Keeps (or, with `None`, forgets) the folder the person gave a workspace.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `space`: the space's id.
+    /// - `folder`: the folder, or `None` (and an empty text) to go back to the core's own.
+    /// - `now`: unix seconds now.
+    ///
+    /// # Returns
+    /// Whether it differed from what was kept (only then the file has to be written).
+    // TEST:store::tests[a_workspaces_own_folder_is_kept_and_written_only_when_it_changes]
+    pub fn set_folder_override(
+        &mut self,
+        machine: &str,
+        space: &str,
+        folder: Option<&str>,
+        now: u64,
+    ) -> bool {
+        let folder = folder.filter(|f| !f.is_empty());
+        if self.folder_override(machine, space) == folder {
+            return false;
+        }
+        let entry = self.space_mut(machine, space);
+        entry.folder = folder.map(str::to_owned);
+        entry.seen = now;
+        self.dirty = true;
+        true
+    }
+
     /// The split layout of a tab.
     ///
     /// # Parameters
@@ -1312,6 +1365,30 @@ mod tests {
         assert_eq!(loaded.parent("box", "wt"), None);
         assert!(loaded.set_parent("", "wt", "sp1", 1000));
         assert_eq!(loaded.parent("", "wt"), Some("sp1"));
+    }
+
+    #[test]
+    fn a_workspaces_own_folder_is_kept_and_written_only_when_it_changes() {
+        let dir = Scratch::new("own-folder");
+        let mut store = Store::empty(Some(dir.0.clone()));
+        assert_eq!(store.folder_override("", "sp"), None);
+        // Going back to the core's folder when there is no own one changes nothing and makes no entry.
+        assert!(!store.set_folder_override("", "sp", None, 1000));
+        assert!(!store.is_dirty());
+        assert!(store.set_folder_override("", "sp", Some("/work/a"), 1000));
+        store.flush().unwrap();
+        assert!(!store.set_folder_override("", "sp", Some("/work/a"), 1000));
+        assert!(!store.is_dirty());
+        // It comes back from the file, for that machine and space only.
+        let mut loaded = Store::load(Some(&dir.0), 1000).store;
+        assert_eq!(loaded.folder_override("", "sp"), Some("/work/a"));
+        assert_eq!(loaded.folder_override("box", "sp"), None);
+        assert_eq!(loaded.folder_override("", "other"), None);
+        // Another folder replaces it; `None` (or an empty text) takes it away again.
+        assert!(loaded.set_folder_override("", "sp", Some("/work/b"), 1000));
+        assert_eq!(loaded.folder_override("", "sp"), Some("/work/b"));
+        assert!(loaded.set_folder_override("", "sp", Some(""), 1000));
+        assert_eq!(loaded.folder_override("", "sp"), None);
     }
 
     #[test]

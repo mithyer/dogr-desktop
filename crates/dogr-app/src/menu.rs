@@ -2,6 +2,7 @@
 //! "add to workspace" menu. Pure decisions only, no drawing, so that they are tested without a window; the drawing is
 //! in `ui/new_area.rs`.
 // TEST:menu::tests (this file)
+use crate::folder::Refused;
 use crate::workspaces::space_folder;
 use dogr_hc::git::{GitFacts, Worktree};
 use dogr_hc::worktree::{AddError, BranchState, branch_state};
@@ -159,6 +160,8 @@ pub enum Problem {
     NotWorktree,
     /// The list of worktrees could not be read.
     LoadFailed,
+    /// The folder typed on the page that changes a workspace's folder cannot be used.
+    Folder(Refused),
 }
 
 /// The words for a problem: the first line, an optional second line, and a value shown as it is (a path, git's own
@@ -229,6 +232,11 @@ pub fn words(problem: &Problem) -> Words {
         },
         Problem::NotWorktree => Words::key("desktop.menu.notWorktree"),
         Problem::LoadFailed => Words::key("manage.workspaceMenu.loadFailed"),
+        Problem::Folder(why) => Words::key(match why {
+            Refused::NotAbsolute => "desktop.folder.error.absolute",
+            Refused::Missing => "desktop.folder.error.missing",
+            Refused::Unchecked => "desktop.folder.error.check",
+        }),
     }
 }
 
@@ -237,6 +245,7 @@ mod tests {
     use super::{
         Gate, Problem, branch_rows, chosen_branch, gate, known_folders, openable, space_in, words,
     };
+    use crate::folder::Refused;
     use dogr_hc::git::{GitFacts, Worktree};
     use dogr_hc::worktree::{AddError, BranchState};
     use dogr_hc::world::{Space, Tab};
@@ -386,10 +395,15 @@ mod tests {
             Problem::CreatedNoShell("no".into()),
             Problem::NotWorktree,
             Problem::LoadFailed,
+            Problem::Folder(Refused::NotAbsolute),
+            Problem::Folder(Refused::Missing),
+            Problem::Folder(Refused::Unchecked),
         ] {
             let w = words(&problem);
             assert!(
-                w.key.starts_with("desktop.menu.") || w.key.starts_with("manage.workspaceMenu.")
+                w.key.starts_with("desktop.menu.")
+                    || w.key.starts_with("desktop.folder.")
+                    || w.key.starts_with("manage.workspaceMenu.")
             );
         }
         let exists = words(&Problem::Add(AddError::TargetExists("/w/x".into())));

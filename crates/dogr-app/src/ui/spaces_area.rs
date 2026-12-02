@@ -52,6 +52,8 @@ pub(super) enum Page {
     Rename,
     /// The question "Close it?" before the panes end.
     Remove,
+    /// The page that changes a workspace's folder (a form; see `ui/folder_area.rs`; only workspaces have it).
+    Folder,
 }
 
 impl InfoPop {
@@ -62,7 +64,7 @@ impl InfoPop {
     ///
     /// # Returns
     /// The window of a workspace or pane on that page; any other window is returned unchanged.
-    fn with_page(&self, page: Page) -> InfoPop {
+    pub(super) fn with_page(&self, page: Page) -> InfoPop {
         match self {
             InfoPop::Space { machine, space, .. } => InfoPop::Space {
                 machine: machine.clone(),
@@ -1442,8 +1444,14 @@ impl DogrApp {
     /// - `pop`: the window that is on another page.
     /// - `window`: the window (the keyboard goes back to the pop window, so that Esc still closes it).
     /// - `cx`: the view context.
-    fn back_to_details(&mut self, pop: &InfoPop, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn back_to_details(
+        &mut self,
+        pop: &InfoPop,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.rename_input = None;
+        self.folder_form = None;
         window.focus(&self.pop_focus, cx);
         self.info_pop = Some(pop.with_page(Page::Details));
         self.focus_pending = true;
@@ -1636,6 +1644,7 @@ impl DogrApp {
                 self.store.original_name(machine, found),
                 cx,
             ),
+            Page::Folder => self.folder_page(pop, machine, found, cx),
             Page::Remove => {
                 let machine = machine.to_owned();
                 let space = space.to_owned();
@@ -1656,26 +1665,39 @@ impl DogrApp {
                 let mut rows = Vec::new();
                 if !folder.is_empty() {
                     let copy = folder.clone();
+                    let change = pop.with_page(Page::Folder);
+                    // The buttons sit under the folder: the window is narrow and a long folder needs the whole width.
+                    let mut buttons = h_flex().gap_2().items_center().child(
+                        Button::new("space-copy-folder")
+                            .outline()
+                            .small()
+                            .icon(IconName::Copy)
+                            .label(t("common.copy"))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                            })),
+                    );
+                    if self.can_change_folder(machine, found) {
+                        buttons = buttons.child(
+                            Button::new("space-change-folder")
+                                .outline()
+                                .small()
+                                .icon(pencil_icon())
+                                .label(t("desktop.folder.change"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_folder_page(change.clone(), window, cx);
+                                })),
+                        );
+                    }
                     rows.push(info_row(
                         p,
                         t("space.details.folder"),
-                        h_flex()
-                            .gap_2()
-                            .items_center()
+                        v_flex()
+                            .gap_1p5()
                             // The whole folder: it wraps (a long name breaks between characters) and is never cut.
-                            .child(div().flex_1().min_w_0().child(folder.clone()))
-                            .child(
-                                Button::new("space-copy-folder")
-                                    .outline()
-                                    .small()
-                                    .icon(IconName::Copy)
-                                    .label(t("common.copy"))
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            copy.clone(),
-                                        ));
-                                    })),
-                            )
+                            .child(div().min_w_0().child(folder.clone()))
+                            .child(buttons)
+                            .children(self.own_folder_note(machine, found))
                             .into_any_element(),
                     ));
                 }
@@ -1785,7 +1807,7 @@ impl DogrApp {
             Page::Rename => self.name_page(pop, "names.rename.pane.title", original, cx),
             // A pane has no "remove" question any more: the button of its details window closes it at once (below), so
             // that page is never asked for; it falls back to the details if it ever is.
-            Page::Details | Page::Remove => {
+            Page::Details | Page::Remove | Page::Folder => {
                 let facts = askable_facts(self, key, &pane.cwd);
                 let status = match self.unseen.level(pane) {
                     Some(level) => t(level_text(level)),

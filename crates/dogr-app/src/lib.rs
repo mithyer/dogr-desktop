@@ -8,6 +8,7 @@ pub mod agent_dots;
 pub mod choice;
 pub mod core_io;
 pub mod find;
+pub mod folder;
 pub mod groups;
 pub mod hover_tip;
 pub mod i18n;

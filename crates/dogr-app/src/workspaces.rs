@@ -196,8 +196,22 @@ pub struct Inputs<'a> {
 /// # Returns
 /// The folder; empty when there is none that git could be asked about.
 pub fn space_folder(space: &Space) -> String {
-    if askable(&space.folder) {
-        return space.folder.clone();
+    folder_or_pane(&space.folder, space)
+}
+
+/// The folder a space lives in when its own folder is `own`: `own` if git may be asked about it, else the folder of the
+/// space's first pane. The page that changes a folder uses it to show the folder the core's own value gives.
+///
+/// # Parameters
+/// - `own`: the folder the space was made in (the core's, or the person's).
+/// - `space`: the space (its panes give the fallback).
+///
+/// # Returns
+/// The folder; empty when there is none that git could be asked about.
+// TEST:workspaces::tests[a_folder_that_git_cannot_be_asked_about_falls_back_to_the_first_pane]
+pub fn folder_or_pane(own: &str, space: &Space) -> String {
+    if askable(own) {
+        return own.to_owned();
     }
     space
         .panes()
@@ -1229,6 +1243,25 @@ mod tests {
         // The card of the main checkout counts the worktree's panes too.
         assert_eq!(main.rows().len(), 2);
         assert_eq!(main.level(), Some(Level::Working));
+    }
+
+    #[test]
+    fn a_folder_that_git_cannot_be_asked_about_falls_back_to_the_first_pane() {
+        let s = space(
+            "a",
+            "~/x",
+            vec![
+                pane("t1", SHELL_AGENT, AgentStatus::Unknown, "relative"),
+                pane("t2", SHELL_AGENT, AgentStatus::Unknown, "/w/second"),
+            ],
+        );
+        // The own folder wins when it can be used, whatever the panes say.
+        assert_eq!(super::folder_or_pane("/own", &s), "/own");
+        assert_eq!(super::folder_or_pane("~/x", &s), "/w/second");
+        assert_eq!(super::folder_or_pane("", &s), "/w/second");
+        // A space's folder is the same rule with the space's own value.
+        assert_eq!(super::space_folder(&s), "/w/second");
+        assert_eq!(super::folder_or_pane("", &space("b", "", Vec::new())), "");
     }
 
     #[test]

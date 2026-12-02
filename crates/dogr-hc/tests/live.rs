@@ -598,8 +598,9 @@ fn git_facts_come_from_the_machine_that_owns_the_folders() {
 /// A worktree is added on the machine that owns the repository (this computer and an added machine), at an explicit
 /// parent folder (the default place is under the machine's home, which a test must not touch); a second try after a
 /// "lost answer" finds the folder finished and succeeds, a branch that exists is git's refusal and a plain folder is
-/// "not a repository". The agent check runs the machine's own shell and answers without an error. Nothing is typed into
-/// any terminal.
+/// "not a repository". The agent check runs the machine's own shell and answers without an error. The folder check
+/// (`dogr_hc::folder::is_directory`) tells a folder from a file and from a missing path. Nothing is typed into any
+/// terminal.
 #[test]
 #[ignore = "starts isolated herdr-core sessions and needs `hc` and `git` on PATH"]
 fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
@@ -698,6 +699,22 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
     for machine in ["", "loop"] {
         agents::probe(&core, machine)
             .unwrap_or_else(|e| panic!("agent check on {machine:?}: {e:#}"));
+    }
+
+    // The folder check of the page that changes a workspace's folder answers on both machines: a folder is one, a file
+    // and a missing path are not, and a path that is not absolute is refused before any call.
+    let file = base.join("a-file");
+    std::fs::write(&file, b"x").unwrap();
+    for machine in ["", "loop"] {
+        let asked =
+            |path: &Path| dogr_hc::folder::is_directory(&core, machine, path.to_str().unwrap());
+        assert!(asked(&app).unwrap(), "{machine:?}: a folder");
+        assert!(!asked(&file).unwrap(), "{machine:?}: a file is no folder");
+        assert!(
+            !asked(&base.join("missing")).unwrap(),
+            "{machine:?}: a missing path"
+        );
+        assert!(dogr_hc::folder::is_directory(&core, machine, "relative").is_err());
     }
 
     remove_machine(&core, "loop").expect("machine.rm");
