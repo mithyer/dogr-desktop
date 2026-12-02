@@ -112,6 +112,10 @@ pub struct SpaceData {
     /// The branch a worktree made by Dogr was made from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
+    /// The space (card) a worktree was made or opened from: the worktree hangs inside that card when several cards
+    /// hold the same repository (see `workspaces::build`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
     /// The order of the tab groups and the worktrees inside its card (keys `tab:<id>` and `worktree:<id>`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tab_order: Vec<String>,
@@ -988,6 +992,48 @@ impl Store {
         }
     }
 
+    /// The space a worktree was made or opened from.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `space`: the worktree's space id.
+    ///
+    /// # Returns
+    /// The id of the space whose menu made or opened it, or `None` for a worktree made elsewhere (then it hangs inside the
+    /// first card of its repository).
+    // TEST:store::tests[a_worktrees_parent_is_kept_and_written_only_when_it_changes]
+    pub fn parent(&self, machine: &str, space: &str) -> Option<&str> {
+        self.data
+            .machines
+            .get(machine)?
+            .spaces
+            .get(space)?
+            .parent
+            .as_deref()
+    }
+
+    /// Remembers the space a worktree was made or opened from, so that it hangs inside that card.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `space`: the worktree's space id.
+    /// - `parent`: the space whose menu made or opened it; one equal to `space` is ignored.
+    /// - `now`: unix seconds now.
+    ///
+    /// # Returns
+    /// Whether it differed from what was kept (only then the file has to be written).
+    // TEST:store::tests[a_worktrees_parent_is_kept_and_written_only_when_it_changes]
+    pub fn set_parent(&mut self, machine: &str, space: &str, parent: &str, now: u64) -> bool {
+        if parent.is_empty() || parent == space || self.parent(machine, space) == Some(parent) {
+            return false;
+        }
+        let entry = self.space_mut(machine, space);
+        entry.parent = Some(parent.to_owned());
+        entry.seen = now;
+        self.dirty = true;
+        true
+    }
+
     /// The split layout of a tab.
     ///
     /// # Parameters
@@ -1189,6 +1235,26 @@ mod tests {
         let mut memory = Store::load(None, 1000).store;
         memory.set_machine_alias("", "Home");
         assert!(memory.flush().is_ok());
+    }
+
+    #[test]
+    fn a_worktrees_parent_is_kept_and_written_only_when_it_changes() {
+        let dir = Scratch::new("parent");
+        let mut store = Store::empty(Some(dir.0.clone()));
+        assert_eq!(store.parent("", "wt"), None);
+        assert!(store.set_parent("", "wt", "sp2", 1000));
+        store.flush().unwrap();
+        // The same parent again, a space that is its own parent and an empty one change nothing.
+        assert!(!store.set_parent("", "wt", "sp2", 1000));
+        assert!(!store.set_parent("", "wt", "wt", 1000));
+        assert!(!store.set_parent("", "wt", "", 1000));
+        assert!(!store.is_dirty());
+        // It comes back from the file, and another parent replaces it.
+        let mut loaded = Store::load(Some(&dir.0), 1000).store;
+        assert_eq!(loaded.parent("", "wt"), Some("sp2"));
+        assert_eq!(loaded.parent("box", "wt"), None);
+        assert!(loaded.set_parent("", "wt", "sp1", 1000));
+        assert_eq!(loaded.parent("", "wt"), Some("sp1"));
     }
 
     #[test]

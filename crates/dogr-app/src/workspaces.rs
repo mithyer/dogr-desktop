@@ -641,7 +641,7 @@ pub fn build(inputs: &Inputs) -> Vec<Card> {
     let present: Vec<String> = top.iter().map(|s| s.id.clone()).collect();
     let order = inputs.store.space_order(key, &present);
 
-    // The first first-level space of each repository takes that repository's worktrees.
+    // The first first-level space of each repository takes the worktrees that were not made or opened from a card.
     let mut owner: HashMap<&str, &str> = HashMap::new();
     for space in &top {
         if let Some(f) = facts[space.id.as_str()]
@@ -654,6 +654,28 @@ pub fn build(inputs: &Inputs) -> Vec<Card> {
         }
     }
 
+    // The card a worktree hangs in: the card it was made or opened from (Dogr keeps that), when the card is still a main
+    // checkout of the same repository; else the first card of the repository. Two cards may hold one repository (for
+    // example two workspaces in one folder), and a worktree belongs to the one whose menu made it.
+    let owner_of = |worktree: &Space, f: &GitFacts| -> Option<&str> {
+        let mut at = worktree.id.as_str();
+        // A worktree made from a worktree's menu follows that one's parent: a few steps are enough, and a loop ends.
+        for _ in 0..4 {
+            let Some(parent) = inputs.store.parent(key, at) else {
+                break;
+            };
+            if let Some(card) = top.iter().find(|s| s.id == parent)
+                && facts[card.id.as_str()]
+                    .as_ref()
+                    .is_some_and(|c| !c.is_worktree() && c.common_dir == f.common_dir)
+            {
+                return Some(card.id.as_str());
+            }
+            at = parent;
+        }
+        owner.get(f.common_dir.as_str()).copied()
+    };
+
     let mut cards = Vec::new();
     for id in order {
         let Some(space) = top.iter().find(|s| s.id == id) else {
@@ -664,7 +686,7 @@ pub fn build(inputs: &Inputs) -> Vec<Card> {
             let Some(f) = facts[other.id.as_str()].as_ref() else {
                 continue;
             };
-            if owner.get(f.common_dir.as_str()) == Some(&space.id.as_str()) {
+            if owner_of(other, f) == Some(space.id.as_str()) {
                 let mut kid = make_card(other, Some(f), true, inputs);
                 sort_children(&mut kid, key, inputs);
                 if !kid.children.is_empty() || !inputs.only_needs {
@@ -1150,6 +1172,62 @@ mod tests {
         // The card of the main checkout counts the worktree's panes too.
         assert_eq!(main.rows().len(), 2);
         assert_eq!(main.level(), Some(Level::Working));
+    }
+
+    #[test]
+    fn a_worktree_hangs_in_the_card_it_was_made_from() {
+        // Two cards hold the same repository (two workspaces in one folder), and one worktree of it.
+        let m = machine(vec![
+            space(
+                "first",
+                "/w/repo",
+                vec![pane("t1", "pi", AgentStatus::Idle, "/w/repo")],
+            ),
+            space(
+                "second",
+                "/w/repo",
+                vec![pane("t2", "pi", AgentStatus::Idle, "/w/repo")],
+            ),
+            space(
+                "fix",
+                "/w/fix",
+                vec![pane("t3", "pi", AgentStatus::Idle, "/w/fix")],
+            ),
+        ]);
+        // With nothing kept, the first card of the repository takes it.
+        let cards = cards_of(&m, &repo_git, false);
+        assert!(matches!(&cards[0].children[1], Child::Worktree(w) if w.id == "fix"));
+        assert_eq!(cards[1].children.len(), 1);
+        // Made from the second card's menu: it hangs there, and the first card has only its own tab.
+        let mut store = Store::empty(None);
+        store.set_parent("", "fix", "second", 1);
+        let unseen = Unseen::new();
+        let build_with = |store: &Store| {
+            build(&Inputs {
+                machine: &m,
+                store,
+                unseen: &unseen,
+                git: &repo_git,
+                now_ms: 100_000,
+                only_needs: false,
+            })
+        };
+        let cards = build_with(&store);
+        assert_eq!(cards[0].children.len(), 1);
+        assert!(matches!(&cards[1].children[1], Child::Worktree(w) if w.id == "fix" && w.nested));
+        // A parent that is gone, or is no main checkout of this repository, falls back to the first card.
+        store.set_parent("", "fix", "nowhere", 2);
+        let cards = build_with(&store);
+        assert!(matches!(&cards[0].children[1], Child::Worktree(w) if w.id == "fix"));
+        // A worktree made from another worktree's menu follows that one's parent.
+        store.set_parent("", "fix", "fix2", 3);
+        store.set_parent("", "fix2", "second", 3);
+        let cards = build_with(&store);
+        assert!(matches!(&cards[1].children[1], Child::Worktree(w) if w.id == "fix"));
+        // A loop of parents ends at the first card.
+        store.set_parent("", "fix2", "fix", 4);
+        let cards = build_with(&store);
+        assert!(matches!(&cards[0].children[1], Child::Worktree(w) if w.id == "fix"));
     }
 
     #[test]

@@ -574,6 +574,14 @@ impl DogrApp {
     ) {
         // The id is made here, not by the core, so the base can be filed under it before the workspace shows up.
         let new_space = session::fresh_id("sp");
+        // The worktree hangs in the card whose menu made it, also when other cards hold the same repository. Kept
+        // before the shell starts, so the card never shows up under another one first.
+        if self
+            .store
+            .set_parent(&machine, &new_space, &space, store::now_secs())
+        {
+            self.flush_store();
+        }
         let launch = Launch {
             argv: self.shell_for(&machine),
             machine: machine.clone(),
@@ -650,6 +658,13 @@ impl DogrApp {
             .and_then(|m| menu::space_in(&m.spaces, &path))
             .map(|s| s.id.clone());
         if let Some(id) = existing {
+            // Opened from this card's menu: a worktree that is open already moves into this card.
+            if self
+                .store
+                .set_parent(machine, &id, space, store::now_secs())
+            {
+                self.flush_store();
+            }
             self.model.reach_machine(machine);
             self.model.select_space(&id);
             self.close_pop(cx);
@@ -661,11 +676,19 @@ impl DogrApp {
             form.problem = None;
         }
         cx.notify();
+        // The id is made here so that the card it hangs in can be filed under it (see `open_made_worktree`).
+        let new_space = session::fresh_id("sp");
+        if self
+            .store
+            .set_parent(machine, &new_space, space, store::now_secs())
+        {
+            self.flush_store();
+        }
         let launch = Launch {
             argv: self.shell_for(machine),
             machine: machine.to_owned(),
             cwd: Some(path),
-            labels: session::new_space_labels(),
+            labels: session::labels_in(&new_space, &session::fresh_id("tb")),
         };
         let (machine, space) = (machine.to_owned(), space.to_owned());
         self.launch_terminal(launch, cx, move |app, result, cx| {
