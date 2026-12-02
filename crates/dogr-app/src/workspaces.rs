@@ -584,7 +584,8 @@ pub fn first_pane(space: &Space, store: &Store, key: &str) -> Option<String> {
 
 /// The pane that is chosen after the chosen pane was closed.
 ///
-/// A pane that shared its tab group with others hands over to the first of them (a child pane goes to its siblings).
+/// A pane that shared its tab group with others hands over to its neighbour in the group: the one before it, or the
+/// one after it when it was the first (a child pane goes to its siblings).
 /// A pane that was alone in its tab group hands over to the first pane of its workspace. When the workspace went with
 /// the pane (it was the last one, a worktree's too) there is none, and nothing is chosen.
 ///
@@ -607,7 +608,7 @@ pub fn after_close(
     store: &Store,
     key: &str,
 ) -> Option<String> {
-    crate::split::first_sibling(order, gone, alive)
+    crate::split::near_sibling(order, gone, alive)
         .or_else(|| space.and_then(|space| first_pane(space, store, key)))
 }
 
@@ -1388,7 +1389,7 @@ mod tests {
             tab("w-t2", vec![pane("t4", "pi", AgentStatus::Idle, "/w/w")]),
         ];
         let order = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
-        // A child pane (t3 of three in its tab group) hands over to the first sibling that is left, t1.
+        // A child pane (t3 of three in its tab group) hands over to the sibling before it, t2, not to the first, t1.
         let alive: HashSet<&str> = ["t1", "t2", "t4"].into_iter().collect();
         assert_eq!(
             after_close(
@@ -1399,7 +1400,20 @@ mod tests {
                 &store,
                 ""
             ),
-            Some("t1".to_owned())
+            Some("t2".to_owned())
+        );
+        // The first child pane has none before it: the one after it.
+        let alive: HashSet<&str> = ["t2", "t3", "t4"].into_iter().collect();
+        assert_eq!(
+            after_close(
+                &order(&["t1", "t2", "t3"]),
+                "t1",
+                &alive,
+                Some(&two),
+                &store,
+                ""
+            ),
+            Some("t2".to_owned())
         );
         // The pane that was alone in its tab group (t4) hands over to the first pane of the workspace.
         let alive: HashSet<&str> = ["t1", "t2", "t3"].into_iter().collect();

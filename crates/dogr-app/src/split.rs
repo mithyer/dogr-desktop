@@ -267,7 +267,9 @@ pub fn add_pane_at(
 }
 
 /// The pane that takes over the keyboard when the chosen pane was closed and it was one of several in its tab group: the
-/// first of the others that is still there (the first row of the group, as the card lists them).
+/// nearest one before it that is still there (the row above it in the card), and when nothing before it is left (it was
+/// the first) the nearest one after it. Close one of a long split and the keyboard stays next to where it was, instead of
+/// jumping to the front of the group.
 ///
 /// # Parameters
 /// - `order`: the addresses of the tab group's panes as they were before the pane closed, in the core's order.
@@ -276,14 +278,16 @@ pub fn add_pane_at(
 ///
 /// # Returns
 /// The pane to choose; `None` when `gone` was not in the group or the group has no other pane left.
-// TEST:split::tests[a_closed_pane_hands_the_keyboard_to_the_first_one_left, a_closed_only_pane_hands_it_to_nobody]
-pub fn first_sibling(order: &[String], gone: &str, alive: &HashSet<&str>) -> Option<String> {
-    if !order.iter().any(|p| p == gone) {
-        return None;
-    }
-    order
+// TEST:split::tests[a_closed_pane_hands_the_keyboard_to_its_neighbour, a_closed_only_pane_hands_it_to_nobody]
+pub fn near_sibling(order: &[String], gone: &str, alive: &HashSet<&str>) -> Option<String> {
+    let at = order.iter().position(|p| p == gone)?;
+    let lives = |p: &&String| p.as_str() != gone && alive.contains(p.as_str());
+    // Walk backwards from the closed pane first, then forwards past it.
+    order[..at]
         .iter()
-        .find(|p| p.as_str() != gone && alive.contains(p.as_str()))
+        .rev()
+        .find(lives)
+        .or_else(|| order[at + 1..].iter().find(lives))
         .cloned()
 }
 
@@ -419,8 +423,8 @@ pub fn ratio_at(pointer: f32, origin: f32, total: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        DIVIDER, MIN_LEAF, Side, add_pane, add_pane_at, clamp_ratio, first_sibling, fit, leaves,
-        min_size, node_at, ratio_at, set_ratio, swap_leaves,
+        DIVIDER, MIN_LEAF, Side, add_pane, add_pane_at, clamp_ratio, fit, leaves, min_size,
+        near_sibling, node_at, ratio_at, set_ratio, swap_leaves,
     };
     use crate::store::{SplitDir, SplitNode};
     use std::collections::HashSet;
@@ -625,29 +629,32 @@ mod tests {
     }
 
     #[test]
-    fn a_closed_pane_hands_the_keyboard_to_the_first_one_left() {
-        let order = names(&["a", "b", "c"]);
-        // Whichever pane closes, the first of the others takes over: the one before it, the one after it, the first.
-        let alive: HashSet<&str> = ["a", "c"].into_iter().collect();
-        assert_eq!(first_sibling(&order, "b", &alive), Some("a".to_owned()));
-        let alive: HashSet<&str> = ["a", "b"].into_iter().collect();
-        assert_eq!(first_sibling(&order, "c", &alive), Some("a".to_owned()));
-        let alive: HashSet<&str> = ["b", "c"].into_iter().collect();
-        assert_eq!(first_sibling(&order, "a", &alive), Some("b".to_owned()));
-        // The first one is gone too: the first one that lives.
-        let alive: HashSet<&str> = ["c"].into_iter().collect();
-        assert_eq!(first_sibling(&order, "b", &alive), Some("c".to_owned()));
+    fn a_closed_pane_hands_the_keyboard_to_its_neighbour() {
+        let order = names(&["a", "b", "c", "d"]);
+        // The one before it takes over: closing the last of four lands on the third, not on the first.
+        let alive: HashSet<&str> = ["a", "b", "c"].into_iter().collect();
+        assert_eq!(near_sibling(&order, "d", &alive), Some("c".to_owned()));
+        let alive: HashSet<&str> = ["a", "c", "d"].into_iter().collect();
+        assert_eq!(near_sibling(&order, "b", &alive), Some("a".to_owned()));
+        // The first one has nothing before it: the one after it.
+        let alive: HashSet<&str> = ["b", "c", "d"].into_iter().collect();
+        assert_eq!(near_sibling(&order, "a", &alive), Some("b".to_owned()));
+        // The one right before it is gone too: the nearest before that, then the ones after.
+        let alive: HashSet<&str> = ["a", "d"].into_iter().collect();
+        assert_eq!(near_sibling(&order, "c", &alive), Some("a".to_owned()));
+        let alive: HashSet<&str> = ["c", "d"].into_iter().collect();
+        assert_eq!(near_sibling(&order, "b", &alive), Some("c".to_owned()));
     }
 
     #[test]
     fn a_closed_only_pane_hands_it_to_nobody() {
         let order = names(&["a"]);
         let none: HashSet<&str> = HashSet::new();
-        assert_eq!(first_sibling(&order, "a", &none), None);
+        assert_eq!(near_sibling(&order, "a", &none), None);
         // A pane that was never in the group, and a pane that is still alive itself, are not "closed siblings".
         let alive: HashSet<&str> = ["a"].into_iter().collect();
-        assert_eq!(first_sibling(&order, "x", &alive), None);
-        assert_eq!(first_sibling(&order, "a", &alive), None);
+        assert_eq!(near_sibling(&order, "x", &alive), None);
+        assert_eq!(near_sibling(&order, "a", &alive), None);
     }
 
     #[test]
