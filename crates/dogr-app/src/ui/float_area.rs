@@ -1,9 +1,10 @@
 //! Floating terminals (docs/design.md, "Floating terminals").
 //!
 //! A floating terminal is a terminal drawn as a window over the whole terminal area of ONE tab, with a veil over the panes
-//! below. There is at most one on the screen at a time (the person's decision of 2026-12-01); a quick terminal that is
-//! hidden does not count: a pane can be lifted while one is hidden, and the hidden one waits in [`DogrApp::parked`]
-//! until the lifted pane is gone (2026-12-02). It comes in two kinds:
+//! below. There is at most one on the screen at a time (the person's decision of 2026-12-01). Quick terminals that are
+//! hidden do not count and there may be any number of them, each in [`DogrApp::hidden`]: a pane can be lifted while
+//! some are hidden, and a click on a quick button puts its window in the place of the one on the screen, which is
+//! hidden in turn (2026-12-02). It comes in two kinds:
 //!
 //! - **Lifted**: an ordinary pane that the person lifted out of its place with the float button on the pane's line.
 //!   The place stays empty while it floats; the floating pane's line has "Put back" and "Close" buttons (seen while the
@@ -82,11 +83,8 @@ pub(super) struct Float {
     /// A quick terminal that is being made a pane (its labels are being written): it stays drawn until the world lists
     /// it in the tab.
     pub(super) adopting: bool,
-    /// Whether the window is hidden by its Hide button: the terminal stays alive and attached, only the window is not
-    /// drawn, and the quick button that made it shows it again.
-    pub(super) minimized: bool,
-    /// The quick command that made it (a lifted pane has none); its button shows that the window is hidden, and a click
-    /// on that button brings the window back.
+    /// The quick command that made it (a lifted pane has none); while the window is hidden its button is bold, and a
+    /// click on that button brings the window back.
     pub(super) entry: Option<QuickCommand>,
 }
 
@@ -127,23 +125,63 @@ fn float_gone(model: &crate::model::Model, float: &mut Float) -> bool {
     }
 }
 
-/// The rule of [`DogrApp::can_lift`] without the app: whether a pane may be lifted.
+/// What a click on a quick button leads to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QuickClick {
+    /// The button's own window is hidden (at this place of [`DogrApp::hidden`]): it takes the place of the one on the
+    /// screen.
+    Show(usize),
+    /// The button's own window is the one on the screen: it is hidden.
+    Hide,
+    /// The command is not running: start it in a new window, which takes the place of the one on the screen.
+    Start,
+    /// A window is starting or being added to the pane area and cannot be replaced yet: nothing happens.
+    Wait,
+}
+
+/// The rule of [`DogrApp::quick_clicked`] without the app.
 ///
 /// # Parameters
-/// - `float`: the floating window there is, if any.
-/// - `parked`: whether a hidden quick terminal is already set aside behind a lifted pane.
+/// - `float`: the window that is on the screen (or lifted, or starting), if any.
+/// - `hidden`: the hidden quick windows.
+/// - `entry`: the quick command whose button was clicked.
 ///
 /// # Returns
-/// `true` when nothing floats, or when the only float is a quick terminal that is hidden and has an address (it is set
-/// aside by the lift); `false` for a lifted pane, a window on the screen, one still starting or a second hidden one.
-// TEST:float_area::tests[a_hidden_quick_terminal_does_not_stop_a_lift, a_window_in_the_way_stops_a_lift]
-fn lift_allowed(float: Option<&Float>, parked: bool) -> bool {
-    !parked
-        && float.is_none_or(|f| f.kind == FloatKind::Quick && f.minimized && !f.address.is_empty())
+/// What the click does. A lifted pane in the way does not stop it: it goes back to its place.
+// TEST:float_area::tests[a_click_shows_hides_or_starts, a_window_that_cannot_be_replaced_makes_a_click_wait]
+fn quick_click(
+    float: Option<&Float>,
+    hidden: &[Float],
+    entry: Option<&QuickCommand>,
+) -> QuickClick {
+    if float.is_some_and(Float::in_the_way) {
+        return QuickClick::Wait;
+    }
+    if let Some(at) = hidden
+        .iter()
+        .position(|f| entry.is_some() && f.entry.as_ref() == entry)
+    {
+        return QuickClick::Show(at);
+    }
+    if float
+        .is_some_and(|f| f.kind == FloatKind::Quick && entry.is_some() && f.entry.as_ref() == entry)
+    {
+        return QuickClick::Hide;
+    }
+    QuickClick::Start
+}
+
+impl Float {
+    /// Whether this window cannot be replaced right now: a quick terminal that the core has not answered yet (it has no
+    /// address) or that is being made a pane.
+    fn in_the_way(&self) -> bool {
+        self.kind == FloatKind::Quick && (self.address.is_empty() || self.adopting)
+    }
 }
 
 impl DogrApp {
-    /// The floating terminal that is drawn now: the one made over the tab that is shown.
+    /// The floating window that is drawn now: the one made over the tab that is shown (a hidden window is in
+    /// [`DogrApp::hidden`], not here).
     ///
     /// # Returns
     /// The float, or `None` when there is none or it belongs to another tab.
@@ -154,15 +192,6 @@ impl DogrApp {
             .filter(|f| f.machine == shown.machine && f.tab == shown.key)
     }
 
-    /// The floating window that is on the screen now: the one made over the tab that is shown, unless it is hidden by its
-    /// Hide button.
-    ///
-    /// # Returns
-    /// The float, or `None` when there is none, it belongs to another tab or it is hidden.
-    pub(super) fn float_drawn(&self) -> Option<&Float> {
-        self.float_here().filter(|f| !f.minimized)
-    }
-
     /// Hides the floating window (the Hide button of its line): the terminal goes on running in the background and
     /// stays attached, so what it prints is not lost; its quick button shows the window again.
     ///
@@ -170,36 +199,53 @@ impl DogrApp {
     /// - `cx`: the view context.
     // TEST:checked in a window (docs/design.md, "Hiding a floating window")
     pub(super) fn minimize_float(&mut self, cx: &mut Context<Self>) {
-        let Some(float) = self.float.as_mut() else {
+        let Some(float) = self
+            .float
+            .take_if(|f| f.kind == FloatKind::Quick && !f.address.is_empty())
+        else {
             return;
         };
-        if float.kind != FloatKind::Quick || float.address.is_empty() {
-            return;
-        }
-        float.minimized = true;
+        self.hidden.push(float);
         // The keyboard goes back to the pane that was chosen.
         self.focus_pending = true;
         cx.notify();
     }
 
-    /// Shows a hidden floating window again. When it was made over another tab, that tab is shown first (its first pane is
+    /// Makes room for another window: a lifted pane goes back to its place and a quick terminal is hidden (it goes on
+    /// running). Nothing changes while the window cannot be replaced (see [`Float::in_the_way`]).
+    ///
+    /// # Returns
+    /// `true` when no window is on the screen any more.
+    fn make_room(&mut self) -> bool {
+        if self.float.as_ref().is_some_and(Float::in_the_way) {
+            return false;
+        }
+        match self.float.take() {
+            Some(float) if float.kind == FloatKind::Quick => self.hidden.push(float),
+            // A lifted pane is only dropped from here: it is in its place again.
+            Some(_) | None => {}
+        }
+        true
+    }
+
+    /// Shows a hidden window: it takes the place of the window that is on the screen (which is hidden in turn, or put back
+    /// when it is a lifted pane). When the window was made over another tab, that tab is shown first (its first pane is
     /// chosen), because a window only ever floats over its own tab.
     ///
     /// # Parameters
+    /// - `at`: the window's place in [`DogrApp::hidden`].
     /// - `cx`: the view context.
-    pub(super) fn show_float(&mut self, cx: &mut Context<Self>) {
-        // A pane is lifted and the hidden window waits behind it: the lifted pane goes back to its place first.
-        if self.parked.is_some() {
-            self.end_float();
-        }
+    fn show_hidden(&mut self, at: usize, cx: &mut Context<Self>) {
         let Some((machine, tab)) = self
-            .float
-            .as_ref()
-            .filter(|f| f.minimized)
+            .hidden
+            .get(at)
             .map(|f| (f.machine.clone(), f.tab.clone()))
         else {
             return;
         };
+        if self.float.as_ref().is_some_and(Float::in_the_way) {
+            return;
+        }
         let here = self
             .shown()
             .is_some_and(|s| s.machine == machine && s.key == tab);
@@ -210,41 +256,56 @@ impl DogrApp {
             };
             self.model.select_pane(&first);
         }
-        if let Some(float) = self.float.as_mut() {
-            float.minimized = false;
+        if self.make_room() {
+            self.float = Some(self.hidden.remove(at));
+            self.close_preview_now();
+            self.focus_pending = true;
+            cx.notify();
         }
-        self.focus_pending = true;
-        cx.notify();
     }
 
-    /// What a click on a quick button does: brings back the hidden window that this very button made, or starts the
-    /// command.
+    /// What a click on a quick button does (see [`quick_click`]): shows the hidden window that this very button made, hides
+    /// the window of this button when it is the one on the screen, or starts the command; a window that is on the screen
+    /// is replaced.
     ///
     /// # Parameters
     /// - `index`: which quick command (its place in the settings list).
     /// - `cx`: the view context.
+    // TEST:float_area::tests[a_click_shows_hides_or_starts, a_window_that_cannot_be_replaced_makes_a_click_wait]
     pub(super) fn quick_clicked(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.owns_hidden_float(index) {
-            self.show_float(cx);
-        } else {
-            self.start_quick(index, cx);
+        match quick_click(
+            self.float.as_ref(),
+            &self.hidden,
+            self.settings.quick.get(index),
+        ) {
+            QuickClick::Show(at) => self.show_hidden(at, cx),
+            QuickClick::Hide => self.minimize_float(cx),
+            QuickClick::Start => self.start_quick(index, cx),
+            QuickClick::Wait => {}
         }
     }
 
-    /// Whether the floating window that is hidden now was made by this quick button.
+    /// Whether a window that was made by this quick button is hidden now.
     ///
     /// # Parameters
     /// - `index`: which quick command (its place in the settings list).
     fn owns_hidden_float(&self, index: usize) -> bool {
-        // The hidden window is the float itself, or the one set aside behind a lifted pane.
-        self.parked
-            .as_ref()
-            .or(self
-                .float
+        self.settings
+            .quick
+            .get(index)
+            .is_some_and(|entry| self.hidden.iter().any(|f| f.entry.as_ref() == Some(entry)))
+    }
+
+    /// Whether the window on the screen was made by this quick button.
+    ///
+    /// # Parameters
+    /// - `index`: which quick command (its place in the settings list).
+    fn owns_shown_float(&self, index: usize) -> bool {
+        self.settings.quick.get(index).is_some_and(|entry| {
+            self.float
                 .as_ref()
-                .filter(|f| f.minimized && f.kind == FloatKind::Quick))
-            .and_then(|f| f.entry.as_ref())
-            .is_some_and(|entry| self.settings.quick.get(index) == Some(entry))
+                .is_some_and(|f| f.kind == FloatKind::Quick && f.entry.as_ref() == Some(entry))
+        })
     }
 
     /// Whether this terminal is the floating one (whatever tab is shown). Its screen is kept attached.
@@ -252,9 +313,9 @@ impl DogrApp {
     /// # Parameters
     /// - `address`: the terminal's address.
     pub(super) fn is_float_address(&self, address: &str) -> bool {
-        [self.float.as_ref(), self.parked.as_ref()]
-            .into_iter()
-            .flatten()
+        self.float
+            .iter()
+            .chain(self.hidden.iter())
             .any(|f| !f.address.is_empty() && f.address == address)
     }
 
@@ -296,8 +357,7 @@ impl DogrApp {
         }
         // The lifted pane is the chosen one, so the keyboard and the "chosen" look stay with it.
         self.model.select_pane(address);
-        // A hidden quick terminal is set aside, alive and attached, and comes back when the lifted pane is gone.
-        self.parked = self.float.take();
+        // Hidden quick terminals stay as they are (alive, attached, in `hidden`); only a window on the screen stops a lift.
         self.float = Some(Float {
             machine: shown.machine,
             tab: shown.key,
@@ -306,7 +366,6 @@ impl DogrApp {
             seen: true,
             since: Instant::now(),
             adopting: false,
-            minimized: false,
             entry: None,
         });
         self.swapping = None;
@@ -326,27 +385,21 @@ impl DogrApp {
             .as_ref()
             .is_some_and(|f| f.kind == FloatKind::Lifted)
         {
-            self.end_float();
+            self.float = None;
             self.close_preview_now();
             self.focus_pending = true;
             cx.notify();
         }
     }
 
-    /// Whether a pane may be lifted now: nothing floats, or the only float is a quick terminal that is hidden (it is set
-    /// aside by [`Self::lift_pane`]). A window on the screen, one still starting and a second hidden one all say no.
+    /// Whether a pane may be lifted now: no window is on the screen, lifted or starting (hidden quick terminals do not
+    /// count).
     ///
     /// # Returns
     /// `true` when [`Self::lift_pane`] would lift.
-    // TEST:float_area::tests[a_hidden_quick_terminal_does_not_stop_a_lift, a_window_in_the_way_stops_a_lift]
+    // TEST:terminal_area::tests[a_window_in_the_way_dims_only_float]
     pub(super) fn can_lift(&self) -> bool {
-        lift_allowed(self.float.as_ref(), self.parked.is_some())
-    }
-
-    /// Ends the floating window (a lifted pane goes back to its place, a quick terminal has been dealt with by the
-    /// caller) and brings back the quick terminal that was set aside behind it, hidden as it was.
-    fn end_float(&mut self) {
-        self.float = self.parked.take();
+        self.float.is_none()
     }
 
     /// Starts a quick command from its button: a new shell in a floating window over the shown tab, with the command typed
@@ -381,9 +434,6 @@ impl DogrApp {
     /// - `cx`: the view context.
     // TEST:tools::tests (the check and the install line)
     fn run_quick(&mut self, index: usize, mode: QuickRun, cx: &mut Context<Self>) {
-        if self.float.is_some() {
-            return;
-        }
         let Some(entry) = self.settings.quick.get(index).cloned() else {
             return;
         };
@@ -417,6 +467,11 @@ impl DogrApp {
             }
             (_, None) => (quick::typed(&entry.command), None),
         };
+        // A window on the screen gives way (a quick terminal is hidden, a lifted pane goes back); one that is still starting
+        // cannot, and then nothing is started.
+        if !self.make_room() {
+            return;
+        }
         // The window shows at once (empty, "loading") so that a second click cannot start a second one.
         self.float = Some(Float {
             machine: machine_key.clone(),
@@ -426,7 +481,6 @@ impl DogrApp {
             seen: false,
             since: Instant::now(),
             adopting: false,
-            minimized: false,
             entry: Some(entry.clone()),
         });
         self.swapping = None;
@@ -643,8 +697,6 @@ impl DogrApp {
         let Some(float) = self.float.take() else {
             return;
         };
-        // What was set aside behind it (a hidden quick terminal) takes its place, still hidden.
-        self.end_float();
         if float.kind == FloatKind::Quick && !float.address.is_empty() {
             self.panes.remove(&float.address);
             self.close_pane(float.address, cx);
@@ -759,10 +811,10 @@ impl DogrApp {
             for address in left {
                 self.close_pane(address, cx);
             }
-            return;
         }
-        // A window that is hidden can outlive its tab (the tab was closed meanwhile): nothing could show it again and
-        // its button would stay off, so it ends with its terminal. A machine that is away is not a closed tab.
+        self.settle_hidden(cx);
+        // A quick window can outlive its tab (the tab was closed meanwhile): nothing could show it again, so it ends
+        // with its terminal. A machine that is away is not a closed tab.
         let tab_gone = self.float.as_ref().is_some_and(|f| {
             f.kind == FloatKind::Quick
                 && !f.adopting
@@ -773,45 +825,45 @@ impl DogrApp {
             self.close_float(cx);
             return;
         }
-        // The hidden quick terminal that waits behind a lifted pane ends the same ways as a hidden one on its own.
-        self.settle_parked(cx);
         let Some(float) = self.float.as_mut() else {
             return;
         };
         if float_gone(&self.model, float) {
-            // What was set aside behind it (a hidden quick terminal) comes back, still hidden.
-            self.end_float();
+            self.float = None;
             self.focus_pending = true;
             cx.notify();
         }
     }
 
-    /// Keeps the quick terminal that is set aside behind a lifted pane in step with the world: its tab is gone, or its
-    /// shell has ended, and it is forgotten (a closed tab also ends the terminal).
+    /// Keeps the hidden quick terminals in step with the world: one whose tab is gone ends with its terminal (nothing could
+    /// show it again, a closed tab also ends the terminal), and one whose shell has ended is forgotten.
     ///
     /// # Parameters
     /// - `cx`: the view context.
-    fn settle_parked(&mut self, cx: &mut Context<Self>) {
-        let Some(parked) = self.parked.as_ref() else {
-            return;
-        };
-        // The same rule as for a hidden window: its tab was closed meanwhile, nothing could show it again.
-        let tab_gone = !parked.adopting
-            && self.model.machine(&parked.machine).is_some()
-            && self.panes_of(&parked.machine, &parked.tab).is_empty();
-        if tab_gone {
-            if let Some(parked) = self.parked.take()
-                && !parked.address.is_empty()
-            {
-                self.panes.remove(&parked.address);
-                self.close_pane(parked.address, cx);
-            }
+    fn settle_hidden(&mut self, cx: &mut Context<Self>) {
+        if self.hidden.is_empty() {
             return;
         }
-        if let Some(parked) = self.parked.as_mut()
-            && float_gone(&self.model, parked)
-        {
-            self.parked = None;
+        let before = self.hidden.len();
+        let mut kept = Vec::with_capacity(before);
+        let mut closed = Vec::new();
+        for mut float in std::mem::take(&mut self.hidden) {
+            let tab_gone = !float.adopting
+                && self.model.machine(&float.machine).is_some()
+                && self.panes_of(&float.machine, &float.tab).is_empty();
+            if tab_gone {
+                closed.push(float.address);
+            } else if !float_gone(&self.model, &mut float) {
+                kept.push(float);
+            }
+        }
+        let changed = kept.len() != before;
+        self.hidden = kept;
+        for address in closed {
+            self.panes.remove(&address);
+            self.close_pane(address, cx);
+        }
+        if changed {
             cx.notify();
         }
     }
@@ -824,7 +876,7 @@ impl DogrApp {
     /// # Returns
     /// The overlay, or `None` when there is no float or it belongs to another tab.
     pub(super) fn float_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let float = self.float_drawn()?;
+        let float = self.float_here()?;
         let p = &self.palette;
         let inner = if float.address.is_empty() {
             self.blank(t("common.loading"))
@@ -868,7 +920,8 @@ impl DogrApp {
     /// - `cx`: the view context.
     pub(super) fn quick_bar(&self, can_run: bool, cx: &mut Context<Self>) -> AnyElement {
         let p = &self.palette;
-        let busy = self.float.is_some();
+        // A window that is starting or being made a pane cannot be replaced yet, so no button works meanwhile.
+        let waiting = self.float.as_ref().is_some_and(Float::in_the_way);
         // Built before the edit button: each one borrows the view context for its handlers.
         let buttons: Vec<_> = self
             .settings
@@ -876,16 +929,11 @@ impl DogrApp {
             .iter()
             .enumerate()
             .map(|(index, entry)| {
-                // The button of a hidden window can always be pressed (it shows the window); the others wait for it.
+                // The button of a window that exists (hidden, or on the screen) can always be pressed; a new command needs
+                // a pane on a machine that answers.
                 let hidden = self.owns_hidden_float(index);
-                self.quick_button(
-                    index,
-                    entry,
-                    hidden || (can_run && !busy),
-                    busy && !hidden,
-                    hidden,
-                    cx,
-                )
+                let exists = hidden || self.owns_shown_float(index);
+                self.quick_button(index, entry, !waiting && (exists || can_run), hidden, cx)
             })
             .collect();
         let edit = div()
@@ -930,8 +978,7 @@ impl DogrApp {
     /// # Parameters
     /// - `index`: its place in the list.
     /// - `entry`: the command.
-    /// - `enabled`: whether a click starts it.
-    /// - `busy`: whether it is off because a floating terminal exists (the hint then says to close it first).
+    /// - `enabled`: whether a click works (see [`DogrApp::quick_clicked`]).
     /// - `hidden`: whether the floating window this button made is hidden: the name is then bold and dark, and a click
     ///   shows the window.
     /// - `cx`: the view context.
@@ -940,18 +987,13 @@ impl DogrApp {
         index: usize,
         entry: &QuickCommand,
         enabled: bool,
-        busy: bool,
         hidden: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = &self.palette;
         let id = format!("quick-{index}");
-        // The hint shows the whole command (it may be cut on the button), or why the button is off.
-        let tip = if busy {
-            t("desktop.float.busy")
-        } else {
-            SharedString::from(entry.command.clone())
-        };
+        // The hint shows the whole command (it may be cut on the button).
+        let tip = SharedString::from(entry.command.clone());
         let ink = if hidden {
             p.foreground
         } else if enabled {
@@ -1049,15 +1091,20 @@ impl DogrApp {
     /// - `cx`: the view context (the hook belongs to this window).
     pub(super) fn end_float_on_quit(cx: &mut Context<Self>) {
         cx.on_app_quit(|this, _| {
-            let target = this
+            // The window on the screen and every hidden one: none may be left running with no window to show it.
+            let targets: Vec<String> = this
                 .float
-                .as_ref()
+                .iter()
+                .chain(this.hidden.iter())
                 .filter(|f| f.kind == FloatKind::Quick && !f.address.is_empty())
-                .map(|f| f.address.clone());
+                .map(|f| f.address.clone())
+                .collect();
             let core = this.core.clone();
             async move {
-                if let (Some(address), Some(core)) = (target, core) {
-                    let _ = core.call("terminal.kill", json!({ "terminal": address }));
+                if let Some(core) = core {
+                    for address in targets {
+                        let _ = core.call("terminal.kill", json!({ "terminal": address }));
+                    }
                 }
             }
         })
@@ -1067,11 +1114,20 @@ impl DogrApp {
 
 #[cfg(test)]
 mod tests {
-    use super::{Float, FloatKind, lift_allowed};
+    use super::{Float, FloatKind, QuickClick, quick_click};
+    use crate::quick::QuickCommand;
     use std::time::Instant;
 
-    /// A floating window of the given kind and state, for the lift rule.
-    fn window(kind: FloatKind, minimized: bool, address: &str) -> Float {
+    /// A quick command with this name (its command is the name too).
+    fn command(name: &str) -> QuickCommand {
+        QuickCommand {
+            name: name.to_owned(),
+            command: name.to_owned(),
+        }
+    }
+
+    /// A floating window of the given kind, address and quick command, for the click rule.
+    fn window(kind: FloatKind, address: &str, entry: Option<&QuickCommand>) -> Float {
         Float {
             machine: String::new(),
             tab: "tab".to_owned(),
@@ -1080,28 +1136,75 @@ mod tests {
             seen: true,
             since: Instant::now(),
             adopting: false,
-            minimized,
-            entry: None,
+            entry: entry.cloned(),
         }
     }
 
+    // TEST:float_area::quick_click
     #[test]
-    fn a_hidden_quick_terminal_does_not_stop_a_lift() {
-        assert!(lift_allowed(None, false));
-        let hidden = window(FloatKind::Quick, true, "t1");
-        assert!(lift_allowed(Some(&hidden), false));
+    fn a_click_shows_hides_or_starts() {
+        let (yazi, lazygit) = (command("yazi"), command("lazygit"));
+        // Nothing runs: a click starts.
+        assert_eq!(quick_click(None, &[], Some(&yazi)), QuickClick::Start);
+        // Two windows are hidden: each button shows its own, wherever it is in the list.
+        let hidden = [
+            window(FloatKind::Quick, "t1", Some(&yazi)),
+            window(FloatKind::Quick, "t2", Some(&lazygit)),
+        ];
+        assert_eq!(quick_click(None, &hidden, Some(&yazi)), QuickClick::Show(0));
+        assert_eq!(
+            quick_click(None, &hidden, Some(&lazygit)),
+            QuickClick::Show(1)
+        );
+        // Another command starts while one is hidden (a hidden window no longer blocks the others).
+        assert_eq!(
+            quick_click(None, &hidden[..1], Some(&lazygit)),
+            QuickClick::Start
+        );
+        // A window on the screen is replaced by the other buttons and hidden by its own.
+        let shown = window(FloatKind::Quick, "t3", Some(&yazi));
+        assert_eq!(
+            quick_click(Some(&shown), &hidden[1..], Some(&lazygit)),
+            QuickClick::Show(0)
+        );
+        assert_eq!(
+            quick_click(Some(&shown), &[], Some(&lazygit)),
+            QuickClick::Start
+        );
+        assert_eq!(
+            quick_click(Some(&shown), &[], Some(&yazi)),
+            QuickClick::Hide
+        );
+        // A lifted pane in the way goes back to its place: the click works as if there were none.
+        let lifted = window(FloatKind::Lifted, "t4", None);
+        assert_eq!(
+            quick_click(Some(&lifted), &[], Some(&yazi)),
+            QuickClick::Start
+        );
+        assert_eq!(
+            quick_click(Some(&lifted), &hidden, Some(&yazi)),
+            QuickClick::Show(0)
+        );
     }
 
+    // TEST:float_area::quick_click
     #[test]
-    fn a_window_in_the_way_stops_a_lift() {
-        // A quick window on the screen, one that the core has not answered yet, a lifted pane, and a lifted pane with a
-        // hidden window already set aside behind it.
-        let shown = window(FloatKind::Quick, false, "t1");
-        assert!(!lift_allowed(Some(&shown), false));
-        let starting = window(FloatKind::Quick, true, "");
-        assert!(!lift_allowed(Some(&starting), false));
-        let lifted = window(FloatKind::Lifted, false, "t2");
-        assert!(!lift_allowed(Some(&lifted), false));
-        assert!(!lift_allowed(Some(&lifted), true));
+    fn a_window_that_cannot_be_replaced_makes_a_click_wait() {
+        let yazi = command("yazi");
+        // A quick window the core has not answered yet has no address.
+        let starting = window(FloatKind::Quick, "", Some(&yazi));
+        assert_eq!(
+            quick_click(Some(&starting), &[], Some(&yazi)),
+            QuickClick::Wait
+        );
+        // One that is being made a pane.
+        let mut adopting = window(FloatKind::Quick, "t1", Some(&yazi));
+        adopting.adopting = true;
+        assert_eq!(
+            quick_click(Some(&adopting), &[], Some(&command("lazygit"))),
+            QuickClick::Wait
+        );
+        // A button whose command is gone from the list does nothing but start nothing either.
+        assert_eq!(quick_click(None, &[], None), QuickClick::Start);
     }
 }

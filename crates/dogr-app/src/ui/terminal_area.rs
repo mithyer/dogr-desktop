@@ -265,8 +265,8 @@ struct ToolFacts {
     /// Whether a floating terminal is on the screen over the panes (nothing under it can be swapped, lifted or
     /// split). A hidden window does not cover anything.
     covered: bool,
-    /// Whether lifting a pane is refused now: a floating window is on the screen or starting, or one hidden window is
-    /// already set aside behind a lifted pane. A hidden quick window alone does not refuse (it is set aside).
+    /// Whether lifting a pane is refused now: a floating window is on the screen (over any tab), lifted or starting.
+    /// Hidden quick windows do not refuse.
     float_blocks_lift: bool,
     /// How many panes the tab group on show has.
     tab_panes: usize,
@@ -306,7 +306,7 @@ fn tools_for(f: &ToolFacts) -> Vec<(HeadAction, ToolState)> {
             let free = !f.covered;
             vec![
                 (Swap, ToolState::from_enabled(free && f.tab_panes >= 2)),
-                // Lifting only needs no window in the way (a hidden quick one is set aside); the others need a free screen.
+                // Lifting only needs no window in the way (hidden quick ones do not count); the others need a free screen.
                 (Float, ToolState::from_enabled(!f.float_blocks_lift)),
                 (SplitRight, ToolState::from_enabled(free && f.connected)),
                 (SplitDown, ToolState::from_enabled(free && f.connected)),
@@ -541,7 +541,7 @@ impl DogrApp {
             role,
             swap,
             // A hidden quick window is not on the screen, so it leaves the other panes' buttons working.
-            covered: self.float_drawn().is_some(),
+            covered: self.float_here().is_some(),
             float_blocks_lift: !self.can_lift(),
             tab_panes: self.shown_panes().len(),
             connected: self
@@ -1664,8 +1664,8 @@ mod tests {
     #[test]
     fn a_hidden_float_leaves_the_other_buttons_working() {
         use HeadAction::*;
-        // A hidden quick window is not on the screen (`covered` is false) and does not refuse a lift either (it is set
-        // aside, see `DogrApp::can_lift`): every button of a pane in its place works.
+        // A hidden quick window is not on the screen (`covered` is false) and does not refuse a lift either (see
+        // `DogrApp::can_lift`): every button of a pane in its place works.
         let tools = tools_for(&placed());
         assert_eq!(tools[0], (Swap, ToolState::On));
         assert_eq!(tools[1], (Float, ToolState::On));
@@ -1677,7 +1677,7 @@ mod tests {
     #[test]
     fn a_window_in_the_way_dims_only_float() {
         use HeadAction::*;
-        // Lifting is refused (a window is starting, or a hidden one is already set aside) while the screen is free.
+        // Lifting is refused (a window is starting, or one floats over another tab) while the screen is free.
         let tools = tools_for(&ToolFacts {
             float_blocks_lift: true,
             ..placed()
