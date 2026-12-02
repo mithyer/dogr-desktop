@@ -282,6 +282,9 @@ impl DogrApp {
                     Corner::Fold => this.folded.fold(),
                     Corner::Show => this.folded.unfold(),
                 };
+                // The next start opens the columns the way they were left.
+                this.settings.folded = this.folded;
+                this.save_settings();
                 // A pop window that belonged to a column that went has nothing to point at now.
                 this.close_pop(cx);
                 cx.notify();

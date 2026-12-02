@@ -144,6 +144,14 @@ pub struct Settings {
     /// left out of the file) until the person has resized it once, then the window opens at the default size.
     #[serde(rename = "windowSize", skip_serializing_if = "Option::is_none")]
     pub window_size: Option<WindowSize>,
+    /// Which side columns the person folded away (the square buttons at the bottom of the dividers), so that the next
+    /// start opens them folded again. The key is left out of the file while nothing is folded.
+    #[serde(
+        rename = "foldedColumns",
+        default,
+        skip_serializing_if = "crate::layout::Folded::is_none"
+    )]
+    pub folded: crate::layout::Folded,
 }
 
 impl Default for Settings {
@@ -159,6 +167,7 @@ impl Default for Settings {
             quick_seeded: true,
             notify: crate::notify::Rules::default(),
             window_size: None,
+            folded: crate::layout::Folded::None,
         }
     }
 }
@@ -471,6 +480,7 @@ mod tests {
                 width: 1280.0,
                 height: 800.0,
             }),
+            folded: crate::layout::Folded::Machines,
         };
         settings.save(&scratch.0.join("deeper")).expect("save");
         let loaded = Settings::load(&scratch.0.join("deeper"));
@@ -536,6 +546,38 @@ mod tests {
                 height: 900.0
             })
         );
+    }
+
+    /// The folded side columns are written under `foldedColumns` only while something is folded, and a file from before
+    /// the setting, or with a word that means nothing, opens with nothing folded.
+    // TEST:settings::tests[the_folded_columns_are_saved_and_a_file_without_them_has_none]
+    #[test]
+    fn the_folded_columns_are_saved_and_a_file_without_them_has_none() {
+        use crate::layout::Folded;
+        let scratch = Scratch::new("folded");
+        std::fs::write(scratch.0.join(FILE), "{ \"theme\": \"dogr\" }").unwrap();
+        assert_eq!(Settings::load(&scratch.0).settings.folded, Folded::None);
+        Settings::default().save(&scratch.0).unwrap();
+        let text = std::fs::read_to_string(scratch.0.join(FILE)).unwrap();
+        assert!(!text.contains("foldedColumns"), "{text}");
+        for (folded, word) in [(Folded::Machines, "machines"), (Folded::Both, "both")] {
+            let settings = Settings {
+                folded,
+                ..Settings::default()
+            };
+            settings.save(&scratch.0).unwrap();
+            let text = std::fs::read_to_string(scratch.0.join(FILE)).unwrap();
+            assert!(
+                text.contains(&format!("\"foldedColumns\": \"{word}\"")),
+                "{text}"
+            );
+            assert_eq!(Settings::load(&scratch.0).settings.folded, folded);
+        }
+        // A word that means nothing is a file that cannot be read: the defaults are used and the file is kept.
+        std::fs::write(scratch.0.join(FILE), "{ \"foldedColumns\": \"spaces\" }").unwrap();
+        let loaded = Settings::load(&scratch.0);
+        assert!(loaded.problem.is_some());
+        assert_eq!(loaded.settings.folded, Folded::None);
     }
 
     #[test]

@@ -12,6 +12,7 @@
 //! the window buttons at its top are the system's and do not shrink with the text, so a smaller text would leave no
 //! room for the app's name and the settings gear beside them. No GPUI here, so it is unit tested.
 // TEST:layout::tests
+use serde::{Deserialize, Serialize};
 
 /// The limits of the machines column at a scale of 100 %, in logical pixels: the lower one is also its starting width.
 pub const MACHINES_RANGE: (f32, f32) = (150.0, 300.0);
@@ -21,7 +22,11 @@ pub const SPACES_RANGE: (f32, f32) = (190.0, 420.0);
 pub const SIDE_LIMIT: f32 = 0.6;
 
 /// Which side columns the person folded away. Spaces can only be folded after machines, so there are three states.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// The state is kept in the settings file (`foldedColumns`: `"none"` is left out, `"machines"`, `"both"`), so the next
+/// start opens the window as it was left.
+// TEST:settings::tests[the_folded_columns_are_saved_and_a_file_without_them_has_none]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Folded {
     /// Nothing is folded.
     #[default]
@@ -33,6 +38,11 @@ pub enum Folded {
 }
 
 impl Folded {
+    /// Whether nothing is folded (the settings file leaves the key out then).
+    pub fn is_none(&self) -> bool {
+        *self == Folded::None
+    }
+
     /// The state after the next column is folded (machines first, then spaces).
     ///
     /// # Returns

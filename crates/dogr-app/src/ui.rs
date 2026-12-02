@@ -239,7 +239,7 @@ pub struct DogrApp {
     /// width of a column after the window and the drag are taken into account; 0 for a column that is folded away).
     /// The cards read it to know how many status dots fit in a row.
     column_px: (f32, f32),
-    /// Which side columns the person folded away (in memory only).
+    /// Which side columns the person folded away (kept in the settings file, `Settings::folded`).
     folded: layout::Folded,
     /// The connection to the core, if it started.
     core: Option<Arc<Core>>,
@@ -532,7 +532,7 @@ impl DogrApp {
             terminal_theme,
             side_widths: layout::Wanted::at(startup.settings.ui_factor()),
             column_px: (layout::MACHINES_RANGE.0, layout::SPACES_RANGE.0),
-            folded: layout::Folded::default(),
+            folded: startup.settings.folded,
             core: None,
             watch: None,
             scratch: true,
