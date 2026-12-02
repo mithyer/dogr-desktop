@@ -859,7 +859,9 @@ impl DogrApp {
         )
     }
 
-    /// The left of the terminal bar: one button per quick command, then the edit button.
+    /// The left of the terminal bar: one button per quick command, then the edit button. The edit button is only
+    /// drawn while the pointer is on the bar (the bar carries the group [`super::terminal_area::TERMINAL_BAR_GROUP`]) or the edit dialog is
+    /// open; its place stays reserved, so the bar does not shift when it appears.
     ///
     /// # Parameters
     /// - `can_run`: whether a quick command can start now (a pane is shown on a machine that answers).
@@ -904,6 +906,16 @@ impl DogrApp {
             }))
             .child(crate::icons::pencil_icon().size_4())
             .child(self.track("quick-edit"));
+        // Hidden (not removed) until the pointer is over the bar; the open dialog keeps it, so it does not vanish
+        // under the pointer when the dialog takes the hover away.
+        let edit = if self.quick_panel.is_some() {
+            edit
+        } else {
+            edit.invisible()
+                .group_hover(super::terminal_area::TERMINAL_BAR_GROUP, |style| {
+                    style.visible()
+                })
+        };
         h_flex()
             .flex_none()
             .gap_1()

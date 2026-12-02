@@ -136,6 +136,10 @@ fn path_key(path: &[Side]) -> String {
 /// ([`DogrApp::track`]): the hint of a swap points at it.
 const SWAP_BUTTON: &str = "pane-swap-source";
 
+/// The hover group of the terminal column's bar: the quick-command edit button shows while the pointer is anywhere on
+/// the bar (see [`DogrApp::quick_bar`]).
+pub(super) const TERMINAL_BAR_GROUP: &str = "terminal-bar-group";
+
 /// What a button on a pane's line does to that pane.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum HeadAction {
@@ -805,7 +809,10 @@ impl DogrApp {
             .bg(p.background)
             // The left of the bar is empty (it drags the window on macOS, and holds the window buttons, the app's picture
             // and its name when the other columns are folded away): the buttons are the whole bar.
-            .child(self.bar(self.terminal_title(can_start, cx), Some(buttons), cx))
+            .child(
+                self.bar(self.terminal_title(can_start, cx), Some(buttons), cx)
+                    .group(TERMINAL_BAR_GROUP),
+            )
             .child(
                 div()
                     .flex_1()

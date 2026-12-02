@@ -9,9 +9,9 @@ use gpui_kit::*;
 /// The side of a status dot in logical pixels (a plain dot and the box of a ring).
 pub const DOT_SIDE: f32 = 8.0;
 
-/// The thickness of the ring of a working dot, in logical pixels. The hole is what is left of [`DOT_SIDE`]: with 2.5 px
-/// the hole is 3 px wide (it was 2 px and a 4 px hole until 2026-12-02, when the owner asked for a slightly thicker ring).
-pub const RING_WIDTH: f32 = 2.5;
+/// The thickness of the ring of a working dot, in logical pixels. The hole is what is left of [`DOT_SIDE`]: with 3 px
+/// the hole is 2 px wide (the ring was 2 px with a 4 px hole, then 2.5 px, until the owner asked for 3 px on 2026-12-02).
+pub const RING_WIDTH: f32 = 3.0;
 
 /// The width of the hole in the middle of a working dot, in logical pixels.
 ///
@@ -51,6 +51,6 @@ mod tests {
         // What is left in the middle is a real hole: at least one pixel wide and narrower than the dot.
         assert!(ring_hole() >= 1.0, "hole {}", ring_hole());
         assert!(ring_hole() < DOT_SIDE);
-        assert!((ring_hole() - 3.0).abs() < 1e-4);
+        assert!((ring_hole() - 2.0).abs() < 1e-4);
     }
 }
