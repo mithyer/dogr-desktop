@@ -11,6 +11,7 @@
 //! (`StageNavigator.swift`) and its tests (`StageGroupTests`).
 
 use dogr_hc::world::{AgentStatus, MachineWorld, Pane, Space, Tab, World};
+use serde::{Deserialize, Serialize};
 
 /// A machine's key: its name, or the empty string for the machine the core runs on.
 pub type MachineKey = String;
@@ -65,6 +66,64 @@ pub struct Selection {
     pub space: Option<SpaceId>,
     /// The chosen pane of that space.
     pub pane: Option<PaneKey>,
+}
+
+impl Selection {
+    /// What of the selection is kept for the next start (see [`Remembered`]).
+    // TEST:model::tests[a_choice_is_remembered_and_matches_itself]
+    pub fn remembered(&self) -> Remembered {
+        Remembered {
+            group: self.group.clone(),
+            machine: self.machine.clone(),
+            space: self.space.clone(),
+            pane: self.pane.clone(),
+        }
+    }
+}
+
+/// The choice that is kept in `workspace.json`, so that the window opens on the pane that was chosen when it was closed.
+///
+/// A pane is told apart by its terminal address, which the core may hand to another terminal after it restarted; the
+/// space it was in is kept too, and a restored pane has to be in that very space (see [`Model::restore`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Remembered {
+    /// The chosen group's id, if a group was chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// The chosen machine's key (`""` for this computer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    /// The chosen space's id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+    /// The chosen pane's terminal address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<String>,
+}
+
+impl Remembered {
+    /// Whether `selection` is this very choice (compared without making a copy, since it is asked every frame).
+    ///
+    /// # Parameters
+    /// - `selection`: the selection to compare.
+    // TEST:model::tests[a_choice_is_remembered_and_matches_itself]
+    pub fn matches(&self, selection: &Selection) -> bool {
+        self.group == selection.group
+            && self.machine == selection.machine
+            && self.space == selection.space
+            && self.pane == selection.pane
+    }
+}
+
+/// How an attempt to bring a remembered choice back ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Restored {
+    /// The choice is back.
+    Done,
+    /// The machine is not in the world yet, or not connected, or its panes are not listed yet: ask again with the next world.
+    Waiting,
+    /// The machine answers and its panes are listed, but the pane (or space) is not there any more: forget the choice.
+    Gone,
 }
 
 /// All machines and the selection.
@@ -402,6 +461,85 @@ impl Model {
         }
     }
 
+    /// Brings a remembered choice back, when what it names is there.
+    ///
+    /// The pane must be in the remembered space of the remembered machine: a terminal number can be handed to another
+    /// terminal after the core restarted, and then the choice is not restored (it is [`Restored::Gone`]). A remembered
+    /// group is restored only when it still exists (`members` is its machines now) and holds the machine; otherwise the
+    /// choice comes back as a plain machine and pane.
+    ///
+    /// # Parameters
+    /// - `wanted`: the remembered choice.
+    /// - `members`: the machines of the remembered group now, or `None` when the group is gone (or none was chosen).
+    ///
+    /// # Returns
+    /// How it ended; the selection changes only on [`Restored::Done`].
+    // TEST:model::tests[a_remembered_pane_is_restored, a_remembered_pane_waits_for_its_machine, a_remembered_pane_that_is_gone_is_given_up, a_remembered_group_comes_back_only_when_it_exists]
+    pub fn restore(&mut self, wanted: &Remembered, members: Option<&[MachineKey]>) -> Restored {
+        let Some(key) = wanted.machine.as_deref() else {
+            // A group with nothing chosen below it: only the group is brought back.
+            return match (wanted.group.as_deref(), members) {
+                (Some(id), Some(members)) => {
+                    self.selection.group = Some(id.to_owned());
+                    self.selection.group_machines = members.to_vec();
+                    self.selection.machine = None;
+                    self.selection.space = None;
+                    self.selection.pane = None;
+                    Restored::Done
+                }
+                _ => Restored::Gone,
+            };
+        };
+        let Some(machine) = self.machine(key) else {
+            return Restored::Waiting;
+        };
+        if !machine.connected() || machine.pane_count() == 0 {
+            // Its panes are not listed (yet): the line may still be coming up.
+            return Restored::Waiting;
+        }
+        // The space (and the pane in it) that the choice names.
+        let space = match (wanted.space.as_deref(), wanted.pane.as_deref()) {
+            (Some(space), Some(pane)) => machine
+                .spaces
+                .iter()
+                .find(|s| s.id == space && s.panes().any(|p| p.address == pane))
+                .map(|s| s.id.clone()),
+            (Some(space), None) => machine
+                .spaces
+                .iter()
+                .find(|s| s.id == space)
+                .map(|s| s.id.clone()),
+            (None, _) => None,
+        };
+        if wanted.space.is_some() && space.is_none() {
+            return Restored::Gone;
+        }
+        // The group stays only when it still exists and holds the machine.
+        let group = wanted
+            .group
+            .as_deref()
+            .zip(members)
+            .filter(|(_, m)| m.iter().any(|k| k == key));
+        match group {
+            Some((id, members)) => {
+                self.selection.group = Some(id.to_owned());
+                self.selection.group_machines = members.to_vec();
+            }
+            None => {
+                self.selection.group = None;
+                self.selection.group_machines.clear();
+            }
+        }
+        self.selection.machine = Some(key.to_owned());
+        self.selection.space = space;
+        self.selection.pane = wanted
+            .space
+            .is_some()
+            .then(|| wanted.pane.clone())
+            .flatten();
+        Restored::Done
+    }
+
     /// Every address of a pane in the model (the terminals the window may keep attached).
     pub fn addresses(&self) -> Vec<&str> {
         self.world
@@ -495,6 +633,128 @@ mod tests {
             ],
             ..World::default()
         }
+    }
+
+    #[test]
+    fn a_choice_is_remembered_and_matches_itself() {
+        let mut model = Model::new(world());
+        model.select_pane("t3");
+        let kept = model.selection.remembered();
+        assert_eq!(kept.machine.as_deref(), Some(""));
+        assert_eq!(kept.space.as_deref(), Some("sp2"));
+        assert_eq!(kept.pane.as_deref(), Some("t3"));
+        assert!(kept.matches(&model.selection));
+        model.select_pane("t1");
+        assert!(!kept.matches(&model.selection));
+    }
+
+    #[test]
+    fn a_remembered_pane_is_restored() {
+        let mut model = Model::new(world());
+        let wanted = Remembered {
+            machine: Some("box".into()),
+            space: Some("spb".into()),
+            pane: Some("box/t1".into()),
+            ..Remembered::default()
+        };
+        assert_eq!(model.restore(&wanted, None), Restored::Done);
+        assert_eq!(model.selection.machine.as_deref(), Some("box"));
+        assert_eq!(model.selection.space.as_deref(), Some("spb"));
+        assert_eq!(model.selection.pane.as_deref(), Some("box/t1"));
+        assert!(model.selection.group.is_none());
+    }
+
+    #[test]
+    fn a_remembered_pane_waits_for_its_machine() {
+        // The machine is not in the world yet.
+        let mut model = Model::new(world());
+        model.select_pane("t2");
+        let wanted = Remembered {
+            machine: Some("later".into()),
+            space: Some("x".into()),
+            pane: Some("later/t1".into()),
+            ..Remembered::default()
+        };
+        assert_eq!(model.restore(&wanted, None), Restored::Waiting);
+        // The machine is there but its line is down, or no pane is listed yet.
+        let mut down = world();
+        down.machines[1].info.as_mut().unwrap().connection = Connection::Connecting;
+        let mut model = Model::new(down);
+        model.select_pane("t2");
+        let wanted = Remembered {
+            machine: Some("box".into()),
+            space: Some("spb".into()),
+            pane: Some("box/t1".into()),
+            ..Remembered::default()
+        };
+        assert_eq!(model.restore(&wanted, None), Restored::Waiting);
+        let mut empty = world();
+        empty.machines[1].spaces.clear();
+        let mut model = Model::new(empty);
+        model.select_pane("t2");
+        assert_eq!(model.restore(&wanted, None), Restored::Waiting);
+        // Nothing changed while it waited.
+        assert_eq!(model.selection.pane.as_deref(), Some("t2"));
+    }
+
+    #[test]
+    fn a_remembered_pane_that_is_gone_is_given_up() {
+        let mut model = Model::new(world());
+        model.select_pane("t2");
+        // The pane is not there any more.
+        let gone = Remembered {
+            machine: Some("".into()),
+            space: Some("sp1".into()),
+            pane: Some("t9".into()),
+            ..Remembered::default()
+        };
+        assert_eq!(model.restore(&gone, None), Restored::Gone);
+        // The terminal number now belongs to a pane of another space: it is not the pane that was chosen.
+        let reused = Remembered {
+            machine: Some("".into()),
+            space: Some("sp1".into()),
+            pane: Some("t3".into()),
+            ..Remembered::default()
+        };
+        assert_eq!(model.restore(&reused, None), Restored::Gone);
+        assert_eq!(model.selection.pane.as_deref(), Some("t2"));
+    }
+
+    #[test]
+    fn a_remembered_group_comes_back_only_when_it_exists() {
+        let members = vec![String::new(), "box".to_owned()];
+        let wanted = Remembered {
+            group: Some("g1".into()),
+            machine: Some("box".into()),
+            space: Some("spb".into()),
+            pane: Some("box/t1".into()),
+        };
+        let mut model = Model::new(world());
+        assert_eq!(model.restore(&wanted, Some(&members)), Restored::Done);
+        assert_eq!(model.selection.group.as_deref(), Some("g1"));
+        assert_eq!(model.selection.group_machines, members);
+        assert_eq!(model.selection.pane.as_deref(), Some("box/t1"));
+        // The group was deleted: the pane comes back as a plain pane of its machine.
+        let mut model = Model::new(world());
+        assert_eq!(model.restore(&wanted, None), Restored::Done);
+        assert!(model.selection.group.is_none() && model.selection.group_machines.is_empty());
+        assert_eq!(model.selection.pane.as_deref(), Some("box/t1"));
+        // The machine left the group: the same.
+        let mut model = Model::new(world());
+        assert_eq!(
+            model.restore(&wanted, Some(&[String::new()])),
+            Restored::Done
+        );
+        assert!(model.selection.group.is_none());
+        // A group with nothing chosen below it comes back as it was, and is gone with the group.
+        let only_group = Remembered {
+            group: Some("g1".into()),
+            ..Remembered::default()
+        };
+        let mut model = Model::new(world());
+        assert_eq!(model.restore(&only_group, Some(&members)), Restored::Done);
+        assert!(model.selection.machine.is_none() && model.selection.group.is_some());
+        assert_eq!(model.restore(&only_group, None), Restored::Gone);
     }
 
     #[test]

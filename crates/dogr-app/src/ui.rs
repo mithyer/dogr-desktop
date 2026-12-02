@@ -16,6 +16,7 @@
 // TEST:model::tests, session::tests, add_panel::tests (the logic here is thin; the behaviour was checked live)
 use crate::add_panel::{AddEvent, AddPanel};
 use crate::agent_dots::{self, DotPlan, Level, MAX_ROWS};
+use crate::choice::ChoiceMemory;
 use crate::core_io::CoreIo;
 use crate::i18n::{t, tf};
 use crate::icons::{ROW_SIDE, branch_icon, pencil_icon, program_icon, swap_icon};
@@ -55,6 +56,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod choice_area;
 mod chrome_area;
 mod columns_area;
 mod drag_area;
@@ -298,6 +300,9 @@ pub struct DogrApp {
     store_broken: bool,
     /// Dogr's own names, order and splits; written to `workspace.json` after a change.
     store: Store,
+    /// What the window opens on: keeps the chosen pane for the next start and brings the last one back (see
+    /// `choice.rs` and `ui/choice_area.rs`).
+    choices: ChoiceMemory,
     /// The name field of the rename page while it is open.
     rename_input: Option<Entity<InputState>>,
     /// The mark picked on the rename page while it is open (`None` is the automatic mark); the Save button keeps it.
@@ -546,6 +551,8 @@ impl DogrApp {
             session_name_in_use: startup.session_name_in_use,
             notice: startup.settings_broken.then_some(Notice::Broken),
             store_broken: startup.store_broken,
+            // Before `store` is moved: the choice that was kept the last time.
+            choices: ChoiceMemory::new(startup.store.choice().cloned(), std::time::Instant::now()),
             store: startup.store,
             rename_input: None,
             rename_emoji: None,
@@ -588,6 +595,8 @@ impl DogrApp {
             Ok(backend) => {
                 app.model = Model::new(backend.first);
                 app.model.select_first_pane();
+                // The pane that was chosen when the window was closed comes back (when it is there already).
+                app.settle_choice(cx);
                 app.core = Some(backend.core);
                 app.scratch = backend.scratch;
                 app.core_versions = backend.versions;
@@ -639,6 +648,8 @@ impl DogrApp {
     /// - `world`: the newest world.
     /// - `cx`: the view context.
     fn apply_world(&mut self, world: World, cx: &mut Context<Self>) {
+        // A choice made since the last world is the person's: keep it before the world changes anything.
+        self.note_choice();
         // The chosen pane and the panes of its tab group before the change: when the pane is closed, the keyboard goes
         // to one of its neighbours instead of jumping to the first pane of the machine.
         let before = self
@@ -681,6 +692,8 @@ impl DogrApp {
         self.settle_float(cx);
         // With no pane chosen (the first world, or the chosen pane was closed) the window shows a terminal at once.
         self.model.select_first_pane();
+        // The pane of the last time comes back as soon as its machine is there; what the app picked is kept.
+        self.settle_choice(cx);
         let alive: HashSet<String> = self
             .model
             .addresses()
@@ -2471,6 +2484,8 @@ impl Render for DogrApp {
         }
         // The choice of a group follows the groups that exist now (one deleted, or a machine taken out of it).
         self.sync_group_selection();
+        // What the person chose is kept for the next start.
+        self.note_choice();
         // A pop window of a machine that was removed (here or elsewhere) has nothing left to show.
         if let Some(pop) = &self.info_pop {
             let alive = match pop {

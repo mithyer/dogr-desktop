@@ -13,6 +13,7 @@
 //! [`LIFE_SECONDS`] is deleted: a stale alias must not stick to a new terminal.
 // TEST:store::tests (this file)
 use crate::groups::{ALL_ID, Group, GroupListing, normalized_emoji};
+use crate::model::Remembered;
 use dogr_hc::world::MachineWorld;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -173,6 +174,9 @@ pub struct Data {
     /// The listing of the built-in group of all machines (list kind, fold switch, order of cards), kept apart from the groups.
     #[serde(default, skip_serializing_if = "is_default_listing")]
     pub all_listing: GroupListing,
+    /// What was chosen when the window was last used (group, machine, space, pane); the next start opens on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<Remembered>,
 }
 
 /// Serde helper: a listing nobody changed is left out of the file.
@@ -188,6 +192,7 @@ impl Default for Data {
             panes: BTreeMap::new(),
             groups: Vec::new(),
             all_listing: GroupListing::default(),
+            last: None,
         }
     }
 }
@@ -707,6 +712,34 @@ impl Store {
         self.data.machines.get(machine).is_some_and(|m| m.fold)
     }
 
+    // ----- the choice of the last time ------------------------------------------------------------------------------
+
+    /// What was chosen when the window was last used.
+    ///
+    /// # Returns
+    /// The remembered choice, or `None` when none was kept.
+    // TEST:store::tests[the_last_choice_is_kept_and_written_only_when_it_changes]
+    pub fn choice(&self) -> Option<&Remembered> {
+        self.data.last.as_ref()
+    }
+
+    /// Keeps the choice that is on show now.
+    ///
+    /// # Parameters
+    /// - `choice`: the choice to keep.
+    ///
+    /// # Returns
+    /// Whether it differed from what was kept (only then the file has to be written).
+    // TEST:store::tests[the_last_choice_is_kept_and_written_only_when_it_changes]
+    pub fn remember_choice(&mut self, choice: Remembered) -> bool {
+        if self.data.last.as_ref() == Some(&choice) {
+            return false;
+        }
+        self.data.last = Some(choice);
+        self.dirty = true;
+        true
+    }
+
     /// Folds or unfolds the cards of a machine.
     ///
     /// # Parameters
@@ -1070,6 +1103,7 @@ mod tests {
         ALIAS_LIMIT, FILE, LIFE_SECONDS, Mode, SplitDir, SplitNode, Store, VERSION, ordered,
         splits_key,
     };
+    use crate::model::Remembered;
     use dogr_hc::world::{MachineWorld, Pane, Space, Tab};
     use std::path::PathBuf;
 
@@ -1155,6 +1189,32 @@ mod tests {
         let mut memory = Store::load(None, 1000).store;
         memory.set_machine_alias("", "Home");
         assert!(memory.flush().is_ok());
+    }
+
+    #[test]
+    fn the_last_choice_is_kept_and_written_only_when_it_changes() {
+        let dir = Scratch::new("choice");
+        let mut store = Store::empty(Some(dir.0.clone()));
+        assert!(store.choice().is_none());
+        let choice = Remembered {
+            machine: Some("box".into()),
+            space: Some("w1".into()),
+            pane: Some("box/t3".into()),
+            ..Remembered::default()
+        };
+        assert!(store.remember_choice(choice.clone()));
+        store.flush().unwrap();
+        // The same choice again changes nothing, so nothing is written.
+        assert!(!store.remember_choice(choice.clone()));
+        assert!(!store.is_dirty());
+        // It comes back from the file; a file of an older build has no such key and loads without one.
+        let loaded = Store::load(Some(&dir.0), 1000);
+        assert_eq!(loaded.store.choice(), Some(&choice));
+        std::fs::write(dir.0.join(FILE), format!("{{\"version\": {VERSION}}}")).unwrap();
+        assert!(Store::load(Some(&dir.0), 1000).store.choice().is_none());
+        // A new choice is a change.
+        assert!(store.remember_choice(Remembered::default()));
+        assert!(store.is_dirty());
     }
 
     #[test]

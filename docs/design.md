@@ -821,6 +821,20 @@ The owner asked for three changes in the Machines and Spaces columns, then refin
 | Tests | `cargo test -p dogr-app`: `agent_dots` (`a_row_is_filled_before_the_next_one_starts`, `a_row_holds_as_many_dots_as_the_width_allows`, `a_full_plan_turns_into_counts`, ...) and `status_dot` (`the_ring_leaves_a_hole_in_the_middle`; the two wedge tests are gone). |
 | Rollback | `git revert` the commit; no setting or stored file is involved. |
 
+### The window opens on the pane that was chosen (2026-12-02)
+
+| Item | Decision |
+|---|---|
+| What the owner saw | After a restart the chosen pane was not the one that was chosen when the app was closed: the window always opened on the first pane of this computer. |
+| Cause | Nothing about the choice was kept. `Selection` (group, machine, space, pane) lived only in memory, and the start called `select_first_pane`. |
+| What is kept | `workspace.json` has a new key `last`: the group id, the machine key, the space id and the pane's terminal address that were chosen (`model::Remembered`; a file of an older build has no such key and loads as before; the format version stays 1). It is written whenever the choice changes and only then (`Store::remember_choice` returns whether it differed). |
+| When it is kept | A selection that the app did not leave itself (a click, a notification, a drag) is the person's choice and is kept at once (`ChoiceMemory::person_chose`, looked at every frame and at the start of each new world). What the app picks by itself (the first pane when nothing is chosen, the neighbour of a closed pane) is kept too, except while a restore is waiting. |
+| Coming back | At the start, and at each new world while it waits, `Model::restore` looks at the machine named by the choice: not in the world yet, not connected, or with no panes listed yet = **waiting** (a machine reached over ssh joins a moment after the window opens); connected and the pane is there = **done** (machine, space, pane, and the group when it still exists and still holds the machine; a deleted group, or one that dropped the machine, gives a plain machine and pane); connected and the pane (or its space) is not there = **gone** (the choice is replaced by what is on show). The restored pane takes the keyboard like a clicked one. |
+| Waiting | A restore waits 20 seconds (`choice::WAIT`). A click of the person ends it at once. After the time is up it is given up, **and the kept choice stays in the file until the person chooses something**, so an hour offline does not forget the pane on that machine. |
+| Guard | A terminal number can be given to another terminal after the core restarted. The pane is therefore restored only when it is in the space that was kept with it (space ids are the `herdr.space` labels and survive); otherwise it counts as gone. A terminal of another space that got the same number is never chosen by mistake. |
+| Left out | A quick terminal, a floating pane and the hidden quick windows are not restored (they are not part of the choice); nor are the scroll position, the tab group's split arrangement beyond what `workspace.json` keeps already, or which pane of a split had the keyboard apart from the chosen one. |
+| Tests | `model[a_choice_is_remembered_and_matches_itself, a_remembered_pane_is_restored, a_remembered_pane_waits_for_its_machine, a_remembered_pane_that_is_gone_is_given_up, a_remembered_group_comes_back_only_when_it_exists]`, `choice` (5 tests: restore, the person's choice, the waiting and giving up, a pane that is gone, nothing kept), `store[the_last_choice_is_kept_and_written_only_when_it_changes]`. **Not checked in a real window** (the owner checks it: choose another pane, quit, start again; also with a machine over ssh and with a group chosen). |
+
 ### A terminal starts at the size it already has (2026-12-02)
 
 | Item | Decision |
