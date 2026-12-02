@@ -4,6 +4,7 @@
 //!
 //! A button asks for a hint with [`AppTip::tip`] in its builder chain; nothing else is needed. The hint shows after the
 //! pointer has rested on the button for [`SHOW_DELAY`] and goes away when the pointer leaves it or anything is pressed.
+//! The hint of a cut text comes sooner ([`hover_tip::CUT_DELAY`], see [`Kind::delay`]).
 //! Buttons inside pop windows and dialogs do not ask for one.
 //!
 //! A text that is cut with an ellipsis asks for the same hint through [`DogrApp::clipped`]: the hint shows the whole
@@ -17,7 +18,7 @@
 //! on it ([`Link::link`]); a text whose click only chooses or unfolds something is not.
 
 use super::*;
-use crate::hover_tip::{self, Kind, SHOW_DELAY};
+use crate::hover_tip::{self, Kind};
 
 /// What a hint says: the text, what kind of text it is, and the lines that may follow it.
 #[derive(Clone)]
@@ -129,8 +130,8 @@ pub(super) trait Link: StatefulInteractiveElement + Styled + Sized {
 impl<E: StatefulInteractiveElement + Styled> Link for E {}
 
 impl DogrApp {
-    /// The pointer came onto a button or left it. Coming onto a button starts the wait for its hint; leaving it ends the
-    /// wait or takes the hint away.
+    /// The pointer came onto a button or left it. Coming onto a button starts the wait for its hint (as long as its kind
+    /// asks: [`Kind::delay`]); leaving it ends the wait or takes the hint away.
     ///
     /// # Parameters
     /// - `key`: the button's name (as made by [`AppTip::tip`]).
@@ -148,9 +149,10 @@ impl DogrApp {
                 shown: false,
             });
             let waiting = key.to_owned();
+            let delay = say.kind.delay();
             // A new task replaces the old one, which cancels it: a pointer that moves on never shows the earlier hint.
             self.hover_task = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(SHOW_DELAY).await;
+                cx.background_executor().timer(delay).await;
                 let _ = this.update(cx, |app, cx| {
                     if let Some(hover) = app.hover.as_mut().filter(|h| h.key == waiting) {
                         hover.shown = true;

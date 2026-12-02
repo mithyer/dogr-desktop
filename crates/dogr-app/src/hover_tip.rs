@@ -9,7 +9,10 @@
 //! theme (project rule 5): [`bubble_colours`] takes the darker of the theme's background and foreground colours for the
 //! fill and the lighter one for the text, so no colour is written here as a literal.
 //!
-//! This file holds only the pure part (the colours, the delay and the test for a cut text). The bubble itself is `pop_window::Hint::hover` (the
+//! The wait differs by kind: a button's explanation comes after a second ([`SHOW_DELAY`]), the whole of a cut text after
+//! a short moment ([`CUT_DELAY`]), because the person who rests the pointer on "abc..." wants to read the rest now.
+//!
+//! This file holds only the pure part (the colours, the delays and the test for a cut text). The bubble itself is `pop_window::Hint::hover` (the
 //! same arrow as every pop window), and the wiring (which button is hovered, the timer, the drawing) lives in
 //! `ui/hover_area.rs`.
 
@@ -19,6 +22,12 @@ use std::time::Duration;
 /// How long the pointer must rest on a button before its hint shows. Half a second pops up while the pointer is only
 /// passing over; a second feels deliberate.
 pub const SHOW_DELAY: Duration = Duration::from_millis(1000);
+
+/// How long the pointer must rest on a text that is cut with an ellipsis before its whole content shows. Short on
+/// purpose: the hint only exists for a text that really is cut, so a quick one cannot pop up on every pass over a card
+/// (a text that fits shows nothing), and the person reading "abc..." wants the rest at once. It is still long enough
+/// that a pointer crossing the list does not flash a bubble on every card it passes.
+pub const CUT_DELAY: Duration = Duration::from_millis(150);
 
 /// How opaque the fill is (the window shows through a little).
 pub const FILL: f32 = 0.85;
@@ -37,6 +46,18 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// How long the pointer must rest before a hint of this kind shows.
+    ///
+    /// # Returns
+    /// [`SHOW_DELAY`] for the explanation of a button, [`CUT_DELAY`] for a cut text shown whole.
+    // TEST:hover_tip::tests[a_cut_text_shows_sooner_than_a_button_hint]
+    pub fn delay(self) -> Duration {
+        match self {
+            Kind::Help => SHOW_DELAY,
+            Kind::Full => CUT_DELAY,
+        }
+    }
+
     /// The asset path of the picture that goes in front of the hint's text.
     ///
     /// # Returns
@@ -105,7 +126,7 @@ pub fn is_cut(given: &str, drawn: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{FILL, Kind, bubble_colours, command_caps, is_cut};
+    use super::{CUT_DELAY, FILL, Kind, SHOW_DELAY, bubble_colours, command_caps, is_cut};
     use gpui_kit::hsla;
 
     /// The two kinds of hint use two different pictures, both of them ones the app serves.
@@ -117,6 +138,17 @@ mod tests {
         for kind in [Kind::Help, Kind::Full] {
             assert!(crate::icons::Assets.load(kind.picture()).unwrap().is_some());
         }
+    }
+
+    /// A cut text shows its whole content after a short moment; a button's explanation keeps the longer wait, and the
+    /// short one is still a real wait (not zero), so a pointer that only passes over a card shows nothing.
+    // TEST:hover_tip[Kind::delay]
+    #[test]
+    fn a_cut_text_shows_sooner_than_a_button_hint() {
+        assert_eq!(Kind::Help.delay(), SHOW_DELAY);
+        assert_eq!(Kind::Full.delay(), CUT_DELAY);
+        assert!(CUT_DELAY < SHOW_DELAY);
+        assert!(CUT_DELAY >= std::time::Duration::from_millis(100));
     }
 
     /// The command key is Cmd on macOS and Ctrl elsewhere, followed by the other key.
