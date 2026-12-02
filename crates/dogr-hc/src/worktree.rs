@@ -6,8 +6,11 @@
 //! tracked. Names are checked here first (a refusal costs no call), then the machine runs one fixed script that gets its
 //! values as arguments, never pasted into the text.
 //!
-//! A branch that exists already is used as it is (`git worktree add <folder> <branch>`), not refused: the answer says
-//! so ([`Made::reused_branch`]) and [`branch_state`] lets the screen tell the person before they press the button.
+//! There are two ways to make one, and the person chooses ([`Source`]): a new branch started from a base
+//! (`git worktree add -b <branch> <folder> <base>`), or a branch that exists already
+//! (`git worktree add <folder> <branch>`). Mixing them up is refused, never guessed: a new branch whose name is taken
+//! says [`AddError::BranchExists`], and an existing branch that is gone says [`AddError::BranchMissing`]. [`branch_state`]
+//! lets the screen tell which branches are free before the button is pressed.
 //!
 //! Closing a space never removes the folder, and nothing here deletes anything.
 // TEST:worktree::tests (this file), live[a_worktree_is_added_on_the_machine_that_owns_the_repository] (crates/dogr-hc/tests/live.rs)
@@ -28,17 +31,13 @@ const REF_MAX: usize = 200;
 /// The first line of the answer: the folder the worktree has (or would have), as the machine spells it.
 const FOLDER_MARK: &str = "dogr-worktree:";
 
-/// A line of the answer that says the branch existed and was used as it is (printed before git runs).
-const EXISTING_MARK: &str = "dogr-branch:existing";
-
-/// A worktree that was made.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Made {
-    /// The folder of the worktree, as the machine spells it.
-    pub folder: String,
-    /// The branch existed already and was checked out as it is (the base, if one was typed, was not used). `false` for
-    /// a new branch, and also for a retry that found the folder from an earlier try (nothing is known about the branch).
-    pub reused_branch: bool,
+/// Where the branch of a new worktree comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source<'a> {
+    /// A new branch, started from this commit or branch (empty: the repository's current commit).
+    New(&'a str),
+    /// A branch that exists already, checked out as it is.
+    Existing,
 }
 
 /// What the typed branch name means for the repository.
@@ -95,6 +94,10 @@ pub enum AddError {
     InsideRepository,
     /// The folder exists already (the text is its path).
     TargetExists(String),
+    /// A new branch was asked for, but a branch of that name exists (use it as an existing branch, or pick a name).
+    BranchExists,
+    /// An existing branch was asked for, but there is no branch of that name any more.
+    BranchMissing,
     /// Git refused; the text is git's own sentence.
     Git(String),
     /// The call failed or ran out of time: the worktree may or may not exist (the text says what went wrong).
@@ -184,15 +187,16 @@ pub fn slug(branch: &str) -> String {
     out
 }
 
-/// The script the machine runs. Arguments: `$1` the main checkout, `$2` the new branch, `$3` the folder name, `$4` the
-/// base (empty: the repository's current commit), `$5` the parent folder (empty: the default place).
+/// The script the machine runs. Arguments: `$1` the main checkout, `$2` the branch, `$3` the folder name, `$4` the
+/// base (empty: the repository's current commit; used only by `new`), `$5` the parent folder (empty: the default
+/// place), `$6` the way: `new` (make the branch) or `existing` (check the branch out as it is).
 ///
 /// The exit code says which check failed, so the app can show its own sentence in the person's language:
 /// 11 not a repository, 12 no folder name, 13 the parent is missing, 14 the folder exists, 15 the folder would be in
-/// the repository, 16 git refused (its sentence is on the error output). The line `dogr-worktree:<folder>` is printed
-/// before git runs; the folder is spelled with every link resolved, as `git worktree list` prints it. A branch that
-/// exists is checked out as it is (no `-b`, the base is not used) and the line `dogr-branch:existing` says so.
-const SCRIPT: &str = r#"top=$1; branch=$2; slug=$3; base=$4; parent=$5
+/// the repository, 16 git refused (its sentence is on the error output), 17 `existing` but no such branch, 18 `new`
+/// but the branch exists. The line `dogr-worktree:<folder>` is printed before git runs; the folder is spelled with
+/// every link resolved, as `git worktree list` prints it.
+const SCRIPT: &str = r#"top=$1; branch=$2; slug=$3; base=$4; parent=$5; mode=$6
 [ -d "$top" ] && git -C "$top" rev-parse --git-dir >/dev/null 2>&1 || exit 11
 [ -n "$slug" ] || exit 12
 if [ -z "$parent" ]; then
@@ -212,10 +216,12 @@ case "$dir/" in "$real_top"/*) exit 15 ;; esac
 target=$dir/$slug
 printf 'dogr-worktree:%s\n' "$target"
 [ -e "$target" ] && exit 14
-if git -C "$top" show-ref --verify --quiet "refs/heads/$branch"; then
-  printf 'dogr-branch:existing\n'
+if git -C "$top" show-ref --verify --quiet "refs/heads/$branch"; then have=1; else have=0; fi
+if [ "$mode" = existing ]; then
+  [ "$have" = 1 ] || exit 17
   git -C "$top" worktree add --quiet -- "$target" "$branch" || exit 16
 else
+  [ "$have" = 0 ] || exit 18
   git -C "$top" worktree add --quiet --no-track -b "$branch" -- "$target" ${base:+"$base"} || exit 16
 fi
 "#;
@@ -224,14 +230,24 @@ fi
 ///
 /// # Parameters
 /// - `top`: the main checkout of the repository.
-/// - `branch`: the new branch.
+/// - `branch`: the branch (new, or the existing one).
 /// - `slug`: the folder name ([`slug`]).
-/// - `base`: the commit or branch to start from; empty for the current commit.
+/// - `from`: where the branch comes from; a new branch's base is empty for the current commit.
 /// - `parent`: the parent folder; empty for the default place.
 ///
 /// # Returns
 /// The argument list for `machine.exec`.
-pub fn script_argv(top: &str, branch: &str, slug: &str, base: &str, parent: &str) -> Vec<String> {
+pub fn script_argv(
+    top: &str,
+    branch: &str,
+    slug: &str,
+    from: Source<'_>,
+    parent: &str,
+) -> Vec<String> {
+    let (base, mode) = match from {
+        Source::New(base) => (base, "new"),
+        Source::Existing => ("", "existing"),
+    };
     [
         "sh",
         "-c",
@@ -242,6 +258,7 @@ pub fn script_argv(top: &str, branch: &str, slug: &str, base: &str, parent: &str
         slug,
         base,
         parent,
+        mode,
     ]
     .map(String::from)
     .to_vec()
@@ -253,11 +270,10 @@ pub fn script_argv(top: &str, branch: &str, slug: &str, base: &str, parent: &str
 /// - `result`: what the machine returned.
 ///
 /// # Returns
-/// The new worktree, or the reason it was not made.
+/// The new worktree's folder, or the reason it was not made.
 // TEST:worktree::tests[every_exit_code_has_its_error]
-pub fn read_outcome(result: &ExecResult) -> Result<Made, AddError> {
+pub fn read_outcome(result: &ExecResult) -> Result<String, AddError> {
     let out = result.stdout_text();
-    let reused_branch = out.lines().any(|l| l == EXISTING_MARK);
     let folder = out
         .lines()
         .find_map(|l| l.strip_prefix(FOLDER_MARK))
@@ -269,10 +285,7 @@ pub fn read_outcome(result: &ExecResult) -> Result<Made, AddError> {
         ));
     }
     match result.code {
-        Some(0) if !folder.is_empty() => Ok(Made {
-            folder,
-            reused_branch,
-        }),
+        Some(0) if !folder.is_empty() => Ok(folder),
         Some(11) => Err(AddError::NotRepository),
         Some(12) => Err(AddError::NoFolderName),
         Some(13) => Err(AddError::ParentMissing),
@@ -281,6 +294,8 @@ pub fn read_outcome(result: &ExecResult) -> Result<Made, AddError> {
         Some(16) => Err(AddError::Git(
             String::from_utf8_lossy(&result.stderr).trim().to_owned(),
         )),
+        Some(17) => Err(AddError::BranchMissing),
+        Some(18) => Err(AddError::BranchExists),
         other => Err(AddError::Unknown(format!(
             "unexpected end of the script (exit {})",
             other.map_or_else(|| "none".into(), |c| c.to_string())
@@ -288,8 +303,8 @@ pub fn read_outcome(result: &ExecResult) -> Result<Made, AddError> {
     }
 }
 
-/// Makes a worktree: `git worktree add --no-track -b <branch> <folder> [<base>]` on the machine that owns the
-/// repository; when the branch exists already, `git worktree add <folder> <branch>` (the base is not used).
+/// Makes a worktree on the machine that owns the repository: `git worktree add --no-track -b <branch> <folder>
+/// [<base>]` for [`Source::New`], `git worktree add <folder> <branch>` for [`Source::Existing`].
 ///
 /// A retry after a lost answer is safe: when the folder exists and git lists it with this branch, the earlier try had
 /// finished and the folder is returned as a success.
@@ -298,24 +313,24 @@ pub fn read_outcome(result: &ExecResult) -> Result<Made, AddError> {
 /// - `core`: the connection to herdr-core.
 /// - `machine`: the machine's name; empty for this computer.
 /// - `top`: the main checkout of the repository (never a worktree folder).
-/// - `branch`: the new branch's name.
-/// - `base`: the branch or commit to start from; empty for the repository's current commit.
+/// - `branch`: the branch's name (to make, or the existing one to use).
+/// - `from`: a new branch with its base (empty: the repository's current commit), or an existing branch.
 /// - `parent`: the parent folder; empty for `~/.herdr/worktrees/<repository folder name>`.
 ///
 /// # Returns
-/// The worktree (its folder as the machine spells it), or why it was not made.
+/// The worktree's folder as the machine spells it, or why it was not made.
 pub fn add(
     core: &Core,
     machine: &str,
     top: &str,
     branch: &str,
-    base: &str,
+    from: Source<'_>,
     parent: &str,
-) -> Result<Made, AddError> {
+) -> Result<String, AddError> {
     if !ref_ok(branch) {
         return Err(AddError::Branch);
     }
-    if !base.is_empty() && !ref_ok(base) {
+    if matches!(from, Source::New(base) if !base.is_empty() && !ref_ok(base)) {
         return Err(AddError::Base);
     }
     if !parent_ok(parent) {
@@ -325,7 +340,7 @@ pub fn add(
     if name.is_empty() {
         return Err(AddError::NoFolderName);
     }
-    let argv = script_argv(top, branch, &name, base, parent);
+    let argv = script_argv(top, branch, &name, from, parent);
     let result = exec(core, machine, &argv, None, ADD_LIMIT)
         .map_err(|e| AddError::Unknown(format!("{e:#}")))?;
     match read_outcome(&result) {
@@ -337,10 +352,7 @@ pub fn add(
                     .any(|t| t.path == folder && t.branch.as_deref() == Some(branch))
             });
             if ours {
-                Ok(Made {
-                    folder,
-                    reused_branch: false,
-                })
+                Ok(folder)
             } else {
                 Err(AddError::TargetExists(folder))
             }
@@ -352,7 +364,7 @@ pub fn add(
 #[cfg(all(test, unix))]
 mod tests {
     use super::{
-        AddError, BranchState, Made, SCRIPT, branch_state, parent_ok, read_outcome, ref_ok,
+        AddError, BranchState, SCRIPT, Source, branch_state, parent_ok, read_outcome, ref_ok,
         script_argv, slug,
     };
     use crate::exec::ExecResult;
@@ -430,18 +442,33 @@ mod tests {
             assert!(status.success(), "git {args:?}");
         }
 
-        /// Runs the script as the machine would and reads the outcome.
+        /// Makes a new branch the way the script does (from `base`, empty for the current commit).
         fn add(
             &self,
             branch: &str,
             base: &str,
             parent: &str,
-        ) -> (ExecResult, Result<Made, AddError>) {
+        ) -> (ExecResult, Result<String, AddError>) {
+            self.run(branch, Source::New(base), parent)
+        }
+
+        /// Checks an existing branch out the way the script does.
+        fn add_existing(&self, branch: &str) -> (ExecResult, Result<String, AddError>) {
+            self.run(branch, Source::Existing, "")
+        }
+
+        /// Runs the script as the machine would and reads the outcome.
+        fn run(
+            &self,
+            branch: &str,
+            from: Source<'_>,
+            parent: &str,
+        ) -> (ExecResult, Result<String, AddError>) {
             let argv = script_argv(
                 self.repo().to_str().unwrap(),
                 branch,
                 &slug(branch),
-                base,
+                from,
                 parent,
             );
             let out = Command::new(&argv[0])
@@ -542,18 +569,16 @@ mod tests {
         };
         assert_eq!(
             read_outcome(&ended(0, "dogr-worktree:/w/x\n", "")),
-            Ok(Made {
-                folder: "/w/x".into(),
-                reused_branch: false
-            })
+            Ok("/w/x".to_owned())
         );
-        // A branch that existed says so.
+        // The two refusals that say the way and the branch do not fit.
         assert_eq!(
-            read_outcome(&ended(0, "dogr-worktree:/w/x\ndogr-branch:existing\n", "")),
-            Ok(Made {
-                folder: "/w/x".into(),
-                reused_branch: true
-            })
+            read_outcome(&ended(17, "dogr-worktree:/w/x\n", "")),
+            Err(AddError::BranchMissing)
+        );
+        assert_eq!(
+            read_outcome(&ended(18, "dogr-worktree:/w/x\n", "")),
+            Err(AddError::BranchExists)
         );
         assert_eq!(
             read_outcome(&ended(11, "", "")),
@@ -605,9 +630,7 @@ mod tests {
     fn a_worktree_goes_to_the_default_place() {
         let area = Area::new();
         let (_, outcome) = area.add("feat/login", "", "");
-        let made = outcome.expect("added");
-        assert!(!made.reused_branch);
-        let folder = made.folder;
+        let folder = outcome.expect("added");
         let expected = area.home().join(".herdr/worktrees/app/feat-login");
         assert_eq!(Path::new(&folder), expected.canonicalize().unwrap());
         assert_eq!(branch_of(&folder), "feat/login");
@@ -619,14 +642,14 @@ mod tests {
         let parent = area.base.join("trees");
         std::fs::create_dir_all(&parent).unwrap();
         let (_, outcome) = area.add("hotfix", "release", parent.to_str().unwrap());
-        let folder = outcome.expect("added").folder;
+        let folder = outcome.expect("added");
         assert_eq!(Path::new(&folder), parent.join("hotfix"));
         assert_eq!(branch_of(&folder), "hotfix");
         // `~` is the machine's home.
         std::fs::create_dir_all(area.home().join("t")).unwrap();
         let (_, outcome) = area.add("second", "", "~/t");
         assert_eq!(
-            Path::new(&outcome.expect("added").folder),
+            Path::new(&outcome.expect("added")),
             area.home().canonicalize().unwrap().join("t/second")
         );
     }
@@ -639,13 +662,18 @@ mod tests {
         area.git(&["branch", "same-again"]);
         let first = area.add("same", "", "").1;
         assert!(matches!(first, Err(AddError::TargetExists(_))), "{first:?}");
-        // A branch that exists is used as it is, and the answer says so.
-        let (_, exists) = area.add("same-again", "", "");
-        let made = exists.expect("an existing branch is used");
-        assert!(made.reused_branch);
-        assert_eq!(branch_of(&made.folder), "same-again");
+        // A new branch whose name is taken is refused, not silently used.
+        let (_, taken) = area.add("same-again", "", "");
+        assert_eq!(taken, Err(AddError::BranchExists));
+        // An existing branch is used as it is.
+        let (_, exists) = area.add_existing("same-again");
+        let folder = exists.expect("an existing branch is used");
+        assert_eq!(branch_of(&folder), "same-again");
+        // An existing branch that is not there is refused.
+        let (_, missing_branch) = area.add_existing("no-such");
+        assert_eq!(missing_branch, Err(AddError::BranchMissing));
         // Git refuses a second worktree on a branch that is checked out (the main checkout's own, here).
-        let (_, in_use) = area.add("main", "", "");
+        let (_, in_use) = area.add_existing("main");
         match in_use {
             Err(AddError::Git(why)) => assert!(!why.is_empty(), "git's sentence is kept"),
             other => panic!("expected git's refusal, got {other:?}"),
@@ -663,7 +691,7 @@ mod tests {
         // Not a repository: the plain folder.
         let plain = area.base.join("plain");
         std::fs::create_dir_all(&plain).unwrap();
-        let argv = script_argv(plain.to_str().unwrap(), "x", "x", "", "");
+        let argv = script_argv(plain.to_str().unwrap(), "x", "x", Source::New(""), "");
         let out = Command::new(&argv[0])
             .args(&argv[1..])
             .env("HOME", area.home())
@@ -673,16 +701,15 @@ mod tests {
     }
 
     #[test]
-    fn an_existing_branch_keeps_its_own_commit_and_ignores_the_base() {
+    fn an_existing_branch_keeps_its_own_commit() {
         let area = Area::new();
         // `release` is one commit behind main after one more commit on main.
         area.git(&["commit", "-q", "--allow-empty", "-m", "two"]);
         let release = area.head_of("release");
-        let (_, outcome) = area.add("release", "main", "");
-        let made = outcome.expect("added");
-        assert!(made.reused_branch);
-        assert_eq!(branch_of(&made.folder), "release");
-        assert_eq!(area.head_in(&made.folder), release);
+        let (_, outcome) = area.add_existing("release");
+        let folder = outcome.expect("added");
+        assert_eq!(branch_of(&folder), "release");
+        assert_eq!(area.head_in(&folder), release);
         assert_ne!(area.head_of("main"), release);
     }
 
@@ -723,8 +750,14 @@ mod tests {
     fn values_are_arguments_not_script() {
         // A branch name with a quote or a dollar is refused by the name check, and even a value that reached the
         // script would be one argument; the script text has no place a value is pasted into.
-        assert!(SCRIPT.contains("top=$1; branch=$2; slug=$3; base=$4; parent=$5"));
-        let argv = script_argv("/r", "b'; touch /tmp/dogr-never; '", "s", "", "");
+        assert!(SCRIPT.contains("top=$1; branch=$2; slug=$3; base=$4; parent=$5; mode=$6"));
+        let argv = script_argv(
+            "/r",
+            "b'; touch /tmp/dogr-never; '",
+            "s",
+            Source::New(""),
+            "",
+        );
         assert_eq!(argv[4], "/r");
         assert_eq!(argv[5], "b'; touch /tmp/dogr-never; '");
         assert!(!argv[2].contains("dogr-never"));

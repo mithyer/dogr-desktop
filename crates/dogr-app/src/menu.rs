@@ -4,7 +4,7 @@
 // TEST:menu::tests (this file)
 use crate::workspaces::space_folder;
 use dogr_hc::git::{GitFacts, Worktree};
-use dogr_hc::worktree::AddError;
+use dogr_hc::worktree::{AddError, BranchState, branch_state};
 use dogr_hc::world::Space;
 
 /// Whether, and how, a workspace may start or open a worktree.
@@ -78,6 +78,61 @@ pub fn openable<'a>(trees: &'a [Worktree], top: &str) -> Vec<&'a Worktree> {
         .collect()
 }
 
+/// The rows of the "existing branch" way of the create page: the local branches whose name has the typed words in it
+/// (any case), the ones a worktree can use first and the ones a work tree has checked out last (those are shown but
+/// cannot be picked: git refuses a second worktree on a branch).
+///
+/// # Parameters
+/// - `filter`: the words typed above the list (trimmed here); empty keeps every branch.
+/// - `branches`: the local branch names, in git's order ([`dogr_hc::git::list_branches`]).
+/// - `trees`: the repository's work trees, the main checkout included.
+///
+/// # Returns
+/// Each shown branch with its state ([`BranchState::Existing`] or [`BranchState::InUse`] with the folder).
+// TEST:menu::tests[the_existing_branch_list_filters_and_puts_the_used_ones_last]
+pub fn branch_rows(
+    filter: &str,
+    branches: &[String],
+    trees: &[Worktree],
+) -> Vec<(String, BranchState)> {
+    let needle = filter.trim().to_lowercase();
+    let (mut free, used): (Vec<_>, Vec<_>) = branches
+        .iter()
+        .filter(|b| needle.is_empty() || b.to_lowercase().contains(&needle))
+        .map(|b| (b.clone(), branch_state(b, branches, trees)))
+        .partition(|(_, state)| !matches!(state, BranchState::InUse(_)));
+    free.extend(used);
+    free
+}
+
+/// The branch the "existing branch" way will use: the one that was clicked while it is still in the list, else the
+/// only one in the list that can be used (so typing a name and pressing Enter works), else none.
+///
+/// # Parameters
+/// - `picked`: the branch that was clicked, if any.
+/// - `rows`: what [`branch_rows`] returned for the words typed now.
+///
+/// # Returns
+/// The branch's name, or `None` when nothing is chosen (the Create button waits).
+// TEST:menu::tests[the_existing_branch_list_filters_and_puts_the_used_ones_last]
+pub fn chosen_branch<'a>(
+    picked: Option<&str>,
+    rows: &'a [(String, BranchState)],
+) -> Option<&'a str> {
+    let mut free = rows
+        .iter()
+        .filter(|(_, state)| !matches!(state, BranchState::InUse(_)));
+    // A click counts only while its row is still shown: a name filtered away must not be created unseen.
+    if let Some((name, _)) = picked.and_then(|picked| free.clone().find(|(name, _)| name == picked))
+    {
+        return Some(name);
+    }
+    match (free.next(), free.next()) {
+        (Some((name, _)), None) => Some(name),
+        _ => None,
+    }
+}
+
 /// The workspace of a machine that is already in a folder.
 ///
 /// # Parameters
@@ -147,6 +202,8 @@ pub fn words(problem: &Problem) -> Words {
             AddError::NotRepository => Words::key("desktop.menu.error.notRepository"),
             AddError::ParentMissing => Words::key("desktop.menu.error.parentMissing"),
             AddError::InsideRepository => Words::key("desktop.menu.error.inside"),
+            AddError::BranchExists => Words::key("desktop.menu.error.branchExists"),
+            AddError::BranchMissing => Words::key("desktop.menu.error.branchMissing"),
             AddError::TargetExists(path) => Words {
                 detail: Some(path.clone()),
                 ..Words::key("desktop.menu.error.exists")
@@ -177,9 +234,11 @@ pub fn words(problem: &Problem) -> Words {
 
 #[cfg(test)]
 mod tests {
-    use super::{Gate, Problem, gate, known_folders, openable, space_in, words};
+    use super::{
+        Gate, Problem, branch_rows, chosen_branch, gate, known_folders, openable, space_in, words,
+    };
     use dogr_hc::git::{GitFacts, Worktree};
-    use dogr_hc::worktree::AddError;
+    use dogr_hc::worktree::{AddError, BranchState};
     use dogr_hc::world::{Space, Tab};
 
     /// Facts of a folder; `linked` makes it a linked worktree.
@@ -260,6 +319,48 @@ mod tests {
     }
 
     #[test]
+    fn the_existing_branch_list_filters_and_puts_the_used_ones_last() {
+        let branches: Vec<String> = ["feat/Login", "main", "release", "feat/pay"]
+            .map(String::from)
+            .to_vec();
+        let trees = [Worktree {
+            path: "/r".into(),
+            branch: Some("main".into()),
+            detached: false,
+            bare: false,
+            prunable: false,
+        }];
+        // No words: every branch, the one a work tree has checked out last.
+        let all = branch_rows("", &branches, &trees);
+        let names: Vec<&str> = all.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["feat/Login", "release", "feat/pay", "main"]);
+        assert_eq!(all[3].1, BranchState::InUse("/r".into()));
+        assert_eq!(all[0].1, BranchState::Existing);
+        // Words match any case, anywhere in the name, and are trimmed.
+        let feat = branch_rows("  FEAT ", &branches, &trees);
+        assert_eq!(feat.len(), 2);
+        assert!(branch_rows("zzz", &branches, &trees).is_empty());
+        // Nothing clicked: the one branch that can be used, and nothing when there are several, none, or only a used one.
+        let rel = branch_rows("rel", &branches, &trees);
+        assert_eq!(chosen_branch(None, &rel), Some("release"));
+        assert_eq!(chosen_branch(None, &feat), None);
+        assert_eq!(
+            chosen_branch(None, &branch_rows("main", &branches, &trees)),
+            None
+        );
+        assert_eq!(chosen_branch(None, &[]), None);
+        // A click wins while its row is shown, and is forgotten once the words filter it away.
+        assert_eq!(chosen_branch(Some("feat/pay"), &feat), Some("feat/pay"));
+        assert_eq!(chosen_branch(Some("feat/pay"), &rel), Some("release"));
+        assert_eq!(
+            chosen_branch(Some("feat/pay"), &branch_rows("zzz", &branches, &trees)),
+            None
+        );
+        // A branch a work tree has checked out cannot be clicked into a choice.
+        assert_eq!(chosen_branch(Some("main"), &all), None);
+    }
+
+    #[test]
     fn a_folder_that_is_open_is_found() {
         let spaces = [space("a", "/x"), space("b", "/y")];
         assert_eq!(space_in(&spaces, "/y").map(|s| s.id.as_str()), Some("b"));
@@ -276,6 +377,8 @@ mod tests {
             Problem::Add(AddError::NotRepository),
             Problem::Add(AddError::ParentMissing),
             Problem::Add(AddError::InsideRepository),
+            Problem::Add(AddError::BranchExists),
+            Problem::Add(AddError::BranchMissing),
             Problem::Add(AddError::TargetExists("/w/x".into())),
             Problem::Add(AddError::Git("fatal: x".into())),
             Problem::Add(AddError::Unknown("lost".into())),

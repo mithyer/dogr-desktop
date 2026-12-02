@@ -4,7 +4,9 @@
 //!   already use, and a button that opens a shell in that folder as a new workspace.
 //! - The plus on the chosen workspace card opens [`InfoPop::Menu`]: a terminal or one of the machine's coding agents as
 //!   a new tab group of that workspace, and two worktree pages (make a worktree from the main checkout, open one that
-//!   exists). It is a child module of `ui` so that it can reach the private fields of [`DogrApp`].
+//!   exists). The make page has two ways, chosen with a two-button strip: a new branch started from a base, or a
+//!   branch that exists already, picked from a list. It is a child module of `ui` so that it can reach the private
+//!   fields of [`DogrApp`].
 //!
 //! What is offered, and the words of a problem, are decided by the pure module [`crate::menu`]; the agents come from
 //! [`dogr_hc::agents`] and the worktrees from [`dogr_hc::worktree`]. This file draws the pages and wires the clicks.
@@ -15,7 +17,7 @@ use crate::workspaces::space_folder;
 use dogr_hc::agents::{self, Known};
 use dogr_hc::git::{self, Worktree};
 use dogr_hc::programs::{self, Program};
-use dogr_hc::worktree::{self, AddError};
+use dogr_hc::worktree::{self, AddError, BranchState, Source};
 use dogr_hc::world::SHELL_AGENT;
 use gpui_kit::component::Disableable;
 use std::time::Instant;
@@ -29,6 +31,16 @@ pub(super) enum MenuPage {
     Create,
     /// The list and the field that open a worktree that exists.
     Open,
+}
+
+/// The two ways the create page makes a worktree.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum CreateMode {
+    /// A new branch, started from a base (the form with the branch, base and parent fields).
+    #[default]
+    New,
+    /// A branch that exists already, picked from a list (and the parent field).
+    Existing,
 }
 
 /// The picture that goes before the text of a menu row.
@@ -57,8 +69,15 @@ pub(super) enum Trees {
 pub(super) struct NewForm {
     /// The folder of the header page.
     folder: Option<Entity<InputState>>,
-    /// The new worktree's branch.
+    /// Which way the create page works now ([`CreateMode`]).
+    mode: CreateMode,
+    /// The new worktree's branch ([`CreateMode::New`]).
     branch: Option<Entity<InputState>>,
+    /// The words that narrow the list of branches ([`CreateMode::Existing`]).
+    filter: Option<Entity<InputState>>,
+    /// The branch clicked in the list ([`CreateMode::Existing`]); it counts only while the list still shows it
+    /// ([`menu::chosen_branch`]).
+    picked: Option<String>,
     /// The branch or ref the new worktree starts from (empty: the main checkout's own head).
     base: Option<Entity<InputState>>,
     /// The folder that will hold the new worktree's folder (empty: the default place).
@@ -71,8 +90,9 @@ pub(super) struct NewForm {
     problem: Option<Problem>,
     /// The repository's worktrees (the open page, and the new-worktree page for its branch hint).
     trees: Trees,
-    /// The repository's local branches (the new-worktree page only); `None` until they are read or when that failed,
-    /// and then the page shows no hint (the machine still uses an existing branch as it is).
+    /// The repository's local branches (the new-worktree page only); `None` until they are read or when that failed.
+    /// The new-branch way then shows no hint (the machine still refuses a taken name) and the existing-branch way
+    /// says the list could not be read.
     branches: Option<Vec<String>>,
 }
 
@@ -191,11 +211,16 @@ impl DogrApp {
         cx: &mut Context<Self>,
     ) -> Entity<InputState> {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                this.submit(cx);
-            }
-        })
+        cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event: &InputEvent, _, cx| match event {
+                InputEvent::PressEnter { .. } => this.submit(cx),
+                // The page reads the words while it draws (the branch hint, the branch list): draw again on every edit.
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            },
+        )
         .detach();
         input
     }
@@ -326,10 +351,12 @@ impl DogrApp {
                 };
                 let base = self.make_input(SharedString::from(head), window, cx);
                 let parent = self.make_input(t("manage.workspaceMenu.parent"), window, cx);
+                let filter = self.make_input(t("desktop.menu.branches.search"), window, cx);
                 first = Some(branch.clone());
                 form.branch = Some(branch);
                 form.base = Some(base);
                 form.parent = Some(parent);
+                form.filter = Some(filter);
                 self.load_worktrees(&machine, &space, &gate, MenuPage::Create, cx);
             }
             MenuPage::Open => {
@@ -352,8 +379,8 @@ impl DogrApp {
         cx.notify();
     }
 
-    /// Reads the repository's worktrees for the open page, and for the new-worktree page also its local branches (they
-    /// tell the person, while typing, that a branch exists and will be used).
+    /// Reads the repository's worktrees for the open page, and for the create page also its local branches (the new
+    /// branch way tells, while typing, that a name is taken; the existing branch way lists them).
     ///
     /// # Parameters
     /// - `machine`: the machine's key.
@@ -515,8 +542,91 @@ impl DogrApp {
         });
     }
 
-    /// The make-a-worktree button: checks the words typed, runs `git worktree add` on the machine and, when the
-    /// worktree is there, opens a shell in it as a new workspace and remembers which branch it started from.
+    /// Switches the create page to the other way and puts the keyboard in that way's first field.
+    ///
+    /// # Parameters
+    /// - `mode`: the way to show.
+    /// - `window`: the window.
+    /// - `cx`: the view context.
+    fn set_mode(&mut self, mode: CreateMode, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.new_form else {
+            return;
+        };
+        // A running call keeps its page; the same way again changes nothing.
+        if form.busy || form.mode == mode {
+            return;
+        }
+        form.mode = mode;
+        // A refusal belongs to the way it came from.
+        form.problem = None;
+        let input = match mode {
+            CreateMode::New => form.branch.clone(),
+            CreateMode::Existing => form.filter.clone(),
+        };
+        if let Some(input) = input {
+            self.focus_input(&input, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// A click on a free branch of the list: it becomes the one the Create button uses.
+    ///
+    /// # Parameters
+    /// - `name`: the branch.
+    /// - `cx`: the view context.
+    fn pick_branch(&mut self, name: String, cx: &mut Context<Self>) {
+        if let Some(form) = &mut self.new_form {
+            form.picked = Some(name);
+            form.problem = None;
+        }
+        cx.notify();
+    }
+
+    /// The "Use it" button under a taken name: moves to the existing branch way with that branch picked and shown.
+    ///
+    /// # Parameters
+    /// - `name`: the branch name that was typed.
+    /// - `window`: the window.
+    /// - `cx`: the view context.
+    fn use_branch(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.new_form else {
+            return;
+        };
+        if form.busy {
+            return;
+        }
+        form.mode = CreateMode::Existing;
+        form.problem = None;
+        form.picked = Some(name.clone());
+        // The list is narrowed to the name, so the picked row is the one in sight.
+        if let Some(filter) = form.filter.clone() {
+            filter.update(cx, |state, cx| state.set_value(name, window, cx));
+        }
+        cx.notify();
+    }
+
+    /// The branch the existing-branch way would use now, from what is clicked and typed.
+    ///
+    /// # Parameters
+    /// - `form`: the page's state.
+    /// - `cx`: the view context.
+    ///
+    /// # Returns
+    /// The branch, or `None` while the list is not read or nothing is chosen.
+    // TEST:menu::tests[the_existing_branch_list_filters_and_puts_the_used_ones_last]
+    fn chosen_branch(form: &NewForm, cx: &Context<Self>) -> Option<String> {
+        let branches = form.branches.as_ref()?;
+        let trees: &[Worktree] = match &form.trees {
+            Trees::Ready(list) => list,
+            _ => &[],
+        };
+        let rows = menu::branch_rows(&Self::text_of(&form.filter, cx), branches, trees);
+        menu::chosen_branch(form.picked.as_deref(), &rows).map(str::to_owned)
+    }
+
+    /// The make-a-worktree button: checks what was chosen or typed, runs `git worktree add` on the machine and, when
+    /// the worktree is there, opens a shell in it as a new workspace. A new branch also remembers which branch it
+    /// started from; an existing branch has no base to remember.
     ///
     /// # Parameters
     /// - `cx`: the view context.
@@ -535,16 +645,35 @@ impl DogrApp {
         if form.busy {
             return;
         }
-        let branch = Self::text_of(&form.branch, cx);
-        let base = Self::text_of(&form.base, cx);
+        let existing = form.mode == CreateMode::Existing;
         let parent = Self::text_of(&form.parent, cx);
+        let (branch, base) = if existing {
+            // Nothing chosen yet: the button is dim and Enter does nothing.
+            let Some(branch) = Self::chosen_branch(form, cx) else {
+                return;
+            };
+            (branch, String::new())
+        } else {
+            (
+                Self::text_of(&form.branch, cx),
+                Self::text_of(&form.base, cx),
+            )
+        };
         // The same rules the machine applies, checked here first so a typo does not wait for a round trip.
+        let taken = !existing
+            && form
+                .branches
+                .as_ref()
+                .is_some_and(|all| all.contains(&branch));
         let invalid = if !worktree::ref_ok(&branch) {
             Some(AddError::Branch)
         } else if !base.is_empty() && !worktree::ref_ok(&base) {
             Some(AddError::Base)
         } else if !worktree::parent_ok(&parent) {
             Some(AddError::Parent)
+        } else if taken {
+            // A name that is a branch already is never used by a "new branch": the page offers the other way.
+            Some(AddError::BranchExists)
         } else {
             None
         };
@@ -556,20 +685,24 @@ impl DogrApp {
         if invalid.is_some() {
             return;
         }
-        // What the worktree starts from, for the details page: the base typed, or the main checkout's own head. Unknown
-        // when the branch existed already (the base was not used), see `open_made_worktree`.
-        let started_from = if base.is_empty() { head } else { base.clone() };
+        // What a new branch starts from, for the details page: the base typed, or the main checkout's own head. An
+        // existing branch has no base to remember, see `open_made_worktree`.
+        let started_from = (!existing).then(|| if base.is_empty() { head } else { base.clone() });
         cx.spawn(async move |this, cx| {
             let asked = machine.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { worktree::add(&core, &asked, &top, &branch, &base, &parent) })
+                .spawn(async move {
+                    let from = if existing {
+                        Source::Existing
+                    } else {
+                        Source::New(&base)
+                    };
+                    worktree::add(&core, &asked, &top, &branch, from, &parent)
+                })
                 .await;
             let _ = this.update(cx, |app, cx| match result {
-                Ok(made) => {
-                    let base = (!made.reused_branch).then_some(started_from);
-                    app.open_made_worktree(machine, space, made.folder, base, cx)
-                }
+                Ok(folder) => app.open_made_worktree(machine, space, folder, started_from, cx),
                 Err(error) => {
                     let same = move |pop: &InfoPop| {
                         matches!(pop, InfoPop::Menu { machine: m, space: s, .. } if *m == machine && *s == space)
@@ -587,8 +720,8 @@ impl DogrApp {
     /// - `machine`: the machine's key.
     /// - `space`: the workspace whose menu made the worktree (the menu closes when the shell is up).
     /// - `folder`: the new worktree's folder.
-    /// - `base`: the branch it started from; `None` when it used a branch that existed (nothing is kept then, and the
-    ///   details page shows no base).
+    /// - `base`: the branch it started from; `None` for an existing branch (nothing is kept then, and the details page
+    ///   shows no base).
     /// - `cx`: the view context.
     fn open_made_worktree(
         &mut self,
@@ -1066,17 +1199,18 @@ impl DogrApp {
             .on_click(cx.listener(|this, _, window, cx| this.go_page(MenuPage::Start, window, cx)))
     }
 
-    /// The line under the branch field that says what the typed name will do: an existing branch is used as it is (the
-    /// base is not used), and a branch that another worktree has checked out cannot be used.
+    /// The red lines under the branch field of the new-branch way, shown when the typed name cannot start a new branch:
+    /// a branch of that name exists (with a button that moves to the existing-branch way with it picked), or a work tree
+    /// has it checked out (git would refuse a second one, so there is no button).
     ///
     /// # Parameters
     /// - `form`: the page's state (its branches and worktrees, once read).
     /// - `cx`: the view context.
     ///
     /// # Returns
-    /// The line, or `None` for a new branch, an empty field and a page whose lists are not read.
-    // TEST:worktree::tests[a_typed_branch_is_new_existing_or_in_use] (dogr-hc, the rule behind the line)
-    fn branch_hint(&self, form: &NewForm, cx: &Context<Self>) -> Option<Div> {
+    /// The lines, or `None` for a free name, an empty field and a page whose lists are not read.
+    // TEST:worktree::tests[a_typed_branch_is_new_existing_or_in_use] (dogr-hc, the rule behind the lines)
+    fn branch_hint(&self, form: &NewForm, cx: &mut Context<Self>) -> Option<Div> {
         let p = &self.palette;
         let branches = form.branches.as_ref()?;
         let trees: &[Worktree] = match &form.trees {
@@ -1084,25 +1218,145 @@ impl DogrApp {
             _ => &[],
         };
         let typed = Self::text_of(&form.branch, cx);
-        let (key, colour, detail) = match worktree::branch_state(&typed, branches, trees) {
-            worktree::BranchState::New => return None,
-            worktree::BranchState::Existing => ("desktop.menu.branchExists", p.muted, None),
-            worktree::BranchState::InUse(path) => {
-                ("desktop.menu.branchInUse", p.blocked, Some(path))
-            }
+        let (key, detail, can_use) = match worktree::branch_state(&typed, branches, trees) {
+            BranchState::New => return None,
+            BranchState::Existing => ("desktop.menu.branchExists", None, true),
+            BranchState::InUse(path) => ("desktop.menu.branchInUse", Some(path), false),
         };
+        let button = can_use.then(|| {
+            h_flex().child(
+                Button::new("branch-use")
+                    .outline()
+                    .small()
+                    .label(t("desktop.menu.useBranch"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.use_branch(typed.clone(), window, cx)
+                    })),
+            )
+        });
         Some(
             v_flex()
-                .gap_0p5()
+                .gap_1()
                 .text_xs()
-                .text_color(colour)
+                .text_color(p.blocked)
                 .child(t(key))
                 // The folder that has the branch is data, shown as it is.
-                .children(detail.map(|path| div().min_w_0().child(path))),
+                .children(detail.map(|path| div().min_w_0().child(path)))
+                .children(button),
         )
     }
 
-    /// The form that makes a worktree.
+    /// The two-button strip that chooses the way of the create page.
+    ///
+    /// # Parameters
+    /// - `mode`: the way that is shown now (its button is the filled one).
+    /// - `cx`: the view context.
+    fn mode_strip(&self, mode: CreateMode, cx: &mut Context<Self>) -> Div {
+        let button = |id: &'static str,
+                      key: &'static str,
+                      way: CreateMode,
+                      cx: &mut Context<Self>| {
+            let button = Button::new(id).small().label(t(key));
+            let button = if way == mode {
+                button.primary()
+            } else {
+                button.outline()
+            };
+            button.on_click(cx.listener(move |this, _, window, cx| this.set_mode(way, window, cx)))
+        };
+        h_flex()
+            .gap_1()
+            .child(button(
+                "mode-new",
+                "desktop.menu.mode.new",
+                CreateMode::New,
+                cx,
+            ))
+            .child(button(
+                "mode-existing",
+                "desktop.menu.mode.existing",
+                CreateMode::Existing,
+                cx,
+            ))
+    }
+
+    /// The list of the existing-branch way: the branches the typed words keep, the ones a work tree has checked out
+    /// last, dim and with their folder, and not to be clicked.
+    ///
+    /// # Parameters
+    /// - `form`: the page's state (its branches and worktrees, once read).
+    /// - `chosen`: the branch the Create button will use now, drawn filled.
+    /// - `cx`: the view context.
+    // TEST:menu::tests[the_existing_branch_list_filters_and_puts_the_used_ones_last] (the rows and the choice)
+    fn branch_list(
+        &self,
+        form: &NewForm,
+        chosen: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = &self.palette;
+        if matches!(form.trees, Trees::Loading) {
+            return self.note(t("desktop.menu.loading")).into_any_element();
+        }
+        let Some(branches) = &form.branches else {
+            return self
+                .note(t("manage.workspaceMenu.loadFailed"))
+                .into_any_element();
+        };
+        let trees: &[Worktree] = match &form.trees {
+            Trees::Ready(list) => list,
+            _ => &[],
+        };
+        let rows = menu::branch_rows(&Self::text_of(&form.filter, cx), branches, trees);
+        if rows.is_empty() {
+            return self
+                .note(t("desktop.menu.branches.none"))
+                .into_any_element();
+        }
+        let rows = rows.into_iter().enumerate().map(|(i, (name, state))| {
+            let mut row = div().id(("branch-row", i)).px_2().py_1().rounded_sm();
+            let folder = match &state {
+                BranchState::InUse(path) => Some(path.clone()),
+                _ => None,
+            };
+            if folder.is_some() {
+                // Taken by a work tree: shown so the person knows, but there is nothing to click.
+                row = row.text_color(p.dim);
+            } else {
+                let pick = name.clone();
+                let hover = p.hover;
+                row = row.cursor_pointer().on_click(
+                    cx.listener(move |this, _, _, cx| this.pick_branch(pick.clone(), cx)),
+                );
+                row = if chosen == Some(name.as_str()) {
+                    row.bg(p.accent).text_color(p.accent_foreground)
+                } else {
+                    row.hover(move |s| s.bg(hover))
+                };
+            }
+            row.child(
+                h_flex()
+                    .gap_2()
+                    .child(div().text_sm().min_w_0().truncate().child(name))
+                    .children(folder.as_ref().map(|_| {
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .child(t("desktop.menu.branches.inUse"))
+                    })),
+            )
+            // The folder that has the branch is data, shown as it is.
+            .children(folder.map(|path| div().text_xs().min_w_0().truncate().child(path)))
+        });
+        v_flex()
+            .id("branch-list")
+            .max_h(px(200.0))
+            .overflow_y_scroll()
+            .children(rows)
+            .into_any_element()
+    }
+
+    /// The form that makes a worktree: a strip that chooses the way, then that way's fields.
     ///
     /// # Parameters
     /// - `machine`: the machine's key.
@@ -1116,6 +1370,60 @@ impl DogrApp {
             Gate::Ready { branch, .. } => Some(branch),
             _ => None,
         };
+        let existing = form.mode == CreateMode::Existing;
+        // The Create button of the existing-branch way waits until a branch is chosen.
+        let chosen = existing.then(|| Self::chosen_branch(form, cx)).flatten();
+        let ways: Vec<AnyElement> = if existing {
+            vec![
+                form.filter.as_ref().map_or_else(
+                    || div().into_any_element(),
+                    |filter| Input::new(filter).into_any_element(),
+                ),
+                self.branch_list(form, chosen.as_deref(), cx),
+                self.labelled("manage.workspaceMenu.parent", &form.parent)
+                    .into_any_element(),
+                div()
+                    .text_xs()
+                    .text_color(p.muted)
+                    .child(t("desktop.menu.defaultParent"))
+                    .into_any_element(),
+            ]
+        } else {
+            vec![
+                self.labelled("manage.workspaceMenu.branch", &form.branch)
+                    .into_any_element(),
+                self.branch_hint(form, cx)
+                    .map_or_else(|| div().into_any_element(), IntoElement::into_any_element),
+                self.labelled("manage.workspaceMenu.base", &form.base)
+                    .into_any_element(),
+                head.map_or_else(
+                    || div().into_any_element(),
+                    |branch| {
+                        // The branch is data; the words around it are language.
+                        h_flex()
+                            .gap_1()
+                            .text_xs()
+                            .text_color(p.muted)
+                            .child(t("manage.workspaceMenu.defaultBase"))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(p.foreground)
+                                    .child(branch),
+                            )
+                            .into_any_element()
+                    },
+                ),
+                self.labelled("manage.workspaceMenu.parent", &form.parent)
+                    .into_any_element(),
+                div()
+                    .text_xs()
+                    .text_color(p.muted)
+                    .child(t("manage.workspaceMenu.defaults"))
+                    .into_any_element(),
+            ]
+        };
         v_flex()
             .gap_3()
             .p_4()
@@ -1125,37 +1433,14 @@ impl DogrApp {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(t("manage.workspaceMenu.newWorktree")),
             )
-            .child(self.labelled("manage.workspaceMenu.branch", &form.branch))
-            .children(self.branch_hint(form, cx))
-            .child(self.labelled("manage.workspaceMenu.base", &form.base))
-            .children(head.map(|branch| {
-                // The branch is data; the words around it are language.
-                h_flex()
-                    .gap_1()
-                    .text_xs()
-                    .text_color(p.muted)
-                    .child(t("manage.workspaceMenu.defaultBase"))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(p.foreground)
-                            .child(branch),
-                    )
-            }))
-            .child(self.labelled("manage.workspaceMenu.parent", &form.parent))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(p.muted)
-                    .child(t("manage.workspaceMenu.defaults")),
-            )
+            .child(self.mode_strip(form.mode, cx))
+            .children(ways)
             .children(self.problem_view(&form.problem))
             .child(
                 h_flex().justify_end().child(
                     Button::new("worktree-create")
                         .primary()
-                        .disabled(form.busy)
+                        .disabled(form.busy || (existing && chosen.is_none()))
                         .label(t("manage.workspaceMenu.create"))
                         .on_click(cx.listener(|this, _, _, cx| this.create_worktree(cx))),
                 ),

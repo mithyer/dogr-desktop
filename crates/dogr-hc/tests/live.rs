@@ -12,6 +12,7 @@ use dogr_hc::git::{fetch, list_worktrees};
 use dogr_hc::machines::{AddRequest, add_machine, remove_machine};
 use dogr_hc::scratch::IsolatedSession;
 use dogr_hc::watch::{Watch, watch};
+use dogr_hc::worktree::Source;
 use dogr_hc::world::{AgentStatus, Connection, World};
 use dogr_hc::{Core, Stream};
 use dogr_hc::{agents, worktree};
@@ -634,10 +635,8 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
     let parent_text = parent.to_str().unwrap();
 
     for (machine, branch) in [("", "feat/here"), ("loop", "feat/there")] {
-        let made = worktree::add(&core, machine, top, branch, "", parent_text)
+        let folder = worktree::add(&core, machine, top, branch, Source::New(""), parent_text)
             .unwrap_or_else(|e| panic!("{machine:?}: {e:?}"));
-        assert!(!made.reused_branch, "{machine:?}: the branch is new");
-        let folder = made.folder.clone();
         let expected = parent.join(worktree::slug(branch));
         assert_eq!(folder, expected.to_str().unwrap());
         let trees = list_worktrees(&core, machine, top).expect("worktree list");
@@ -649,36 +648,49 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
         );
         // The same request again: the folder is there and git lists it with this branch, so it counts as done.
         assert_eq!(
-            worktree::add(&core, machine, top, branch, "", parent_text),
-            Ok(worktree::Made {
-                folder,
-                reused_branch: false
-            }),
+            worktree::add(&core, machine, top, branch, Source::New(""), parent_text),
+            Ok(folder),
             "{machine:?}: a retry after a lost answer"
         );
     }
-    // A parent that is missing is refused before git runs; a branch that exists is used as it is.
+    // A parent that is missing is refused before git runs.
     match worktree::add(
         &core,
         "",
         top,
         "feat/here",
-        "main",
+        Source::New("main"),
         parent.join("x").to_str().unwrap(),
     ) {
         Err(worktree::AddError::ParentMissing) => {}
         other => panic!("a missing parent: {other:?}"),
     }
+    // A new branch whose name is taken is refused; the same branch as an existing one is used as it is.
     run_git(&base, &app, &["branch", "taken"]);
-    match worktree::add(&core, "", top, "taken", "", parent_text) {
-        Ok(made) => assert!(made.reused_branch, "an existing branch is used: {made:?}"),
+    assert_eq!(
+        worktree::add(&core, "", top, "taken", Source::New(""), parent_text),
+        Err(worktree::AddError::BranchExists)
+    );
+    match worktree::add(&core, "", top, "taken", Source::Existing, parent_text) {
+        Ok(folder) => assert_eq!(folder, parent.join("taken").to_str().unwrap()),
         other => panic!("an existing branch: {other:?}"),
     }
+    assert_eq!(
+        worktree::add(&core, "", top, "no-such", Source::Existing, parent_text),
+        Err(worktree::AddError::BranchMissing)
+    );
     // The list the page reads to tell the person before the button is pressed.
     let branches = dogr_hc::git::list_branches(&core, "", top).expect("branch list");
     assert!(branches.iter().any(|b| b == "taken"), "{branches:?}");
     assert_eq!(
-        worktree::add(&core, "", plain.to_str().unwrap(), "x", "", parent_text),
+        worktree::add(
+            &core,
+            "",
+            plain.to_str().unwrap(),
+            "x",
+            Source::New(""),
+            parent_text
+        ),
         Err(worktree::AddError::NotRepository)
     );
 
