@@ -736,6 +736,10 @@ impl DogrApp {
         let title_key = format!("card-title:{machine}:{space}");
         let menu_title_key = title_key.clone();
         let menu_anchor = title_key.clone();
+        // The card is a hover group: the plus in its header shows while the pointer is anywhere on the card, except on a
+        // worktree box inside it (that box blocks the pointer, see the end of this function). Ids repeat between
+        // machines, so the machine is part of the name.
+        let card_group = SharedString::from(format!("card-group-{machine}-{}", card.id));
         let mut header = h_flex()
             .id(SharedString::from(format!("card-title-{}", card.id)))
             .gap_2()
@@ -814,8 +818,10 @@ impl DogrApp {
                         .link_if(chosen),
                     ),
             );
-        // The plus adds a terminal, an agent or a worktree to that workspace. Every card has it, a worktree card too (the
-        // iOS app shows it on the chosen card only). On a worktree the menu's two worktree rows say why they are off.
+        // The plus adds a terminal, an agent or a worktree to that workspace. Every card has it, a worktree card too. It
+        // is on screen only on the chosen card, on a card the pointer is on, and on the card whose plus menu is open (so
+        // the menu's arrow keeps its button); it keeps its room when hidden, so nothing moves. On a worktree the menu's
+        // two worktree rows say why they are off.
         if self
             .model
             .machine(&context.machine)
@@ -824,8 +830,13 @@ impl DogrApp {
             let plus_key = format!("{CARD_PLUS_KEY}:{}:{}", context.machine, card.id);
             let (plus_machine, plus_space, key) =
                 (context.machine.clone(), card.id.clone(), plus_key.clone());
-            header = header.child(
-                self.icon_button(
+            let menu_open = matches!(
+                &self.info_pop,
+                Some(InfoPop::Menu { machine: m, space: s, .. })
+                    if *m == context.machine && *s == card.id
+            );
+            let plus = self
+                .icon_button(
                     SharedString::from(format!("card-plus-{}", card.id)),
                     IconName::Plus,
                     t("manage.workspaceMenu.title"),
@@ -841,8 +852,14 @@ impl DogrApp {
                     },
                     cx,
                 )
-                .child(self.track(plus_key)),
-            );
+                .child(self.track(plus_key));
+            header = header.child(if chosen || menu_open {
+                plus
+            } else {
+                // Hidden until the pointer is on the card (the card is the hover group, see `outer` below).
+                plus.invisible()
+                    .group_hover(card_group.clone(), |style| style.visible())
+            });
         }
         // Pressing the name and moving carries the whole card.
         if let Some(slot) = slot {
@@ -987,6 +1004,7 @@ impl DogrApp {
         }
         let outer = v_flex()
             .id(SharedString::from(format!("card-{}", card.id)))
+            .group(card_group)
             .relative()
             .p_2()
             .rounded_md()
@@ -1039,9 +1057,12 @@ impl DogrApp {
             Some(slot) => self.reorder_target(outer, slot, cx),
             None => outer,
         };
-        // A worktree is a box inside the card of its main checkout: tighter, on a lifted background.
+        // A worktree is a box inside the card of its main checkout: tighter, on a lifted background. It blocks the
+        // pointer from the card below it, so the main card's hover group (and with it that card's plus) is not
+        // hovered while the pointer is on the worktree; the drag of a card is not affected (it reads the pointer's
+        // position, not the hover).
         if card.nested {
-            outer.p_1().rounded_sm().into_any_element()
+            outer.p_1().rounded_sm().occlude().into_any_element()
         } else {
             outer.into_any_element()
         }
@@ -1541,6 +1562,22 @@ impl DogrApp {
         }
     }
 
+    /// The top of a details window: what kind of thing it is (a quiet small line) above its name.
+    ///
+    /// # Parameters
+    /// - `kind`: the kind ("Workspace", "Worktree" or "Pane"), a localised text.
+    /// - `title`: the name shown under it.
+    ///
+    /// # Returns
+    /// A column that takes the room the rename button leaves.
+    fn details_title(&self, kind: SharedString, title: impl IntoElement) -> Div {
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .child(div().text_xs().text_color(self.palette.muted).child(kind))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+    }
+
     /// The pages of a workspace's window.
     ///
     /// # Parameters
@@ -1588,6 +1625,9 @@ impl DogrApp {
             Page::Details => {
                 let folder = workspaces::space_folder(found);
                 let facts = self.git.get(machine, &folder);
+                // A linked worktree (made by `git worktree add`) says so in its details even when its main checkout is
+                // not a space of this machine and it therefore stands as a card of its own.
+                let is_worktree = facts.is_some_and(|f| f.is_worktree());
                 let mut rows = Vec::new();
                 if !folder.is_empty() {
                     let copy = folder.clone();
@@ -1655,13 +1695,14 @@ impl DogrApp {
                         h_flex()
                             .gap_2()
                             .items_center()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(title),
-                            )
+                            .child(self.details_title(
+                                t(if is_worktree {
+                                    "desktop.details.kind.worktree"
+                                } else {
+                                    "desktop.details.kind.space"
+                                }),
+                                title,
+                            ))
                             .child(
                                 Button::new("space-rename")
                                     .outline()
@@ -1793,13 +1834,7 @@ impl DogrApp {
                         h_flex()
                             .gap_2()
                             .items_center()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(title),
-                            )
+                            .child(self.details_title(t("desktop.details.kind.pane"), title))
                             .child(
                                 Button::new("pane-rename")
                                     .outline()
