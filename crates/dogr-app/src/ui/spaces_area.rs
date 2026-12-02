@@ -1077,7 +1077,7 @@ impl DogrApp {
         } else {
             self.status_colour(row.status)
         };
-        // Only an agent that is working has the notched dot; a failed one shows its red whole.
+        // Only an agent that is working has the ring (a dot with its middle cut out); a failed one shows its red whole.
         let working = !row.failed && row.status == AgentStatus::Working;
         // The two marks at the left (urgency list only) and the two lines of text; `None` marks mean a row inside a card.
         let marks: Option<AnyElement> = mark.map(|(slot, initial)| {

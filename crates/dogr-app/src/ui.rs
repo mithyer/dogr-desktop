@@ -1654,13 +1654,13 @@ impl DogrApp {
             .child(Icon::new(icon).size_4())
     }
 
-    /// A small coloured status dot: a full circle, or the notched one of an agent that is working
+    /// A small coloured status dot: a full circle, or the ring of an agent that is working
     /// (see [`crate::status_dot`]).
     ///
     /// # Parameters
     /// - `colour`: the dot's colour, a theme colour.
     /// - `working`: whether the agent is working right now.
-    // TEST:status_dot[the_notch_is_the_wedge_from_twelve_o_clock_to_forty_five_degrees]
+    // TEST:status_dot[the_ring_leaves_a_hole_in_the_middle]
     fn dot(colour: Hsla, working: bool) -> Div {
         crate::status_dot::status_dot(colour, working)
     }
