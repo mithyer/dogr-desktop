@@ -1,6 +1,7 @@
 //! The small round status dot of an agent or a pane, and the slow blink that marks work going on right now.
 //!
-//! Every status is a plain round dot in its colour. The dot of an agent that is working is the same solid circle, but it
+//! Every status is a plain round dot in its colour; an idle agent's dot is a little dimmer ([`IDLE_OPACITY`]) so that it
+//! recedes next to the ones that want attention. The dot of an agent that is working is the same solid circle, but it
 //! blinks: its opacity swings between full and a quarter and back, as the dot of a working agent does in the iOS app
 //! (`StatusDot` with `blinks`, `Blinking` in `app-ios/Herdogr/Sources/Theme.swift`: ease in and out over 0.8 s, back and
 //! forth without a break). The colour still comes from the theme; this module only draws a shape and says how bright it is.
@@ -14,7 +15,10 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use dogr_hc::world::AgentStatus;
 use gpui_kit::*;
+
+use crate::agent_dots::Level;
 
 /// The side of a status dot in logical pixels.
 pub const DOT_SIDE: f32 = 8.0;
@@ -28,6 +32,60 @@ pub const BLINK_DIM: f32 = 0.25;
 /// How often the window redraws while a working dot is on show. About 12 frames a second is smooth enough for a dot of
 /// 8 px and costs a twelfth of what an animation frame loop would.
 pub const BLINK_STEP: Duration = Duration::from_millis(80);
+
+/// How strong the dot of an idle agent is drawn (80 %).
+pub const IDLE_OPACITY: f32 = 0.8;
+
+/// How a status dot is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DotLook {
+    /// A solid dot at full strength (needs a person, finished, failed).
+    Still,
+    /// A solid dot that blinks (working right now).
+    Blinking,
+    /// A solid dot at [`IDLE_OPACITY`] (idle or silent).
+    Dim,
+}
+
+impl DotLook {
+    /// The look of a dot that stands for a level (the dots of a machine card and of a folded card).
+    ///
+    /// # Parameters
+    /// - `level`: the level the dot counts.
+    ///
+    /// # Returns
+    /// Working blinks, recent (idle or silent) is dim, the others stay solid.
+    ///
+    /// TEST:status_dot[a_dot_looks_by_its_level_and_status]
+    pub fn of_level(level: Level) -> Self {
+        match level {
+            Level::Working => Self::Blinking,
+            Level::Recent => Self::Dim,
+            Level::Ready | Level::Needs => Self::Still,
+        }
+    }
+
+    /// The look of the dot of one pane row.
+    ///
+    /// # Parameters
+    /// - `status`: what the pane's program is doing.
+    /// - `failed`: whether the pane's program failed; a failed one keeps its red solid whatever its status says.
+    ///
+    /// # Returns
+    /// Working blinks, idle or unknown (the same colour as idle) is dim, the others stay solid.
+    ///
+    /// TEST:status_dot[a_dot_looks_by_its_level_and_status]
+    pub fn of_status(status: AgentStatus, failed: bool) -> Self {
+        if failed {
+            return Self::Still;
+        }
+        match status {
+            AgentStatus::Working => Self::Blinking,
+            AgentStatus::Idle | AgentStatus::Unknown => Self::Dim,
+            AgentStatus::Blocked | AgentStatus::Done => Self::Still,
+        }
+    }
+}
 
 /// Set by [`status_dot`] whenever it draws a working dot; read and cleared by [`take_blink_asked`].
 static BLINK_ASKED: AtomicBool = AtomicBool::new(false);
@@ -74,20 +132,22 @@ pub fn take_blink_asked() -> bool {
 ///
 /// # Parameters
 /// - `colour`: the dot's colour, a theme colour.
-/// - `working`: whether the agent is working right now; its dot blinks (see [`blink_opacity`]), any other stays still.
+/// - `look`: how to draw it: a working dot blinks (see [`blink_opacity`]), an idle one is dimmed, any other stays solid.
 ///
 /// # Returns
 /// An element of [`DOT_SIDE`] by [`DOT_SIDE`] that does not shrink.
-// TEST:status_dot[a_drawn_working_dot_asks_for_the_next_frame_once]
-pub fn status_dot(colour: Hsla, working: bool) -> Div {
+// TEST:status_dot[a_drawn_working_dot_asks_for_the_next_frame_once, a_dot_looks_by_its_level_and_status]
+pub fn status_dot(colour: Hsla, look: DotLook) -> Div {
     let base = div().size(px(DOT_SIDE)).flex_none().rounded_full();
-    if working {
-        // Say that a frame later than this one is wanted, then take the brightness from the shared clock.
-        BLINK_ASKED.store(true, Ordering::Relaxed);
-        let at = BLINK_START.get_or_init(Instant::now).elapsed();
-        base.bg(colour.opacity(blink_opacity(at)))
-    } else {
-        base.bg(colour)
+    match look {
+        DotLook::Blinking => {
+            // Say that a frame later than this one is wanted, then take the brightness from the shared clock.
+            BLINK_ASKED.store(true, Ordering::Relaxed);
+            let at = BLINK_START.get_or_init(Instant::now).elapsed();
+            base.bg(colour.opacity(blink_opacity(at)))
+        }
+        DotLook::Dim => base.bg(colour.opacity(IDLE_OPACITY)),
+        DotLook::Still => base.bg(colour),
     }
 }
 
@@ -95,7 +155,10 @@ pub fn status_dot(colour: Hsla, working: bool) -> Div {
 mod tests {
     use std::time::Duration;
 
-    use super::{BLINK_DIM, BLINK_HALF, blink_opacity, status_dot, take_blink_asked};
+    use dogr_hc::world::AgentStatus;
+
+    use super::{BLINK_DIM, BLINK_HALF, DotLook, blink_opacity, status_dot, take_blink_asked};
+    use crate::agent_dots::Level;
 
     #[test]
     fn the_blink_swings_between_full_and_dim() {
@@ -130,11 +193,41 @@ mod tests {
         take_blink_asked();
         let colour = hsla(0.3, 0.8, 0.5, 1.0);
         // A still dot asks for nothing.
-        let _ = status_dot(colour, false);
+        let _ = status_dot(colour, DotLook::Still);
+        let _ = status_dot(colour, DotLook::Dim);
         assert!(!take_blink_asked());
         // A working one asks, and asking is forgotten once it has been read.
-        let _ = status_dot(colour, true);
+        let _ = status_dot(colour, DotLook::Blinking);
         assert!(take_blink_asked());
         assert!(!take_blink_asked());
+    }
+
+    #[test]
+    fn a_dot_looks_by_its_level_and_status() {
+        // Only working blinks and only idle is dim, by level and by status alike.
+        assert_eq!(DotLook::of_level(Level::Working), DotLook::Blinking);
+        assert_eq!(DotLook::of_level(Level::Recent), DotLook::Dim);
+        assert_eq!(DotLook::of_level(Level::Ready), DotLook::Still);
+        assert_eq!(DotLook::of_level(Level::Needs), DotLook::Still);
+        assert_eq!(
+            DotLook::of_status(AgentStatus::Working, false),
+            DotLook::Blinking
+        );
+        assert_eq!(DotLook::of_status(AgentStatus::Idle, false), DotLook::Dim);
+        assert_eq!(
+            DotLook::of_status(AgentStatus::Unknown, false),
+            DotLook::Dim
+        );
+        assert_eq!(
+            DotLook::of_status(AgentStatus::Blocked, false),
+            DotLook::Still
+        );
+        assert_eq!(DotLook::of_status(AgentStatus::Done, false), DotLook::Still);
+        // A failed pane keeps its solid red whatever its status says.
+        assert_eq!(
+            DotLook::of_status(AgentStatus::Working, true),
+            DotLook::Still
+        );
+        assert_eq!(DotLook::of_status(AgentStatus::Idle, true), DotLook::Still);
     }
 }

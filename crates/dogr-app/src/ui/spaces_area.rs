@@ -9,6 +9,7 @@
 use super::drag_area::Slot;
 use super::*;
 use crate::reorder::Container;
+use crate::status_dot::DotLook;
 use crate::store::Mode;
 use dogr_hc::git;
 use dogr_hc::world::{SHELL_AGENT, Tab};
@@ -666,7 +667,7 @@ impl DogrApp {
                     // instead of running out of the card.
                     h_flex().gap_1().flex_wrap().children(
                         row.into_iter()
-                            .map(|l| Self::dot(self.level_colour(l), l == Level::Working)),
+                            .map(|l| Self::dot(self.level_colour(l), DotLook::of_level(l))),
                     )
                 }))
                 .into_any_element(),
@@ -677,7 +678,10 @@ impl DogrApp {
                     h_flex()
                         .gap_1()
                         .items_center()
-                        .child(Self::dot(self.level_colour(level), level == Level::Working))
+                        .child(Self::dot(
+                            self.level_colour(level),
+                            DotLook::of_level(level),
+                        ))
                         .child(
                             div()
                                 .text_xs()
@@ -1119,8 +1123,8 @@ impl DogrApp {
         } else {
             self.status_colour(row.status)
         };
-        // Only an agent that is working blinks; a failed one shows its red still.
-        let working = !row.failed && row.status == AgentStatus::Working;
+        // Only an agent that is working blinks and only an idle one is dimmed; a failed one shows its red solid.
+        let look = DotLook::of_status(row.status, row.failed);
         // The two marks at the left (urgency list only) and the two lines of text; `None` marks mean a row inside a card.
         let marks: Option<AnyElement> = mark.map(|(slot, initial)| {
             match &tag {
@@ -1166,7 +1170,7 @@ impl DogrApp {
                     .children(
                         row.level
                             .is_some()
-                            .then(|| div().flex_none().child(Self::dot(dot, working))),
+                            .then(|| div().flex_none().child(Self::dot(dot, look))),
                     ),
             )
             .child(

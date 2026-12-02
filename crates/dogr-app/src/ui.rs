@@ -1754,15 +1754,15 @@ impl DogrApp {
             .child(Icon::new(icon).size_4())
     }
 
-    /// A small coloured status dot: a full circle, which blinks when the agent is working
+    /// A small coloured status dot: a full circle, which blinks when the agent is working and is dimmed when it is idle
     /// (see [`crate::status_dot`]).
     ///
     /// # Parameters
     /// - `colour`: the dot's colour, a theme colour.
-    /// - `working`: whether the agent is working right now.
-    // TEST:status_dot[a_drawn_working_dot_asks_for_the_next_frame_once]
-    fn dot(colour: Hsla, working: bool) -> Div {
-        crate::status_dot::status_dot(colour, working)
+    /// - `look`: how to draw it (solid, blinking, dimmed).
+    // TEST:status_dot[a_drawn_working_dot_asks_for_the_next_frame_once, a_dot_looks_by_its_level_and_status]
+    fn dot(colour: Hsla, look: crate::status_dot::DotLook) -> Div {
+        crate::status_dot::status_dot(colour, look)
     }
 
     /// How many status dots fit in one row of a card that sits in a column.
