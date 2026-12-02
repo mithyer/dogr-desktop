@@ -11,7 +11,7 @@
 use crate::i18n::{LANGUAGES, t, tf};
 use crate::notify::{self, Field, Rules};
 use crate::palette::Palette;
-use crate::session::{CoreVersions, Upgrade};
+use crate::session::{CoreUpdate, CoreVersions, Upgrade, can_update};
 use crate::settings::{
     DEFAULT_SESSION, MAX_FONT_SIZE, MAX_UI_SCALE, MIN_FONT_SIZE, MIN_UI_SCALE, SYSTEM_LANGUAGE,
     SessionKind, Settings, UI_SCALE_STEP, clean_session_name,
@@ -24,7 +24,7 @@ use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::searchable_list::SearchableListItem;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Disableable, IconName, IndexPath, h_flex, v_flex};
+use gpui_kit::component::{Disableable, IconName, IndexPath, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 
 // The themes of the list are described in the picker's module; the window builds them.
@@ -51,6 +51,8 @@ pub enum SettingsEvent {
     ReloadThemes,
     /// The person asked to start the app again (for a changed session).
     Restart,
+    /// The person asked to update herdr-core now (`hc update`; the window starts again when it worked).
+    UpdateCore,
 }
 
 /// Everything the panel shows. The window builds it from its own state.
@@ -64,6 +66,8 @@ pub struct PanelState {
     pub session_name_in_use: String,
     /// The version of herdr-core the window is connected to, the recommended one, and what the start did about it.
     pub core: CoreVersions,
+    /// What the "Update now" button is doing.
+    pub core_update: CoreUpdate,
     /// The themes, lightest first, each with the colours drawn beside its name.
     pub themes: Vec<ThemeRow>,
     /// Theme files that could not be used.
@@ -77,6 +81,9 @@ pub struct PanelState {
     /// The key caps of the text size shortcuts: larger, smaller, reset.
     pub shortcuts: [String; 3],
 }
+
+/// The command that updates herdr-core by hand (shown as it is typed, never translated).
+const MANUAL_UPDATE: &str = "hc update";
 
 /// The text shown for a version: the version itself, or a dash when the core did not say.
 ///
@@ -818,6 +825,81 @@ impl Render for SettingsPanel {
                     line
                 }
             });
+            // The person can ask for the update again, here, when the start could not do it (or the core was older and the
+            // session is a scratch one: then there is no button, the sentence above says why).
+            let offer = can_update(&state.core, state.session_in_use == SessionKind::Temporary);
+            let busy = state.core_update == CoreUpdate::Busy;
+            let update_failed = match &state.core_update {
+                CoreUpdate::Failed(why) => Some(why.clone()),
+                _ => None,
+            };
+            // The manual way is shown once an automatic try has failed, at start or from the button.
+            let manual = offer
+                && (matches!(state.core.upgrade, Upgrade::Failed { .. })
+                    || update_failed.is_some());
+            let update_row = offer.then(|| {
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        Button::new("core-update")
+                            .primary()
+                            .disabled(busy)
+                            .label(t("desktop.settings.core.update"))
+                            .on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::UpdateCore)),
+                            ),
+                    )
+                    .children(busy.then(|| {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(p.accent)
+                            .child(t("desktop.settings.core.updating"))
+                    }))
+            });
+            let failure = update_failed.map(|why| {
+                self.hint(tf("desktop.settings.core.updateFailed", &[&why]))
+                    .text_color(p.blocked)
+            });
+            let manual_row = manual.then(|| {
+                let command = MANUAL_UPDATE;
+                v_flex()
+                    .gap_1()
+                    .child(self.hint(t("desktop.settings.core.manual")))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .bg(p.chrome)
+                                    .text_xs()
+                                    // A command, shown as it is typed.
+                                    .child(command),
+                            )
+                            .child(
+                                Button::new("core-update-copy")
+                                    .outline()
+                                    .small()
+                                    .icon(IconName::Copy)
+                                    .label(t("common.copy"))
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            command.to_owned(),
+                                        ));
+                                    })),
+                            ),
+                    )
+            });
             v_flex()
                 .gap_1()
                 .child(self.heading(t("desktop.settings.core.title")))
@@ -830,6 +912,9 @@ impl Render for SettingsPanel {
                     shown_version(&state.core.current),
                 ))
                 .children(note)
+                .children(update_row)
+                .children(failure)
+                .children(manual_row)
         };
         // Only the content: the pop window (`pop_window.rs`) draws the border, the background, the scroll and the arrow,
         // and closes on a click outside or Esc, so there is no "Done" button.
@@ -881,7 +966,7 @@ mod tests {
         shown_session_name, shown_version,
     };
     use crate::i18n::LANGUAGES;
-    use crate::session::{CoreVersions, Upgrade};
+    use crate::session::{CoreUpdate, CoreVersions, Upgrade};
     use crate::settings::{DEFAULT_SESSION, SYSTEM_LANGUAGE, SessionKind, Settings};
 
     /// A panel state for the session tests: the saved choice and what the run uses.
@@ -895,6 +980,7 @@ mod tests {
             session_in_use: in_use,
             session_name_in_use: name_in_use.to_owned(),
             core: CoreVersions::default(),
+            core_update: CoreUpdate::default(),
             themes: Vec::new(),
             problems: Vec::new(),
             themes_dir: None,

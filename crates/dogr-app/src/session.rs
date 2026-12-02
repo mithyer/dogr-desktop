@@ -92,6 +92,33 @@ pub struct CoreVersions {
     pub upgrade: Upgrade,
 }
 
+/// What the "Update now" button of the settings is doing (the update the person asks for, as opposed to the one the start
+/// makes by itself).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum CoreUpdate {
+    /// Nothing is running.
+    #[default]
+    Idle,
+    /// `hc update` is running (the button waits).
+    Busy,
+    /// The last try did not work; the text is the core's own words.
+    Failed(String),
+}
+
+/// Whether the settings offer to update the core now.
+///
+/// # Parameters
+/// - `versions`: the version that runs, and the one the app recommends.
+/// - `scratch`: whether the core is a scratch one: it runs from the installed `hc`, and updating that program would
+///   change the person's own installation, so the app never does it.
+///
+/// # Returns
+/// `true` when the core is older than the recommended version and is not a scratch one.
+// TEST:session::tests[the_update_button_is_offered_for_an_older_core_of_the_persons_own]
+pub fn can_update(versions: &CoreVersions, scratch: bool) -> bool {
+    !scratch && update::is_older(&versions.current, &versions.recommended)
+}
+
 /// What to do about a core's version at start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Plan {
@@ -295,6 +322,23 @@ pub fn labels_in(space: &str, tab: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_update_button_is_offered_for_an_older_core_of_the_persons_own() {
+        let versions = |current: &str| CoreVersions {
+            recommended: "0.1.22".into(),
+            current: current.into(),
+            upgrade: Upgrade::NotNeeded,
+        };
+        assert!(can_update(&versions("0.1.13"), false));
+        // A core that did not say its version counts as older.
+        assert!(can_update(&versions(""), false));
+        // Up to date, or newer: nothing to update.
+        assert!(!can_update(&versions("0.1.22"), false));
+        assert!(!can_update(&versions("0.2.0"), false));
+        // A scratch core is never updated by the app.
+        assert!(!can_update(&versions("0.1.13"), true));
+    }
 
     #[test]
     fn a_core_that_does_not_fit_is_refused_but_an_old_one_is_updated_first() {

@@ -60,6 +60,7 @@ use std::sync::Arc;
 mod choice_area;
 mod chrome_area;
 mod columns_area;
+mod core_update_area;
 mod drag_area;
 mod find_area;
 mod float_area;
@@ -250,6 +251,8 @@ pub struct DogrApp {
     scratch: bool,
     /// The core's version, the one this app recommends and what the start did about an older core (settings page).
     core_versions: session::CoreVersions,
+    /// What the settings' "Update now" button is doing (`ui/core_update_area.rs`).
+    core_update: session::CoreUpdate,
     /// Keeps the task that applies the watch's worlds alive.
     _world: Option<Task<()>>,
     /// The terminals that are attached, by pane address.
@@ -552,6 +555,7 @@ impl DogrApp {
             watch: None,
             scratch: true,
             core_versions: session::CoreVersions::default(),
+            core_update: session::CoreUpdate::default(),
             _world: None,
             panes: HashMap::new(),
             attaching: HashSet::new(),
@@ -636,6 +640,15 @@ impl DogrApp {
                 app.core = Some(backend.core);
                 app.scratch = backend.scratch;
                 app.core_versions = backend.versions;
+                // A core that is older than the app expects and could not be updated by itself: say so where the person
+                // looks, and where to do it by hand (the settings have the button and the command).
+                if let session::Upgrade::Failed { .. } = app.core_versions.upgrade {
+                    app.status = tf(
+                        "desktop.core.updateFailedStatus",
+                        &[&app.core_versions.current, &app.core_versions.recommended],
+                    )
+                    .to_string();
+                }
                 let updates = backend.watch.updates.clone();
                 app.watch = Some(backend.watch);
                 // Each change of the world arrives here; the channel closes when the core is lost.
@@ -1229,6 +1242,7 @@ impl DogrApp {
             session_in_use: self.session_in_use,
             session_name_in_use: self.session_name_in_use.clone(),
             core: self.core_versions.clone(),
+            core_update: self.core_update.clone(),
             themes: self
                 .catalog
                 .entries()
@@ -1336,6 +1350,7 @@ impl DogrApp {
                 self.apply_theme(&name, cx);
             }
             SettingsEvent::Restart => self.restart(cx),
+            SettingsEvent::UpdateCore => self.update_core_now(window, cx),
         }
         self.refresh_settings(window, cx);
         cx.notify();
