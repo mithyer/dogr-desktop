@@ -5,11 +5,11 @@
 //!
 //! - **Lifted**: an ordinary pane that the person lifted out of its place with the float button on the pane's line.
 //!   The place stays empty while it floats; the floating pane's line has "Put back" and "Close" buttons (seen while the
-//!   pointer is on the line).
+//!   pointer is on the line, and in the menu of a right click on the pane).
 //! - **Quick**: a new terminal that a quick-command button started: a shell, with the command typed into it. It is in no
 //!   space and no tab (the core labels it [`FLOAT_LABEL`], which keeps every list from showing it). It stays when the
 //!   program ends, so an error can be read; the buttons on its line are "Hide", "Add to right", "Add to left" (it
-//!   becomes a pane next to the pane that was chosen) and "Close".
+//!   becomes a pane next to the pane that was chosen) and "Close" (also in the right-click menu).
 //!
 //! A float belongs to the tab it was made over: the window is only drawn while that tab is shown, and comes back with it.
 //! This file is a child module of `ui` so that it reaches the private fields of [`DogrApp`]; the pane line and its buttons

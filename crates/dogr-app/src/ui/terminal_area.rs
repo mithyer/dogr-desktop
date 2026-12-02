@@ -16,6 +16,7 @@ use crate::split::{self, DIVIDER, Path, Side};
 use crate::store::{SplitDir, SplitNode};
 use dogr_hc::git;
 use dogr_term::paste::Refusal;
+use gpui_kit::component::Disableable as _;
 use std::time::{Duration, Instant};
 
 /// How long a split waits for its new pane to show up in the world before it is forgotten.
@@ -46,6 +47,12 @@ const HEAD_BUTTON: f32 = 20.0;
 const TOOL_SIDE: f32 = 18.0;
 /// The least width in pixels the branch keeps on that line (about eight letters) when the folder needs the room.
 const BRANCH_MIN: f32 = 56.0;
+/// The width in pixels of the menu a right click on a pane opens (up to five buttons, one above the other; the German and
+/// Russian names of the splits are the longest).
+pub(super) const PANE_MENU_WIDTH: f32 = 190.0;
+/// The width in pixels of the menu a right click on a quick terminal opens ("Hide", "Add to right", "Add to left" and
+/// "Close"): its rows are longer than the others, in some languages much longer.
+pub(super) const QUICK_MENU_WIDTH: f32 = 200.0;
 /// How opaque the accent is over a pane that waits to be picked for a swap, at rest and under the pointer, and over
 /// the pane the swap started from.
 const PICK_REST: f32 = 0.06;
@@ -534,8 +541,8 @@ impl DogrApp {
         }
     }
 
-    /// The pill of small buttons at the right end of a pane's line: what a right click on the pane used to open and
-    /// what the bar used to have. It is only seen while the pointer is on the line (the line's group is hovered), except
+    /// The pill of small buttons at the right end of a pane's line (the right-click menu, [`Self::pane_menu_pop`], has
+    /// the same buttons). It is only seen while the pointer is on the line (the line's group is hovered), except
     /// the lit swap button of the pane a swap started from, which stays on so the hint of the wait has something to
     /// point at. A press on the pill never reaches the folder or branch text under it.
     ///
@@ -633,6 +640,81 @@ impl DogrApp {
             bar = bar.child(button.child(action.icon().size_3p5()));
         }
         Some(bar)
+    }
+
+    /// Opens the menu of a pane at the pointer: what a right click anywhere on the pane (its line and its screen) does.
+    /// The pane is chosen first (as a left click does), so the menu acts on the pane that was clicked.
+    ///
+    /// # Parameters
+    /// - `address`: the pane that was clicked.
+    /// - `at`: where the pointer is, in window coordinates (the menu's arrow points there).
+    /// - `window`: the window (the keyboard goes to the menu, so Esc works).
+    /// - `cx`: the view context.
+    ///
+    /// # Returns
+    /// `true` when the menu was opened; `false` when the pane has no button now (another pane started a swap), so the
+    /// right click is left alone.
+    // TEST:terminal_area::tests[a_swap_wait_leaves_one_lit_button]
+    fn open_pane_menu(
+        &mut self,
+        address: &str,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.tool_facts(address).swap != SwapWait::No {
+            return false;
+        }
+        // A quick terminal is in no space: there is nothing to choose.
+        if self.float_kind_of(address) != Some(FloatKind::Quick)
+            && self.model.selection.pane.as_deref() != Some(address)
+        {
+            self.model.select_pane(address);
+        }
+        self.clear_hover(cx);
+        let pop = InfoPop::PaneMenu {
+            address: address.to_owned(),
+        };
+        self.open_info(pop, pop_window::around(at), window, cx);
+        true
+    }
+
+    /// The menu a right click on a pane opens: the same buttons, in the same order and with the same state, as the pill
+    /// on the pane's line ([`tools_for`]), but each as a bordered button with its picture and its name, one above the
+    /// other. "Close" has the red fill of the details window's "Remove pane" button. A button that cannot work now is
+    /// drawn disabled.
+    ///
+    /// # Parameters
+    /// - `pop`: the window (a [`InfoPop::PaneMenu`]).
+    /// - `cx`: the view context.
+    // TEST:terminal_area::tests[a_pane_in_its_place_has_five_buttons, a_lifted_pane_and_a_quick_terminal_have_their_own]
+    pub(super) fn pane_menu_pop(&self, pop: &InfoPop, cx: &mut Context<Self>) -> AnyElement {
+        let InfoPop::PaneMenu { address } = pop else {
+            return div().into_any_element();
+        };
+        let mut menu = v_flex().p_2().gap_2();
+        for (action, state) in tools_for(&self.tool_facts(address)) {
+            let target = address.clone();
+            let button = Button::new(SharedString::from(format!("pane-menu-{}", action.id())))
+                .icon(action.icon())
+                .label(t(action.text_key()))
+                .disabled(state == ToolState::Off)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    // The window closes first (it gives the keyboard back to the terminal), then the action runs.
+                    this.close_pop(cx);
+                    this.run_head_action(action, &target, cx);
+                }));
+            menu = menu.child(if action == HeadAction::Close {
+                // The same fill as "Remove pane"; the border is the red of the text, so both buttons have one.
+                button
+                    .danger()
+                    .border_1()
+                    .border_color(self.palette.blocked)
+            } else {
+                button.outline()
+            });
+        }
+        menu.into_any_element()
     }
 
     /// Does what a button on a pane's line asks, to that pane.
@@ -1165,6 +1247,7 @@ impl DogrApp {
         let header = self.pane_header(address, cx);
         let focused = self.model.selection.pane.as_deref() == Some(address);
         let chosen = address.to_owned();
+        let menu_target = address.to_owned();
         // The leaf holds two boxes laid over each other, both placed by their distance from the leaf's edges: the
         // content (the screen, what a click chooses) is `GAP + RING` px in, the outline is `GAP` px in. The gap and the
         // outline take no click, so the grab strip of a divider can lie over them without choosing a pane. A pane that
@@ -1197,7 +1280,20 @@ impl DogrApp {
                     cx.notify();
                 }
             }),
-        );
+        )
+        // A right click anywhere on the pane (its line and its screen) opens the pane's menu, with all the buttons of the
+        // line's pill. It is taken in the capture phase, before the terminal view sees it, so a program that asks for
+        // mouse reports does not get the right button (the owner's choice: the menu is on any area). While a swap
+        // waits, the cover over the pane hides this box from the pointer, so the right click only ends the wait.
+        .capture_any_mouse_down(cx.listener(
+            move |this, ev: &MouseDownEvent, window, cx| {
+                if ev.button == MouseButton::Right
+                    && this.open_pane_menu(&menu_target, ev.position, window, cx)
+                {
+                    cx.stop_propagation();
+                }
+            },
+        ));
         // A pane without the keyboard is veiled with the screen's own page colour, so the focused one stands out even
         // where the accent is pale. The veil takes no mouse events, so a click still reaches the terminal.
         // The "Copied" note: a small dark bubble at the bottom centre of the screen, only on the pane that copied. It has
