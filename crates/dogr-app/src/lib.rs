@@ -7,6 +7,7 @@ pub mod add_panel;
 pub mod agent_dots;
 pub mod choice;
 pub mod core_io;
+pub mod find;
 pub mod groups;
 pub mod hover_tip;
 pub mod i18n;

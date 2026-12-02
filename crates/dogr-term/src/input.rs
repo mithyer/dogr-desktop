@@ -22,11 +22,14 @@ pub enum Shortcut {
     Paste,
     /// Select the whole screen and its history.
     SelectAll,
+    /// Open the find bar of the terminal (the view only says so, the app draws the bar).
+    Find,
 }
 /// Which command a key press is, if any.
 ///
-/// On macOS the commands are Cmd+C, Cmd+V and Cmd+A. On the other systems Ctrl+C and Ctrl+V already mean something
-/// to a program (interrupt, quote), so they are Ctrl+Shift+C, Ctrl+Shift+V and Ctrl+Shift+A, as in most terminals.
+/// On macOS the commands are Cmd+C, Cmd+V, Cmd+A and Cmd+F. On the other systems Ctrl+C and Ctrl+V already mean
+/// something to a program (interrupt, quote), so they are Ctrl+Shift+C, Ctrl+Shift+V, Ctrl+Shift+A and Ctrl+Shift+F,
+/// as in most terminals.
 ///
 /// # Parameters
 /// - `k`: the key press.
@@ -49,6 +52,7 @@ pub fn shortcut(k: &Keystroke, mac: bool) -> Option<Shortcut> {
         "c" => Some(Shortcut::Copy),
         "v" => Some(Shortcut::Paste),
         "a" => Some(Shortcut::SelectAll),
+        "f" => Some(Shortcut::Find),
         _ => None,
     }
 }
@@ -338,6 +342,10 @@ mod tests {
         assert_eq!(shortcut(&key("c", cmd), true), Some(Shortcut::Copy));
         assert_eq!(shortcut(&key("v", cmd), true), Some(Shortcut::Paste));
         assert_eq!(shortcut(&key("a", cmd), true), Some(Shortcut::SelectAll));
+        assert_eq!(shortcut(&key("f", cmd), true), Some(Shortcut::Find));
+        assert_eq!(shortcut(&key("f", ctrl_shift), false), Some(Shortcut::Find));
+        // Ctrl+F alone is a program's own key (a shell moves the cursor forward).
+        assert_eq!(shortcut(&key("f", ctrl), false), None);
         // Ctrl+C is the program's interrupt on every system; it is never a copy.
         assert_eq!(shortcut(&key("c", ctrl), true), None);
         assert_eq!(shortcut(&key("c", ctrl), false), None);

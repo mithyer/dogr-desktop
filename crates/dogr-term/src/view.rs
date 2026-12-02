@@ -8,8 +8,9 @@
 //!
 //! DOGR: the event logic follows herdr-app `src/terminal.rs` at 2d1464e (Apache-2.0, see NOTICE): wheel
 //! (`scroll`), mouse buttons (`mouse`), selection with edge auto-scroll (`start_selection`), input method
-//! (`impl EntityInputHandler`). Left out for now: Cmd-click links, the context menu, middle-click
-//! paste, the find bar. Where the code differs, it is written for `gpui-fast`'s
+//! (`impl EntityInputHandler`), search (`find_set` and the others, with the highlights drawn by `paint_frame`; the bar
+//! with its text field is the app's). Left out for now: Cmd-click links, the context menu, middle-click
+//! paste. Where the code differs, it is written for `gpui-fast`'s
 //! public API and for one view per `Entity` instead of herdr-app's shared `Rc<RefCell<Grid>>`.
 use crate::backlog::{self, Backlog};
 use crate::cell_metrics::{CellMetrics, measure};
@@ -140,6 +141,22 @@ pub enum PasteNote {
     Refused(Refusal),
 }
 impl EventEmitter<PasteNote> for TerminalView {}
+
+/// Sent when the person presses the find key (Cmd+F, or Ctrl+Shift+F off macOS) while the terminal has the keyboard:
+/// the app shows its find bar for this terminal and calls [`TerminalView::find_set`].
+// TEST:input::tests[shortcuts_follow_the_system]
+pub struct FindRequested;
+impl EventEmitter<FindRequested> for TerminalView {}
+
+/// Sent when what the find bar shows changed: the count of matches grew, the selected match moved or the search
+/// finished. The app draws the bar's count again.
+pub struct FindChanged;
+impl EventEmitter<FindChanged> for TerminalView {}
+
+/// The pause between two bounded search steps while the search has not finished (about two frames).
+const FIND_BUSY: Duration = Duration::from_millis(33);
+/// The pause between two looks at a finished search (new output may add matches).
+const FIND_IDLE: Duration = Duration::from_millis(200);
 
 /// The key context of the terminal's element: key bindings written for it win over the ones of the window around it.
 pub const KEY_CONTEXT: &str = "Terminal";
@@ -424,6 +441,13 @@ pub struct TerminalView {
     cursor_at: Option<Bounds<Pixels>>,
     /// Frames painted so far.
     painted: u64,
+    /// Whether the app's find bar is open for this terminal (the screen then draws the matches and the search task
+    /// goes on).
+    find_open: bool,
+    /// A step to the next (`false`) or previous (`true`) match that waits for the search to finish indexing.
+    find_queued: Option<bool>,
+    /// The task that gives the search bounded steps (see [`TerminalView::find_tick`]); dropped when the bar closes.
+    find_task: Option<Task<()>>,
 }
 impl TerminalView {
     /// A view for a program whose screen is `vt`.
@@ -488,6 +512,9 @@ impl TerminalView {
             composition: Composition::default(),
             cursor_at: None,
             painted: 0,
+            find_open: false,
+            find_queued: None,
+            find_task: None,
         }
     }
     /// The keyboard focus handle, to focus the view from outside.
@@ -835,6 +862,116 @@ impl TerminalView {
         self.vt.clear_selection();
         cx.notify();
     }
+    /// Starts or changes the search of this terminal's screen and history. The matches are drawn on the screen (the
+    /// selected one stronger) and the search is given bounded steps by a task, so a long history never stops the
+    /// window. An empty needle keeps the search open and shows nothing.
+    ///
+    /// # Parameters
+    /// - `needle`: the text to look for (case does not matter).
+    /// - `cx`: the view context (starts the task, asks for a redraw).
+    // TEST:vt::tests[terminal_search_matches_case_insensitively_and_wraps_navigation, terminal_search_covers_scrollback_and_its_state_is_per_terminal]; the task and the app's bar are checked in a real window
+    pub fn find_set(&mut self, needle: &str, cx: &mut Context<Self>) {
+        self.find_open = true;
+        self.find_queued = None;
+        self.vt.start_search(needle);
+        self.ensure_find_task(cx);
+        cx.emit(FindChanged);
+        cx.notify();
+    }
+
+    /// Moves to the next older match (`previous` false, up the history) or the next newer one (`previous` true). A
+    /// search that has not finished indexing keeps the step and takes it as soon as it has.
+    ///
+    /// # Parameters
+    /// - `previous`: the direction (false = toward older text, as the up arrow of the find bar).
+    /// - `cx`: the view context.
+    // TEST:vt::tests[terminal_search_matches_case_insensitively_and_wraps_navigation, terminal_search_covers_scrollback_and_its_state_is_per_terminal]; the task and the app's bar are checked in a real window
+    pub fn find_step(&mut self, previous: bool, cx: &mut Context<Self>) {
+        let progress = self.vt.search_progress();
+        // Nothing to step to: no search, or a finished one with no match.
+        if !self.find_open || (progress.complete && progress.total == 0) {
+            return;
+        }
+        if progress.complete {
+            self.find_queued = None;
+            if self.vt.search_navigate(previous) {
+                self.bar_touch(cx);
+                cx.emit(FindChanged);
+                cx.notify();
+            }
+        } else {
+            self.find_queued = Some(previous);
+            self.ensure_find_task(cx);
+        }
+    }
+
+    /// Ends the search: the matches are no longer drawn and the task stops.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    pub fn find_end(&mut self, cx: &mut Context<Self>) {
+        self.find_open = false;
+        self.find_queued = None;
+        self.find_task = None;
+        self.vt.clear_search();
+        cx.emit(FindChanged);
+        cx.notify();
+    }
+
+    /// How far the search is: the matches counted so far, which one is selected, and whether it has finished.
+    pub fn find_progress(&self) -> crate::vt::SearchProgress {
+        self.vt.search_progress()
+    }
+
+    /// Whether a search is open on this terminal.
+    pub fn find_is_open(&self) -> bool {
+        self.find_open
+    }
+
+    /// Starts the search task when none is going.
+    fn ensure_find_task(&mut self, cx: &mut Context<Self>) {
+        if self.find_task.is_some() {
+            return;
+        }
+        self.find_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let next = this
+                    .update(cx, |view, cx| view.find_tick(cx))
+                    .ok()
+                    .flatten();
+                let Some(wait) = next else { break };
+                cx.background_executor().timer(wait).await;
+            }
+        }));
+    }
+
+    /// One bounded step of the search: indexing goes on, a queued step to another match is taken once the index is
+    /// complete, and the app is told when what its bar shows changed.
+    ///
+    /// # Returns
+    /// How long to wait before the next step, or `None` when the search is closed.
+    fn find_tick(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
+        if !self.find_open {
+            return None;
+        }
+        let before = self.vt.search_progress();
+        let mut changed = self.vt.progress_search();
+        if self.vt.search_progress().complete
+            && let Some(previous) = self.find_queued.take()
+        {
+            changed |= self.vt.search_navigate(previous);
+        }
+        if changed {
+            self.bar_touch(cx);
+            if self.vt.search_progress() != before {
+                cx.emit(FindChanged);
+            }
+            cx.notify();
+        }
+        let busy = !self.vt.search_progress().complete || self.find_queued.is_some();
+        Some(if busy { FIND_BUSY } else { FIND_IDLE })
+    }
+
     /// The pointer position inside the grid in logical pixels (never negative).
     fn local(&self, p: Point<Pixels>) -> (f32, f32) {
         (
@@ -910,6 +1047,7 @@ impl TerminalView {
                 }
                 Shortcut::Paste => self.paste(cx),
                 Shortcut::SelectAll => self.select_all(cx),
+                Shortcut::Find => cx.emit(FindRequested),
             }
             cx.stop_propagation();
             return;
@@ -1490,6 +1628,7 @@ impl TerminalView {
             &metrics,
             &self.font,
             self.origin,
+            self.accent,
             window,
             cx,
         );

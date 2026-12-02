@@ -2,7 +2,8 @@
 //! block characters as shapes, underlines, strike-through and the cursor.
 //!
 //! This is the first, simple version of what herdr-app's `terminal.rs` (`paint_grid`) does with its patched GPUI:
-//! it has no search highlights, no icon-glyph fitting and no per-row caching yet. Kitty graphics pictures are
+//! it has no icon-glyph fitting and no per-row caching yet. The matches of a search are a tint under the text
+//! (herdr-app's order: backgrounds, matches, pictures below the text, text). Kitty graphics pictures are
 //! painted from [`crate::images`] in the order the protocol asks for (see [`paint_frame`]). The pieces that
 //! need engine support are in [`crate::cell_positions`] and [`crate::cell_metrics`]. Underlines and
 //! strike-throughs are drawn as shapes after the text (`paint_decorations`, from herdr-app's `RowOp::Decoration`),
@@ -12,7 +13,7 @@ use crate::cell_metrics::{CellMetrics, cell_font};
 use crate::cell_positions::CellPositions;
 use crate::images::DrawnImage;
 use crate::sprites;
-use crate::vt::{Cell, CursorShape, Frame, Rgb, Underline};
+use crate::vt::{Cell, CursorShape, Frame, Rgb, SearchSpan, Underline};
 use gpui_kit::*;
 
 /// The font a screen is drawn with.
@@ -22,6 +23,25 @@ pub struct GridFont {
     pub family: &'static str,
     /// Font size in logical pixels.
     pub size: f32,
+}
+
+/// How strong the tint of a search match is (the selected one, and the others).
+const MATCH_SELECTED: f32 = 0.55;
+const MATCH_OTHER: f32 = 0.28;
+
+/// The cells a search match covers on its row, cut to the row.
+///
+/// # Parameters
+/// - `span`: the match (first and last cell, both included).
+/// - `cells`: how many cells the row has.
+///
+/// # Returns
+/// The first cell and the cell after the last one, or `None` when nothing of the match is on the row.
+// TEST:paint::tests[a_match_is_cut_to_its_row]
+fn match_cells(span: &SearchSpan, cells: usize) -> Option<(usize, usize)> {
+    let from = span.start as usize;
+    let to = (span.end as usize + 1).min(cells);
+    (from < to).then_some((from, to))
 }
 
 /// A theme colour as GPUI paint.
@@ -101,6 +121,8 @@ fn paint_images(
 /// - `metrics`: the cell size and glyph placement of the font (from `cell_metrics::measure`).
 /// - `font`: the font family and size; the family must be registered with the text system.
 /// - `origin`: where the first cell's top-left corner goes.
+/// - `highlight`: the colour of the search matches in `frame.search_spans` (drawn at 28 percent, the selected match at
+///   55 percent, under the text); a frame without matches never uses it.
 /// - `window`, `cx`: the paint context.
 // TEST: none yet; checked by eye with crates/dogr-term/examples/grid.rs and crates/dogr-app/examples/live.rs
 #[allow(clippy::too_many_arguments)]
@@ -111,6 +133,7 @@ pub fn paint_frame(
     metrics: &CellMetrics,
     font: &GridFont,
     origin: Point<Pixels>,
+    highlight: Hsla,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -118,7 +141,9 @@ pub fn paint_frame(
     // is narrower than it (see `settle`) has more columns and rows than fit, and its text must not reach into the
     // neighbouring panes or the window's margin.
     window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-        paint_frame_clipped(frame, images, clip, metrics, font, origin, window, cx);
+        paint_frame_clipped(
+            frame, images, clip, metrics, font, origin, highlight, window, cx,
+        );
     });
 }
 
@@ -131,6 +156,7 @@ fn paint_frame_clipped(
     metrics: &CellMetrics,
     font: &GridFont,
     origin: Point<Pixels>,
+    highlight: Hsla,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -149,6 +175,30 @@ fn paint_frame_clipped(
                     hsla_of(bg),
                 ));
             }
+        }
+    }
+    // The matches of a search: a tint over the backgrounds and under the text and the pictures, so a match never hides a
+    // glyph. The selected match is drawn after the others, stronger.
+    for selected in [false, true] {
+        for span in frame.search_spans.iter().filter(|s| s.selected == selected) {
+            let Some(row) = frame.rows.get(span.row as usize) else {
+                continue;
+            };
+            let Some((from, to)) = match_cells(span, row.len()) else {
+                continue;
+            };
+            let tint = highlight.opacity(if selected {
+                MATCH_SELECTED
+            } else {
+                MATCH_OTHER
+            });
+            window.paint_quad(fill(
+                Bounds {
+                    origin: point(origin.x + cw * from as f32, origin.y + ch * span.row as f32),
+                    size: size(cw * (to - from) as f32, ch),
+                },
+                tint,
+            ));
         }
     }
     // Pictures the program put under the text sit over the backgrounds, so they show where the text is not.
@@ -549,7 +599,7 @@ fn paint_cursor(shape: CursorShape, color: Hsla, cell: Bounds<Pixels>, window: &
 #[cfg(test)]
 mod tests {
     // Named imports, not `super::*`: that would bring in GPUI's own `test` macro, which hides the built-in `#[test]`.
-    use super::{Cell, Rgb, Underline, hsla_of, row_decorations};
+    use super::{Cell, Rgb, SearchSpan, Underline, hsla_of, match_cells, row_decorations};
     /// A cell with a character and nothing else set.
     fn cell(text: &str) -> Cell {
         Cell {
@@ -638,5 +688,22 @@ mod tests {
         assert_eq!(colour, hsla_of(Rgb(255, 0, 0)).opacity(0.6));
         let plain = row_decorations(&[underlined("a", Underline::Single)]);
         assert_eq!(plain[0].underline.unwrap().1.a, 1.0);
+    }
+    /// A match is cut to the cells of its row, and a match past the row's end draws nothing.
+    #[test]
+    fn a_match_is_cut_to_its_row() {
+        let span = |start, end| SearchSpan {
+            row: 0,
+            start,
+            end,
+            selected: false,
+        };
+        assert_eq!(match_cells(&span(2, 4), 10), Some((2, 5)));
+        // The last cell counts: a one-cell match.
+        assert_eq!(match_cells(&span(3, 3), 10), Some((3, 4)));
+        // A match that runs past a shorter row (an old arrangement kept on show) is cut.
+        assert_eq!(match_cells(&span(8, 14), 10), Some((8, 10)));
+        assert_eq!(match_cells(&span(10, 12), 10), None);
+        assert_eq!(match_cells(&span(0, 0), 0), None);
     }
 }
