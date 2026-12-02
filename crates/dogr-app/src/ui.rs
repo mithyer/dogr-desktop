@@ -274,6 +274,10 @@ pub struct DogrApp {
     add: Option<Entity<AddPanel>>,
     /// The floating terminal, when there is one: a lifted pane or a quick command's terminal (see `float_area`).
     float: Option<Float>,
+    /// A quick terminal that was hidden and is set aside while a pane is lifted: it stays alive and attached, and comes
+    /// back into `float` (hidden) when the lifted pane goes back. It is `Some` only while `float` is a lifted pane (see
+    /// `float_area`).
+    parked: Option<Float>,
     /// The dialog that edits the quick commands while it is open (see `float_area`).
     quick_panel: Option<Entity<QuickPanel>>,
     /// A problem to show over the terminal column (a failed call or a lost connection); empty while fine.
@@ -526,6 +530,7 @@ impl DogrApp {
             viewport: Size::default(),
             add: None,
             float: None,
+            parked: None,
             quick_panel: None,
             status: String::new(),
             settings: startup.settings,
@@ -675,9 +680,13 @@ impl DogrApp {
             .map(str::to_owned)
             .collect();
         // A quick terminal is in no space, so the world's pane list does not hold it: its screen stays while it floats.
-        let floating = self.float.as_ref().map(|f| f.address.clone());
+        let floating: Vec<String> = [self.float.as_ref(), self.parked.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(|f| f.address.clone())
+            .collect();
         self.panes
-            .retain(|address, _| alive.contains(address) || floating.as_deref() == Some(address));
+            .retain(|address, _| alive.contains(address) || floating.contains(address));
         self.ensure_attached(cx);
         cx.notify();
     }
@@ -720,11 +729,22 @@ impl DogrApp {
         };
         let mut wanted = self.shown_panes();
         // The floating window needs its screen too (a quick terminal is in no tab).
-        if let Some(float) = self.float_here()
-            && !float.address.is_empty()
-            && !wanted.contains(&float.address)
-        {
-            wanted.push(float.address.clone());
+        let shown = self.shown();
+        let tab_floats = [self.float.as_ref(), self.parked.as_ref()]
+            .into_iter()
+            .flatten()
+            .filter(|f| {
+                shown
+                    .as_ref()
+                    .is_some_and(|s| f.machine == s.machine && f.tab == s.key)
+            })
+            .filter(|f| !f.address.is_empty())
+            .map(|f| f.address.clone())
+            .collect::<Vec<_>>();
+        for address in tab_floats {
+            if !wanted.contains(&address) {
+                wanted.push(address);
+            }
         }
         for address in wanted {
             if self.panes.contains_key(&address) || !self.attaching.insert(address.clone()) {
