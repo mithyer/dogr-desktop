@@ -22,8 +22,28 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// The size a terminal starts with, in cells; the view resizes it to the real size on its first paint.
+/// The size a terminal starts with, in cells, when the core gives none (a terminal made new, or attached before the
+/// core listed it); the view resizes it to the real size on its first paint.
 pub const START_SIZE: (u16, u16) = (80, 24);
+
+/// The grid a terminal is attached with and its screen state starts with.
+///
+/// Attaching tells the core a size, and the core gives the terminal that size at once (the newest viewer leads). So
+/// the size the core already has is the one to ask for: the program is not shrunk to [`START_SIZE`] and grown again
+/// when the view measures its pane (a visible reflow that is larger the larger the window is), and when the window
+/// is as it was left, the first measure finds the same grid and changes nothing.
+///
+/// # Parameters
+/// - `core`: the grid the core says the terminal has now (`DogrApp::core_grid`), if any.
+///
+/// # Returns
+/// `core` when it is a usable grid (at least two columns and a row, the least the view works with), else
+/// [`START_SIZE`].
+// TEST:session::tests[a_terminal_starts_at_the_size_the_core_gives_it]
+pub fn start_grid(core: Option<(u16, u16)>) -> (u16, u16) {
+    core.filter(|&(cols, rows)| cols >= 2 && rows >= 1)
+        .unwrap_or(START_SIZE)
+}
 
 /// A connection to a core, with what the window needs to follow it.
 pub struct Backend {
@@ -244,6 +264,17 @@ pub fn labels_in(space: &str, tab: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_terminal_starts_at_the_size_the_core_gives_it() {
+        // The core's grid is used as it is, large or small.
+        assert_eq!(start_grid(Some((240, 63))), (240, 63));
+        assert_eq!(start_grid(Some((2, 1))), (2, 1));
+        // No size, or one the view cannot work with, starts at the default.
+        assert_eq!(start_grid(None), START_SIZE);
+        assert_eq!(start_grid(Some((1, 10))), START_SIZE);
+        assert_eq!(start_grid(Some((80, 0))), START_SIZE);
+    }
 
     #[test]
     fn labels_name_the_space_and_the_tab() {

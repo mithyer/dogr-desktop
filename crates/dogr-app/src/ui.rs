@@ -761,18 +761,21 @@ impl DogrApp {
                 continue;
             }
             let core = core.clone();
+            // Asked for the size the core already gives the terminal, so that it is not shrunk to the default and grown
+            // again when the view measures its pane (see `session::start_grid`).
+            let start = session::start_grid(self.core_grid(&address));
             cx.spawn(async move |this, cx| {
                 let (size_core, target) = (core.clone(), address.clone());
                 let result = cx
                     .background_executor()
                     .spawn(async move {
-                        let (cols, rows) = session::START_SIZE;
+                        let (cols, rows) = start;
                         size_core
                             .attach(&target, cols, rows, json!({}))
                             .map_err(|e| e.to_string())
                     })
                     .await;
-                let _ = this.update(cx, |app, cx| app.attached(address, core, result, cx));
+                let _ = this.update(cx, |app, cx| app.attached(address, core, result, start, cx));
             })
             .detach();
         }
@@ -784,12 +787,14 @@ impl DogrApp {
     /// - `address`: the pane's address.
     /// - `core`: the connection it was attached through.
     /// - `result`: the attach, or why it failed.
+    /// - `start`: the grid the attach asked for; the screen state starts with the same one.
     /// - `cx`: the view context.
     fn attached(
         &mut self,
         address: String,
         core: Arc<Core>,
         result: Result<Attached, String>,
+        start: (u16, u16),
         cx: &mut Context<Self>,
     ) {
         self.attaching.remove(&address);
@@ -807,7 +812,7 @@ impl DogrApp {
             core.detach(channel);
             return;
         }
-        let (cols, rows) = session::START_SIZE;
+        let (cols, rows) = start;
         let mut vt = Vt::new(cols, rows);
         // The Mac default composes characters with Option; a shell user wants Alt (word jumps), so both Option keys send Alt.
         vt.option_as_alt = OptionAsAlt::Both;

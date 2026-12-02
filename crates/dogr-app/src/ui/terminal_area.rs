@@ -992,7 +992,7 @@ impl DogrApp {
     ///
     /// # Returns
     /// Columns and rows, or `None` when the terminal is not listed or the core gave no size.
-    fn core_grid(&self, address: &str) -> Option<(u16, u16)> {
+    pub(super) fn core_grid(&self, address: &str) -> Option<(u16, u16)> {
         let world = &self.model.world;
         let pane = world.pane(address).or_else(|| {
             world

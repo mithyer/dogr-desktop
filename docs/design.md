@@ -821,6 +821,16 @@ The owner asked for three changes in the Machines and Spaces columns, then refin
 | Tests | `cargo test -p dogr-app`: `agent_dots` (`a_row_is_filled_before_the_next_one_starts`, `a_row_holds_as_many_dots_as_the_width_allows`, `a_full_plan_turns_into_counts`, ...) and `status_dot` (`the_ring_leaves_a_hole_in_the_middle`; the two wedge tests are gone). |
 | Rollback | `git revert` the commit; no setting or stored file is involved. |
 
+### A terminal starts at the size it already has (2026-12-02)
+
+| Item | Decision |
+|---|---|
+| What the owner saw | With a large window, every start looked like a small window that was dragged bigger: the terminals first showed an 80 x 24 screen in a big pane and then re-laid themselves out. |
+| Cause | `ensure_attached` attached every terminal with `session::START_SIZE` (80 x 24) and the screen state started with it too. The core gives a terminal the size of the newest viewer at once, so the program was **shrunk** to 80 x 24 and, after the first paint measured the pane (`TerminalView::paint`: the first size is told at once), **grown** again: two resizes, two redraws, and the first picture was a small screen in a large pane. The larger the window, the more it showed. |
+| Change | `session::start_grid(core)`: the grid is the size the core already lists for the terminal (`Pane::cols` / `rows`, through `DogrApp::core_grid`), else `START_SIZE` (a terminal that is new, or not listed with a size). Both the attach and the `Vt` of the view use it (`attached` got a `start` parameter). When the window is as it was left (the window's size is remembered since 2026-12-02, see "Window size"), the first measure finds the same grid and the program sees no change; the RESIZE frame the first paint sends is the same size as before. |
+| Still happens | A terminal whose size in the core differs from this window's grid (another window or the phone led last, or the window was resized meanwhile) still changes once at the first paint; and a pane that was split in this window starts at whatever size the core gave the new terminal. Quick terminals and new panes are created with `START_SIZE` (`terminal.run`), as before. |
+| Tests | `session[a_terminal_starts_at_the_size_the_core_gives_it]`. **Not checked in a real window** (the owner checks it: a large window, quit, start again; the screens should come up at their final size). |
+
 ### Several windows on one terminal (2026-12-01)
 
 | Item | Content |
