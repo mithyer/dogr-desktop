@@ -33,8 +33,9 @@ pub const BLINK_DIM: f32 = 0.25;
 /// 8 px and costs a twelfth of what an animation frame loop would.
 pub const BLINK_STEP: Duration = Duration::from_millis(80);
 
-/// How strong the dot of an idle agent is drawn (80 %).
-pub const IDLE_OPACITY: f32 = 0.8;
+/// How strong the dot of an idle agent is drawn (60 %; it was 80 % for a few minutes on 2026-12-02, then the owner asked to
+/// look at 60 %).
+pub const IDLE_OPACITY: f32 = 0.6;
 
 /// How a status dot is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
