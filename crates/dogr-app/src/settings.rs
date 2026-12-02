@@ -33,6 +33,14 @@ pub const UI_SCALE_STEP: u32 = 10;
 /// The interface scale when the person has not chosen one, in percent.
 pub const DEFAULT_UI_SCALE: u32 = 100;
 
+/// The smallest window side that is remembered, in logical pixels: a size dragged (or hand-edited) below this is brought
+/// up to it, so the next start never opens a window too small to use.
+pub const MIN_WINDOW_SIDE: f32 = 320.0;
+
+/// The largest window side that is remembered, in logical pixels: a hand-edited huge number cannot ask for a window
+/// bigger than any screen (the system also limits a window to its screen when it opens).
+pub const MAX_WINDOW_SIDE: f32 = 8192.0;
+
 /// The language setting that follows the system's language.
 pub const SYSTEM_LANGUAGE: &str = "system";
 
@@ -54,6 +62,49 @@ pub enum SessionKind {
     /// another one), with their terminals and machines, for real. This is the default.
     #[default]
     Own,
+}
+
+/// The size of the window in logical pixels, kept so that the next start opens it as large as it was left.
+// TEST:settings::tests[a_window_size_is_made_usable, the_window_size_is_saved_and_a_file_without_it_has_none]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WindowSize {
+    /// The width in logical pixels.
+    pub width: f32,
+    /// The height in logical pixels.
+    pub height: f32,
+}
+
+impl WindowSize {
+    /// Brings a size onto whole pixels between [`MIN_WINDOW_SIDE`] and [`MAX_WINDOW_SIDE`].
+    ///
+    /// # Returns
+    /// The size made usable, or `None` when a side is not a number (a hand-edited file): the window then opens at the
+    /// default size. Whole pixels also make two readings of an unchanged window equal, so a frame that did not
+    /// change the size never counts as a change.
+    // TEST:settings::tests[a_window_size_is_made_usable]
+    pub fn valid(self) -> Option<WindowSize> {
+        if !self.width.is_finite() || !self.height.is_finite() {
+            return None;
+        }
+        Some(WindowSize {
+            width: self.width.round().clamp(MIN_WINDOW_SIDE, MAX_WINDOW_SIDE),
+            height: self.height.round().clamp(MIN_WINDOW_SIDE, MAX_WINDOW_SIDE),
+        })
+    }
+}
+
+/// Whether a window size seen in a frame is a change that must be remembered.
+///
+/// # Parameters
+/// - `before`: the size seen in the frame before, `None` in the very first frame.
+/// - `now`: the size seen now.
+///
+/// # Returns
+/// `true` only when the window had a size before and it is another one now: opening the window is not a change, and
+/// the size the window opens with must not be written over the saved one.
+// TEST:settings::tests[only_a_real_resize_is_a_change]
+pub fn window_size_changed(before: Option<WindowSize>, now: WindowSize) -> bool {
+    before.is_some_and(|before| before != now)
 }
 
 /// The person's choices.
@@ -89,6 +140,10 @@ pub struct Settings {
     pub quick_seeded: bool,
     /// When to send a system notification about an agent (see [`crate::notify`]); off until the person turns it on.
     pub notify: crate::notify::Rules,
+    /// The size the window had when it was last resized, so that the next start opens it as large; `None` (the key is
+    /// left out of the file) until the person has resized it once, then the window opens at the default size.
+    #[serde(rename = "windowSize", skip_serializing_if = "Option::is_none")]
+    pub window_size: Option<WindowSize>,
 }
 
 impl Default for Settings {
@@ -103,6 +158,7 @@ impl Default for Settings {
             quick: crate::tools::builtins(),
             quick_seeded: true,
             notify: crate::notify::Rules::default(),
+            window_size: None,
         }
     }
 }
@@ -263,6 +319,7 @@ impl Settings {
         }
         self.quick = crate::quick::clean(std::mem::take(&mut self.quick));
         self.notify = self.notify.valid();
+        self.window_size = self.window_size.and_then(WindowSize::valid);
         self
     }
 
@@ -293,7 +350,8 @@ mod tests {
     use super::{
         DEFAULT_FONT_SIZE, DEFAULT_SESSION, DEFAULT_UI_SCALE, FILE, MAX_FONT_SIZE,
         MAX_SESSION_NAME, MAX_UI_SCALE, MIN_FONT_SIZE, MIN_UI_SCALE, SYSTEM_LANGUAGE, SessionKind,
-        Settings, clamp_font_size, clamp_ui_scale, clean_session_name,
+        Settings, WindowSize, clamp_font_size, clamp_ui_scale, clean_session_name,
+        window_size_changed,
     };
     use std::path::PathBuf;
 
@@ -409,6 +467,10 @@ mod tests {
                 on: true,
                 ..crate::notify::Rules::default()
             },
+            window_size: Some(WindowSize {
+                width: 1280.0,
+                height: 800.0,
+            }),
         };
         settings.save(&scratch.0.join("deeper")).expect("save");
         let loaded = Settings::load(&scratch.0.join("deeper"));
@@ -421,6 +483,59 @@ mod tests {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, vec![FILE.to_owned()]);
+    }
+
+    #[test]
+    fn a_window_size_is_made_usable() {
+        let size = |width, height| WindowSize { width, height };
+        // Fractions go to whole pixels, extremes to the limits, and a size that is not a number to nothing.
+        assert_eq!(size(1280.4, 799.6).valid(), Some(size(1280.0, 800.0)));
+        assert_eq!(size(10.0, -5.0).valid(), Some(size(320.0, 320.0)));
+        assert_eq!(size(1e9, 9000.0).valid(), Some(size(8192.0, 8192.0)));
+        assert_eq!(size(f32::NAN, 800.0).valid(), None);
+        assert_eq!(size(800.0, f32::INFINITY).valid(), None);
+    }
+
+    #[test]
+    fn only_a_real_resize_is_a_change() {
+        let a = WindowSize {
+            width: 1000.0,
+            height: 700.0,
+        };
+        let b = WindowSize {
+            width: 1100.0,
+            height: 700.0,
+        };
+        // The first frame, and a frame with the same size, change nothing.
+        assert!(!window_size_changed(None, a));
+        assert!(!window_size_changed(Some(a), a));
+        assert!(window_size_changed(Some(a), b));
+    }
+
+    #[test]
+    fn the_window_size_is_saved_and_a_file_without_it_has_none() {
+        let scratch = Scratch::new("window-size");
+        // A file from before the setting has none, and a default settings file does not write the key.
+        std::fs::write(scratch.0.join(FILE), "{ \"theme\": \"dogr\" }").unwrap();
+        assert_eq!(Settings::load(&scratch.0).settings.window_size, None);
+        Settings::default().save(&scratch.0).unwrap();
+        let text = std::fs::read_to_string(scratch.0.join(FILE)).unwrap();
+        assert!(!text.contains("windowSize"), "{text}");
+        // The key is named `windowSize`, and a hand-edited value is made usable when the file is read.
+        std::fs::write(
+            scratch.0.join(FILE),
+            "{ \"windowSize\": { \"width\": 5.0, \"height\": 900.4 } }",
+        )
+        .unwrap();
+        let loaded = Settings::load(&scratch.0);
+        assert!(loaded.problem.is_none());
+        assert_eq!(
+            loaded.settings.window_size,
+            Some(WindowSize {
+                width: 320.0,
+                height: 900.0
+            })
+        );
     }
 
     #[test]

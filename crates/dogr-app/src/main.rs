@@ -76,6 +76,8 @@ fn main() {
         &settings.session_name,
     );
     let own = kind == SessionKind::Own;
+    // The size the window had when it was last resized; the window opens with it (`settings` moves into the closure).
+    let window_size = settings.window_size;
     // Held outside the view so the window-closed hook can stop the core before the process exits.
     let session = Rc::new(RefCell::new((!own).then(IsolatedSession::new)));
     let for_close = session.clone();
@@ -111,7 +113,7 @@ fn main() {
             })
             .detach();
             let session = session.clone();
-            gpui_kit::open_window(ui::window_options(), cx, move |_, cx| {
+            gpui_kit::open_window(ui::window_options(window_size, cx), cx, move |_, cx| {
                 cx.new(|cx| {
                     let backend = match session.borrow().as_ref() {
                         Some(scratch) => session::start_scratch(scratch),

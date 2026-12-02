@@ -20,6 +20,7 @@
 use super::*;
 use crate::icons::APP_PATH;
 use crate::layout::First;
+use crate::settings::{WindowSize, window_size_changed};
 
 /// Height of the strip above the first column's header, in logical pixels: the height of the system's own title bar,
 /// so the header under it stays where it was.
@@ -52,12 +53,28 @@ const NAME: &str = "Dogr";
 /// Whether the window buttons are on our own top edge (macOS with the system title bar made see-through).
 pub(super) const OWN_EDGE: bool = cfg!(target_os = "macos");
 
+/// How long the window's size must stay unchanged before it is written to the settings file: a drag of the window's
+/// edge makes a new size every frame, and only where it stops is worth keeping.
+const SIZE_SAVE_AFTER: std::time::Duration = std::time::Duration::from_millis(600);
+
 /// The options of the app's window.
 ///
 /// On macOS the system title bar is see-through and the window buttons are put over the first column (see the module
 /// description); the app drags the window itself. Other systems keep their own title bar.
-pub fn window_options() -> WindowOptions {
+///
+/// # Parameters
+/// - `size`: the size the window had when it was last resized (`Settings::window_size`), or `None` for the default size.
+///   The window opens centred on the main screen with that size, made no larger than the screen's usable area.
+/// - `cx`: the application, to find the main screen.
+pub fn window_options(size: Option<WindowSize>, cx: &App) -> WindowOptions {
     WindowOptions {
+        window_bounds: size.map(|s| {
+            WindowBounds::Windowed(Bounds::centered(
+                None,
+                gpui_kit::size(px(s.width), px(s.height)),
+                cx,
+            ))
+        }),
         titlebar: Some(TitlebarOptions {
             title: Some(NAME.into()),
             appears_transparent: OWN_EDGE,
@@ -92,6 +109,45 @@ impl DogrApp {
         } else {
             0.0
         };
+    }
+
+    /// Remembers the window's size: when it has changed since the last frame, the new size goes into the settings file
+    /// once it has stayed the same for a moment. Called at the start of every render.
+    ///
+    /// A maximised or full-screen window is left alone: its restore size is what is worth keeping, and that is the
+    /// size it had before, already saved. The first frame only notes the size the window opened with.
+    ///
+    /// # Parameters
+    /// - `window`: the window.
+    /// - `cx`: the view context (the short wait before the write runs on it).
+    // TEST:settings::tests[only_a_real_resize_is_a_change]; resized in a real window (docs/design.md, "Window size")
+    pub(super) fn remember_window_size(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let WindowBounds::Windowed(bounds) = window.window_bounds() else {
+            return;
+        };
+        let Some(now) = (WindowSize {
+            width: f32::from(bounds.size.width),
+            height: f32::from(bounds.size.height),
+        })
+        .valid() else {
+            return;
+        };
+        let changed = window_size_changed(self.window_seen, now);
+        self.window_seen = Some(now);
+        if !changed {
+            return;
+        }
+        // Replacing the task drops the one that still waits for an older size: only the last size of a drag is written.
+        self.window_save = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SIZE_SAVE_AFTER).await;
+            let _ = this.update(cx, |app, _| {
+                if app.settings.window_size != app.window_seen {
+                    app.settings.window_size = app.window_seen;
+                    app.save_settings();
+                }
+                app.window_save = None;
+            });
+        }));
     }
 
     /// Makes a part of the top edge drag the window (and zoom it on a double click). Does nothing off macOS.

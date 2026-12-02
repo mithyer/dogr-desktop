@@ -357,6 +357,12 @@ pub struct DogrApp {
     /// When the next look at `size_notes` is due and the wait that makes it: a difference shows its note only after
     /// it has lasted a while, and nothing else would draw the window then. Dropping it cancels the wait.
     size_wake: Option<(std::time::Instant, Task<()>)>,
+    /// The window's size in the last frame it was in its normal state (not maximised, not full screen); `None` before the
+    /// first frame. A different size is a resize to remember (see `ui/chrome_area.rs`).
+    window_seen: Option<crate::settings::WindowSize>,
+    /// The short wait before a resized window's size is written to the settings file; a newer size replaces (and so
+    /// cancels) it.
+    window_save: Option<Task<()>>,
     /// The first column that is drawn, which carries the window buttons (see `ui/chrome_area.rs`); set every frame.
     first_column: layout::First,
     /// The room the window buttons take from the left edge of the first column, in logical pixels (0 off macOS and in
@@ -568,6 +574,8 @@ impl DogrApp {
             note_task: None,
             size_notes: SizeNotes::default(),
             size_wake: None,
+            window_seen: None,
+            window_save: None,
             first_column: layout::First::Machines,
             lights: 0.0,
             drag_from: None,
@@ -2492,6 +2500,7 @@ impl Render for DogrApp {
             columns.spaces.unwrap_or(0.0),
         );
         self.chrome_frame(columns.first(), window);
+        self.remember_window_size(window, cx);
         // A folded machines column draws no buttons: forget where they were so a pop window does not point at the air.
         // (On macOS the gear is in the first column's title row, so it is always drawn there.)
         if columns.machines.is_none() {
