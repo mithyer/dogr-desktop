@@ -438,19 +438,26 @@ impl Model {
         self.selection.pane = Some(address.to_owned());
     }
 
-    /// Chooses the first pane of the chosen machine when no pane is chosen (the window shows a terminal at once).
+    /// Chooses the first pane when no pane is chosen (the window shows a terminal at once): the first pane of the
+    /// chosen space when a space is chosen and still there (so closing the last pane of a tab group stays in its
+    /// workspace), else the first pane of the chosen machine.
     ///
     /// # Returns
     /// Whether a pane was chosen now.
     ///
-    /// TEST:model::tests[the_first_pane_is_chosen_only_when_none_is]
+    /// TEST:model::tests[the_first_pane_is_chosen_only_when_none_is, the_first_pane_comes_from_the_chosen_space]
     pub fn select_first_pane(&mut self) -> bool {
         if self.selection.pane.is_some() {
             return false;
         }
         let first = self
             .selected_machine()
-            .and_then(|m| m.spaces.iter().flat_map(Space::panes).next())
+            .and_then(|m| {
+                // The chosen space first: `apply` keeps it when only its pane went away.
+                self.selected_space()
+                    .and_then(|s| s.panes().next())
+                    .or_else(|| m.spaces.iter().flat_map(Space::panes).next())
+            })
             .map(|p| p.address.clone());
         match first {
             Some(address) => {
@@ -854,6 +861,38 @@ mod tests {
             ..World::default()
         });
         assert!(!empty.select_first_pane());
+    }
+
+    /// A pane that was closed leaves its workspace chosen, so the next pane comes from that workspace and not from the
+    /// first workspace of the machine.
+    // TEST:model::tests[the_first_pane_comes_from_the_chosen_space]
+    #[test]
+    fn the_first_pane_comes_from_the_chosen_space() {
+        // `sp2` holds two tab groups, `t3` and `t4`; `sp1` (listed first) holds `t1` and `t2`.
+        let two_tabs = || {
+            let mut w = world();
+            let sp2 = &mut w.machines[0].spaces[1];
+            let mut second = sp2.tabs[0].clone();
+            second.id = "sp2-tab2".to_owned();
+            second.panes = vec![pane("t4", AgentStatus::Idle)];
+            sp2.tabs.push(second);
+            w
+        };
+        let mut model = Model::new(two_tabs());
+        model.select_pane("t4");
+        // The second tab group goes away with its only pane: the first pane of `sp2` is chosen, not `t1` of `sp1`.
+        let mut next = two_tabs();
+        next.machines[0].spaces[1].tabs.pop();
+        model.apply(next);
+        assert_eq!(model.selection.space.as_deref(), Some("sp2"));
+        assert!(model.selection.pane.is_none());
+        assert!(model.select_first_pane());
+        assert_eq!(model.selection.pane.as_deref(), Some("t3"));
+        assert_eq!(model.selection.space.as_deref(), Some("sp2"));
+        // With no space chosen the machine's first pane is still the answer.
+        let mut model = Model::new(two_tabs());
+        assert!(model.select_first_pane());
+        assert_eq!(model.selection.pane.as_deref(), Some("t1"));
     }
 
     #[test]
