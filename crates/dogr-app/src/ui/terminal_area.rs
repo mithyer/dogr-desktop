@@ -792,6 +792,10 @@ impl DogrApp {
             .into_any_element();
         let content: AnyElement = match &shown {
             Some(shown) => self.tab_content(shown, cx),
+            // No core to talk to: the page that installs it.
+            None if self.setup.is_some() => self
+                .setup_page(cx)
+                .unwrap_or_else(|| self.blank(t("blank.terminal.machine"))),
             // A pane is chosen but its tab group cannot be found (the world changed under the choice).
             None if pane.is_some() => self.blank(t("common.loading")),
             None if self.model.selection.machine.is_none() => {

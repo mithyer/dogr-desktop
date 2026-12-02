@@ -68,7 +68,7 @@ impl IsolatedSession {
     /// # Returns
     /// Whether `hc` ran and exited successfully.
     pub fn hc(&self, args: &[&str]) -> bool {
-        Command::new("hc")
+        Command::new(crate::core_bin::program())
             .args(args)
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::null())
@@ -81,7 +81,7 @@ impl IsolatedSession {
     /// How a client launches `hc connect` for this session.
     pub fn launch(&self) -> Launch {
         Launch {
-            program: "hc".into(),
+            program: crate::core_bin::program(),
             env: self.env.clone(),
         }
     }

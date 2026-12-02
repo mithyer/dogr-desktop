@@ -294,6 +294,13 @@ fn the_watch_follows_terminals_and_documents() {
         "the scratch core did not start"
     );
     let core = Core::connect(&scratch.launch()).expect("connect to the scratch core");
+    // The installed core must serve this app: the window refuses a core of a newer generation or one that lacks a method
+    // it calls (`session::connect`), so a core that fails here would keep every person out.
+    assert_eq!(
+        dogr_hc::hc::check(&core.hello),
+        Ok(()),
+        "the installed core fits this app"
+    );
     let sleeper = || vec!["/bin/sleep".to_owned(), "600".to_owned()];
     let labels = |space: &str, tab: &str| json!({"herdr.space": space, "herdr.tab": tab});
     let first = core

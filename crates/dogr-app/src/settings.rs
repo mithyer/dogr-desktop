@@ -152,6 +152,10 @@ pub struct Settings {
         skip_serializing_if = "crate::layout::Folded::is_none"
     )]
     pub folded: crate::layout::Folded,
+    /// The herdr-core program the person chose in the setup page ("I have it somewhere") because it is not where the app
+    /// looks (see `dogr_hc::core_bin`). The key is left out of the file until one is chosen.
+    #[serde(rename = "core", default, skip_serializing_if = "Option::is_none")]
+    pub core: Option<String>,
 }
 
 impl Default for Settings {
@@ -168,6 +172,7 @@ impl Default for Settings {
             notify: crate::notify::Rules::default(),
             window_size: None,
             folded: crate::layout::Folded::None,
+            core: None,
         }
     }
 }
@@ -481,6 +486,7 @@ mod tests {
                 height: 800.0,
             }),
             folded: crate::layout::Folded::Machines,
+            core: Some("/opt/herdr/bin/herdr-core".to_owned()),
         };
         settings.save(&scratch.0.join("deeper")).expect("save");
         let loaded = Settings::load(&scratch.0.join("deeper"));
@@ -578,6 +584,32 @@ mod tests {
         let loaded = Settings::load(&scratch.0);
         assert!(loaded.problem.is_some());
         assert_eq!(loaded.settings.folded, Folded::None);
+    }
+
+    /// The chosen herdr-core is written under `core` only once one is chosen, and a file without it has none.
+    // TEST:settings::tests[a_chosen_core_is_kept_and_a_file_without_one_has_none]
+    #[test]
+    fn a_chosen_core_is_kept_and_a_file_without_one_has_none() {
+        let scratch = Scratch::new("core");
+        std::fs::write(scratch.0.join(FILE), "{ \"theme\": \"dogr\" }").unwrap();
+        assert_eq!(Settings::load(&scratch.0).settings.core, None);
+        Settings::default().save(&scratch.0).unwrap();
+        let text = std::fs::read_to_string(scratch.0.join(FILE)).unwrap();
+        assert!(!text.contains("\"core\""), "{text}");
+        let settings = Settings {
+            core: Some("/opt/herdr/herdr-core".to_owned()),
+            ..Settings::default()
+        };
+        settings.save(&scratch.0).unwrap();
+        let text = std::fs::read_to_string(scratch.0.join(FILE)).unwrap();
+        assert!(
+            text.contains("\"core\": \"/opt/herdr/herdr-core\""),
+            "{text}"
+        );
+        assert_eq!(
+            Settings::load(&scratch.0).settings.core.as_deref(),
+            Some("/opt/herdr/herdr-core")
+        );
     }
 
     #[test]

@@ -12,6 +12,7 @@
 //! This module has no GPUI code, so the rules that do not need a window (labels of a new space, the shell to start) are
 //! unit tested here.
 // TEST:session::tests (this file)
+use dogr_hc::hc::{Mismatch, check};
 use dogr_hc::scratch::IsolatedSession;
 use dogr_hc::update::{self, Reply};
 use dogr_hc::watch::{Watch, watch};
@@ -125,6 +126,32 @@ fn version_of(core: &Core) -> String {
         .to_owned()
 }
 
+/// The words for a core that this app cannot work with, or `None` when the app can carry on.
+///
+/// A core that is too old is not refused here: `connect` updates it first, and when that fails the window still works
+/// as well as it can and says so in the settings. A core of a newer generation, or one that lacks a method the app
+/// calls, would fail in confusing ways, so the window shows the connection page instead.
+///
+/// # Parameters
+/// - `mismatch`: what [`check`] found.
+///
+/// # Returns
+/// The English sentence (data for the connection page, like the other connection errors), or `None` for a core that is
+/// merely old.
+// TEST:session::tests[a_core_that_does_not_fit_is_refused_but_an_old_one_is_updated_first]
+fn refusal(mismatch: &Mismatch) -> Option<String> {
+    match mismatch {
+        Mismatch::TooOld { .. } => None,
+        Mismatch::Newer { generation } => Some(format!(
+            "this herdr-core speaks generation {generation} of the protocol, which this Dogr does not know yet: update Dogr"
+        )),
+        Mismatch::Missing(methods) => Some(format!(
+            "this herdr-core lacks what Dogr calls ({}): update herdr-core with `hc update`",
+            methods.join(", ")
+        )),
+    }
+}
+
 /// Connects again after the core was restarted by an update; the new core needs a moment to listen.
 ///
 /// # Parameters
@@ -203,6 +230,10 @@ fn connect(launch: &Launch, scratch: bool) -> Result<Backend, String> {
             Err(message) => versions.upgrade = Upgrade::Failed { message },
         },
     }
+    // After the update step, so a core that was too old and has just been updated is judged by what it is now.
+    if let Some(why) = check(&core.hello).err().as_ref().and_then(refusal) {
+        return Err(why);
+    }
     let watch = watch(core.clone()).map_err(|e| format!("watch: {e}"))?;
     let first = watch.updates.try_recv().unwrap_or_default();
     Ok(Backend {
@@ -264,6 +295,25 @@ pub fn labels_in(space: &str, tab: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_core_that_does_not_fit_is_refused_but_an_old_one_is_updated_first() {
+        // Old: `connect` updates it, so there is nothing to refuse here.
+        let old = Mismatch::TooOld {
+            have: "0.0.1".into(),
+            need: "9.9.9".into(),
+        };
+        assert_eq!(refusal(&old), None);
+        // Newer than the app knows, or missing a method it calls: refused, with the way out in the words.
+        let newer = refusal(&Mismatch::Newer { generation: 2 }).expect("a newer core is refused");
+        assert!(newer.contains("generation 2") && newer.contains("update Dogr"));
+        let missing = refusal(&Mismatch::Missing(vec![
+            "doc.get".into(),
+            "terminal.keep".into(),
+        ]))
+        .expect("refused");
+        assert!(missing.contains("doc.get, terminal.keep") && missing.contains("hc update"));
+    }
 
     #[test]
     fn a_terminal_starts_at_the_size_the_core_gives_it() {

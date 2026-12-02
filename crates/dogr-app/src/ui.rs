@@ -69,6 +69,7 @@ mod hover_area;
 mod new_area;
 mod notify_area;
 mod preview_area;
+mod setup_area;
 mod spaces_area;
 mod terminal_area;
 pub use self::chrome_area::window_options;
@@ -319,6 +320,8 @@ pub struct DogrApp {
     rename_input: Option<Entity<InputState>>,
     /// The change-folder page of a workspace while it is open (see `ui/folder_area.rs`).
     folder_form: Option<folder_area::FolderForm>,
+    /// The page that stands where the terminal would be while there is no usable herdr-core (see `ui/setup_area.rs`).
+    setup: Option<setup_area::SetupPage>,
     /// The folders the core gave to the workspaces that have a folder of the person's own (key: machine key and space id),
     /// so that going back to the core's folder is possible. Rebuilt with every world.
     core_folders: HashMap<(String, String), String>,
@@ -581,6 +584,7 @@ impl DogrApp {
             store: startup.store,
             rename_input: None,
             folder_form: None,
+            setup: None,
             core_folders: HashMap::new(),
             rename_emoji: None,
             settings_panel: None,
@@ -659,7 +663,8 @@ impl DogrApp {
                     app.start_terminal(String::new(), argv, cx);
                 }
             }
-            Err(why) => app.status = why,
+            // No core to show: the page that installs it (or says why the connection failed) stands in the terminal column.
+            Err(why) => app.open_setup(&why),
         }
         app
     }

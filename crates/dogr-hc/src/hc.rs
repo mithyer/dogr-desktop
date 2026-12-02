@@ -39,7 +39,7 @@ pub struct Launch {
 
 impl Default for Launch {
     fn default() -> Self {
-        Launch { program: "hc".into(), env: Vec::new() }
+        Launch { program: crate::core_bin::program(), env: Vec::new() }
     }
 }
 
@@ -59,7 +59,7 @@ impl Launch {
     // TEST:hc::tests[a_named_session_sets_hc_session]
     pub fn session(name: &str) -> Self {
         Launch {
-            program: "hc".into(),
+            program: crate::core_bin::program(),
             env: vec![("HC_SESSION".into(), name.into())],
         }
     }

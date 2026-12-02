@@ -25,6 +25,7 @@ pub mod reorder;
 pub mod session;
 pub mod settings;
 pub mod settings_panel;
+pub mod setup;
 pub mod size_note;
 pub mod split;
 pub mod status_dot;

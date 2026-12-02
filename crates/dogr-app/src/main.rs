@@ -59,6 +59,9 @@ fn main() {
         eprintln!("the settings file could not be read ({problem}); using the defaults");
     }
     let settings = loaded.map(|l| l.settings).unwrap_or_default();
+    // Where herdr-core is (the person's choice from the setup page first, then the usual places); every start of `hc`
+    // follows it. Nothing found is not an error here: the window shows the page that installs it.
+    dogr_hc::core_bin::start(settings.core.as_deref());
     // Dogr's own names, order and splits (workspace.json); a broken file starts empty and the settings page says so.
     let workspace =
         dogr_app::store::Store::load(config_dir.as_deref(), dogr_app::store::now_secs());

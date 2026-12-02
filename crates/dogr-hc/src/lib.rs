@@ -9,9 +9,11 @@ pub mod hc;
 pub use hc::*;
 
 pub mod agents;
+pub mod core_bin;
 pub mod exec;
 pub mod folder;
 pub mod git;
+pub mod install;
 pub mod scratch;
 pub mod update;
 
