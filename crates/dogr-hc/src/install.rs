@@ -234,16 +234,31 @@ impl Installer {
             Err(e) => return Err(InstallError::Download(e.to_string())),
         }
         // What the script printed is kept for the person only when something is wrong (see `run_script`).
-        self.run_script(&script)?;
-        // `herdr-core` is the program; `hc` is a link the installer adds when the name is free. Either may be the one that
-        // is there, and the one taken must really run (a half-unpacked file would fail the first connection otherwise).
-        for name in ["hc", "herdr-core"] {
-            let found = self.bin_dir.join(name);
-            if found.is_file() && (self.verify)(&found) {
-                return Ok(found);
-            }
+        let ran = self.run_script(&script);
+        // What counts is a core that runs, not the script's exit status: the official script ends with `ln -s herdr-core
+        // hc`, which fails (and, under `set -e`, makes the script exit 1) when an old, dangling `hc` link is still in the
+        // folder, although `herdr-core` was installed by then. The page was shown because no core ran before, so one
+        // that runs now is the script's work.
+        if let Some(found) = self.installed() {
+            return Ok(found);
         }
+        ran?;
         Err(InstallError::NotFound)
+    }
+
+    /// The program the installer left in its folder, if it runs.
+    ///
+    /// `herdr-core` is the program; `hc` is a link the installer adds when the name is free. Either may be the one that
+    /// is there, and the one taken must really run (a half-unpacked file would fail the first connection otherwise).
+    ///
+    /// # Returns
+    /// The path of the first of `hc` and `herdr-core` that is a file (a dangling link is not) and passes the check.
+    // TEST:install::tests[a_dangling_old_link_does_not_hide_a_successful_install]
+    fn installed(&self) -> Option<PathBuf> {
+        ["hc", "herdr-core"]
+            .iter()
+            .map(|name| self.bin_dir.join(name))
+            .find(|found| found.is_file() && (self.verify)(found))
     }
 
     /// Runs the downloaded script with `sh`, ends it when it takes longer than the limit.
@@ -493,6 +508,21 @@ mod tests {
         );
         let found = installer.run().expect("the fake installer works");
         assert_eq!(found, installer.bin_dir.join("hc"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The official script ends with a link step that fails when an old, dangling `hc` link is in the folder; it exits 1
+    /// after the program was installed, and the install still counts (a core that runs is what was asked for).
+    // TEST:install[Installer::installed]
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_old_link_does_not_hide_a_successful_install() {
+        let (installer, root) = fake(
+            "dangling",
+            "set -eu\nmkdir -p \"$HC_INSTALL_DIR\"\nln -s /nonexistent/gone \"$HC_INSTALL_DIR/hc\"\nprintf '#!/bin/sh\\n' > \"$HC_INSTALL_DIR/herdr-core\"\nln -s herdr-core \"$HC_INSTALL_DIR/hc\"\n",
+        );
+        let found = installer.run().expect("the program was installed");
+        assert_eq!(found, installer.bin_dir.join("herdr-core"));
         let _ = std::fs::remove_dir_all(root);
     }
 
