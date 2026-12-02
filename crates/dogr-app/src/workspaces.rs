@@ -558,10 +558,8 @@ fn tab_groups(space: &Space, inputs: &Inputs) -> Vec<TabGroup> {
 /// One space as a card, without its worktrees.
 fn make_card(space: &Space, facts: Option<&GitFacts>, nested: bool, inputs: &Inputs) -> Card {
     let key = machine_key(inputs.machine);
-    let title = inputs
-        .store
-        .space_alias(key, &space.id)
-        .map_or_else(|| space.label.clone(), str::to_owned);
+    // The person's name, else the name the space was first seen with (it does not follow the first pane).
+    let title = inputs.store.space_title(key, space);
     Card {
         id: space.id.clone(),
         initial: initial(&title),

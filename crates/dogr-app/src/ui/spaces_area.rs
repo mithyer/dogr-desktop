@@ -1602,15 +1602,15 @@ impl DogrApp {
         else {
             return div().into_any_element();
         };
-        let title = self
-            .store
-            .space_alias(machine, space)
-            .map_or_else(|| found.label.clone(), str::to_owned);
+        let title = self.store.space_title(machine, found);
         let panes = found.pane_count();
         match page {
-            Page::Rename => {
-                self.name_page(pop, "names.rename.space.title", found.label.clone(), cx)
-            }
+            Page::Rename => self.name_page(
+                pop,
+                "names.rename.space.title",
+                self.store.original_name(machine, found),
+                cx,
+            ),
             Page::Remove => {
                 let machine = machine.to_owned();
                 let space = space.to_owned();
@@ -1687,7 +1687,7 @@ impl DogrApp {
                     .space_alias(machine, space)
                     .unwrap_or_default()
                     .to_owned();
-                let original = found.label.clone();
+                let original = self.store.original_name(machine, found);
                 v_flex()
                     .gap_3()
                     .p_4()
@@ -1798,10 +1798,7 @@ impl DogrApp {
                         branch.into_any_element(),
                     ));
                 }
-                let space_title = self
-                    .store
-                    .space_alias(key, &space.id)
-                    .map_or_else(|| space.label.clone(), str::to_owned);
+                let space_title = self.store.space_title(key, space);
                 rows.push(info_row(
                     p,
                     t("pane.details.workspace"),

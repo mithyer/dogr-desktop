@@ -146,17 +146,21 @@ impl DogrApp {
             m.spaces.iter().find_map(|s| {
                 s.panes()
                     .find(|p| p.address == alert.address)
-                    .map(|p| (s, p))
+                    .map(|p| (machine_key(m), s, p))
             })
         });
-        let Some((space, pane)) = found else {
+        let Some((machine, space, pane)) = found else {
             return;
         };
         // The tag is the address: a reminder replaces the message before it, and a click names the pane.
         cx.show_system_notification(SystemNotification {
             tag: alert.address.clone().into(),
             title: title_of(alert.kind, pane.agent),
-            body: tf("desktop.notify.place", &[&space.label]),
+            // The place is named the way its card is (the person's name, else the first name it had).
+            body: tf(
+                "desktop.notify.place",
+                &[&self.store.space_title(machine, space)],
+            ),
             actions: Vec::new(),
         });
     }

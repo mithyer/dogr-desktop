@@ -893,6 +893,18 @@ The owner asked for three changes in the Machines and Spaces columns, then refin
 | Left out | A branch that exists only on a remote (`origin/x`) is not listed and is still made new from a base when typed in the first way (git's own guess is not used). A remembered choice of way (the page always opens on "New branch"; one line in `NewForm::default` / `CreateMode` changes it). |
 | Tests | `menu[the_existing_branch_list_filters_and_puts_the_used_ones_last, every_problem_has_words]`, `worktree[the_script_refuses_what_cannot_work, an_existing_branch_keeps_its_own_commit, a_typed_branch_is_new_existing_or_in_use, every_exit_code_has_its_error, values_are_arguments_not_script]`, `git[the_branch_list_is_read]`, live `a_worktree_is_added_on_the_machine_that_owns_the_repository` (ran against a scratch core on this computer and a loop machine, including the two refusals and the existing-branch way). **Not checked in a real window** (the owner checks it: both buttons; type a taken name and press Use it; filter the list, click a row, press Create; a branch the main checkout has is dim; the page in a language with long words). |
 
+### A card keeps the name it was first seen with (2026-12-02)
+
+| Item | Decision |
+|---|---|
+| What the owner asked | "The original name of a space card should be fixed by the name it had when it was created, not change because the panes inside are removed." |
+| Cause | A space made here has no name in a layout document (only labels are written), so the core's name for it is the folder of its **first** pane that holds a terminal (`finish_space` in `dogr-hc/src/world.rs`: the document's name, else the `where` label, else the foreground folder, else the start folder). When that pane was closed, or its shell moved to another folder, the card's name followed. |
+| Rule | `SpaceData::origin` (`workspace.json`, key `origin` under the space): `Store::sync` writes the core's name the first time a space has a real one and never changes it. The card title, the original name under the rename field, the details window's workspace row and the text of a notification all go through `Store::space_title` / `Store::original_name`: the person's name, else a name a layout document gave (a person's choice made elsewhere, so it is still followed), else the first name, else the core's name now. Clearing a rename goes back to the first name. |
+| Not kept | A space whose name is still its id (no folder known yet; the first real name is kept when it comes), the implicit space of terminals without labels, and a space named by a layout document. |
+| Existing spaces | Spaces that were open before this change keep the name they have when the app first starts with it; a space already renamed in the core's document or by hand is unaffected. The entry goes with the space's other data after the usual seven days unseen. |
+| Left out | A button "use the folder's current name" (the rename's "Use the original name" now means the first name; renaming by hand is the way to change it). |
+| Tests | `store[a_space_keeps_the_name_it_was_first_seen_with]` (first name kept while the core's moves, an id is not a name, a later real name is kept, alias beats it and clearing returns to it, a document name is followed, the implicit space and the same world again). **Not checked in a real window** (the owner verifies): make a space in a folder, split a second pane, `cd` it elsewhere, close the first pane: the card keeps its title; the details window's "original name" shows the same. |
+
 ### Find in the terminal (2026-12-02)
 
 | Item | Decision |

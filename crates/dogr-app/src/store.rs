@@ -14,7 +14,7 @@
 // TEST:store::tests (this file)
 use crate::groups::{ALL_ID, Group, GroupListing, normalized_emoji};
 use crate::model::Remembered;
-use dogr_hc::world::MachineWorld;
+use dogr_hc::world::{MachineWorld, Space};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -106,6 +106,11 @@ pub struct SpaceData {
     /// The person's own name for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
+    /// The name the space had when Dogr first saw it with a real one (the name of its folder, as the core gave it then).
+    /// The card keeps this name when the space is not named by a layout document: without it the name follows the
+    /// first pane's folder, and changes when that pane is closed or its program moves to another folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     /// Its colour slot, `0..COLOUR_SLOTS`; none for the home space and for a space that is gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub colour: Option<u8>,
@@ -472,6 +477,47 @@ impl Store {
         }
     }
 
+    /// The name a space had when it was first seen (see [`SpaceData::origin`]).
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `space`: the space id.
+    pub fn space_origin(&self, machine: &str, space: &str) -> Option<&str> {
+        self.data
+            .machines
+            .get(machine)?
+            .spaces
+            .get(space)?
+            .origin
+            .as_deref()
+    }
+
+    /// The original name of a space card, the one a rename can be undone to: the name a layout document gave it (that
+    /// is a person's choice, so it is followed), else the name it had when it was first seen, else the core's name now.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `space`: the space as the world lists it.
+    // TEST:store::tests[a_space_keeps_the_name_it_was_first_seen_with]
+    pub fn original_name(&self, machine: &str, space: &Space) -> String {
+        if space.named {
+            return space.label.clone();
+        }
+        self.space_origin(machine, &space.id)
+            .map_or_else(|| space.label.clone(), str::to_owned)
+    }
+
+    /// The title of a space card: the person's own name for it, else its original name.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `space`: the space as the world lists it.
+    // TEST:store::tests[a_space_keeps_the_name_it_was_first_seen_with]
+    pub fn space_title(&self, machine: &str, space: &Space) -> String {
+        self.space_alias(machine, &space.id)
+            .map_or_else(|| self.original_name(machine, space), str::to_owned)
+    }
+
     /// The person's name for a pane.
     ///
     /// # Parameters
@@ -511,7 +557,7 @@ impl Store {
     // ----- colours and the other things a refresh of the world keeps up -------------------------------------------
 
     /// Keeps the entries of what the world shows up to date: every space of the machine has an entry that counts as
-    /// seen, new spaces get a colour, spaces that are gone give theirs back, and panes and tabs that have entries count
+    /// seen, a space that names itself keeps the name it has the first time (`SpaceData::origin`), new spaces get a colour, spaces that are gone give theirs back, and panes and tabs that have entries count
     /// as seen. An empty list of spaces changes nothing: a failed read lists no spaces, and forgetting every colour then
     /// would hand them out again in a different order on the next good read.
     ///
@@ -546,6 +592,17 @@ impl Store {
             }
             if now.saturating_sub(entry.seen) >= TOUCH_SECONDS {
                 entry.seen = now;
+                changed = true;
+            }
+            // The name it has now is the name it keeps (see `SpaceData::origin`). A space whose name is still its id
+            // has no real name yet (no folder known), and the implicit space and a named space need no memory.
+            if entry.origin.is_none()
+                && !space.named
+                && !space.is_implicit()
+                && !space.label.is_empty()
+                && space.label != space.id
+            {
+                entry.origin = Some(space.label.clone());
                 changed = true;
             }
         }
@@ -1417,6 +1474,51 @@ mod tests {
         // An empty alias removes the pane entry altogether.
         store.set_pane_alias("t1", "", 1000);
         assert!(!store.data().panes.contains_key("t1"));
+    }
+
+    /// A space keeps the name it was first seen with while the core's name moves (the first pane closed, its program
+    /// went to another folder); a name from a layout document and a person's own name still win.
+    // TEST:store::tests[a_space_keeps_the_name_it_was_first_seen_with]
+    #[test]
+    fn a_space_keeps_the_name_it_was_first_seen_with() {
+        let mut store = Store::empty(None);
+        let mut world = machine(None, &[("sp1", "app"), ("sp2", "sp2"), ("sp3", "docs")]);
+        assert!(store.sync(&world, 1000));
+        // `sp2` has no real name yet (its label is its id): nothing is kept for it.
+        assert_eq!(store.space_origin("", "sp1"), Some("app"));
+        assert_eq!(store.space_origin("", "sp2"), None);
+        // The core's name changes (the first pane went): the card keeps the first name; the unnamed `sp2` follows the core
+        // until it has a real name, which it then keeps.
+        world.spaces[0].label = "other".to_owned();
+        world.spaces[1].label = "tools".to_owned();
+        assert!(store.sync(&world, 1001));
+        assert_eq!(store.space_title("", &world.spaces[0]), "app");
+        assert_eq!(store.original_name("", &world.spaces[0]), "app");
+        assert_eq!(store.space_title("", &world.spaces[1]), "tools");
+        world.spaces[1].label = "elsewhere".to_owned();
+        store.sync(&world, 1002);
+        assert_eq!(store.space_title("", &world.spaces[1]), "tools");
+        // A person's name beats it, and clearing that name goes back to the first name, not to the core's present one.
+        store.set_space_alias("", "sp1", "API", 1003);
+        assert_eq!(store.space_title("", &world.spaces[0]), "API");
+        assert_eq!(store.original_name("", &world.spaces[0]), "app");
+        store.set_space_alias("", "sp1", "", 1004);
+        assert_eq!(store.space_title("", &world.spaces[0]), "app");
+        // A name from a layout document is a person's choice made elsewhere: it is followed, and nothing is kept for it.
+        world.spaces[2].named = true;
+        world.spaces[2].label = "renamed".to_owned();
+        assert_eq!(store.space_title("", &world.spaces[2]), "renamed");
+        let mut fresh = Store::empty(None);
+        fresh.sync(&world, 1000);
+        assert_eq!(fresh.space_origin("", "sp3"), None);
+        // The implicit space is never kept, and the same world again changes nothing.
+        let loose = machine(None, &[(dogr_hc::world::IMPLICIT_SPACE_ID, "loose")]);
+        fresh.sync(&loose, 1000);
+        assert_eq!(
+            fresh.space_origin("", dogr_hc::world::IMPLICIT_SPACE_ID),
+            None
+        );
+        assert!(!store.sync(&world, 1003));
     }
 
     #[test]
