@@ -69,8 +69,11 @@ pub(super) struct NewForm {
     busy: bool,
     /// What went wrong the last time, shown above the button.
     problem: Option<Problem>,
-    /// The repository's worktrees (the open page only).
+    /// The repository's worktrees (the open page, and the new-worktree page for its branch hint).
     trees: Trees,
+    /// The repository's local branches (the new-worktree page only); `None` until they are read or when that failed,
+    /// and then the page shows no hint (the machine still uses an existing branch as it is).
+    branches: Option<Vec<String>>,
 }
 
 /// A text input of the pages, to fill from a list row.
@@ -327,12 +330,13 @@ impl DogrApp {
                 form.branch = Some(branch);
                 form.base = Some(base);
                 form.parent = Some(parent);
+                self.load_worktrees(&machine, &space, &gate, MenuPage::Create, cx);
             }
             MenuPage::Open => {
                 let path = self.make_input(t("manage.workspaceMenu.path"), window, cx);
                 first = Some(path.clone());
                 form.path = Some(path);
-                self.load_worktrees(&machine, &space, &gate, cx);
+                self.load_worktrees(&machine, &space, &gate, MenuPage::Open, cx);
             }
         }
         self.new_form = Some(form);
@@ -348,30 +352,47 @@ impl DogrApp {
         cx.notify();
     }
 
-    /// Reads the repository's worktrees for the open page.
+    /// Reads the repository's worktrees for the open page, and for the new-worktree page also its local branches (they
+    /// tell the person, while typing, that a branch exists and will be used).
     ///
     /// # Parameters
     /// - `machine`: the machine's key.
     /// - `space`: the workspace's id.
     /// - `gate`: what the workspace may do (only a main checkout is asked).
+    /// - `page`: the page that asks ([`MenuPage::Open`] or [`MenuPage::Create`]); an answer that arrives after the person
+    ///   went to another page is dropped.
     /// - `cx`: the view context.
-    fn load_worktrees(&mut self, machine: &str, space: &str, gate: &Gate, cx: &mut Context<Self>) {
+    fn load_worktrees(
+        &mut self,
+        machine: &str,
+        space: &str,
+        gate: &Gate,
+        page: MenuPage,
+        cx: &mut Context<Self>,
+    ) {
         let (Some(core), Gate::Ready { top, .. }) = (self.core.clone(), gate) else {
             return;
         };
         let (machine, space, top) = (machine.to_owned(), space.to_owned(), top.clone());
         cx.spawn(async move |this, cx| {
             let (asked, folder) = (machine.clone(), top);
-            let listed = cx
+            let (listed, branches) = cx
                 .background_executor()
-                .spawn(async move { git::list_worktrees(&core, &asked, &folder).ok() })
+                .spawn(async move {
+                    let listed = git::list_worktrees(&core, &asked, &folder).ok();
+                    let branches = (page == MenuPage::Create)
+                        .then(|| git::list_branches(&core, &asked, &folder).ok())
+                        .flatten();
+                    (listed, branches)
+                })
                 .await;
             let _ = this.update(cx, |app, cx| {
-                if !app.menu_is(&machine, &space, MenuPage::Open) {
+                if !app.menu_is(&machine, &space, page) {
                     return;
                 }
                 if let Some(form) = &mut app.new_form {
                     form.trees = listed.map_or(Trees::Failed, Trees::Ready);
+                    form.branches = branches;
                 }
                 cx.notify();
             });
@@ -535,7 +556,8 @@ impl DogrApp {
         if invalid.is_some() {
             return;
         }
-        // What the worktree starts from, for the details page: the base typed, or the main checkout's own head.
+        // What the worktree starts from, for the details page: the base typed, or the main checkout's own head. Unknown
+        // when the branch existed already (the base was not used), see `open_made_worktree`.
         let started_from = if base.is_empty() { head } else { base.clone() };
         cx.spawn(async move |this, cx| {
             let asked = machine.clone();
@@ -544,7 +566,10 @@ impl DogrApp {
                 .spawn(async move { worktree::add(&core, &asked, &top, &branch, &base, &parent) })
                 .await;
             let _ = this.update(cx, |app, cx| match result {
-                Ok(folder) => app.open_made_worktree(machine, space, folder, started_from, cx),
+                Ok(made) => {
+                    let base = (!made.reused_branch).then_some(started_from);
+                    app.open_made_worktree(machine, space, made.folder, base, cx)
+                }
                 Err(error) => {
                     let same = move |pop: &InfoPop| {
                         matches!(pop, InfoPop::Menu { machine: m, space: s, .. } if *m == machine && *s == space)
@@ -562,14 +587,15 @@ impl DogrApp {
     /// - `machine`: the machine's key.
     /// - `space`: the workspace whose menu made the worktree (the menu closes when the shell is up).
     /// - `folder`: the new worktree's folder.
-    /// - `base`: the branch it started from.
+    /// - `base`: the branch it started from; `None` when it used a branch that existed (nothing is kept then, and the
+    ///   details page shows no base).
     /// - `cx`: the view context.
     fn open_made_worktree(
         &mut self,
         machine: String,
         space: String,
         folder: String,
-        base: String,
+        base: Option<String>,
         cx: &mut Context<Self>,
     ) {
         // The id is made here, not by the core, so the base can be filed under it before the workspace shows up.
@@ -591,9 +617,11 @@ impl DogrApp {
         self.launch_terminal(launch, cx, move |app, result, cx| {
             let problem = match result {
                 Ok(_) => {
-                    app.store
-                        .set_base(&machine, &new_space, &base, store::now_secs());
-                    app.flush_store();
+                    if let Some(base) = &base {
+                        app.store
+                            .set_base(&machine, &new_space, base, store::now_secs());
+                        app.flush_store();
+                    }
                     None
                 }
                 // The folder exists now; pressing the button again finds it and only starts the shell.
@@ -1038,6 +1066,42 @@ impl DogrApp {
             .on_click(cx.listener(|this, _, window, cx| this.go_page(MenuPage::Start, window, cx)))
     }
 
+    /// The line under the branch field that says what the typed name will do: an existing branch is used as it is (the
+    /// base is not used), and a branch that another worktree has checked out cannot be used.
+    ///
+    /// # Parameters
+    /// - `form`: the page's state (its branches and worktrees, once read).
+    /// - `cx`: the view context.
+    ///
+    /// # Returns
+    /// The line, or `None` for a new branch, an empty field and a page whose lists are not read.
+    // TEST:worktree::tests[a_typed_branch_is_new_existing_or_in_use] (dogr-hc, the rule behind the line)
+    fn branch_hint(&self, form: &NewForm, cx: &Context<Self>) -> Option<Div> {
+        let p = &self.palette;
+        let branches = form.branches.as_ref()?;
+        let trees: &[Worktree] = match &form.trees {
+            Trees::Ready(list) => list,
+            _ => &[],
+        };
+        let typed = Self::text_of(&form.branch, cx);
+        let (key, colour, detail) = match worktree::branch_state(&typed, branches, trees) {
+            worktree::BranchState::New => return None,
+            worktree::BranchState::Existing => ("desktop.menu.branchExists", p.muted, None),
+            worktree::BranchState::InUse(path) => {
+                ("desktop.menu.branchInUse", p.blocked, Some(path))
+            }
+        };
+        Some(
+            v_flex()
+                .gap_0p5()
+                .text_xs()
+                .text_color(colour)
+                .child(t(key))
+                // The folder that has the branch is data, shown as it is.
+                .children(detail.map(|path| div().min_w_0().child(path))),
+        )
+    }
+
     /// The form that makes a worktree.
     ///
     /// # Parameters
@@ -1062,6 +1126,7 @@ impl DogrApp {
                     .child(t("manage.workspaceMenu.newWorktree")),
             )
             .child(self.labelled("manage.workspaceMenu.branch", &form.branch))
+            .children(self.branch_hint(form, cx))
             .child(self.labelled("manage.workspaceMenu.base", &form.base))
             .children(head.map(|branch| {
                 // The branch is data; the words around it are language.

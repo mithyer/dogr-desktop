@@ -6,11 +6,14 @@
 //! tracked. Names are checked here first (a refusal costs no call), then the machine runs one fixed script that gets its
 //! values as arguments, never pasted into the text.
 //!
+//! A branch that exists already is used as it is (`git worktree add <folder> <branch>`), not refused: the answer says
+//! so ([`Made::reused_branch`]) and [`branch_state`] lets the screen tell the person before they press the button.
+//!
 //! Closing a space never removes the folder, and nothing here deletes anything.
 // TEST:worktree::tests (this file), live[a_worktree_is_added_on_the_machine_that_owns_the_repository] (crates/dogr-hc/tests/live.rs)
 use crate::Core;
 use crate::exec::{ExecResult, exec};
-use crate::git::list_worktrees;
+use crate::git::{Worktree, list_worktrees};
 use std::time::Duration;
 
 /// How long the add may run (a big repository needs time to check out its files).
@@ -24,6 +27,54 @@ const REF_MAX: usize = 200;
 
 /// The first line of the answer: the folder the worktree has (or would have), as the machine spells it.
 const FOLDER_MARK: &str = "dogr-worktree:";
+
+/// A line of the answer that says the branch existed and was used as it is (printed before git runs).
+const EXISTING_MARK: &str = "dogr-branch:existing";
+
+/// A worktree that was made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Made {
+    /// The folder of the worktree, as the machine spells it.
+    pub folder: String,
+    /// The branch existed already and was checked out as it is (the base, if one was typed, was not used). `false` for
+    /// a new branch, and also for a retry that found the folder from an earlier try (nothing is known about the branch).
+    pub reused_branch: bool,
+}
+
+/// What the typed branch name means for the repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BranchState {
+    /// No such branch: a new one will be made (from the base).
+    New,
+    /// The branch exists and no work tree has it: the worktree will use it as it is.
+    Existing,
+    /// The branch exists and a work tree has it checked out (the text is that folder): git refuses a second one.
+    InUse(String),
+}
+
+/// What the typed branch name means, from the repository's local branches and work trees.
+///
+/// # Parameters
+/// - `name`: the branch name as typed (trimmed).
+/// - `branches`: the local branch names ([`crate::git::list_branches`]).
+/// - `trees`: the repository's work trees, the main checkout included.
+///
+/// # Returns
+/// [`BranchState::New`] for a name that is not a branch (or is empty), [`BranchState::InUse`] when a work tree has it
+/// checked out, else [`BranchState::Existing`].
+// TEST:worktree::tests[a_typed_branch_is_new_existing_or_in_use]
+pub fn branch_state(name: &str, branches: &[String], trees: &[Worktree]) -> BranchState {
+    if name.is_empty() || !branches.iter().any(|b| b == name) {
+        return BranchState::New;
+    }
+    match trees
+        .iter()
+        .find(|t| !t.prunable && t.branch.as_deref() == Some(name))
+    {
+        Some(tree) => BranchState::InUse(tree.path.clone()),
+        None => BranchState::Existing,
+    }
+}
 
 /// Why a worktree was not made.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,7 +190,8 @@ pub fn slug(branch: &str) -> String {
 /// The exit code says which check failed, so the app can show its own sentence in the person's language:
 /// 11 not a repository, 12 no folder name, 13 the parent is missing, 14 the folder exists, 15 the folder would be in
 /// the repository, 16 git refused (its sentence is on the error output). The line `dogr-worktree:<folder>` is printed
-/// before git runs; the folder is spelled with every link resolved, as `git worktree list` prints it.
+/// before git runs; the folder is spelled with every link resolved, as `git worktree list` prints it. A branch that
+/// exists is checked out as it is (no `-b`, the base is not used) and the line `dogr-branch:existing` says so.
 const SCRIPT: &str = r#"top=$1; branch=$2; slug=$3; base=$4; parent=$5
 [ -d "$top" ] && git -C "$top" rev-parse --git-dir >/dev/null 2>&1 || exit 11
 [ -n "$slug" ] || exit 12
@@ -160,7 +212,12 @@ case "$dir/" in "$real_top"/*) exit 15 ;; esac
 target=$dir/$slug
 printf 'dogr-worktree:%s\n' "$target"
 [ -e "$target" ] && exit 14
-git -C "$top" worktree add --quiet --no-track -b "$branch" -- "$target" ${base:+"$base"} || exit 16
+if git -C "$top" show-ref --verify --quiet "refs/heads/$branch"; then
+  printf 'dogr-branch:existing\n'
+  git -C "$top" worktree add --quiet -- "$target" "$branch" || exit 16
+else
+  git -C "$top" worktree add --quiet --no-track -b "$branch" -- "$target" ${base:+"$base"} || exit 16
+fi
 "#;
 
 /// The argument list that runs [`SCRIPT`].
@@ -196,10 +253,11 @@ pub fn script_argv(top: &str, branch: &str, slug: &str, base: &str, parent: &str
 /// - `result`: what the machine returned.
 ///
 /// # Returns
-/// The folder of the new worktree, or the reason it was not made.
+/// The new worktree, or the reason it was not made.
 // TEST:worktree::tests[every_exit_code_has_its_error]
-pub fn read_outcome(result: &ExecResult) -> Result<String, AddError> {
+pub fn read_outcome(result: &ExecResult) -> Result<Made, AddError> {
     let out = result.stdout_text();
+    let reused_branch = out.lines().any(|l| l == EXISTING_MARK);
     let folder = out
         .lines()
         .find_map(|l| l.strip_prefix(FOLDER_MARK))
@@ -211,7 +269,10 @@ pub fn read_outcome(result: &ExecResult) -> Result<String, AddError> {
         ));
     }
     match result.code {
-        Some(0) if !folder.is_empty() => Ok(folder),
+        Some(0) if !folder.is_empty() => Ok(Made {
+            folder,
+            reused_branch,
+        }),
         Some(11) => Err(AddError::NotRepository),
         Some(12) => Err(AddError::NoFolderName),
         Some(13) => Err(AddError::ParentMissing),
@@ -228,7 +289,7 @@ pub fn read_outcome(result: &ExecResult) -> Result<String, AddError> {
 }
 
 /// Makes a worktree: `git worktree add --no-track -b <branch> <folder> [<base>]` on the machine that owns the
-/// repository.
+/// repository; when the branch exists already, `git worktree add <folder> <branch>` (the base is not used).
 ///
 /// A retry after a lost answer is safe: when the folder exists and git lists it with this branch, the earlier try had
 /// finished and the folder is returned as a success.
@@ -242,7 +303,7 @@ pub fn read_outcome(result: &ExecResult) -> Result<String, AddError> {
 /// - `parent`: the parent folder; empty for `~/.herdr/worktrees/<repository folder name>`.
 ///
 /// # Returns
-/// The folder of the worktree, as the machine spells it, or why it was not made.
+/// The worktree (its folder as the machine spells it), or why it was not made.
 pub fn add(
     core: &Core,
     machine: &str,
@@ -250,7 +311,7 @@ pub fn add(
     branch: &str,
     base: &str,
     parent: &str,
-) -> Result<String, AddError> {
+) -> Result<Made, AddError> {
     if !ref_ok(branch) {
         return Err(AddError::Branch);
     }
@@ -276,7 +337,10 @@ pub fn add(
                     .any(|t| t.path == folder && t.branch.as_deref() == Some(branch))
             });
             if ours {
-                Ok(folder)
+                Ok(Made {
+                    folder,
+                    reused_branch: false,
+                })
             } else {
                 Err(AddError::TargetExists(folder))
             }
@@ -287,8 +351,12 @@ pub fn add(
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::{AddError, SCRIPT, parent_ok, read_outcome, ref_ok, script_argv, slug};
+    use super::{
+        AddError, BranchState, Made, SCRIPT, branch_state, parent_ok, read_outcome, ref_ok,
+        script_argv, slug,
+    };
     use crate::exec::ExecResult;
+    use crate::git::Worktree;
     use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -316,6 +384,28 @@ mod tests {
             area.git(&["commit", "-q", "--allow-empty", "-m", "one"]);
             area.git(&["branch", "release"]);
             area
+        }
+
+        /// The commit a branch of the repository points at.
+        fn head_of(&self, branch: &str) -> String {
+            self.rev(&self.repo(), branch)
+        }
+
+        /// The commit a work tree folder has checked out.
+        fn head_in(&self, folder: &str) -> String {
+            self.rev(Path::new(folder), "HEAD")
+        }
+
+        /// `git rev-parse <name>` in a folder.
+        fn rev(&self, folder: &Path, name: &str) -> String {
+            let out = Command::new("git")
+                .args(["-C", folder.to_str().unwrap(), "rev-parse", name])
+                .env("HOME", self.home())
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_SYSTEM", "/dev/null")
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
         }
 
         fn home(&self) -> PathBuf {
@@ -346,7 +436,7 @@ mod tests {
             branch: &str,
             base: &str,
             parent: &str,
-        ) -> (ExecResult, Result<String, AddError>) {
+        ) -> (ExecResult, Result<Made, AddError>) {
             let argv = script_argv(
                 self.repo().to_str().unwrap(),
                 branch,
@@ -452,7 +542,18 @@ mod tests {
         };
         assert_eq!(
             read_outcome(&ended(0, "dogr-worktree:/w/x\n", "")),
-            Ok("/w/x".into())
+            Ok(Made {
+                folder: "/w/x".into(),
+                reused_branch: false
+            })
+        );
+        // A branch that existed says so.
+        assert_eq!(
+            read_outcome(&ended(0, "dogr-worktree:/w/x\ndogr-branch:existing\n", "")),
+            Ok(Made {
+                folder: "/w/x".into(),
+                reused_branch: true
+            })
         );
         assert_eq!(
             read_outcome(&ended(11, "", "")),
@@ -504,7 +605,9 @@ mod tests {
     fn a_worktree_goes_to_the_default_place() {
         let area = Area::new();
         let (_, outcome) = area.add("feat/login", "", "");
-        let folder = outcome.expect("added");
+        let made = outcome.expect("added");
+        assert!(!made.reused_branch);
+        let folder = made.folder;
         let expected = area.home().join(".herdr/worktrees/app/feat-login");
         assert_eq!(Path::new(&folder), expected.canonicalize().unwrap());
         assert_eq!(branch_of(&folder), "feat/login");
@@ -516,14 +619,14 @@ mod tests {
         let parent = area.base.join("trees");
         std::fs::create_dir_all(&parent).unwrap();
         let (_, outcome) = area.add("hotfix", "release", parent.to_str().unwrap());
-        let folder = outcome.expect("added");
+        let folder = outcome.expect("added").folder;
         assert_eq!(Path::new(&folder), parent.join("hotfix"));
         assert_eq!(branch_of(&folder), "hotfix");
         // `~` is the machine's home.
         std::fs::create_dir_all(area.home().join("t")).unwrap();
         let (_, outcome) = area.add("second", "", "~/t");
         assert_eq!(
-            Path::new(&outcome.expect("added")),
+            Path::new(&outcome.expect("added").folder),
             area.home().canonicalize().unwrap().join("t/second")
         );
     }
@@ -536,10 +639,15 @@ mod tests {
         area.git(&["branch", "same-again"]);
         let first = area.add("same", "", "").1;
         assert!(matches!(first, Err(AddError::TargetExists(_))), "{first:?}");
-        // A branch that exists is git's refusal, with git's sentence.
+        // A branch that exists is used as it is, and the answer says so.
         let (_, exists) = area.add("same-again", "", "");
-        match exists {
-            Err(AddError::Git(why)) => assert!(why.contains("already exists"), "{why}"),
+        let made = exists.expect("an existing branch is used");
+        assert!(made.reused_branch);
+        assert_eq!(branch_of(&made.folder), "same-again");
+        // Git refuses a second worktree on a branch that is checked out (the main checkout's own, here).
+        let (_, in_use) = area.add("main", "", "");
+        match in_use {
+            Err(AddError::Git(why)) => assert!(!why.is_empty(), "git's sentence is kept"),
             other => panic!("expected git's refusal, got {other:?}"),
         }
         // A base that is not a ref.
@@ -562,6 +670,53 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(11));
+    }
+
+    #[test]
+    fn an_existing_branch_keeps_its_own_commit_and_ignores_the_base() {
+        let area = Area::new();
+        // `release` is one commit behind main after one more commit on main.
+        area.git(&["commit", "-q", "--allow-empty", "-m", "two"]);
+        let release = area.head_of("release");
+        let (_, outcome) = area.add("release", "main", "");
+        let made = outcome.expect("added");
+        assert!(made.reused_branch);
+        assert_eq!(branch_of(&made.folder), "release");
+        assert_eq!(area.head_in(&made.folder), release);
+        assert_ne!(area.head_of("main"), release);
+    }
+
+    #[test]
+    fn a_typed_branch_is_new_existing_or_in_use() {
+        let tree = |path: &str, branch: Option<&str>, prunable: bool| Worktree {
+            path: path.into(),
+            branch: branch.map(str::to_owned),
+            detached: branch.is_none(),
+            bare: false,
+            prunable,
+        };
+        let branches = vec!["main".to_owned(), "release".to_owned(), "gone".to_owned()];
+        let trees = vec![
+            tree("/w/app", Some("main"), false),
+            tree("/w/lost", Some("gone"), true),
+        ];
+        assert_eq!(branch_state("", &branches, &trees), BranchState::New);
+        assert_eq!(branch_state("fresh", &branches, &trees), BranchState::New);
+        assert_eq!(
+            branch_state("release", &branches, &trees),
+            BranchState::Existing
+        );
+        assert_eq!(
+            branch_state("main", &branches, &trees),
+            BranchState::InUse("/w/app".into())
+        );
+        // A work tree whose folder is gone no longer holds its branch.
+        assert_eq!(
+            branch_state("gone", &branches, &trees),
+            BranchState::Existing
+        );
+        // The check is by whole name: a prefix is not the branch.
+        assert_eq!(branch_state("rel", &branches, &trees), BranchState::New);
     }
 
     #[test]

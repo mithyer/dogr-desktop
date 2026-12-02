@@ -634,8 +634,10 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
     let parent_text = parent.to_str().unwrap();
 
     for (machine, branch) in [("", "feat/here"), ("loop", "feat/there")] {
-        let folder = worktree::add(&core, machine, top, branch, "", parent_text)
+        let made = worktree::add(&core, machine, top, branch, "", parent_text)
             .unwrap_or_else(|e| panic!("{machine:?}: {e:?}"));
+        assert!(!made.reused_branch, "{machine:?}: the branch is new");
+        let folder = made.folder.clone();
         let expected = parent.join(worktree::slug(branch));
         assert_eq!(folder, expected.to_str().unwrap());
         let trees = list_worktrees(&core, machine, top).expect("worktree list");
@@ -648,11 +650,14 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
         // The same request again: the folder is there and git lists it with this branch, so it counts as done.
         assert_eq!(
             worktree::add(&core, machine, top, branch, "", parent_text),
-            Ok(folder),
+            Ok(worktree::Made {
+                folder,
+                reused_branch: false
+            }),
             "{machine:?}: a retry after a lost answer"
         );
     }
-    // A parent that is missing is refused before git runs; a branch that exists is git's refusal, in git's own words.
+    // A parent that is missing is refused before git runs; a branch that exists is used as it is.
     match worktree::add(
         &core,
         "",
@@ -666,9 +671,12 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
     }
     run_git(&base, &app, &["branch", "taken"]);
     match worktree::add(&core, "", top, "taken", "", parent_text) {
-        Err(worktree::AddError::Git(why)) => assert!(why.contains("already exists"), "{why}"),
+        Ok(made) => assert!(made.reused_branch, "an existing branch is used: {made:?}"),
         other => panic!("an existing branch: {other:?}"),
     }
+    // The list the page reads to tell the person before the button is pressed.
+    let branches = dogr_hc::git::list_branches(&core, "", top).expect("branch list");
+    assert!(branches.iter().any(|b| b == "taken"), "{branches:?}");
     assert_eq!(
         worktree::add(&core, "", plain.to_str().unwrap(), "x", "", parent_text),
         Err(worktree::AddError::NotRepository)

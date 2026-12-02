@@ -321,6 +321,52 @@ pub fn list_worktrees(core: &Core, machine: &str, folder: &str) -> Result<Vec<Wo
     Ok(parse_worktrees(&result.stdout_text()))
 }
 
+/// Reads the output of `git for-each-ref --format=%(refname:lstrip=2) refs/heads`: one branch name a line.
+///
+/// # Parameters
+/// - `output`: the standard output of the command.
+///
+/// # Returns
+/// The local branch names, in git's order, without empty lines.
+// TEST:git::tests[the_branch_list_is_read]
+pub fn parse_branches(output: &str) -> Vec<String> {
+    output
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Lists the local branches of the repository that holds a folder.
+///
+/// # Parameters
+/// - `core`: the connection to herdr-core.
+/// - `machine`: the machine's name; empty for this computer.
+/// - `folder`: a folder inside the repository (an [`askable`] one).
+///
+/// # Returns
+/// The branch names, or an error when the call failed or the folder is not in a repository.
+pub fn list_branches(core: &Core, machine: &str, folder: &str) -> Result<Vec<String>> {
+    if !askable(folder) {
+        bail!("branches: the folder cannot be asked");
+    }
+    let argv: Vec<String> = [
+        "git",
+        "for-each-ref",
+        "--format=%(refname:lstrip=2)",
+        "refs/heads",
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect();
+    let result = exec(core, machine, &argv, Some(folder), CALL_LIMIT)?;
+    if !result.success() {
+        bail!("branches: git ended with {:?}", result.code);
+    }
+    Ok(parse_branches(&result.stdout_text()))
+}
+
 /// What is remembered about one folder of one machine.
 struct Entry {
     /// The facts; `None` when the folder is not a repository, or the call failed.
@@ -451,8 +497,8 @@ impl GitBook {
 #[cfg(test)]
 mod tests {
     use super::{
-        ExecResult, GitBook, GitFacts, LIFE, askable, facts_of, parse_facts, parse_worktrees,
-        script_argv,
+        ExecResult, GitBook, GitFacts, LIFE, askable, facts_of, parse_branches, parse_facts,
+        parse_worktrees, script_argv,
     };
     use std::path::Path;
     use std::process::{Command, Stdio};
@@ -580,6 +626,15 @@ mod tests {
             ..Default::default()
         };
         assert!(facts_of(&failed).is_err());
+    }
+
+    #[test]
+    fn the_branch_list_is_read() {
+        assert_eq!(
+            parse_branches("main\nfeat/login\n\n  release \n"),
+            vec!["main", "feat/login", "release"]
+        );
+        assert!(parse_branches("").is_empty());
     }
 
     #[test]
