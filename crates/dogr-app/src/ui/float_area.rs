@@ -8,8 +8,8 @@
 //!   pointer is on the line, and in the menu of a right click on the pane).
 //! - **Quick**: a new terminal that a quick-command button started: a shell, with the command typed into it. It is in no
 //!   space and no tab (the core labels it [`FLOAT_LABEL`], which keeps every list from showing it). It stays when the
-//!   program ends, so an error can be read; the buttons on its line are "Hide", "Add to right", "Add to left" (it
-//!   becomes a pane next to the pane that was chosen) and "Close" (also in the right-click menu).
+//!   program ends, so an error can be read; the buttons on its line are "Add to right", "Add to left" (it
+//!   becomes a pane next to the pane that was chosen), "Hide" and "Close" (also in the right-click menu).
 //!
 //! A float belongs to the tab it was made over: the window is only drawn while that tab is shown, and comes back with it.
 //! This file is a child module of `ui` so that it reaches the private fields of [`DogrApp`]; the pane line and its buttons
@@ -80,7 +80,7 @@ pub(super) struct Float {
     /// A quick terminal that is being made a pane (its labels are being written): it stays drawn until the world lists
     /// it in the tab.
     pub(super) adopting: bool,
-    /// Whether the window is hidden by its minus button: the terminal stays alive and attached, only the window is not
+    /// Whether the window is hidden by its Hide button: the terminal stays alive and attached, only the window is not
     /// drawn, and the quick button that made it shows it again.
     pub(super) minimized: bool,
     /// The quick command that made it (a lifted pane has none); its button shows that the window is hidden, and a click
@@ -101,7 +101,7 @@ impl DogrApp {
     }
 
     /// The floating window that is on the screen now: the one made over the tab that is shown, unless it is hidden by its
-    /// minus button.
+    /// Hide button.
     ///
     /// # Returns
     /// The float, or `None` when there is none, it belongs to another tab or it is hidden.
@@ -109,7 +109,7 @@ impl DogrApp {
         self.float_here().filter(|f| !f.minimized)
     }
 
-    /// Hides the floating window (the minus button of its line): the terminal goes on running in the background and
+    /// Hides the floating window (the Hide button of its line): the terminal goes on running in the background and
     /// stays attached, so what it prints is not lost; its quick button shows the window again.
     ///
     /// # Parameters

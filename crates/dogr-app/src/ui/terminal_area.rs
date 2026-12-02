@@ -184,8 +184,8 @@ impl HeadAction {
             Self::SplitDown => Icon::new(IconName::PanelBottom),
             Self::AddLeft => Icon::new(IconName::PanelLeft),
             Self::Close => Icon::new(IconName::Close),
-            Self::PutBack => Icon::new(IconName::Undo2),
-            Self::Hide => Icon::new(IconName::Minus),
+            // Hide has the picture of Put back: both give the window up without ending its program.
+            Self::PutBack | Self::Hide => Icon::new(IconName::Undo2),
         }
     }
 
@@ -258,8 +258,12 @@ struct ToolFacts {
     role: PaneRole,
     /// The swap wait.
     swap: SwapWait,
-    /// Whether a floating terminal lies over the panes (nothing under it can be swapped, lifted or split).
+    /// Whether a floating terminal is on the screen over the panes (nothing under it can be swapped, lifted or
+    /// split). A hidden window does not cover anything.
     covered: bool,
+    /// Whether there is a floating terminal at all, hidden or not: only one may exist, so a pane cannot be lifted
+    /// while one is hidden.
+    float_exists: bool,
     /// How many panes the tab group on show has.
     tab_panes: usize,
     /// Whether the machine of the panes answers (a split starts a new terminal there).
@@ -271,7 +275,7 @@ struct ToolFacts {
 /// The buttons of a pane's line, left to right, with their state.
 ///
 /// A pane in its place has swap, float, split right, split down and close. A lifted pane has put back and close. A quick
-/// terminal has hide, add to right, add to left and close. While a swap waits only the pane it started from has a button
+/// terminal has add to right, add to left, hide and close (hide sits next to close). While a swap waits only the pane it started from has a button
 /// (the lit swap one, which the hint of the wait points at); the others have none.
 ///
 /// # Parameters
@@ -286,9 +290,9 @@ fn tools_for(f: &ToolFacts) -> Vec<(HeadAction, ToolState)> {
         (SwapWait::Elsewhere, _) => Vec::new(),
         (SwapWait::Here, _) => vec![(Swap, ToolState::Lit)],
         (SwapWait::No, PaneRole::Quick) => vec![
-            (Hide, ToolState::On),
             (AddRight, ToolState::from_enabled(!f.adopting)),
             (AddLeft, ToolState::from_enabled(!f.adopting)),
+            (Hide, ToolState::On),
             (Close, ToolState::On),
         ],
         (SwapWait::No, PaneRole::Lifted) => {
@@ -298,7 +302,8 @@ fn tools_for(f: &ToolFacts) -> Vec<(HeadAction, ToolState)> {
             let free = !f.covered;
             vec![
                 (Swap, ToolState::from_enabled(free && f.tab_panes >= 2)),
-                (Float, ToolState::from_enabled(free)),
+                // Lifting needs no float at all (a hidden one counts); the others only need the screen to be free.
+                (Float, ToolState::from_enabled(!f.float_exists)),
                 (SplitRight, ToolState::from_enabled(free && f.connected)),
                 (SplitDown, ToolState::from_enabled(free && f.connected)),
                 (Close, ToolState::On),
@@ -531,7 +536,9 @@ impl DogrApp {
         ToolFacts {
             role,
             swap,
-            covered: self.float.is_some(),
+            // A hidden quick window is not on the screen, so it leaves the other panes' buttons working.
+            covered: self.float_drawn().is_some(),
+            float_exists: self.float.is_some(),
             tab_panes: self.shown_panes().len(),
             connected: self
                 .model
@@ -1601,6 +1608,7 @@ mod tests {
             role: PaneRole::Placed,
             swap: SwapWait::No,
             covered: false,
+            float_exists: false,
             tab_panes: 3,
             connected: true,
             adopting: false,
@@ -1635,6 +1643,7 @@ mod tests {
         // A floating terminal over the panes: only closing works.
         let covered = tools_for(&ToolFacts {
             covered: true,
+            float_exists: true,
             ..placed()
         });
         let working: Vec<_> = covered
@@ -1643,6 +1652,22 @@ mod tests {
             .map(|(a, _)| *a)
             .collect();
         assert_eq!(working, [Close]);
+    }
+
+    #[test]
+    fn a_hidden_float_leaves_the_other_buttons_working_except_float() {
+        use HeadAction::*;
+        // A hidden quick window is not on the screen (`covered` is false) but it still exists, and only one floating
+        // terminal may exist: swap and the splits work, lifting another pane waits.
+        let tools = tools_for(&ToolFacts {
+            float_exists: true,
+            ..placed()
+        });
+        assert_eq!(tools[0], (Swap, ToolState::On));
+        assert_eq!(tools[1], (Float, ToolState::Off));
+        assert_eq!(tools[2], (SplitRight, ToolState::On));
+        assert_eq!(tools[3], (SplitDown, ToolState::On));
+        assert_eq!(tools[4], (Close, ToolState::On));
     }
 
     #[test]
@@ -1675,7 +1700,7 @@ mod tests {
             covered: true,
             ..placed()
         });
-        assert_eq!(actions(&quick), [Hide, AddRight, AddLeft, Close]);
+        assert_eq!(actions(&quick), [AddRight, AddLeft, Hide, Close]);
         assert!(quick.iter().all(|(_, state)| *state == ToolState::On));
         // While another terminal is being added to the tab, adding this one waits.
         let busy = tools_for(&ToolFacts {
@@ -1683,9 +1708,9 @@ mod tests {
             adopting: true,
             ..placed()
         });
-        assert_eq!(busy[1], (AddRight, ToolState::Off));
-        assert_eq!(busy[2], (AddLeft, ToolState::Off));
-        assert_eq!(busy[0], (Hide, ToolState::On));
+        assert_eq!(busy[0], (AddRight, ToolState::Off));
+        assert_eq!(busy[1], (AddLeft, ToolState::Off));
+        assert_eq!(busy[2], (Hide, ToolState::On));
     }
 
     #[test]
