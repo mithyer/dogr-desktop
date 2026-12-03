@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""Check the macOS preview packager and publisher without building or releasing an app.
+
+Run: python3 tools/test-macos-preview.py
+"""
+
+import importlib.util
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+
+# Load the real preview implementation, whose filename is also its command name.
+SCRIPT = Path(__file__).resolve().with_name("macos-preview.py")
+SPEC = importlib.util.spec_from_file_location("macos_preview", SCRIPT)
+if SPEC is None or SPEC.loader is None:
+    raise RuntimeError("cannot load the macOS preview implementation")
+PREVIEW = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(PREVIEW)
+
+
+class PreviewTests(unittest.TestCase):
+    """Exercise bundle validation, release assets, and draft-only failure handling."""
+
+    def setUp(self):
+        """Create one synthetic signed app and isolated output directory."""
+        self.scratch = tempfile.TemporaryDirectory(prefix="dogr-preview-test-", dir="/tmp")
+        self.root = Path(self.scratch.name)
+        self.app = self.root / "Dogr.app"
+        self.output = self.root / "output"
+        self.version = "0.1.0"
+        self.commit = "a" * 40
+        contents = self.app / "Contents"
+        (contents / "MacOS").mkdir(parents=True)
+        (contents / "Resources").mkdir()
+        (contents / "MacOS/dogr-app").write_bytes(b"synthetic binary")
+        (contents / "Resources/Dogr.icns").write_bytes(b"synthetic icon")
+        self.info = {
+            "CFBundleIdentifier": "dev.dogr.desktop",
+            "CFBundleVersion": self.version,
+            "DogrGitCommitFull": self.commit,
+            "DogrBuildProfile": "release",
+            "CFBundleIconFile": "Dogr",
+            "LSMinimumSystemVersion": "12.0",
+        }
+        self.save_info()
+
+    def tearDown(self):
+        """Remove only the temporary directory owned by this test."""
+        self.scratch.cleanup()
+
+    def save_info(self):
+        """Write the synthetic app's metadata for the next validation."""
+        (self.app / "Contents/Info.plist").write_bytes(plistlib.dumps(self.info))
+
+    def fake_package_command(self, *args):
+        """Replace Apple tools with deterministic scratch-only file operations.
+
+        Args:
+            *args: The program and command arguments.
+
+        Returns:
+            The fake command's standard output.
+        """
+        if args[:2] == ("lipo", "-archs"):
+            return "arm64\n"
+        if args[:2] == ("vtool", "-show-build"):
+            return "platform MACOS\n    minos 12.0\n"
+        if args[0] == "codesign":
+            return ""
+        if args[:3] == ("ditto", "-c", "-k"):
+            Path(args[-1]).write_bytes(b"synthetic zip")
+        elif args[0] == "ditto":
+            shutil.copytree(args[1], args[2], symlinks=True)
+        elif args[:2] == ("hdiutil", "create"):
+            Path(args[-1]).write_bytes(b"synthetic dmg")
+        elif args[:2] not in (("hdiutil", "verify"), ("unzip", "-tq")):
+            raise AssertionError(f"unexpected command: {args}")
+        return ""
+
+    def make_package(self):
+        """Create the test artifacts using simulated platform commands."""
+        result = subprocess.CompletedProcess([], 0, stdout="", stderr="Signature=adhoc\n")
+        with mock.patch.object(PREVIEW, "run", side_effect=self.fake_package_command), \
+             mock.patch.object(PREVIEW.subprocess, "run", return_value=result):
+            PREVIEW.package(self.app, self.output, self.version, self.commit)
+
+    def test_rejects_invalid_metadata(self):
+        """Asset and tag input cannot inject paths, commands, or incomplete commits."""
+        for version, commit in (("../0.1.0", self.commit), (self.version, "a" * 6), (self.version, "Z" * 40)):
+            with self.assertRaises(ValueError):
+                PREVIEW.asset_names(version, commit)
+
+    def test_rejects_wrong_bundle_identity(self):
+        """Wrong commit, profile, icon, architecture, or signature fails before packaging."""
+        for field, value in (("DogrGitCommitFull", "b" * 40), ("DogrBuildProfile", "debug"),
+                             ("CFBundleIconFile", "")):
+            original = self.info[field]
+            self.info[field] = value
+            self.save_info()
+            with self.assertRaises(ValueError):
+                PREVIEW.verify_app(self.app, self.version, self.commit)
+            self.info[field] = original
+        self.save_info()
+        with mock.patch.object(PREVIEW, "run", return_value="x86_64\n"):
+            with self.assertRaisesRegex(ValueError, "arm64"):
+                PREVIEW.verify_app(self.app, self.version, self.commit)
+        # The binary's minimum OS cannot be newer than the version in its Info.plist.
+        with mock.patch.object(PREVIEW, "run", side_effect=["arm64\n", "minos 13.0\n"]):
+            with self.assertRaisesRegex(ValueError, "newer macOS"):
+                PREVIEW.verify_app(self.app, self.version, self.commit)
+        identity = subprocess.CompletedProcess([], 0, stdout="", stderr="Authority=Developer ID\n")
+        with mock.patch.object(PREVIEW, "run", side_effect=self.fake_package_command), \
+             mock.patch.object(PREVIEW.subprocess, "run", return_value=identity):
+            with self.assertRaisesRegex(ValueError, "ad-hoc"):
+                PREVIEW.verify_app(self.app, self.version, self.commit)
+        self.assertFalse(self.output.exists())
+
+    def test_package_creates_verified_assets(self):
+        """Package checksums match both formats and the notes warn about their signature."""
+        self.make_package()
+        dmg, archive = PREVIEW.asset_names(self.version, self.commit)
+        self.assertEqual((self.output / dmg).read_bytes(), b"synthetic dmg")
+        self.assertEqual((self.output / archive).read_bytes(), b"synthetic zip")
+        sums = (self.output / "SHA256SUMS").read_text()
+        for name in (dmg, archive):
+            self.assertIn(f"{PREVIEW.sha256(self.output / name)}  {name}\n", sums)
+        notes = (self.output / "release-notes.md").read_text()
+        self.assertIn("not notarized by Apple", notes)
+        self.assertIn("Apple Silicon Macs only", notes)
+        self.assertIn(self.commit, notes)
+
+    def test_existing_output_is_not_replaced(self):
+        """An existing artifact directory is left untouched rather than overwritten."""
+        self.output.mkdir()
+        marker = self.output / "keep"
+        marker.write_text("owner data")
+        with self.assertRaisesRegex(ValueError, "empty"):
+            self.make_package()
+        self.assertEqual(marker.read_text(), "owner data")
+
+    def test_publish_is_draft_until_downloads_match(self):
+        """Only a verified download permits the unique prerelease to become public."""
+        self.make_package()
+        commands = []
+
+        def gh(*args):
+            """Simulate the remote draft and download into the requested scratch folder."""
+            commands.append(args)
+            if args[:3] == ("gh", "release", "view"):
+                return json.dumps({"tagName": args[3], "isDraft": True, "isPrerelease": True,
+                                   "assets": [{"name": name} for name in
+                                              (*PREVIEW.asset_names(self.version, self.commit), "SHA256SUMS")]})
+            if args[:3] == ("gh", "release", "download"):
+                destination = Path(args[args.index("--dir") + 1])
+                for name in (*PREVIEW.asset_names(self.version, self.commit), "SHA256SUMS"):
+                    shutil.copyfile(self.output / name, destination / name)
+            return ""
+
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "test-token"}), mock.patch.object(PREVIEW, "run", side_effect=gh):
+            tag = PREVIEW.publish(self.output, self.version, self.commit, "1234", "2")
+        self.assertEqual(tag, "v0.1.0-arm64-preview.1234.2")
+        self.assertEqual([c[2] for c in commands], ["create", "view", "download", "edit"])
+        self.assertIn("--draft", commands[0])
+        self.assertIn("--prerelease", commands[0])
+        self.assertIn("--latest=false", commands[-1])
+        self.assertIn("--draft=false", commands[-1])
+        self.assertTrue(all("test-token" not in str(c) for c in commands))
+
+    def test_bad_download_never_publishes_draft(self):
+        """A missing or changed uploaded asset must never trigger the publish edit."""
+        self.make_package()
+        commands = []
+
+        def gh(*args):
+            """Return valid draft metadata but no downloaded assets."""
+            commands.append(args)
+            if args[:3] == ("gh", "release", "view"):
+                return json.dumps({"tagName": args[3], "isDraft": True, "isPrerelease": True,
+                                   "assets": [{"name": name} for name in
+                                              (*PREVIEW.asset_names(self.version, self.commit), "SHA256SUMS")]})
+            return ""
+
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "test-token"}), mock.patch.object(PREVIEW, "run", side_effect=gh):
+            with self.assertRaisesRegex(ValueError, "downloaded release asset"):
+                PREVIEW.publish(self.output, self.version, self.commit, "1234", "1")
+        self.assertEqual([c[2] for c in commands], ["create", "view", "download"])
+
+    def test_non_prerelease_draft_is_never_published(self):
+        """A draft missing the prerelease flag fails before downloads or publication."""
+        self.make_package()
+        commands = []
+
+        def gh(*args):
+            """Simulate a draft with the wrong prerelease flag."""
+            commands.append(args)
+            return json.dumps({"tagName": args[3], "isDraft": True, "isPrerelease": False, "assets": []})
+
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "test-token"}), mock.patch.object(PREVIEW, "run", side_effect=gh):
+            with self.assertRaisesRegex(ValueError, "draft metadata"):
+                PREVIEW.publish(self.output, self.version, self.commit, "1234", "1")
+        self.assertEqual([c[2] for c in commands], ["create", "view"])
+
+    def test_tampered_local_checksum_fails_before_remote_mutation(self):
+        """A changed local asset is rejected before any GitHub command is called."""
+        self.make_package()
+        dmg, _ = PREVIEW.asset_names(self.version, self.commit)
+        (self.output / dmg).write_bytes(b"changed")
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "test-token"}), mock.patch.object(PREVIEW, "run") as command:
+            with self.assertRaisesRegex(ValueError, "checksums"):
+                PREVIEW.publish(self.output, self.version, self.commit, "1234", "1")
+        command.assert_not_called()
+
+    def test_invalid_run_or_missing_token_cannot_publish(self):
+        """Bad run identifiers and absent credentials fail before remote mutation."""
+        self.make_package()
+        with mock.patch.dict(os.environ, {"GH_TOKEN": ""}), mock.patch.object(PREVIEW, "run") as command:
+            with self.assertRaisesRegex(ValueError, "token"):
+                PREVIEW.publish(self.output, self.version, self.commit, "1234", "1")
+            with self.assertRaisesRegex(ValueError, "run identifier"):
+                PREVIEW.publish(self.output, self.version, self.commit, "../bad", "1")
+        command.assert_not_called()
+
+
+class WorkflowTests(unittest.TestCase):
+    """Keep the preview workflow opt-in, pinned, and separate from local installation."""
+
+    def test_workflow_uses_guarded_pushes_and_pinned_actions(self):
+        """A future workflow edit must retain the publication and credential safeguards."""
+        workflow = SCRIPT.parent.parent / ".github/workflows/macos-arm64-preview.yml"
+        text = workflow.read_text(encoding="utf-8")
+        self.assertIn("publish/arm64-preview-*", text)
+        self.assertIn("[publish-preview]", text)
+        self.assertIn("HERDOGR_READ_TOKEN", text)
+        self.assertIn("DOGR_PUBLISH_TOKEN", text)
+        self.assertIn("python3 tools/macos-preview.py package", text)
+        self.assertIn("python3 tools/macos-preview.py publish", text)
+        self.assertNotIn("python3 tools/release-macos.py", text)
+        actions = re.findall(r"^\s*uses:\s*(\S+)", text, re.MULTILINE)
+        self.assertEqual(len(actions), 4)
+        self.assertTrue(all(re.fullmatch(r"[^@\s]+@[0-9a-f]{40}", action) for action in actions))
+
+
+if __name__ == "__main__":
+    unittest.main()

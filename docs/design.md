@@ -1436,7 +1436,25 @@ tail -n 20 "$(git rev-parse --git-dir)/clean-target.log"   # what the hook clean
 | 3 | Small verification: QuickJS runs `core-js` (needed by the chat view; it can run in parallel with version 1 or later) | Not started, waiting for the owner to pick the time |
 | 4 | Web embedding verification (`gpui-webview` loads `chat.html`) | Not done for now, at the owner's request |
 | MAS | Mac App Store feasibility assessment and release plan (`docs/mac-app-store.md`) | Superseded for now (2026-12-02): owner chose direct distribution via `dogr.dev` instead |
-| Release | Direct distribution via `dogr.dev` (`docs/direct-release.md`): Universal `arm64` + `x86_64` (`mb17` verification first, then GitHub Actions), public `mithyer/dogr-desktop-build` Releases, full auto-update, homepage side-by-side Mobile + macOS | Decisions recorded (2026-12-03), not started yet at the owner's request |
+| Release | Direct distribution via `dogr.dev` (`docs/direct-release.md`): an initial Apple Silicon preview, then a signed and notarized Universal `arm64` + `x86_64` release, full auto-update and a homepage download | Public `mithyer/dogr-desktop-publish` exists; preview workflow prepared, but the GitHub-hosted build and publication are not yet verified. Intel, signing, auto-update and website work remain open (2026-12-03) |
+
+## Apple Silicon public preview (owner's decision and verification, 2026-12-03)
+
+The owner approved a GitHub-hosted `arm64` preview before Intel verification. The public
+`mithyer/dogr-desktop-publish` repository is a submodule at `distribution/dogr-desktop-publish`; raw source and
+build inputs remain in private repositories, though the app contains its interface text, themes and icon.
+`.github/workflows/macos-arm64-preview.yml` pins its Actions and private input commit,
+builds on `macos-26`, and needs two separate fine-grained GitHub Actions secrets. `tools/macos-preview.py` checks
+the app identity, `arm64` architecture, minimum OS, icon and ad-hoc signature, then creates a DMG, ZIP and SHA-256
+checksums. It uploads to a draft prerelease, redownloads and hashes every asset, and only then publishes it without
+marking it as the latest release. A failed upload or check leaves a draft and, once built, a private Actions artifact.
+
+**Verified locally:** 10 isolated `tools/test-macos-preview.py` tests, `pyright` and `actionlint` passed; a real
+previously built `arm64` app produced a 15,274,830-byte DMG and 13,783,889-byte ZIP without launching or installing
+it. **Not yet verified:** the hosted build, the scoped credentials, remote download and publication. The preview is
+ad-hoc signed and not notarized, and Gatekeeper may block it. Disable the workflow and revoke its scoped secrets to
+stop publication; do not remove public assets without the owner's approval. Details, the pinned input commit, and
+the remaining Universal/signing/website work are in `docs/direct-release.md`.
 
 ## blaze investigation (2026-11-27, reading documents plus a trial on this machine; kept as a record, the project has decided not to use it any more)
 
