@@ -1511,6 +1511,20 @@ workflow and revoke its scoped secret to stop publication; do not remove public 
 Details, checksums, cleanup, input origin, unresolved license question and remaining Universal/signing/website work
 are in `docs/direct-release.md`.
 
+## Private Developer ID and notarization test (2026-12-03)
+
+`tools/macos-notarized.py` stages the checked arm64 app and offline notices, signs with a temporary keychain and
+Hardened Runtime, submits and staples the app, then signs, submits and staples the DMG; the ZIP contains the stapled
+app. `.github/workflows/macos-arm64-notarized-test.yml` runs this separately from the public preview and saves only
+a private Actions artifact. Its credentials are available only to the signing step and the disposable keychain and
+credential files are deleted on exit. Seven isolated tests cover identity, acceptance, ordering, redaction and workflow
+boundaries. A hosted run remains to be verified; the published ad-hoc preview has not changed.
+
+**Verified locally:** Apple accepted both app and DMG submissions `2def999a-6d4f-4669-9b89-9056b163a073` and
+`56e4c1f0-8557-431c-97b3-d39f2539f0ee`. Strict signatures and stapled tickets passed for both artifacts; Gatekeeper
+accepted the ZIP's app, and its two notice copies matched. Nothing was installed or launched. Credential handling,
+cleanup, remaining hosted verification and certificate rotation are in `docs/direct-release.md`.
+
 ## blaze investigation (2026-11-27, reading documents plus a trial on this machine; kept as a record, the project has decided not to use it any more)
 
 Conclusion: after switching to the previous release, `blaze check` works, but `blaze build`, `run` and `test` still do not; the newest version (v2) cannot be used at all on this computer.
