@@ -123,6 +123,9 @@ pub struct Card {
     pub folder: String,
     /// Whether this card is a linked worktree drawn inside the card of its main checkout.
     pub nested: bool,
+    /// The address of the pane that was chosen last among this card's panes (a worktree's panes included), as the store
+    /// keeps it; it may name a pane that is gone, so read it through [`Card::remembered`].
+    pub last_pane: Option<String>,
     /// The tab groups and worktrees, in the saved order.
     pub children: Vec<Child>,
 }
@@ -131,6 +134,25 @@ impl Card {
     /// Every pane row of the card, its worktrees' rows included, in the order they are drawn.
     pub fn rows(&self) -> Vec<&PaneRow> {
         self.children.iter().flat_map(Child::rows).collect()
+    }
+
+    /// The pane that was chosen last among the card's panes, when it is still among the rows shown.
+    ///
+    /// # Returns
+    /// The row, or `None` when none was chosen yet, the pane is gone, or a filter hides it.
+    // TEST:workspaces[a_card_goes_back_to_the_pane_chosen_last]
+    pub fn remembered(&self) -> Option<&PaneRow> {
+        let last = self.last_pane.as_deref()?;
+        self.rows().into_iter().find(|r| r.address == last)
+    }
+
+    /// The pane to choose when the card is clicked: the one chosen last, else the most urgent one.
+    ///
+    /// # Returns
+    /// The row, or `None` when the card has no pane.
+    // TEST:workspaces[a_card_goes_back_to_the_pane_chosen_last]
+    pub fn target(&self) -> Option<&PaneRow> {
+        self.remembered().or_else(|| self.most_urgent())
     }
 
     /// The most urgent level among the card's agents, or `None` when it has none.
@@ -165,6 +187,31 @@ impl Card {
         let (top, rows) = best?;
         rows.into_iter().find(|r| rank(r) == top)
     }
+}
+
+/// The ids of the cards that hold a pane: its own card, and the card a worktree hangs in when the pane is a worktree's
+/// (a worktree's panes count for both).
+///
+/// # Parameters
+/// - `cards`: the first-level cards of a machine (see [`build`]).
+/// - `address`: the pane's address.
+///
+/// # Returns
+/// The ids, the first-level card first; empty when no card holds the pane.
+// TEST:workspaces[a_pane_belongs_to_its_card_and_to_the_card_its_worktree_hangs_in]
+pub fn cards_holding(cards: &[Card], address: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    for card in cards {
+        if card.rows().iter().any(|r| r.address == address) {
+            ids.push(card.id.clone());
+            for child in &card.children {
+                if let Child::Worktree(kid) = child {
+                    ids.extend(cards_holding(std::slice::from_ref(&**kid), address));
+                }
+            }
+        }
+    }
+    ids
 }
 
 /// The rank of a row for choosing: a plain shell is below every agent.
@@ -640,6 +687,7 @@ fn make_card(space: &Space, facts: Option<&GitFacts>, nested: bool, inputs: &Inp
         folder: space_folder(space),
         title,
         nested,
+        last_pane: inputs.store.last_pane(key, &space.id).map(str::to_owned),
         children: tab_groups(space, inputs)
             .into_iter()
             .map(Child::Tab)
@@ -917,8 +965,8 @@ mod tests {
 
     use super::{
         Card, Child, Inputs, PaneRow, addresses, after_close, age_text, agent_title, branch_line,
-        build, first_pane, folder_tail, git_branch, git_line, initial, program_name, row_title,
-        space_count, tab_key, urgent, worktree_key,
+        build, cards_holding, first_pane, folder_tail, git_branch, git_line, initial, program_name,
+        row_title, space_count, tab_key, urgent, worktree_key,
     };
     use crate::agent_dots::Level;
     use crate::store::Store;
@@ -1579,6 +1627,7 @@ mod tests {
             git_branch: None,
             folder: String::new(),
             nested: false,
+            last_pane: None,
             children: tabs
                 .into_iter()
                 .enumerate()
@@ -1636,6 +1685,47 @@ mod tests {
         let shells = card("c", vec![vec![row("t6", None, 0), row("t7", None, 0)]]);
         assert_eq!(shells.most_urgent().map(|r| r.address.as_str()), Some("t6"));
         assert_eq!(card("d", Vec::new()).most_urgent(), None);
+    }
+
+    #[test]
+    fn a_card_goes_back_to_the_pane_chosen_last() {
+        let mut c = card(
+            "a",
+            vec![
+                vec![row("t1", None, 0), row("t2", Some(Level::Working), 0)],
+                vec![row("t3", Some(Level::Needs), 0)],
+            ],
+        );
+        // Nothing chosen yet: the most urgent pane, and nothing to name under a folded card.
+        assert_eq!(c.remembered(), None);
+        assert_eq!(c.target().map(|r| r.address.as_str()), Some("t3"));
+        // A pane chosen before wins over the most urgent one.
+        c.last_pane = Some("t1".into());
+        assert_eq!(c.remembered().map(|r| r.address.as_str()), Some("t1"));
+        assert_eq!(c.target().map(|r| r.address.as_str()), Some("t1"));
+        // A pane that is gone (or hidden by a filter) is not found: the most urgent one again.
+        c.last_pane = Some("t9".into());
+        assert_eq!(c.remembered(), None);
+        assert_eq!(c.target().map(|r| r.address.as_str()), Some("t3"));
+    }
+
+    #[test]
+    fn a_pane_belongs_to_its_card_and_to_the_card_its_worktree_hangs_in() {
+        let mut main = card("main", vec![vec![row("t1", None, 0)]]);
+        let mut tree = card("tree", vec![vec![row("t2", None, 0)]]);
+        tree.nested = true;
+        main.children.push(Child::Worktree(Box::new(tree)));
+        let other = card("other", vec![vec![row("t3", None, 0)]]);
+        let cards = vec![main, other];
+        assert_eq!(cards_holding(&cards, "t1"), ["main"]);
+        // A worktree's pane counts for the worktree and for the card it hangs in, outer card first.
+        assert_eq!(cards_holding(&cards, "t2"), ["main", "tree"]);
+        assert_eq!(cards_holding(&cards, "t3"), ["other"]);
+        assert!(cards_holding(&cards, "t9").is_empty());
+        // The card that hangs the worktree can name the worktree's pane as its own.
+        let mut first = cards[0].clone();
+        first.last_pane = Some("t2".into());
+        assert_eq!(first.remembered().map(|r| r.address.as_str()), Some("t2"));
     }
 
     #[test]

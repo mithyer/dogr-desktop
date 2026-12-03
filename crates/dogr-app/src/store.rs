@@ -126,6 +126,11 @@ pub struct SpaceData {
     /// `DogrApp::with_folders`; none while the core's own folder is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// The pane that was chosen last among the panes of this card (a worktree's panes count for the card they hang in).
+    /// A click on the card chooses it again instead of the most urgent pane, and a folded card names it. A pane that is
+    /// gone is simply not found any more (see `Card::remembered`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_pane: Option<String>,
     /// The order of the tab groups and the worktrees inside its card (keys `tab:<id>` and `worktree:<id>`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tab_order: Vec<String>,
@@ -1096,6 +1101,47 @@ impl Store {
         true
     }
 
+    /// The pane that was chosen last among a card's panes, if any.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `space`: the card's space id.
+    ///
+    /// # Returns
+    /// The pane's address, or `None` when none was chosen yet (or the card is new).
+    // TEST:store::tests[the_last_chosen_pane_of_a_card_is_kept_and_written_only_when_it_changes]
+    pub fn last_pane(&self, machine: &str, space: &str) -> Option<&str> {
+        self.data
+            .machines
+            .get(machine)?
+            .spaces
+            .get(space)?
+            .last_pane
+            .as_deref()
+    }
+
+    /// Remembers the pane that was chosen last among a card's panes.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `space`: the card's space id.
+    /// - `pane`: the pane's address; an empty one is ignored.
+    /// - `now`: unix seconds now.
+    ///
+    /// # Returns
+    /// Whether it differed from what was kept (only then the file has to be written).
+    // TEST:store::tests[the_last_chosen_pane_of_a_card_is_kept_and_written_only_when_it_changes]
+    pub fn set_last_pane(&mut self, machine: &str, space: &str, pane: &str, now: u64) -> bool {
+        if pane.is_empty() || self.last_pane(machine, space) == Some(pane) {
+            return false;
+        }
+        let entry = self.space_mut(machine, space);
+        entry.last_pane = Some(pane.to_owned());
+        entry.seen = now;
+        self.dirty = true;
+        true
+    }
+
     /// The folder the person gave a workspace, if any.
     ///
     /// # Parameters
@@ -1365,6 +1411,27 @@ mod tests {
         assert_eq!(loaded.parent("box", "wt"), None);
         assert!(loaded.set_parent("", "wt", "sp1", 1000));
         assert_eq!(loaded.parent("", "wt"), Some("sp1"));
+    }
+
+    #[test]
+    fn the_last_chosen_pane_of_a_card_is_kept_and_written_only_when_it_changes() {
+        let dir = Scratch::new("last-pane");
+        let mut store = Store::empty(Some(dir.0.clone()));
+        assert_eq!(store.last_pane("", "sp"), None);
+        // An empty address is ignored and makes no entry.
+        assert!(!store.set_last_pane("", "sp", "", 1000));
+        assert!(!store.is_dirty());
+        assert!(store.set_last_pane("", "sp", "t3", 1000));
+        store.flush().unwrap();
+        // The same pane again changes nothing.
+        assert!(!store.set_last_pane("", "sp", "t3", 1000));
+        assert!(!store.is_dirty());
+        // It comes back from the file, is per machine, and another pane replaces it.
+        let mut loaded = Store::load(Some(&dir.0), 1000).store;
+        assert_eq!(loaded.last_pane("", "sp"), Some("t3"));
+        assert_eq!(loaded.last_pane("box", "sp"), None);
+        assert!(loaded.set_last_pane("", "sp", "t4", 1000));
+        assert_eq!(loaded.last_pane("", "sp"), Some("t4"));
     }
 
     #[test]

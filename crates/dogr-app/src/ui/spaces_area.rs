@@ -701,7 +701,8 @@ impl DogrApp {
     /// # Parameters
     /// - `machine`: the machine the card belongs to (space ids repeat between machines).
     /// - `space`: the card's space id.
-    /// - `target`: the address of the card's most urgent pane, if it has one.
+    /// - `target`: the address of the pane to choose (the one chosen last in the card, else its most urgent pane), if it
+    ///   has one.
     /// - `cx`: the view context.
     fn choose_card(
         &mut self,
@@ -723,8 +724,8 @@ impl DogrApp {
     /// One workspace card: its mark and name, its git line, and its tab groups and worktrees (or, folded, one row of
     /// dots).
     ///
-    /// The name is a button (underlined while the pointer is on it): on a card that is not chosen it chooses the card's
-    /// most urgent pane, on the chosen card it opens the details; a right click opens the details too. A folded card is
+    /// The name is a button (underlined while the pointer is on it): on a card that is not chosen it chooses the pane that
+    /// was chosen last in the card (the most urgent pane when none was), on the chosen card it opens the details; a right click opens the details too. A folded card is
     /// one button as a whole: a click anywhere on it chooses it, which opens it, and a right click opens the details.
     ///
     /// # Parameters
@@ -750,7 +751,8 @@ impl DogrApp {
         let open = !context.fold || holds_chosen || card.nested;
         let space = card.id.clone();
         let machine = context.machine.clone();
-        let target = card.most_urgent().map(|r| r.address.clone());
+        // The pane that was chosen last in this card; the most urgent one when none was (or it is gone).
+        let target = card.target().map(|r| r.address.clone());
         let menu = (machine.clone(), space.clone());
         // Ids repeat between machines, so a card is chosen with its machine.
         let pick_machine = machine.clone();
@@ -902,6 +904,21 @@ impl DogrApp {
             column = column.child(div().h(self.ui(TAG_SPACER)));
         }
         let mut column = column.child(header);
+        // A folded card names the pane that was chosen last in it, under its title (nothing when none was chosen yet or that
+        // pane is gone): the click on the card goes back to that pane.
+        if !open && let Some(row) = card.remembered() {
+            column = column.child(
+                self.clipped(
+                    cx,
+                    format!("card-last:{}:{}", context.machine, card.id),
+                    row.title.clone(),
+                    1,
+                    None,
+                )
+                .text_xs()
+                .text_color(p.foreground),
+            );
+        }
         match (&card.git_branch, chosen && !card.nested, &card.git_line) {
             // The chosen first-level card shows its branch under the whole header row: it wraps and takes two lines at
             // most, then is cut with an ellipsis. A click opens the space's details window (the full branch is there),

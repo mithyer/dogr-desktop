@@ -319,6 +319,8 @@ pub struct DogrApp {
     /// What the window opens on: keeps the chosen pane for the next start and brings the last one back (see
     /// `choice.rs` and `ui/choice_area.rs`).
     choices: ChoiceMemory,
+    /// The pane whose cards were last told that it was chosen (see `ui/choice_area.rs`, `note_last_pane`).
+    last_pane_seen: Option<String>,
     /// The name field of the rename page while it is open.
     rename_input: Option<Entity<InputState>>,
     /// The change-folder page of a workspace while it is open (see `ui/folder_area.rs`).
@@ -588,6 +590,7 @@ impl DogrApp {
             store_broken: startup.store_broken,
             // Before `store` is moved: the choice that was kept the last time.
             choices: ChoiceMemory::new(startup.store.choice().cloned(), std::time::Instant::now()),
+            last_pane_seen: None,
             store: startup.store,
             rename_input: None,
             folder_form: None,
@@ -707,6 +710,7 @@ impl DogrApp {
         let world = self.with_folders(world);
         // A choice made since the last world is the person's: keep it before the world changes anything.
         self.note_choice();
+        self.note_last_pane();
         // A chosen pane again (the person chose one, or a terminal that was just started): the blank state is over.
         if self.model.selection.pane.is_some() {
             self.left_blank = false;
@@ -2580,6 +2584,7 @@ impl Render for DogrApp {
         self.sync_group_selection();
         // What the person chose is kept for the next start.
         self.note_choice();
+        self.note_last_pane();
         // A pop window of a machine that was removed (here or elsewhere) has nothing left to show.
         if let Some(pop) = &self.info_pop {
             let alive = match pop {
