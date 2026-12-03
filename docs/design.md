@@ -1541,7 +1541,9 @@ draft. It downloads and compares every draft asset before publishing. A failed u
 verification after the final edit fails, inspect GitHub because the release may already be public. Neither operation
 installs or launches an app. The shared ignored `.dogr-local.json` holds only public repository, branch and team settings;
 credentials are supplied separately in the environment and private key files. See `docs/direct-release.md` for commands,
-checks and cleanup. This is an arm64-only tool; it does not provide Universal builds or an updater.
+checks and cleanup. `--intel-app` adds a separately built, same-commit Intel slice to the Apple Silicon input; the
+publisher verifies both, checks the Intel dependency notices, merges in scratch, and signs and notarizes the Universal
+app and DMG. Use `--architecture universal` when publishing those assets. The tool does not provide an updater.
 
 **Verified:** seven isolated publisher tests pass, including changed output during publication and a corrupt downloaded
 asset. The publisher checked the actual signed and notarized DMG and ZIP from hosted run `47095443361` and then exercised
@@ -1550,6 +1552,13 @@ updated packaging wrapper itself has not yet submitted a fresh build to Apple. W
 and 646 tests passed with 10 ignored on the unchanged Rust tree at `af96ec6`; the external worktree was restored. On the owner's Mac the existing shared ignored config was extended with the public
 repository, `main`, the team identifier and prerelease settings, preserving its build section. Its previous contents are
 backed up at `/tmp/dogr-publish-config-oddrvgm3/original.json`; remove only the `publish` section to roll this change back.
+
+**Universal verification (2026-12-03):** Apple Silicon and cross-compiled Intel apps from clean commit
+`4b05bcff0b9079e91b2f5c323013bad92ae16719` were merged, Developer ID signed and accepted by Apple for app and DMG;
+the publisher checked both slices' minimum macOS 12.0, signatures, tickets, checksums and notices. No app was installed,
+launched or published. The Intel slice has not been run on an Intel Mac, and the private hosted signing workflow still
+builds arm64 only. A scratch package had an incorrect Intel sentence in its release notes before the generator was fixed;
+that package must not be published. Details, checksums, release commands and cleanup are in `docs/direct-release.md`.
 
 ## blaze investigation (2026-11-27, reading documents plus a trial on this machine; kept as a record, the project has decided not to use it any more)
 

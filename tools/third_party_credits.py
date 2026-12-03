@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify and render the offline third-party notices for the macOS arm64 preview.
+"""Verify and render the offline third-party notices for macOS previews.
 
 The tracked inventory contains public license texts and source locations, not private
 application source. It is tied to the exact Cargo lockfile and terminal-library snapshot.
@@ -19,8 +19,9 @@ from typing import Any
 from urllib.parse import quote, urlsplit
 
 
-# Keep this inventory specific to the target whose dependencies were reviewed.
+# The baseline is Apple Silicon; Intel adds its separately checked dependency graph.
 TARGET = "aarch64-apple-darwin"
+INTEL_TARGET = "x86_64-apple-darwin"
 # The preview bundle and its two download formats use the same visible page name.
 CREDITS_NAME = "Third-Party-Notices.html"
 # Restrict dependency identifiers before turning them into source URLs or HTML anchors.
@@ -135,17 +136,20 @@ def ghostty_gitlink(root: Path) -> str:
 
 # Cargo's normal dependency tree excludes unrelated workspace packages while retaining target-specific dependencies.
 # TEST:tools/test-third-party-credits.py[CreditsTests.test_rejects_missing_runtime_dependency]
-def runtime_dependencies(root: Path) -> set[tuple[str, str]]:
-    """List the package names and versions in the arm64 macOS app's normal dependency graph.
+def runtime_dependencies(root: Path, target: str = TARGET) -> set[tuple[str, str]]:
+    """List the package names and versions in a macOS app's normal dependency graph.
 
     Args:
         root: Root of the source checkout, after its locked Cargo dependencies have been fetched.
+        target: The Apple Silicon or Intel Cargo target to inspect.
 
     Returns:
         The unique ``(name, version)`` pairs printed by Cargo, including workspace crates.
     """
+    if target not in (TARGET, INTEL_TARGET):
+        raise ValueError("unsupported macOS dependency target")
     result = subprocess.run(
-        ["cargo", "tree", "--locked", "--offline", "--target", TARGET, "-p", "dogr-app",
+        ["cargo", "tree", "--locked", "--offline", "--target", target, "-p", "dogr-app",
          "-e", "normal", "--prefix", "none", "--format", "{p}"],
         cwd=root, capture_output=True, text=True, check=True,
     )
@@ -162,12 +166,13 @@ def runtime_dependencies(root: Path) -> set[tuple[str, str]]:
 
 # Fail closed when a source, attribution, packaged notice, or required source link changes.
 # TEST:tools/test-third-party-credits.py[CreditsTests]
-def verify_inventory(data: dict[str, Any], root: Path) -> None:
+def verify_inventory(data: dict[str, Any], root: Path, include_intel: bool = False) -> None:
     """Verify the notice inventory against the exact dependency and asset inputs.
 
     Args:
         data: The decoded, offline notice inventory to validate.
         root: Root of the source checkout whose release is being prepared.
+        include_intel: Also require every Intel runtime dependency to have reviewed notices.
 
     Returns:
         None. An incomplete or stale inventory raises ValueError.
@@ -254,7 +259,13 @@ def verify_inventory(data: dict[str, Any], root: Path) -> None:
             mpl_packages.add(key)
     if not REQUIRED_COMPONENTS.issubset({component["name"] for component in components}):
         raise ValueError("a required native component or bundled asset notice is missing")
-    missing = runtime_dependencies(root) - workspace_packages - indexed
+    dependencies = runtime_dependencies(root)
+    if include_intel:
+        # The additional slice can pull in crates absent from the Apple Silicon graph.
+        if INTEL_TARGET not in data.get("additional_targets", []):
+            raise ValueError("the third-party inventory has not been reviewed for Intel")
+        dependencies |= runtime_dependencies(root, INTEL_TARGET)
+    missing = dependencies - workspace_packages - indexed
     if missing:
         raise ValueError(f"runtime dependencies are absent from the notices: {sorted(missing)}")
 

@@ -84,6 +84,19 @@ class CreditsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "missing-crate"):
                 credits.verify_inventory(self.data, ROOT)
 
+    # TEST:tools/third_party_credits.py[verify_inventory,runtime_dependencies]
+    def test_intel_dependencies_are_checked_for_universal_packages(self):
+        """A Universal package fails closed when Intel-only notice evidence is missing."""
+        self.graph.stop()
+        def graph(_root, target=credits.TARGET):
+            """Return an Intel-only dependency only for the Intel target."""
+            return {("multiversion", "0.8.1")} if target == credits.INTEL_TARGET else {("dogr-app", "0.1.0")}
+        with mock.patch.object(credits, "runtime_dependencies", side_effect=graph):
+            credits.verify_inventory(self.data, ROOT, include_intel=True)
+            self.data["packages"] = [item for item in self.data["packages"] if item["name"] != "multiversion"]
+            with self.assertRaisesRegex(ValueError, "multiversion"):
+                credits.verify_inventory(self.data, ROOT, include_intel=True)
+
     def test_rejects_tampered_or_generic_only_notices(self):
         """A modified original or a generic license without attribution is insufficient."""
         digest = next(iter(self.data["texts"]))

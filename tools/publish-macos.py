@@ -66,7 +66,8 @@ def load_config(path: Path) -> dict:
 
 # Resolve private credentials only from the current environment, never from JSON or CLI options.
 # TEST:tools/test-publish-macos.py[PublishTests.test_package_reads_credentials_from_environment]
-def package(config: dict, app: Path, output: Path, version: str, commit: str) -> None:
+def package(config: dict, app: Path, output: Path, version: str, commit: str,
+            intel_app: Path | None = None) -> None:
     """Sign and notarize an existing release app into a fresh DMG and ZIP.
 
     Args:
@@ -75,6 +76,7 @@ def package(config: dict, app: Path, output: Path, version: str, commit: str) ->
         output: Empty destination directory, preserved for inspection on failure.
         version: Expected app version.
         commit: Expected full source commit recorded in the app.
+        intel_app: Optional Intel app from the same source commit for a Universal package.
 
     Returns:
         None; this operation does not install or publish the app.
@@ -83,8 +85,12 @@ def package(config: dict, app: Path, output: Path, version: str, commit: str) ->
     values = [os.environ.get(name, "") for name in names]
     if not all(values):
         raise ValueError("signing or notarization environment variables are missing")
-    signed.package(app, output, version, commit, values[0], Path(values[1]), Path(values[2]),
-                   values[3], values[4], config["team_id"])
+    if intel_app is None:
+        signed.package(app, output, version, commit, values[0], Path(values[1]), Path(values[2]),
+                       values[3], values[4], config["team_id"])
+    else:
+        signed.package(app, output, version, commit, values[0], Path(values[1]), Path(values[2]),
+                       values[3], values[4], config["team_id"], intel_app=intel_app)
 
 
 # Archive paths must be safe before ditto reads a package that may have been replaced.
@@ -115,7 +121,8 @@ def verify_zip_paths(archive: Path) -> None:
 
 # Verify both notarized containers and matching apps before creating any public draft.
 # TEST:tools/test-publish-macos.py[PublishTests.test_publication_checks_assets_before_network]
-def verify_assets(config: dict, output: Path, version: str, commit: str) -> list[Path]:
+def verify_assets(config: dict, output: Path, version: str, commit: str,
+                  architecture: str = "arm64") -> list[Path]:
     """Check checksums, signed app metadata, tickets and offline notices in both archives.
 
     Args:
@@ -123,19 +130,21 @@ def verify_assets(config: dict, output: Path, version: str, commit: str) -> list
         output: Directory containing the notarized package output.
         version: Expected app version.
         commit: Expected complete source commit.
+        architecture: Expected `arm64` or `universal` package architecture.
 
     Returns:
         The verified DMG, ZIP and checksum paths, in upload order.
     """
     signed.preview.check_metadata(version, commit)
-    dmg_name, zip_name = signed.preview.asset_names(version, commit)
+    dmg_name, zip_name = signed.preview.asset_names(version, commit, architecture)
     dmg, archive, sums = output / dmg_name, output / zip_name, output / "SHA256SUMS"
     files = [dmg, archive, sums]
     if any(not path.is_file() or path.is_symlink() for path in files):
         raise ValueError("package assets are missing or are symlinks")
     if sums.read_text(encoding="utf-8") != "".join(f"{signed.preview.sha256(path)}  {path.name}\n" for path in files[:2]):
         raise ValueError("package checksums do not match")
-    expected = signed.preview.checked_credits_page().encode("utf-8")
+    expected = (signed.preview.checked_credits_page(include_intel=True) if architecture == "universal"
+                else signed.preview.checked_credits_page()).encode("utf-8")
     verify_zip_paths(archive)
     with tempfile.TemporaryDirectory(prefix="dogr-publish-verify-", dir="/tmp") as temp:
         root = Path(temp)
@@ -148,7 +157,7 @@ def verify_assets(config: dict, output: Path, version: str, commit: str) -> list
             raise ValueError("ZIP app or offline notices do not match")
         if (app / "Contents/Resources" / signed.CREDITS_NAME).read_bytes() != expected:
             raise ValueError("ZIP app is missing its offline notices")
-        signed.verify_signed_app(app, version, commit, config["team_id"])
+        signed.verify_signed_app(app, version, commit, config["team_id"], architecture)
         signed.run("xcrun", "stapler", "validate", str(app))
         signed.run("spctl", "--assess", "--type", "execute", str(app))
         binary_hash = signed.preview.sha256(app / "Contents/MacOS/dogr-app")
@@ -166,7 +175,7 @@ def verify_assets(config: dict, output: Path, version: str, commit: str) -> list
                 raise ValueError("DMG app or offline notices do not match")
             if (image_app / "Contents/Resources" / signed.CREDITS_NAME).read_bytes() != expected:
                 raise ValueError("DMG app is missing its offline notices")
-            signed.verify_signed_app(image_app, version, commit, config["team_id"])
+            signed.verify_signed_app(image_app, version, commit, config["team_id"], architecture)
             signed.run("xcrun", "stapler", "validate", str(image_app))
             if signed.preview.sha256(image_app / "Contents/MacOS/dogr-app") != binary_hash:
                 raise ValueError("DMG and ZIP contain different application binaries")
@@ -178,7 +187,8 @@ def verify_assets(config: dict, output: Path, version: str, commit: str) -> list
 
 # A draft stays private until GitHub serves byte-identical copies of every asset.
 # TEST:tools/test-publish-macos.py[PublishTests.test_draft_is_verified_before_publication]
-def publish(config: dict, output: Path, version: str, commit: str, tag: str) -> str:
+def publish(config: dict, output: Path, version: str, commit: str, tag: str,
+            architecture: str = "arm64") -> str:
     """Publish verified notarized packages to the configured GitHub repository.
 
     Args:
@@ -187,6 +197,7 @@ def publish(config: dict, output: Path, version: str, commit: str, tag: str) -> 
         version: Expected app version.
         commit: Expected full source commit.
         tag: Explicit new Git tag for this release.
+        architecture: Expected `arm64` or `universal` package architecture.
 
     Returns:
         The published release tag; failures leave a draft for manual inspection.
@@ -196,7 +207,7 @@ def publish(config: dict, output: Path, version: str, commit: str, tag: str) -> 
     if not os.environ.get("GH_TOKEN"):
         raise ValueError("GH_TOKEN must contain a narrowly scoped publication credential")
     signed.preview.check_metadata(version, commit)
-    names = (*signed.preview.asset_names(version, commit), "SHA256SUMS", "release-notes.md")
+    names = (*signed.preview.asset_names(version, commit, architecture), "SHA256SUMS", "release-notes.md")
     # A private snapshot prevents another build from replacing verified files before upload.
     with tempfile.TemporaryDirectory(prefix="dogr-publish-stage-", dir="/tmp") as temp:
         stage = Path(temp)
@@ -205,11 +216,12 @@ def publish(config: dict, output: Path, version: str, commit: str, tag: str) -> 
             if not source.is_file() or source.is_symlink():
                 raise ValueError("package output is missing an expected file or contains a symlink")
             shutil.copyfile(source, stage / name)
-        return publish_staged(config, stage, version, commit, tag)
+        return publish_staged(config, stage, version, commit, tag, architecture)
 
 
 # TEST:tools/test-publish-macos.py[PublishTests.test_draft_is_verified_before_publication]
-def publish_staged(config: dict, output: Path, version: str, commit: str, tag: str) -> str:
+def publish_staged(config: dict, output: Path, version: str, commit: str, tag: str,
+                   architecture: str = "arm64") -> str:
     """Verify and publish an isolated snapshot of a signed package.
 
     Args:
@@ -218,11 +230,12 @@ def publish_staged(config: dict, output: Path, version: str, commit: str, tag: s
         version: Expected app version.
         commit: Expected full source commit.
         tag: Explicit new Git tag for this release.
+        architecture: Expected `arm64` or `universal` package architecture.
 
     Returns:
         The published release tag; failures leave a draft for manual inspection.
     """
-    files = verify_assets(config, output, version, commit)
+    files = verify_assets(config, output, version, commit, architecture)
     notes = output / "release-notes.md"
     if not notes.is_file() or notes.is_symlink():
         raise ValueError("release notes are missing or are a symlink")
@@ -230,7 +243,7 @@ def publish_staged(config: dict, output: Path, version: str, commit: str, tag: s
     repository = f"github.com/{config['repository']}"
     args = ["gh", "release", "create", tag, *(str(p) for p in files), "--repo", repository,
             "--target", config["target_branch"], "--draft", "--latest=false",
-            "--title", f"Dogr {version} macOS arm64", "--notes-file", str(notes)]
+            "--title", f"Dogr {version} macOS {architecture}", "--notes-file", str(notes)]
     if config["prerelease"]:
         args.append("--prerelease")
     signed.run(*args)
@@ -268,7 +281,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=("package", "publish"))
     parser.add_argument("--config", type=Path, help="non-secret JSON configuration (default: shared .dogr-local.json)")
-    parser.add_argument("--app", type=Path, help="ad-hoc signed release app from the build queue")
+    parser.add_argument("--app", type=Path, help="ad-hoc signed Apple Silicon release app")
+    parser.add_argument("--intel-app", type=Path, help="Intel app from the same commit; creates a Universal package")
+    parser.add_argument("--architecture", choices=("arm64", "universal"), default="arm64",
+                        help="package architecture to publish (default: arm64)")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--version", required=True)
     parser.add_argument("--commit", required=True)
@@ -279,11 +295,15 @@ def main() -> int:
         if args.operation == "package":
             if args.app is None:
                 raise ValueError("--app is required for packaging")
-            package(config, args.app, args.output, args.version, args.commit)
+            if args.architecture == "universal" and args.intel_app is None:
+                raise ValueError("Universal packaging requires --intel-app")
+            package(config, args.app, args.output, args.version, args.commit, args.intel_app)
         else:
             if not args.tag:
                 raise ValueError("--tag is required for publication")
-            print(f"Published release {publish(config, args.output, args.version, args.commit, args.tag)}")
+            if args.intel_app is not None:
+                raise ValueError("--intel-app is only used when packaging")
+            print(f"Published release {publish(config, args.output, args.version, args.commit, args.tag, args.architecture)}")
         return 0
     except (OSError, ValueError, RuntimeError, dogr_config.ConfigError, subprocess.SubprocessError) as error:
         print(f"publish-macos: {error}", file=sys.stderr)

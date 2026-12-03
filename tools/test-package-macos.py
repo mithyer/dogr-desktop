@@ -142,6 +142,23 @@ class PackageTests(unittest.TestCase):
         self.assertIn("does not contain the requested commit label", result.stderr)
         self.assertEqual(marker.read_text(), "keep")
 
+    # TEST:tools/package-macos.sh[--target]
+    def test_intel_target_has_a_separate_bundle(self):
+        """An Intel-targeted build never replaces the host bundle."""
+        self.assertEqual(self.package("--no-build", "--commit", self.commit).returncode, 0)
+        host = self.repo / "target/package/Dogr.app/marker"
+        host.write_text("keep", encoding="utf-8")
+        binary = self.repo / "target/x86_64-apple-darwin/release/dogr-app"
+        binary.parent.mkdir(parents=True)
+        binary.write_text(f"synthetic intel binary {self.label}\n", encoding="utf-8")
+        binary.chmod(0o755)
+        result = self.package("--no-build", "--commit", self.commit, "--target", "x86_64-apple-darwin")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        intel = self.repo / "target/package/x86_64-apple-darwin/Dogr.app/Contents/MacOS/dogr-app"
+        self.assertEqual(intel.read_text(encoding="utf-8"), f"synthetic intel binary {self.label}\n")
+        self.assertEqual(host.read_text(encoding="utf-8"), "keep")
+        self.assertNotEqual(self.package("--target", "x86_64-unknown-linux-gnu").returncode, 0)
+
     def test_commit_requires_an_argument(self):
         """A missing commit option value is an error rather than an unpinned build."""
         result = self.package("--commit")

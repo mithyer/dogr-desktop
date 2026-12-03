@@ -4926,6 +4926,44 @@
       ]
     },
     {
+      "name": "multiversion",
+      "version": "0.8.1",
+      "license": "MIT OR Apache-2.0",
+      "authors": [
+        "Caleb Zulawski <caleb.zulawski@gmail.com>"
+      ],
+      "crate_sha256": "eb8a68be21d0755f83bfe47e79b896cc732687cf1903f0e50585e8d6ecc53076",
+      "notices": [
+        {
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+          "origin": "Crate archive: LICENSE-APACHE"
+        },
+        {
+          "sha256": "3c92a19e541755a97e51b4c963aa4335bbf93b64574dfbc36a5636c2899f3ab9",
+          "origin": "Crate archive: LICENSE-MIT"
+        }
+      ]
+    },
+    {
+      "name": "multiversion-macros",
+      "version": "0.8.1",
+      "license": "MIT OR Apache-2.0",
+      "authors": [
+        "Caleb Zulawski <caleb.zulawski@gmail.com>"
+      ],
+      "crate_sha256": "a05e0c3c3e4edaa21d87c645852ed0b0c3663752bcc6ec43353bd6189dce35e1",
+      "notices": [
+        {
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+          "origin": "Crate archive: LICENSE-APACHE"
+        },
+        {
+          "sha256": "3c92a19e541755a97e51b4c963aa4335bbf93b64574dfbc36a5636c2899f3ab9",
+          "origin": "Crate archive: LICENSE-MIT"
+        }
+      ]
+    },
+    {
       "name": "multiversion_no_op",
       "version": "1.0.0",
       "license": "Apache-2.0 OR MIT",
@@ -8055,6 +8093,25 @@
         {
           "sha256": "b05785f9f18e6716bab63424b11454513b9943a222595b70411009202fc592b5",
           "origin": "Generic SPDX template; not a copyright attribution: MIT"
+        }
+      ]
+    },
+    {
+      "name": "target-features",
+      "version": "0.1.6",
+      "license": "MIT OR Apache-2.0",
+      "authors": [
+        "Caleb Zulawski <caleb.zulawski@gmail.com>"
+      ],
+      "crate_sha256": "c1bbb9f3c5c463a01705937a24fdabc5047929ac764b2d5b9cf681c1f5041ed5",
+      "notices": [
+        {
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+          "origin": "Crate archive: LICENSE-APACHE"
+        },
+        {
+          "sha256": "6cfe51b21bd30814a17d34967ae9372bd7ec3ea043afafbf2f0ec0fc6371d7a1",
+          "origin": "Crate archive: LICENSE-MIT"
         }
       ]
     },
@@ -35669,6 +35726,15 @@
       "    [0xFE, 0xA0],\n",
       "];\n"
     ],
+    "3c92a19e541755a97e51b4c963aa4335bbf93b64574dfbc36a5636c2899f3ab9": [
+      "Copyright 2019 Caleb Zulawski\n",
+      "\n",
+      "Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:\n",
+      "\n",
+      "The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.\n",
+      "\n",
+      "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\n"
+    ],
     "3d34610fc6b5e1b0bfe4e2f36171c2d62c28ef05cb8d704f5a0073be41a43b3d": [
       "              Apache License\n",
       "                           Version 2.0, January 2004\n",
@@ -38899,6 +38965,15 @@
       "    misrepresented as being the original software.\n",
       "\n",
       " 3. This notice may not be removed or altered from any source distribution.\n"
+    ],
+    "6cfe51b21bd30814a17d34967ae9372bd7ec3ea043afafbf2f0ec0fc6371d7a1": [
+      "Copyright 2022 Caleb Zulawski\n",
+      "\n",
+      "Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:\n",
+      "\n",
+      "The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.\n",
+      "\n",
+      "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\n"
     ],
     "6d41e05f1d54fe726997cb0334ec539f1dff50600b1d5d90462ec2b392770ced": [
       "Copyright (c) 2011 Google Inc. All rights reserved.\n",
@@ -47286,5 +47361,8 @@
       "OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\n",
       "SOFTWARE.\n"
     ]
-  }
+  },
+  "additional_targets": [
+    "x86_64-apple-darwin"
+  ]
 }

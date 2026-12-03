@@ -58,6 +58,15 @@ class PublishTests(unittest.TestCase):
                                        Path("/tmp/test.keychain"), Path("/tmp/test.p8"), "test-key-id",
                                        "test-issuer", "ABCDEFGHIJ")
 
+    # TEST:tools/publish-macos.py[package]
+    def test_package_passes_intel_app_only_when_requested(self):
+        """Universal packaging forwards the second app without reading credentials from configuration."""
+        env = {"DOGR_SIGN_IDENTITY": "test identity", "DOGR_SIGN_KEYCHAIN": "/tmp/test.keychain",
+               "ASC_KEY_PATH": "/tmp/test.p8", "ASC_KEY_ID": "test-key-id", "ASC_ISSUER_ID": "test-issuer"}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(publish.signed, "package") as helper:
+            publish.package({"team_id": "ABCDEFGHIJ"}, Path("arm"), Path("out"), "1.0.0", "a" * 40, Path("intel"))
+        self.assertEqual(helper.call_args.kwargs, {"intel_app": Path("intel")})
+
     # TEST:tools/publish-macos.py[verify_zip_paths]
     def test_rejects_unsafe_archive(self):
         """Parent-directory ZIP paths are rejected before extraction."""
@@ -117,7 +126,7 @@ class PublishTests(unittest.TestCase):
                 return ""
 
             with (mock.patch.dict(os.environ, {"GH_TOKEN": "not-a-real-token"}, clear=True),
-                  mock.patch.object(publish, "verify_assets", side_effect=lambda _c, path, _v, _s: [path / p.name for p in files]),
+                  mock.patch.object(publish, "verify_assets", side_effect=lambda _c, path, _v, _s, _a: [path / p.name for p in files]),
                   mock.patch.object(publish.signed, "run", side_effect=fake_run)):
                 self.assertEqual(publish.publish(config, root, "1.0.0", "a" * 40, "v1"), "v1")
             self.assertEqual(calls, ["create", "view", "download", "edit", "view"])
@@ -149,7 +158,7 @@ class PublishTests(unittest.TestCase):
                 return ""
 
             with (mock.patch.dict(os.environ, {"GH_TOKEN": "not-a-real-token"}, clear=True),
-                  mock.patch.object(publish, "verify_assets", side_effect=lambda _c, path, _v, _s: [path / p.name for p in files]),
+                  mock.patch.object(publish, "verify_assets", side_effect=lambda _c, path, _v, _s, _a: [path / p.name for p in files]),
                   mock.patch.object(publish.signed, "run", side_effect=fake_run)):
                 with self.assertRaises(ValueError):
                     publish.publish(config, root, "1.0.0", "a" * 40, "v1")

@@ -90,8 +90,26 @@ python3 tools/publish-macos.py package --app /path/to/Dogr.app --output /path/to
   --version 0.1.0 --commit "$FULL_COMMIT"
 ```
 
-Packaging checks the source app, inserts the reviewed offline notices, signs and notarizes the app and DMG, and
-writes a ZIP, DMG, checksums and release notes. For an explicitly authorized release, provide a narrowly scoped
+For a Universal package, first build both thin release binaries from the **same clean commit** with
+`MACOSX_DEPLOYMENT_TARGET=12.0`: the native Apple Silicon build and `cargo build --release --locked --target
+x86_64-apple-darwin -p dogr-app`. Install the target into the pinned toolchain with `rustup target add
+x86_64-apple-darwin --toolchain 1.98.1` if necessary. Within the build worktree, use
+`tools/package-macos.sh --no-build --commit "$FULL_COMMIT"` for the Apple Silicon app and
+`tools/package-macos.sh --no-build --commit "$FULL_COMMIT" --target x86_64-apple-darwin` for the Intel app.
+The latter is written separately to `target/package/x86_64-apple-darwin/Dogr.app`. Follow the external queue's build
+lock and clean-checkout rules; do not run these commands concurrently with another build in that worktree.
+
+Pass both ad-hoc signed apps to the publisher; it checks each app's full commit, version, architecture and minimum
+macOS version, verifies Intel-specific credits, and merges the binaries in a private scratch copy before signing:
+
+```sh
+python3 tools/publish-macos.py package --app /path/to/arm64/Dogr.app \
+  --intel-app /path/to/x86_64/Dogr.app --output /path/to/output \
+  --version 0.1.0 --commit "$FULL_COMMIT"
+```
+
+Packaging inserts the reviewed offline notices, signs and notarizes the app and DMG, and writes a ZIP, DMG,
+checksums and release notes. For an explicitly authorized release, provide a narrowly scoped
 `GH_TOKEN` through the environment, set `FULL_COMMIT` and `RELEASE_TAG`, and run:
 
 ```sh
@@ -99,12 +117,35 @@ python3 tools/publish-macos.py publish --output /path/to/output \
   --version 0.1.0 --commit "$FULL_COMMIT" --tag "$RELEASE_TAG"
 ```
 
+Add `--architecture universal` to the publication command when publishing a Universal package; omitting it selects
+Apple Silicon only. Universal asset filenames include `macos-universal`. The current signed workflow's hosted test
+still builds only Apple Silicon, and Intel execution on `mb17` is not yet verified; do not label this an Intel runtime
+test or publish a Universal release as fully verified until that separate test is complete.
+
 Publication snapshots the files privately, then checks both containers, their Apple tickets, signatures, expected
 team, app metadata and notices before creating a draft; it downloads and compares all assets before making the draft public. A failed draft remains for
 manual inspection. If the final state check fails, inspect GitHub before retrying: the release may already be public.
 Revoke the scoped token to stop future publishing; do not delete an existing public release without the owner's
 approval. Keep or remove private output and temporary credentials according to the owner's retention wishes. The
 separate GitHub signing test workflow continues to produce a private artifact; it does not invoke this publisher.
+
+### Universal packaging verification (2026-12-03)
+
+A clean checkout of `4b05bcff0b9079e91b2f5c323013bad92ae16719` produced separate Apple Silicon and Intel release
+apps on an Apple Silicon Mac; the Intel build is cross-compilation, not an Intel runtime test. Both inputs passed
+architecture, commit, deployment target and ad-hoc signature checks. The publisher merged them, signed both slices with
+Developer ID and obtained Apple acceptance for the app (`7b0e2838-b0f6-4be7-a755-2e7f881daa8a`) and disk image
+(`c6def9b0-04a0-41bc-b23e-c6be68f3eed5`). Both stapled tickets, all-slice signatures, matching apps, notices,
+checksums and the two minimum deployment targets passed the publisher's independent verification. The DMG SHA-256 was
+`492fcedc6e94b257c1b1f0f249640bbe06375251f36270dc0533392c5484d9d7`; the ZIP SHA-256 was
+`1bd1043ab00141041480f3e0faa04ea67b156a0a68d8bc79c0db7425e20f75f6`. The test did not install, launch or publish an
+app; its scratch assets at `/tmp/dogr-universal-notarized-3wd4ox2r` may be removed when no longer needed. An early copy of its release notes incorrectly said Intel was unsupported; the generator was fixed
+and the scratch artifact must not be published. The real Intel run on `mb17` and an actual Universal public release
+remain unverified.
+
+The Intel runtime graph adds `multiversion` 0.8.1, `multiversion-macros` 0.8.1 and `target-features` 0.1.6; their
+original crate license texts are in the inventory. Ghostty's own arm64 and x86_64 VT package reports had identical
+sets of linked native package identifiers. These checks are not a legal opinion.
 
 ## Technical assessment of the 4 decisions
 

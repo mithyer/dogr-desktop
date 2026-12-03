@@ -86,30 +86,34 @@ def check_metadata(version: str, commit: str) -> None:
 
 # Keep filenames stable and explicitly identify both architecture and source.
 # TEST:tools/test-macos-preview.py[PreviewTests]
-def asset_names(version: str, commit: str) -> tuple[str, str]:
+def asset_names(version: str, commit: str, architecture: str = "arm64") -> tuple[str, str]:
     """Choose the disk-image and archive names for one preview.
 
     Args:
         version: The Cargo package version.
         commit: The full source commit hash.
+        architecture: Either `arm64` or `universal`.
 
     Returns:
         The DMG and ZIP filenames, in that order.
     """
     check_metadata(version, commit)
-    stem = f"Dogr-{version}-{commit[:12]}-macos-arm64"
+    if architecture not in ("arm64", "universal"):
+        raise ValueError("unsupported package architecture")
+    stem = f"Dogr-{version}-{commit[:12]}-macos-{architecture}"
     return f"{stem}.dmg", f"{stem}.zip"
 
 
 # Fail before creating files if the app is stale, has another architecture, or is not ad-hoc signed.
 # TEST:tools/test-macos-preview.py[PreviewTests.test_rejects_wrong_bundle_identity]
-def verify_app(app: Path, version: str, commit: str) -> None:
+def verify_app(app: Path, version: str, commit: str, architecture: str = "arm64") -> None:
     """Verify the source, version, architecture, icon, and ad-hoc signature of a bundle.
 
     Args:
         app: The app bundle created by the existing macOS packager.
         version: The expected Cargo package version.
         commit: The expected full source commit hash.
+        architecture: Expected `arm64` or `x86_64` input architecture.
 
     Returns:
         None. A mismatch raises ValueError or a command error.
@@ -129,8 +133,10 @@ def verify_app(app: Path, version: str, commit: str) -> None:
     if not (app / "Contents/Resources/Dogr.icns").is_file():
         raise ValueError("the app icon is missing")
     binary = app / "Contents/MacOS/dogr-app"
-    if run("lipo", "-archs", str(binary)).split() != ["arm64"]:
-        raise ValueError("the preview must contain only the arm64 architecture")
+    if architecture not in ("arm64", "x86_64"):
+        raise ValueError("unsupported input architecture")
+    if run("lipo", "-archs", str(binary)).split() != [architecture]:
+        raise ValueError(f"the input app must contain only the {architecture} architecture")
     # The executable must not require a newer macOS than the bundle claims to support.
     build_info = run("vtool", "-show-build", str(binary))
     minimums = re.findall(r"^\s*minos\s+(\d+(?:\.\d+)*)\s*$", build_info, re.MULTILINE)
@@ -148,15 +154,21 @@ def verify_app(app: Path, version: str, commit: str) -> None:
 
 # Render only credits matching the checkout's reviewed dependencies and bundled assets.
 # TEST:tools/test-macos-preview.py[PreviewTests.test_package_creates_verified_assets]
-def checked_credits_page() -> str:
+def checked_credits_page(include_intel: bool = False) -> str:
     """Verify and render the offline notices for the current source checkout.
+
+    Args:
+        include_intel: Also check every Intel runtime dependency.
 
     Returns:
         A self-contained HTML page. Missing or stale notice evidence raises an exception.
     """
     root = Path(__file__).resolve().parent.parent
     inventory = third_party_credits.load_inventory(root)
-    third_party_credits.verify_inventory(inventory, root)
+    if include_intel:
+        third_party_credits.verify_inventory(inventory, root, include_intel=True)
+    else:
+        third_party_credits.verify_inventory(inventory, root)
     return third_party_credits.render_page(inventory)
 
 
