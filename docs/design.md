@@ -15,7 +15,7 @@
 | Platform | macOS first (Apple silicon); the code leaves room for Linux and Windows from the start |
 | Scope of version 1 | This computer and SSH machines, native terminal; **the chat view is only reserved, not built** (no web content, no Collie code) |
 | Build tool | **`cargo` only, no more `blaze`** (the owner's decision of 2026-11-27; the findings of the `blaze` investigation are kept below as a record). The toolchain is pinned to Rust 1.98.1 (verified to build `gpui-kit` with `gpui-fast`) |
-| Build output | `target/` stays inside the workspace and is ignored by Git; `tools/clean-target.sh` cleans it (a dry run by default), run in the background by the post-commit hook `tools/hooks/post-commit` (at most once every 12 hours; it is not a timer). The numbers are decided: 12 GB at most per `target`, 14 days idle, 3 days for scratch projects (see "Build output and cleanup rules") |
+| Build output | `target/` stays inside its workspace and is ignored by Git. On the owner's Mac, committed revisions can be built in a dedicated worktree on `Disk480` to reuse its `target/` (see "External build worktree"). `tools/clean-target.sh` cleans targets (a dry run by default); the post-commit hook runs it in the background at most once every 12 hours, not on a timer. The limits are 12 GB per `target`, 14 days idle, and 3 days for scratch projects (see "Build output and cleanup rules") |
 
 ## Goal
 
@@ -1263,6 +1263,44 @@ Build output can be recreated at any time (a cold debug build of this workspace 
 | Extra toolchains | Do not install one "just to try" and leave it; uninstall it with `rustup toolchain uninstall` when done | Each toolchain takes 0.5 to 1.8 GB |
 | The only entry point for cleaning | `tools/clean-target.sh`, a dry run by default, and it deletes only with `--apply` | Avoids deleting the wrong folder with a manual `rm -rf` |
 | When the automatic cleanup runs | After a commit: `tools/hooks/post-commit` runs `clean-target.sh --apply` in the background, at most once every 12 hours, and it neither slows down nor fails the commit; the result is logged to `clean-target.log` in the git directory (`git rev-parse --git-dir` finds it; in a submodule it is under the parent repository's `.git/modules`; the last 200 lines are kept); a run that happens while a build is in progress does not count, and the next commit tries again. It is enabled by `tools/install-hooks.sh` (which also enables the English-only check) | No timer is used: see "Why there is no timer" below |
+
+### External build worktree (owner's decision and verification, 2026-12-03)
+
+For the owner's Mac, routine builds of committed Dogr revisions use one detached build worktree on the external APFS
+volume `Disk480`. Keeping the worktree itself on the volume preserves the rule that each workspace has its own real
+`target/`, while letting successive revisions of this repository reuse that worktree's Cargo artifacts. This is not a
+shared `target/` between independent worktrees or projects, and does not change any other worktree's Cargo settings.
+
+| Item | Setup and limits |
+| --- | --- |
+| Entry point | `/Volumes/Disk480/dogr-desktop/build.sh <branch-or-commit>`; for example, pass `main` or `desktop-app-distribution`. The helper is a machine-local file **outside Git**, not a portable repository tool. |
+| Worktree and output | `/Volumes/Disk480/dogr-desktop/build-worktree`, checked out detached at the selected commit. The helper sets the Cargo target and build directories to that worktree's own `target/`, and Zig's global cache to `target/zig-global-cache`. Its local Zig 0.17.1 is also on the external disk. |
+| Inputs on the internal disk | The Git worktree still relies on the original repository's Git data. `/Volumes/Disk480/dogr-desktop/app-ios` points to the parent checkout's `app-ios` for strings, themes and the icon; the Rust toolchain and the usual Cargo source/download caches also remain on the internal disk. |
+| Safety | The helper checks the mounted volume's UUID, refuses a symlinked `target/`, a dirty build worktree or a concurrent helper invocation, resolves the selected commit, and checks Cargo's reported executable before packaging. If the volume or required inputs are missing it fails; it does not fall back to an internal target. Its lock only covers invocations of this helper: do not run other builds in the same worktree at the same time. |
+| What gets built | Only files committed in the chosen revision. Changes left uncommitted in a different worktree are **not** included. To test those on the external disk, arrange an explicit, safe copy into the build worktree without overwriting anyone's changes; do not run the helper at the same time. |
+| Other worktrees | A direct `cargo build`, `cargo clippy`, or `cargo test` in a different worktree still uses that worktree's own configured target. The helper does not intercept those commands. There is no `sccache` or parallel multi-worktree cache in this setup. |
+| Bundle | The helper packages `target/package/Dogr.app` with an ad hoc signature and does not install it. The next build replaces that test bundle. It is not a signed, notarized distribution; releases still go through `tools/release-macos.py` under rule 12. |
+
+**Verified on this Mac, 2026-12-03**, at revision `71a252a` unless noted:
+
+| Check | Result |
+| --- | --- |
+| External dependencies | `cargo test --release --locked --offline -p ghostty-sys -p dogr-theme -p dogr-hc` passed 129 tests, with 7 ignored, in about 4 minutes 7 seconds on the initial run. |
+| App and package | With those dependencies already built, the Apple Silicon release build took about 1 minute 35 seconds; the test bundle passed `codesign --verify --deep --strict`. Neither `/Applications/Dogr.app` nor the owner's running core was touched. |
+| Reuse across revisions | Switching to the code-changing commit `60449f7` rebuilt only `dogr-app` in about 17 seconds; returning to `71a252a` rebuilt only `dogr-app` in about 13 seconds. A subsequent same-revision helper run took about 1 second with no packages recompiled. These are observations on this machine, not general build-time guarantees. |
+| Disk and guard tests | `target/` was about 2.6 GiB after these tests. The helper rejected a wrong volume UUID, uncommitted worktree contents, a concurrent helper lock, and a reported executable outside the expected host path. Conflicting target/cache environment overrides were kept on the external disk. |
+| Metal toolchain | The selected `gpui-fast-apple` feature set includes `runtime_shaders`; a fresh app build succeeded while Xcode reported its separate Metal Toolchain as uninstalled. This does not verify another feature set, Intel, or a universal build. |
+| Full workspace checks | At code revision `65f1799`, `cargo fmt --check` and `cargo clippy --workspace --all-targets --locked --offline` passed without warnings, and `cargo test --workspace --locked --offline` passed 643 tests with 10 ignored. These checks ran in the external worktree; its target was about 9.5 GiB afterward. The documentation changes being checked did not change code or build inputs. |
+
+**Cleanup and rollback:** the detached build worktree does not itself receive commits, so the post-commit hook in
+another worktree does not automatically clean its `target/`. With no build running, inspect the external target using
+`sh /Volumes/Disk480/dogr-desktop/build-worktree/tools/clean-target.sh --no-default-roots --root /Volumes/Disk480/dogr-desktop/build-worktree`;
+only add `--apply` after reviewing the dry run. To retire the setup, first remove its `target/` through the cleanup
+script with an explicitly reviewed policy, then check that the worktree is clean and use Git's `worktree remove`
+rather than deleting Git metadata by hand. Do not use `worktree remove` to bypass the cleanup script for a remaining
+`target/`. Remove the machine-local helper and the `app-ios` link only when no longer needed. If Git refuses a worktree
+with initialized submodules, inspect the reason before proceeding; never delete the parent checkout or its `app-ios`
+source. Unmounting the disk stops these builds; it does not move their output to another disk.
 
 ### Cleanup rules (`tools/clean-target.sh`)
 

@@ -94,6 +94,16 @@ themes) are built in the parent repository and read from there at build time; th
     tight). Rules:
     - `target/` stays inside the workspace and is git-ignored. Never commit it, never move it elsewhere by
       `CARGO_TARGET_DIR`, never point a second project at this one's `target/`.
+    - **This Mac's external build worktree (2026-12-03):** for routine builds of committed Dogr revisions, run
+      `/Volumes/Disk480/dogr-desktop/build.sh <branch-or-commit>`. It checks the disk, serializes builds and checks out
+      the requested commit detached in `/Volumes/Disk480/dogr-desktop/build-worktree`; its own `target/` and Zig cache
+      stay on the disk and are reused when switching revisions. The machine-local helper is not tracked in Git and
+      makes an ad hoc test bundle, not a release; use rule 12 for releases. Its worktree uses Git data and shared
+      `app-ios` inputs from the original parent checkout. A missing disk must fail, not fall back to the internal disk.
+    - A direct `cargo` command in another worktree still writes to that worktree's own `target/`; the helper does not
+      move or share it. The helper builds committed files only. To test uncommitted code on the external disk, first
+      arrange a safe, explicit copy of those changes into the external worktree without losing anyone's changes, and
+      never run it concurrently with the helper. See `docs/design.md`, "External build worktree" for limits and cleanup.
     - Throw-away experiments (spikes, reproductions, comparisons) live in `/tmp/dogr-<name>/`, never inside the
       repository and never in the reference clones; the cleanup finds them by that name.
     - Do not install extra toolchains "for a try" and leave them: this project uses the one in
