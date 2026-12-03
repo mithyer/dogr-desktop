@@ -1,6 +1,6 @@
 # Direct distribution via dogr.dev: plan and decisions
 
-> Status on 2026-12-03: **the public repository exists, and an Apple Silicon preview was built and verified as a private GitHub Actions artifact**. Public publication is blocked pending third-party credits and source review. The preview is ad-hoc signed and not notarized; Intel verification, the signed Universal release, automatic updates, and `dogr.dev` changes remain future work.
+> Status on 2026-12-03: **the public repository exists, and an Apple Silicon preview was built and verified as a private GitHub Actions artifact**. Offline third-party notices and source information have since been added; a credited public preview has not yet been published. The owner accepted the unresolved Apple SDK-derived binding question for this preview. The preview is ad-hoc signed and not notarized; Intel verification, the signed Universal release, automatic updates, and `dogr.dev` changes remain future work.
 
 On 2026-12-02, the owner decided to distribute Dogr Desktop directly from `dogr.dev` rather than through the Mac App Store (see [mac-app-store.md](mac-app-store.md) for the paused MAS assessment). Direct distribution uses `Developer ID Application` signing, Hardened Runtime, and Apple notarization, avoiding App Sandbox restrictions on `hc`, system `ssh`, `~/.ssh`, `launchctl`, local shells, and `hc update`.
 
@@ -38,22 +38,34 @@ The owner approved a first, explicitly labelled **Apple Silicon preview**, befor
 | Workflow | `.github/workflows/macos-arm64-preview.yml` uses GitHub's `macos-26` runner, pinned Actions, the project's Rust and Zig versions, and a maximum of two Cargo jobs. A push to `publish/arm64-preview-*` needs `[publish-preview]` in its commit message; manual dispatch becomes available after the workflow reaches the default branch. It can build and save a private Actions artifact without a publication token. |
 | Build inputs | The desktop commit itself contains the text, icon, themes, and parity fixtures; no checkout of `mithyer/herdogr` is needed. Their initial snapshot came from parent commit `67dbb023a349f7a9d3e737e9c99facad55cf2d57`. Keep the snapshots and fixtures in sync with reviewed shared changes; updates are not automatic. |
 | Credentials | The private desktop repository needs only `DOGR_PUBLISH_TOKEN` (fine-grained access to `mithyer/dogr-desktop-publish`, Contents read/write). The default Actions token reads the private desktop checkout; no parent-repository read token is needed. Never print, commit, or paste token values into a conversation. |
-| Third-party credits | **Not ready for public distribution.** `NOTICE` requires a credits page showing the theme license, but the current preview package does not provide one. The normal Apple Silicon app dependency graph also includes `option-ext` 0.2.0 under MPL-2.0; review the required license notices and source availability before publishing. An initial `cargo-about` scan found some packaged crates omit their license files and fall back to generic copyright placeholders, so that scan is not a complete credits page. Ghostty's `deps/libghostty-vt-third-party.json` separately reports Highway, simdutf, translate_c, uucode and Wuffs as potentially linked across its supported targets; a Rust-only scan does not cover them. |
-| Packages | `tools/macos-preview.py` verifies the exact source commit, release profile, icon, ad-hoc signature, `arm64` architecture, and executable minimum OS against macOS 12. It makes a DMG, ZIP, and SHA-256 checksums. Each GitHub run and attempt gets a distinct prerelease tag. |
-| Safe publication | The `check-credits` command and the publisher both currently **refuse public publication** until third-party credits and source availability are reviewed. The workflow saves the private Actions artifact before that check and before reading the publication token. Once the guard is replaced by a completed review, the helper is designed to create a private draft, check its prerelease flag and asset names, download and hash every asset, then publish with `--latest=false`. A failed upload or check leaves a draft; the private Actions artifact is retained for seven days. |
-| Local checks | `python3 tools/test-macos-preview.py` passed 11 isolated tests, including the credits gate; `actionlint` and `pyright` passed. A real existing ad-hoc `arm64` app was packaged into a 15,274,830-byte DMG and a 13,783,889-byte ZIP and verified without launching or installing it. |
+| Third-party credits | `resources/third-party-notices.json` records 433 locked Cargo crate versions (including build-time dependencies), 12 native or asset references and 280 deduplicated original notice texts. Each of the 52 initial generic SPDX fallbacks also has package-specific evidence; native Ghostty dependencies, iTerm themes, Lucide icons, the bundled font and upstream herdr notices are included. The page identifies the exact MPL source archives. Some listed upstream/build-time references are not necessarily shipped. |
+| Packages | `tools/macos-preview.py` verifies the exact source commit, release profile, icon, ad-hoc signature, `arm64` architecture, and executable minimum OS against macOS 12. It places the same offline `Third-Party-Notices.html` beside and inside a temporary app copy, signs and verifies that copy again, and makes a DMG, ZIP, and SHA-256 checksums. Each GitHub run and attempt gets a distinct prerelease tag. |
+| Safe publication | `check-credits` and the publisher refuse stale or incomplete inventory: they check the Cargo lockfile, workspace manifests, native build inputs, Ghostty gitlink, bundled asset contents and license files, runtime dependency graph, original notice digests and exact MPL source hashes. Before creating a draft, the publisher also inspects both archive formats and verifies the DMG app signature. The workflow saves a private artifact before reading the publication token. A draft becomes public with `--latest=false` only after every uploaded asset is downloaded and hashed; a failed upload or check leaves the draft for inspection. |
+| Local checks | `python3 tools/test-macos-preview.py` passed 13 isolated tests and `python3 tools/test-third-party-credits.py` passed 9, including missing, altered and stale notices and changed or linked assets. A previously downloaded ad-hoc `arm64` app was packaged in scratch with matching offline notices: a 16,022,201-byte DMG and a 14,245,962-byte ZIP. The DMG was inspected read-only and detached; the extracted ZIP app passed strict signature verification. Neither app was launched or installed. |
 | Hosted build | On 2026-12-03, [run 47055236469](https://github.com/mithyer/dogr-desktop/actions/runs/47055236469) built commit `e4f9255eb5f82fa5d6edcc99c445db6a420be399` without a publication token; the optimized build took 17 minutes 23 seconds. It uploaded a private artifact, then intentionally failed at the credits gate. The artifact expires at 07:25 UTC on 2026-12-10. No public release was created and publication credentials remain untested. |
 | Hosted package verification | The downloaded DMG (15,298,363 bytes) and ZIP (13,797,106 bytes) matched `SHA256SUMS`. The ZIP passed its integrity check and contained no raw `.rs`, `.csv`, `.toml` or `.py` source files. The extracted app and the read-only mounted DMG passed strict signature verification; their executable was the same `arm64` binary, required macOS 12.0, and identified the exact commit and release profile. The DMG had the expected Applications link and was detached after inspection. The app was not launched or installed. |
 
-On 2026-12-03, the public `https://crates.io/api/v1/crates/option-ext/0.2.0/download` archive was reachable and its
-SHA-256 `04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d` matched the locked `option-ext`
-checksum. That is evidence for one source location, not a conclusion that every license condition has been met or that
-the archive will remain available. Ghostty's own
-`zig build lib-vt-packages -Demit-lib-vt -Dtarget=aarch64-macos -Doptimize=ReleaseFast` report was also run under the
-external build lock. It recorded linked paths from the `pkg/highway`, `pkg/simdutf`, and `pkg/wuffs` packages;
-their license texts and any other linked resources still need review. Ghostty's root package metadata lists additional
-projects, but a root package being reachable does not by itself prove that every project it names was linked. The
-scratch report is `/tmp/dogr-libvt-report-yhyv_ppj/lib-vt-packages.json`; it can be removed after the audit. The
+On 2026-12-03, the exact public `option-ext` 0.2.0 source archive and build-only `cbindgen` 0.28.0 archive were
+downloaded and their SHA-256 hashes matched `Cargo.lock`; their URLs, hashes and MPL text appear in the offline page.
+This establishes the source locations at the time checked, not a guarantee of permanent availability or legal clearance.
+Ghostty's own `zig build lib-vt-packages -Demit-lib-vt -Dtarget=aarch64-macos -Doptimize=ReleaseFast` report was run
+under the external build lock. Its linked package paths, the pinned Ghostty package metadata, and original license
+files informed the native notices. The root package list alone does not prove every listed project is linked.
+
+The owner explicitly chose to publish this preview after adding the notices despite an unresolved question: the
+[objc2 upstream license explanation](https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md)
+states that some bindings are derived from Apple SDKs and that their redistribution terms are uncertain. This is not a
+finding of a violation or legal approval. The offline page repeats the uncertainty and links to the original text.
+
+When dependencies, build features, native inputs, bundled assets, or their licenses change, review the target-specific Cargo graph
+and Ghostty's linked dependencies again, obtain original notices and exact applicable source archives, update the
+inventory and its input fingerprints, and run `python3 tools/test-third-party-credits.py` plus
+`python3 tools/macos-preview.py check-credits` after Cargo has fetched the locked dependencies. Do not merely change
+hashes to bypass a failed check. The original `cargo-about` 0.9.3 report needed upstream follow-up for 52 generic
+fallbacks; generic SPDX templates alone do not identify copyright holders.
+
+The scratch audit is under `/tmp/dogr-license-audit-6q1rfw00`, the linked-package report under
+`/tmp/dogr-libvt-report-yhyv_ppj`, and the credited scratch package under `/tmp/dogr-credited-preview-cxtjs8is`. The
 downloaded private artifact is under `/tmp/dogr-github-preview-47055236469-euphv2uh`; the ZIP extraction and the now
 detached mount point are `/tmp/dogr-gh-zip-extract-d61lzc_9` and `/tmp/dogr-gh-dmg-mount-pbrg2xzj`. These scratch
 paths can be removed when no longer needed.

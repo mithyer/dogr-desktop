@@ -16,9 +16,13 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
+
+import third_party_credits
 
 
 # A release must go only to the owner's public distribution repository.
@@ -142,6 +146,20 @@ def verify_app(app: Path, version: str, commit: str) -> None:
         raise ValueError("the preview must use the expected ad-hoc signature")
 
 
+# Render only credits matching the checkout's reviewed dependencies and bundled assets.
+# TEST:tools/test-macos-preview.py[PreviewTests.test_package_creates_verified_assets]
+def checked_credits_page() -> str:
+    """Verify and render the offline notices for the current source checkout.
+
+    Returns:
+        A self-contained HTML page. Missing or stale notice evidence raises an exception.
+    """
+    root = Path(__file__).resolve().parent.parent
+    inventory = third_party_credits.load_inventory(root)
+    third_party_credits.verify_inventory(inventory, root)
+    return third_party_credits.render_page(inventory)
+
+
 # Build both download formats in a private scratch directory; never alter an existing output.
 # TEST:tools/test-macos-preview.py[PreviewTests.test_package_creates_verified_assets]
 def package(app: Path, output: Path, version: str, commit: str) -> None:
@@ -157,6 +175,7 @@ def package(app: Path, output: Path, version: str, commit: str) -> None:
         None. Existing output files and unverified apps are never replaced.
     """
     verify_app(app, version, commit)
+    credits = checked_credits_page().encode("utf-8")
     dmg_name, zip_name = asset_names(version, commit)
     output.mkdir(parents=True, exist_ok=True)
     if any(output.iterdir()):
@@ -165,13 +184,20 @@ def package(app: Path, output: Path, version: str, commit: str) -> None:
     with tempfile.TemporaryDirectory(prefix="dogr-macos-preview-", dir="/tmp") as temp:
         staging = Path(temp) / "image"
         staging.mkdir()
-        # ditto keeps the code signature and bundle metadata intact in the image.
-        run("ditto", str(app), str(staging / "Dogr.app"))
-        run("codesign", "--verify", "--deep", "--strict", str(staging / "Dogr.app"))
+        staged_app = staging / "Dogr.app"
+        run("ditto", str(app), str(staged_app))
+        # Adding a bundled notice changes signed resources, so sign and verify the copy again.
+        bundled = staged_app / "Contents/Resources" / third_party_credits.CREDITS_NAME
+        bundled.write_bytes(credits)
+        shutil.copyfile(bundled, staging / third_party_credits.CREDITS_NAME)
+        run("codesign", "--force", "--deep", "--sign", "-", str(staged_app))
+        verify_app(staged_app, version, commit)
         (staging / "Applications").symlink_to("/Applications")
         run("hdiutil", "create", "-volname", "Dogr", "-srcfolder", str(staging), "-format", "UDZO", str(dmg))
         run("hdiutil", "verify", str(dmg))
-        run("ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", str(app), str(archive))
+        # ZIP users also receive the readable notice beside the app, without the DMG-only shortcut.
+        (staging / "Applications").unlink()
+        run("ditto", "-c", "-k", "--sequesterRsrc", str(staging), str(archive))
         run("unzip", "-tq", str(archive))
     (output / "SHA256SUMS").write_text(
         "".join(f"{sha256(path)}  {path.name}\n" for path in (dmg, archive)), encoding="utf-8"
@@ -185,23 +211,61 @@ def package(app: Path, output: Path, version: str, commit: str) -> None:
         "and automatic application updates are not available yet.\n\n"
         f"Version: `{version}`  \nSource commit: `{commit}`\n\n"
         "Verify the downloaded DMG or ZIP against `SHA256SUMS`. A checksum detects transfer "
-        "errors but does not replace a trusted developer signature.\n",
+        "errors but does not replace a trusted developer signature.\n\n"
+        "Third-party notices and source information are included in `Third-Party-Notices.html` "
+        "beside and inside the application.\n",
         encoding="utf-8",
     )
 
 
-# Keep the missing credits and source-availability review from being bypassed by a direct publish call.
-# TEST:tools/test-macos-preview.py[PreviewTests.test_publication_is_blocked_until_credits_are_ready]
+# A direct publication call and the hosted gate both require current, complete offline notices.
+# TEST:tools/test-macos-preview.py[PreviewTests.test_publication_rejects_stale_credits]
 def check_publication_credits() -> None:
-    """Reject public publication until third-party credits and source availability are reviewed.
+    """Reject publication when reviewed credits or their source inputs no longer match.
 
     Returns:
-        Nothing yet; the check always fails until the required credits are implemented.
-
-    Raises:
-        ValueError: The public distribution credits and license review are incomplete.
+        Nothing. Missing or stale credits raise an exception before any token or draft is used.
     """
-    raise ValueError("public preview is blocked until third-party credits and source availability are reviewed")
+    checked_credits_page()
+
+
+# Check the actual ZIP and read-only DMG, not just the source inventory, before creating a draft.
+# TEST:tools/test-macos-preview.py[PreviewTests.test_rejects_missing_packaged_credits]
+def verify_packaged_credits(dmg: Path, archive: Path, version: str, commit: str) -> None:
+    """Verify both download formats contain the same current notices and a signed DMG app.
+
+    Args:
+        dmg: The disk image to inspect without modifying it.
+        archive: The ZIP file to inspect without extracting it.
+        version: The expected application version.
+        commit: The expected full source commit hash.
+
+    Returns:
+        Nothing. Missing or altered notices and invalid app signatures raise an exception.
+    """
+    expected = checked_credits_page().encode("utf-8")
+    name = third_party_credits.CREDITS_NAME
+    bundled = f"Dogr.app/Contents/Resources/{name}"
+    try:
+        with zipfile.ZipFile(archive) as contents:
+            # Duplicate ZIP names are ambiguous across extractors, so do not accept them.
+            for path in (name, bundled):
+                if contents.namelist().count(path) != 1 or contents.read(path) != expected:
+                    raise ValueError(f"the ZIP is missing or has altered credits: {path}")
+    except (zipfile.BadZipFile, KeyError) as error:
+        raise ValueError("the ZIP is missing valid third-party credits") from error
+    with tempfile.TemporaryDirectory(prefix="dogr-preview-verify-", dir="/tmp") as temp:
+        mount = Path(temp) / "image"
+        mount.mkdir()
+        run("hdiutil", "verify", str(dmg))
+        run("hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", str(mount), str(dmg))
+        try:
+            if (mount / name).read_bytes() != expected or (mount / bundled).read_bytes() != expected:
+                raise ValueError("the DMG is missing or has altered third-party credits")
+            verify_app(mount / "Dogr.app", version, commit)
+        finally:
+            # This is our own read-only scratch mount; never detach an owner's disk.
+            run("hdiutil", "detach", str(mount))
 
 
 # Verify local checksums and then redownload every draft asset before making it public.
@@ -220,7 +284,7 @@ def publish(output: Path, version: str, commit: str, run_id: str, attempt: str) 
         The newly published release tag. A failed verification leaves a draft.
 
     Raises:
-        ValueError: Publication is blocked until the credits and license review are complete.
+        ValueError: Publication is blocked when credits, assets or metadata fail verification.
     """
     # This guard runs before a token is read or a GitHub draft is created.
     check_publication_credits()
@@ -234,6 +298,8 @@ def publish(output: Path, version: str, commit: str, run_id: str, attempt: str) 
     expected_sums = "".join(f"{sha256(path)}  {path.name}\n" for path in files[:2])
     if files[2].read_text(encoding="utf-8") != expected_sums or not notes.is_file():
         raise ValueError("preview assets or checksums do not match")
+    # Do not let a direct caller publish an older, uncredited package with fresh checksums.
+    verify_packaged_credits(files[0], files[1], version, commit)
     tag = f"v{version}-arm64-preview.{run_id}.{attempt}"
     # A draft is not visible publicly while GitHub receives or verifies its assets.
     run(
@@ -278,7 +344,7 @@ def main() -> int:
         # The hosted build can save a private artifact before checking whether public release is safe.
         if options.operation == "check-credits":
             check_publication_credits()
-            print("Third-party credits are ready for public distribution.")
+            print("Third-party credits match the reviewed inputs.")
             return 0
         if options.output is None or options.version is None or options.commit is None:
             raise ValueError("--output, --version and --commit are required")

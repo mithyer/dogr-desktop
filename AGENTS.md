@@ -154,8 +154,11 @@ The reserved Collie JS core and pane page are not built or committed here.
     `python3 tools/test-release-macos.py`; `shellcheck -s sh tools/*.sh tools/hooks/*` covers the bundle script.
     A specifically authorized public preview instead follows `.github/workflows/macos-arm64-preview.yml` and
     `docs/direct-release.md`; it is ad-hoc signed, not notarized, and never replaces the installed application.
-    The workflow may save a private build artifact, but public publication remains blocked until the third-party
-    credits and license review are complete; do not bypass `check-credits`.
+    The workflow saves a private build artifact before attempting publication. Public previews include the offline
+    `Third-Party-Notices.html` beside and inside the app; `tools/third_party_credits.py` checks the reviewed inventory in
+    `resources/third-party-notices.json` against locked dependencies, native build inputs and bundled licenses. Do not
+    bypass `check-credits`: review and update the notices when those inputs change. The owner accepted the unresolved
+    Apple SDK-derived binding question for the first preview; this is not legal clearance (see `docs/direct-release.md`).
 
 ## Safety when testing
 

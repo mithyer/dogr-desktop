@@ -1487,20 +1487,26 @@ build inputs remain in private repositories, though the app contains its interfa
 `.github/workflows/macos-arm64-preview.yml` pins its Actions, builds the checked-in desktop input snapshots on
 `macos-26`, and needs only the separately scoped publication secret. `tools/macos-preview.py` checks
 the app identity, `arm64` architecture, minimum OS, icon and ad-hoc signature, then creates a DMG, ZIP and SHA-256
-checksums. Once the credits guard is cleared, it is designed to upload to a draft prerelease, redownload and hash every
-asset, and only then publish it without marking it as the latest release. A failed upload or check leaves a draft and,
-once built, a private Actions artifact.
-The workflow can save a private Actions artifact without a publication token. It then stops at `check-credits`, and a
-direct publisher call stops at the same guard: the required third-party credits page is absent, and the existing
-MPL-2.0 dependency's source and notice requirements still need review. See `docs/direct-release.md`.
+checksums. `resources/third-party-notices.json` stores the original notices and exact MPL source locations for the
+reviewed arm64 dependency graph, native libraries and bundled assets. `tools/third_party_credits.py` checks those
+against the current lockfile, workspace manifests, Ghostty submodule, native build inputs and license files; it renders
+a self-contained page beside and inside the app. The temporary app is signed and verified again after the page is added.
+The publisher verifies both archives' notices and the DMG app before creating a draft, redownloads and hashes every
+asset, and only then publishes the prerelease without marking it latest. A failed upload or check leaves a draft and,
+once built, a private Actions artifact. Do not bypass a stale-credits failure: review updated dependencies and notices.
+The owner chose to proceed with this preview despite an upstream question about Apple SDK-derived bindings; that
+choice is not legal clearance. See `docs/direct-release.md`.
 
-**Verified:** 11 isolated `tools/test-macos-preview.py` tests, `pyright` and `actionlint` passed. On 2026-12-03,
-GitHub run `47055236469` built commit `e4f9255eb5f82fa5d6edcc99c445db6a420be399`, saved a private artifact, then
-intentionally stopped at the credits guard. Its downloaded DMG and ZIP passed checksums, `arm64`, macOS 12.0, exact
-commit, release profile and strict ad-hoc signature checks; the mounted DMG was detached, and no app was launched or
-installed. **Not yet verified:** the scoped publication credentials and a public release. The preview is not notarized,
-and Gatekeeper may block it. Disable the workflow and revoke its scoped secrets to stop publication; do not remove
-public assets without the owner's approval. Details, cleanup, the input snapshot origin, and the remaining
+**Verified:** 13 isolated `tools/test-macos-preview.py` tests and 9 `tools/test-third-party-credits.py` tests passed.
+The latter also reject changed or linked bundled assets. With the external build lock held and parent `app-ios/` reads
+denied, the unchanged Rust inputs at `4d839ab` passed workspace clippy without warnings and 646 tests with 10 ignored;
+the previous external checkout was restored. A scratch DMG and ZIP made from the earlier GitHub app both contained matching offline notices; the ZIP app passed
+strict signature verification and the read-only DMG was detached. No app was launched or installed. Earlier, GitHub
+run `47055236469` built commit `e4f9255eb5f82fa5d6edcc99c445db6a420be399`, saved a private artifact, then intentionally
+stopped at the earlier credits guard. Its downloaded assets passed architecture, version, commit and signature checks.
+**Not yet verified:** the scoped publication credentials and a public release. The preview is not notarized, and
+Gatekeeper may block it. Disable the workflow and revoke its scoped secrets to stop publication; do not remove public
+assets without the owner's approval. Details, cleanup, input origin, unresolved license question and remaining
 Universal/signing/website work are in `docs/direct-release.md`.
 
 ## blaze investigation (2026-11-27, reading documents plus a trial on this machine; kept as a record, the project has decided not to use it any more)
