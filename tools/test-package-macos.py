@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Exercise the low-level macOS packager in scratch Git worktrees without signing a real app.
+
+Run: python3 tools/test-package-macos.py
+"""
+
+import os
+from pathlib import Path
+import plistlib
+import subprocess
+import tempfile
+import unittest
+
+
+# Use the tracked packager but direct every input and output to a scratch checkout.
+PACKAGER = Path(__file__).resolve().with_name("package-macos.sh")
+
+
+class PackageTests(unittest.TestCase):
+    """Verify profile selection and explicit commit checks without touching installed apps."""
+
+    def setUp(self):
+        """Create a clean Git checkout, fake signing tools and two fake executable profiles."""
+        self.temp = tempfile.TemporaryDirectory(prefix="dogr-package-test-", dir="/tmp")
+        self.base = Path(self.temp.name)
+        self.repo = self.base / "worktree"
+        self.repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        manifest = self.repo / "crates/dogr-app/Cargo.toml"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text('[package]\nname = "dogr-app"\nversion = "0.1.0"\n', encoding="utf-8")
+        (self.repo / ".gitignore").write_text("target/\n", encoding="utf-8")
+        self.git("add", ".")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "first")
+        self.commit = self.git("rev-parse", "HEAD")
+        self.label = self.git("rev-parse", "--short=6", "HEAD")
+        for profile in ("debug", "release"):
+            binary = self.repo / "target" / profile / "dogr-app"
+            binary.parent.mkdir(parents=True)
+            binary.write_text(f"synthetic {profile} binary {self.label}\n", encoding="utf-8")
+            binary.chmod(0o755)
+        self.bin = self.base / "bin"
+        self.bin.mkdir()
+        for name in ("codesign", "plutil"):
+            tool = self.bin / name
+            tool.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            tool.chmod(0o755)
+        self.env = os.environ.copy()
+        self.env.update(DOGR_PACKAGE_WORKTREE=str(self.repo), PATH=f"{self.bin}:{self.env['PATH']}")
+
+    def tearDown(self):
+        """Remove only this test's scratch directory."""
+        self.temp.cleanup()
+
+    def git(self, *args):
+        """Run Git in the scratch checkout and return its trimmed output.
+
+        Args:
+            *args: Arguments to Git.
+
+        Returns:
+            The command's standard output.
+        """
+        result = subprocess.run(["git", *args], cwd=self.repo, capture_output=True, text=True, check=True)
+        return result.stdout.strip()
+
+    def package(self, *args):
+        """Run the real packaging shell script with isolated inputs and stubbed signing.
+
+        Args:
+            *args: Command-line options passed to the packager.
+
+        Returns:
+            The completed process, including its output and exit status.
+        """
+        return subprocess.run(["sh", str(PACKAGER), *args], cwd=self.base, env=self.env,
+                              capture_output=True, text=True, check=False)
+
+    def test_debug_and_release_read_the_correct_binary(self):
+        """Each profile records the selected commit and uses its own binary."""
+        for profile, extra in (("debug", ["--debug"]), ("release", [])):
+            result = self.package("--no-build", "--commit", self.commit, *extra)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            app = self.repo / "target/package/Dogr.app/Contents"
+            info = plistlib.loads((app / "Info.plist").read_bytes())
+            self.assertEqual(info["DogrGitCommit"], self.label)
+            self.assertEqual(info["DogrGitCommitFull"], self.commit)
+            self.assertEqual(info["DogrBuildProfile"], profile)
+            self.assertEqual((app / "MacOS/dogr-app").read_text(), f"synthetic {profile} binary {self.label}\n")
+
+    def test_wrong_or_dirty_commit_never_replaces_bundle(self):
+        """A mismatching or dirty checkout is rejected before an old bundle is touched."""
+        self.assertEqual(self.package("--no-build", "--commit", self.commit).returncode, 0)
+        marker = self.repo / "target/package/Dogr.app/marker"
+        marker.write_text("keep", encoding="utf-8")
+        (self.repo / "uncommitted").write_text("dirty", encoding="utf-8")
+        result = self.package("--no-build", "--commit", self.commit)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("does not match a clean checkout", result.stderr)
+        self.assertEqual(marker.read_text(), "keep")
+        (self.repo / "uncommitted").unlink()
+        (self.repo / "change").write_text("new", encoding="utf-8")
+        self.git("add", "change")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "second")
+        result = self.package("--no-build", "--commit", self.commit)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("does not match a clean checkout", result.stderr)
+        self.assertEqual(marker.read_text(), "keep")
+
+    def test_stale_binary_is_refused_before_replacement(self):
+        """A pinned checkout must not wrap a binary lacking its commit label."""
+        self.assertEqual(self.package("--no-build", "--commit", self.commit).returncode, 0)
+        marker = self.repo / "target/package/Dogr.app/marker"
+        marker.write_text("keep", encoding="utf-8")
+        (self.repo / "target/release/dogr-app").write_text("stale binary", encoding="utf-8")
+        result = self.package("--no-build", "--commit", self.commit)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("does not contain the requested commit label", result.stderr)
+        self.assertEqual(marker.read_text(), "keep")
+
+    def test_commit_requires_an_argument(self):
+        """A missing commit option value is an error rather than an unpinned build."""
+        result = self.package("--commit")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--commit needs a commit", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

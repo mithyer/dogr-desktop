@@ -35,7 +35,7 @@ Every other feature of the iOS app is wanted on the desktop; when one is not cle
 Cargo.toml, rust-toolchain.toml   # one workspace; Rust 1.98.1; Zig 0.17.1 builds libghostty (ghostty-sys); tools/install-zig.sh puts it in tools/zig/ and .cargo/config.toml points ZIG there
 vendor/ghostty/                   # git submodule (ghostty-org/ghostty, shallow, tag vt-1.0.2 = libghostty-vt 1.0.2; herdr-app is still on an older commit, so vt.rs is ported by hand); clone with --recursive
 docs/design.md                    # design, decisions, verification results, cleanup rules, rollback and risks (English; keep it current, see rule 11)
-tools/                            # clean-target.sh (+ test): cleanup of build output, run by the post-commit hook, see rule 10; install-zig.sh: the project-local Zig 0.17.1 (SHA-256 checked, `tools/zig/` is git-ignored); release-macos.py: the macOS release ("rl", see rule 12) with package-macos.sh (the bundle step) and test-release-macos.py; pi-render-cost.mjs: manual measurement of what one render of the pi agent costs with a long transcript (docs/design.md, "Lag with a long transcript")
+tools/                            # clean-target.sh (+ test): cleanup of build output, run by the post-commit hook, see rule 10; install-zig.sh: the project-local Zig 0.17.1 (SHA-256 checked, `tools/zig/` is git-ignored); build-external-macos.py (+ test): the owner's external build queue, see rule 10; release-macos.py: the macOS release ("rl", see rule 12) with package-macos.sh (the bundle step) and test-release-macos.py; pi-render-cost.mjs: manual measurement of what one render of the pi agent costs with a long transcript (docs/design.md, "Lag with a long transcript")
 crates/dogr-app/                  # the binary: window, three-column screen (machines, spaces, terminal), settings page with the interface scale and the terminal text size, and the remembered window size (settings.rs, settings_panel.rs; the size is noted in ui/chrome_area.rs), the theme drop-down with its colour strips and Light/Dark boxes (theme_picker.rs), the pop-up control every panel opens in and the hint bubble that takes no click (pop_window.rs), the colours, delay and cut-text test of the hover hints (hover_tip.rs) and their wiring for buttons and for cut text (ui/hover_area.rs), the install page that stands in for the terminal while no herdr-core can be used (setup.rs: the plain data, ui/setup_area.rs: the page, its installer and the file chooser), the "Update now" of the settings' herdr-core section: ui/core_update_area.rs, the plan of the agent dots on a machine card (agent_dots.rs; the rows are as long as the card is wide) and the status dot with its blinking working form and dimmed idle form (status_dot.rs); the note "another window sets this terminal's size" as plain data (size_note.rs: when a difference between the core's size and this window's grid has lasted long enough to show); the find bar of a pane (find.rs: the line that counts the matches, as plain data; ui/find_area.rs: the bar, its text field and its keys); local notifications: the rules and the memory of each agent pane as plain data (notify.rs) and the once-a-second look that posts them (ui/notify_area.rs); machine groups as plain data (groups.rs: groups, listings, machine pictures, merged lists) with their windows and the merged list's drawing (ui/groups_area.rs); the memory of finished-but-unseen agents (unseen.rs); the pane chosen when the window was closed, kept in `workspace.json` and brought back at the next start (choice.rs: when to keep and when to wait; model.rs `Model::restore`; ui/choice_area.rs: the wiring, which also keeps the pane chosen last in each card, `Store::set_last_pane`, so that a card's click goes back to it); the cards, urgency list and git lines of the workspace column as plain data (workspaces.rs) and their drawing and pop-ups (ui/spaces_area.rs); what the header plus and the card plus offer, as plain data (menu.rs), and their two pop-ups (ui/new_area.rs); moving cards and tab groups by hand: the rules (reorder.rs) and the drag wiring (ui/drag_area.rs); the split layout rules, swapping two panes included (split.rs), and the terminal column that draws them with the two split buttons, each pane's top line with the buttons that show while the pointer is on it: swap, float, split right, split down, close, and the sets of a floating window, and the right-click menu of a pane with the same buttons (ui/terminal_area.rs); the big preview of a clicked terminal picture (ui/preview_area.rs); changing a workspace's folder: what the page offers and accepts as plain data (folder.rs), the page and the person's folder laid over every world (ui/folder_area.rs; kept in workspace.json, never written to the core's layout document); the top edge of the window: the see-through title bar, the 28 px strip with the window buttons' room, the app icon, "Dogr" and the settings gear, and the window drag (ui/chrome_area.rs); floating terminals: a pane lifted into a window over the pane area, or a quick-command terminal started from the bar (ui/float_area.rs; the quick commands list in quick.rs, its edit dialog in quick_panel.rs, the built-in lazygit and yazi with their installed-check and install scripts in tools.rs); the pictures of the programs (icons.rs, assets/program-icons: herdr-app's SVG files, drawn as mask or image, squared when served); Dogr's own names, order and splits in `workspace.json` (store.rs); texts from strings.csv
 crates/ghostty-sys/               # generated bindings to libghostty-vt (build.rs runs Zig on vendor/ghostty; from herdr-app)
 crates/dogr-theme/                # themes: herdr-app's colour code (from herdr-app), the named colours, and the catalog of the shipped themes (embedded by build.rs, no GPUI)
@@ -94,16 +94,22 @@ themes) are built in the parent repository and read from there at build time; th
     tight). Rules:
     - `target/` stays inside the workspace and is git-ignored. Never commit it, never move it elsewhere by
       `CARGO_TARGET_DIR`, never point a second project at this one's `target/`.
-    - **This Mac's external build worktree (2026-12-03):** for routine builds of committed Dogr revisions, run
-      `/Volumes/Disk480/dogr-desktop/build.sh <branch-or-commit>`. It checks the disk, serializes builds and checks out
-      the requested commit detached in `/Volumes/Disk480/dogr-desktop/build-worktree`; its own `target/` and Zig cache
-      stay on the disk and are reused when switching revisions. The machine-local helper is not tracked in Git and
-      makes an ad hoc test bundle, not a release; use rule 12 for releases. Its worktree uses Git data and shared
-      `app-ios` inputs from the original parent checkout. A missing disk must fail, not fall back to the internal disk.
-    - A direct `cargo` command in another worktree still writes to that worktree's own `target/`; the helper does not
-      move or share it. The helper builds committed files only. To test uncommitted code on the external disk, first
-      arrange a safe, explicit copy of those changes into the external worktree without losing anyone's changes, and
-      never run it concurrently with the helper. See `docs/design.md`, "External build worktree" for limits and cleanup.
+    - **Configured build worktree (2026-12-03):** the shared, ignored `.dogr-local.json` in the primary worktree
+      selects the build root; `.dogr-local.example.json` is the tracked template. On this Mac the root is
+      `/Volumes/Disk480/dogr-desktop`; a local disk is allowed too. `build.sh [branch]` queues a debug build of the
+      caller's branch by default, `--release` selects release, and `--commit <hash>` selects an ancestor of that
+      branch. It snapshots the full commit; `--status`, `--wait <job-id>`, `--cancel <job-id>`, and `--resume` manage
+      jobs. A single detached build worktree reuses its own `target/` and Zig cache. Apps use separate stable paths
+      per branch and profile, plus a full-commit subfolder only for explicit pins; a repeat replaces that app, while
+      each job keeps its own log. These ad hoc bundles are not public releases. Use rule 12 for releases. The tracked
+      sources are `tools/build-external-macos.py`, `tools/dogr_config.py` and `tools/package-macos.sh`; their installed
+      copies and launcher live outside the build worktree so older commits can still be built. The worktree uses Git
+      data and `app-ios` inputs from the original parent checkout. An unmounted `/Volumes` path must fail, not fall back.
+    - The queue does not intercept direct `cargo` or Git commands in other worktrees. Direct `cargo` commands still
+      use their own worktree's target. To test uncommitted code externally, arrange a safe, explicit copy without
+      losing anyone's changes, and never run it concurrently with the queue. An interrupted build can leave a lock;
+      inspect the process and child builds before any manual recovery. Preserved bundles and logs are not automatically
+      cleaned. See `docs/design.md`, "External build worktree" for status, recovery, installation and cleanup.
     - Throw-away experiments (spikes, reproductions, comparisons) live in `/tmp/dogr-<name>/`, never inside the
       repository and never in the reference clones; the cleanup finds them by that name.
     - Do not install extra toolchains "for a try" and leave them: this project uses the one in
@@ -129,14 +135,15 @@ themes) are built in the parent repository and read from there at build time; th
     that the desktop app mirrors is documented in the parent repository's `herdogr-app.md` (Chinese); ask the owner before
     dropping an iOS feature.
 12. **Releases are made with `tools/release-macos.py`, never by hand.** When the owner asks for a release or a package
-    ("rl", "make a release"), commit your own work first (the script refuses a working tree with uncommitted changes:
-    the commit label of the build must name its code), then run the script from anywhere. It builds the release program,
-    makes `Dogr.app` (`tools/package-macos.sh`, ad hoc signature), a zip in `out/release/` and replaces
-    `/Applications/Dogr.app`, and it checks the result. It returns at once with the log path
+    ("rl", "make a release"), commit your own work first (the script refuses uncommitted changes and `--allow-dirty`),
+    then run the script from anywhere. It builds the script worktree's branch through the configured build queue. An
+    optional `--commit <hash>` selects an ancestor of that branch; otherwise its captured HEAD is used. It checks the
+    complete commit and release profile in the bundle, makes a private copy, writes a zip in `out/release/` and replaces
+    `/Applications/Dogr.app` with rollback if verification fails. It returns at once with the log path
     (`out/release/release-<time>-<commit>.log`) and starts a detached worker that shows macOS notifications when it
     starts, fails or is ready. **Once it reports a successful start, tell the owner it started and give the log path, then
     return: do not wait for it or poll the log.** For an explicit status or troubleshooting request use `--running`,
-    `--wait` or `--stop`. The version is in `crates/dogr-app/Cargo.toml` (the owner decides when it changes) and the settings
+    `--wait` or `--stop`; stopping cancels only that release's queue job. The version is in `crates/dogr-app/Cargo.toml` (the owner decides when it changes) and the settings
     page shows it with the commit. Never install over `/Applications/Dogr.app` by another way. Tests:
     `python3 tools/test-release-macos.py`; `shellcheck -s sh tools/*.sh tools/hooks/*` covers the bundle script.
 

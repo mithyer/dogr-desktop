@@ -1,24 +1,36 @@
 #!/bin/sh
-# Low-level helper: wrap a release build of dogr-app into the macOS app bundle with an icon.
+# Low-level helper: wrap a debug or release build of dogr-app into a macOS app bundle with an icon.
 # The entry point for "make a release" is tools/release-macos.py (checks, log, notifications, zip, install into
 # /Applications); call this script directly only to look at the bundle step on its own.
 # Result: target/package/Dogr.app (the build output folder, git-ignored; cleaned by tools/clean-target.sh like the rest).
 # The app is signed ad hoc (no developer account): it runs on the Mac that built it and on others after
 # "Open anyway"; it is not notarised. The version is the one in crates/dogr-app/Cargo.toml (0.1.0 is shown as 0.1);
 # the settings page also shows the git commit the build was made from (label written by crates/dogr-app/build.rs).
-# Usage: tools/package-macos.sh             builds the release program and the bundle
-#        tools/package-macos.sh --no-build  reuses target/release/dogr-app (only wraps it again)
-# Build it from a clean working tree: with uncommitted changes the label ends with "+".
+# Usage: tools/package-macos.sh [--debug] [--no-build] [--commit COMMIT]
+# Without --debug it builds a release; --no-build wraps an existing binary. --commit pins and checks the checkout.
+# An installed copy can set DOGR_PACKAGE_WORKTREE to the checkout whose inputs and target it should use.
+# Build it from a clean working tree: with uncommitted changes the label ends with "+" when no commit is pinned.
+# TEST:tools/test-package-macos.py
 set -eu
 
-cd "$(dirname "$0")/.."
+cd "${DOGR_PACKAGE_WORKTREE:-$(dirname "$0")/..}"
 
 build=1
-for arg in "$@"; do
-    case "$arg" in
+profile=release
+requested_commit=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
         --no-build) build=0 ;;
-        *) echo "package-macos: unknown option $arg" >&2; exit 2 ;;
+        --debug) profile=debug ;;
+        --commit)
+            if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+                echo "package-macos: --commit needs a commit" >&2; exit 2
+            fi
+            requested_commit=$2
+            shift ;;
+        *) echo "package-macos: unknown option $1" >&2; exit 2 ;;
     esac
+    shift
 done
 
 if [ "$(uname -s)" != "Darwin" ]; then
@@ -34,18 +46,44 @@ case "$version" in
 esac
 short=${version%.0}
 
-# The commit label the same way build.rs writes it: six characters, "+" when the working tree is not clean.
-commit=$(git rev-parse --short=6 HEAD 2>/dev/null || echo "")
-if [ -n "$commit" ] && [ -n "$(git --no-optional-locks status --porcelain 2>/dev/null)" ]; then
-    commit="$commit+"
+# An explicit commit must name this exact clean checkout; otherwise a stale binary could be mislabeled.
+if [ -n "$requested_commit" ]; then
+    requested=$(git rev-parse --verify --end-of-options "$requested_commit^{commit}") || exit 1
+    actual=$(git rev-parse --verify 'HEAD^{commit}') || exit 1
+    if [ "$requested" != "$actual" ] || [ -n "$(git --no-optional-locks status --porcelain)" ]; then
+        echo "package-macos: --commit does not match a clean checkout" >&2
+        exit 1
+    fi
+    full_commit=$requested
+    commit=$(git rev-parse --short=6 "$requested")
+else
+    # Without a pin, preserve the standalone helper's historical dirty-tree label.
+    full_commit=$(git rev-parse --verify 'HEAD^{commit}' 2>/dev/null || echo "")
+    commit=$(git rev-parse --short=6 HEAD 2>/dev/null || echo "")
+    if [ -n "$commit" ] && [ -n "$(git --no-optional-locks status --porcelain 2>/dev/null)" ]; then
+        commit="$commit+"
+    fi
 fi
 
 if [ "$build" = 1 ]; then
-    cargo build --release -p dogr-app
+    # Pin the compiled label as well as the bundle label when the caller supplies a commit.
+    if [ -n "$requested_commit" ]; then
+        export DOGR_GIT_COMMIT="$commit"
+    fi
+    if [ "$profile" = release ]; then
+        cargo build --release -p dogr-app
+    else
+        cargo build -p dogr-app
+    fi
 fi
-binary="target/release/dogr-app"
+binary="target/$profile/dogr-app"
 if [ ! -x "$binary" ]; then
     echo "package-macos: $binary is missing (run without --no-build)" >&2
+    exit 1
+fi
+# In --no-build mode the checkout can be correct while the binary still came from a previous commit.
+if [ -n "$requested_commit" ] && ! LC_ALL=C grep -a -F -q -- "$commit" "$binary"; then
+    echo "package-macos: $binary does not contain the requested commit label $commit" >&2
     exit 1
 fi
 
@@ -101,6 +139,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>CFBundleVersion</key><string>$version</string>
     <key>CFBundleIconFile</key><string>$icon_name</string>
     <key>DogrGitCommit</key><string>$commit</string>
+    <key>DogrGitCommitFull</key><string>$full_commit</string>
+    <key>DogrBuildProfile</key><string>$profile</string>
     <key>LSMinimumSystemVersion</key><string>12.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
     <key>NSHighResolutionCapable</key><true/>
@@ -113,4 +153,4 @@ plutil -lint "$app/Contents/Info.plist" >/dev/null
 # Ad hoc signature: macOS on Apple Silicon refuses to run an unsigned program.
 codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"
-echo "built $app (Dogr $short, commit ${commit:-unknown})"
+echo "built $app (Dogr $short, $profile, commit ${commit:-unknown})"

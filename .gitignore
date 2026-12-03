@@ -2,6 +2,7 @@
 .DS_Store
 *.log
 .env
+/.dogr-local.json
 __pycache__/
 /tools/zig/
 /out/
