@@ -137,6 +137,20 @@ impl Card {
         self.children.iter().flat_map(Child::rows).collect()
     }
 
+    /// Whether this is the main card of worktrees: a first-level card with at least one linked worktree drawn inside it.
+    /// Such a card shows no subtitle (no git line, no branch line, no remembered pane); the nested worktree cards keep theirs.
+    ///
+    /// # Returns
+    /// `true` for a first-level card that has a worktree child; `false` for a nested card or a card with none.
+    // TEST:workspaces[the_main_card_of_worktrees_is_told_from_the_rest]
+    pub fn holds_worktrees(&self) -> bool {
+        !self.nested
+            && self
+                .children
+                .iter()
+                .any(|c| matches!(c, Child::Worktree(_)))
+    }
+
     /// The pane that was chosen last among the card's panes, when it is still among the rows shown.
     ///
     /// # Returns
@@ -1754,6 +1768,19 @@ mod tests {
         c.last_pane = Some("t9".into());
         assert_eq!(c.remembered(), None);
         assert_eq!(c.target().map(|r| r.address.as_str()), Some("t3"));
+    }
+
+    #[test]
+    fn the_main_card_of_worktrees_is_told_from_the_rest() {
+        let mut main = card("main", vec![vec![row("t1", None, 0)]]);
+        // No worktree inside: an ordinary first-level card.
+        assert!(!main.holds_worktrees());
+        let mut tree = card("tree", vec![vec![row("t2", None, 0)]]);
+        tree.nested = true;
+        main.children.push(Child::Worktree(Box::new(tree.clone())));
+        // A worktree inside makes it the main card; the nested card itself is not one.
+        assert!(main.holds_worktrees());
+        assert!(!tree.holds_worktrees());
     }
 
     #[test]

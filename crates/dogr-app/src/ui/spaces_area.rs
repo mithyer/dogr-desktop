@@ -936,7 +936,14 @@ impl DogrApp {
         // The subtitle of a folded card is the name of the pane that was chosen last in it, in place of the git line (nothing
         // when none was chosen yet or that pane is gone): the click on the card goes back to that pane. Only a folded card
         // changes; an open card keeps its git line or branch.
-        if !open && let Some(row) = card.remembered() {
+        // The main card of worktrees (a first-level card with worktrees inside) has no subtitle at all: not this line, not
+        // the git line and not the chosen card's branch line below. The nested worktree cards keep theirs.
+        // TEST:workspaces[the_main_card_of_worktrees_is_told_from_the_rest]
+        let no_subtitle = card.holds_worktrees();
+        if !open
+            && !no_subtitle
+            && let Some(row) = card.remembered()
+        {
             column = column.child(
                 self.clipped(
                     cx,
@@ -949,8 +956,14 @@ impl DogrApp {
                 .text_color(p.muted),
             );
         }
-        let git_line = if open { card.git_line.clone() } else { None };
-        match (&card.git_branch, chosen && !card.nested, &git_line) {
+        let git_line = if open && !no_subtitle {
+            card.git_line.clone()
+        } else {
+            None
+        };
+        // No branch line either for the main card of worktrees: `None` makes the match fall through to nothing.
+        let branch = if no_subtitle { &None } else { &card.git_branch };
+        match (branch, chosen && !card.nested, &git_line) {
             // The chosen first-level card shows its branch under the whole header row: it wraps and takes two lines at
             // most, then is cut with an ellipsis. A click opens the space's details window (the full branch is there),
             // pointing at this line.
