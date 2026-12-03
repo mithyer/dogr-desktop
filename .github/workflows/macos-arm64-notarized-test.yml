@@ -90,16 +90,22 @@ jobs:
           password=$(openssl rand -base64 36)
           echo "::add-mask::$password"
           cleanup() {
+            if test -f "$work/search-list.txt"; then
+              python3 -c 'import pathlib,shlex,subprocess,sys; p=shlex.split(pathlib.Path(sys.argv[1]).read_text()); subprocess.run(["security", "list-keychains", "-d", "user", "-s", *p], check=False)' "$work/search-list.txt" || true
+            fi
             security delete-keychain "$DOGR_SIGN_KEYCHAIN" >/dev/null 2>&1 || true
             rm -rf "$work"
           }
           trap cleanup EXIT
           umask 077
+          security list-keychains -d user > "$work/search-list.txt"
           python3 -c 'import base64,os,pathlib; pathlib.Path(os.environ["ASC_KEY_PATH"]).write_bytes(base64.b64decode(os.environ["ASC_NOTARY_P8_BASE64"], validate=True)); pathlib.Path(os.environ["DOGR_SIGN_KEYCHAIN"]).parent.joinpath("sign.p12").write_bytes(base64.b64decode(os.environ["DOGR_SIGN_P12_BASE64"], validate=True))'
           security create-keychain -p "$password" "$DOGR_SIGN_KEYCHAIN"
           security unlock-keychain -p "$password" "$DOGR_SIGN_KEYCHAIN"
           security import "$work/sign.p12" -k "$DOGR_SIGN_KEYCHAIN" -P "$DOGR_SIGN_P12_PASSWORD" -T /usr/bin/codesign >/dev/null
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$DOGR_SIGN_KEYCHAIN" >/dev/null
+          # On a fresh runner codesign cannot resolve the identity unless its keychain is in the search list.
+          python3 -c 'import os,pathlib,shlex,subprocess; k=os.environ["DOGR_SIGN_KEYCHAIN"]; p=shlex.split(pathlib.Path(k).parent.joinpath("search-list.txt").read_text()); subprocess.run(["security", "list-keychains", "-d", "user", "-s", k, *p], check=True)'
           export DOGR_SIGN_IDENTITY='4CE9153B0CF8A7DFA206CF04CA8EF977FD551827'
           python3 tools/macos-notarized.py --app target/package/Dogr.app --output target/notarized-test --version "$DOGR_VERSION" --commit "$GITHUB_SHA"
 

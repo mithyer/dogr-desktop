@@ -1519,8 +1519,11 @@ app. `.github/workflows/macos-arm64-notarized-test.yml` runs this separately fro
 a private Actions artifact. Its credentials are available only to the signing step and the disposable keychain and
 credential files are deleted on exit. Seven isolated tests cover identity, acceptance, ordering, redaction and workflow
 boundaries. The first hosted run `47089483404` stopped before signing because the offline credits check ran before
-Cargo had downloaded its dependencies. The workflow now runs that check after the build and before exposing secrets;
-a successful hosted run remains to be verified. The published ad-hoc preview has not changed.
+Cargo had downloaded its dependencies. The second hosted run `47090173320` built successfully but codesign could
+not resolve the imported identity. A seven-second private diagnostic `47094882078` reproduced that failure and
+succeeded after adding the temporary keychain to the runner's search list. The workflow now checks credits after the
+build, adds the keychain for signing and restores the search list on exit; a successful full hosted run remains to be
+verified. The published ad-hoc preview has not changed.
 
 **Verified locally:** Apple accepted both app and DMG submissions `2def999a-6d4f-4669-9b89-9056b163a073` and
 `56e4c1f0-8557-431c-97b3-d39f2539f0ee`. Strict signatures and stapled tickets passed for both artifacts; Gatekeeper

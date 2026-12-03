@@ -123,6 +123,9 @@ class NotarizedTests(unittest.TestCase):
         self.assertLess(workflow.index("python3 tools/macos-preview.py check-credits"), workflow.index("Sign and notarize private test"))
         self.assertIn("persist-credentials: false", workflow)
         self.assertIn("trap cleanup EXIT", workflow)
+        # The cloud signing diagnostic proved the temporary keychain must be in the search list.
+        self.assertIn('"list-keychains", "-d", "user", "-s", k, *p', workflow)
+        self.assertIn('"list-keychains", "-d", "user", "-s", *p', workflow)
         for action in ("d23441a48e516b6c34aea4fa41551a30e30af803",
                        "ece7cb06caefa5fff74198d8649806c4678c61a1",
                        "ea165f8d65b6e75b540449e92b4886f43607fa02"):
