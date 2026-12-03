@@ -66,6 +66,7 @@ mod find_area;
 mod float_area;
 mod folder_area;
 mod groups_area;
+mod hollow_area;
 mod hover_area;
 mod new_area;
 mod notify_area;
@@ -715,6 +716,9 @@ impl DogrApp {
     /// - `world`: the newest world.
     /// - `cx`: the view context.
     fn apply_world(&mut self, world: World, cx: &mut Context<Self>) {
+        // A main card that holds only worktrees has no terminal, so the core does not list it: it is put back first,
+        // while the old world is still there to say what held worktrees (see `ui/hollow_area.rs`).
+        let world = self.with_hollow(world);
         // The folders the person gave to workspaces replace the core's (see `ui/folder_area.rs`).
         let world = self.with_folders(world);
         // A choice made since the last world is the person's: keep it before the world changes anything.

@@ -1,0 +1,92 @@
+//! Main cards that hold only worktrees: the wiring between the world that arrives, the store and the window.
+//!
+//! When the last terminal of a main checkout's card is closed while worktree cards hang in it, the core's world no longer
+//! lists the space. This file puts the card back (an empty space with the folder Dogr remembered) so that the worktrees
+//! stay inside it. What to keep and what to let go is decided in [`crate::hollow`]; the memory is
+//! [`crate::store::Store::set_hollow`]. A card that only holds worktrees can be removed from its details window, which
+//! lets the worktrees out to the first level.
+// TEST:hollow::tests, store::tests[a_hollow_card_is_kept_and_written_only_when_it_changes], workspaces::tests[a_main_card_may_hold_only_worktrees]
+use super::*;
+use crate::hollow;
+use dogr_hc::world::folder_name;
+
+impl DogrApp {
+    /// Lays the cards that are kept for their worktrees over a world from the core. It must run before the new world
+    /// replaces the old one (the old world says which cards held worktrees) and before [`DogrApp::with_folders`].
+    ///
+    /// # Parameters
+    /// - `world`: the world as the core reports it.
+    ///
+    /// # Returns
+    /// The same world with an empty space for each card that is kept; a machine that cannot be reached is left alone.
+    // TEST:hollow::tests[closing_the_last_pane_keeps_the_card_while_a_worktree_is_left, the_last_worktree_going_lets_the_card_go]
+    pub(super) fn with_hollow(&mut self, mut world: World) -> World {
+        let now = store::now_secs();
+        for machine in &mut world.machines {
+            if !machine.connected() {
+                continue;
+            }
+            let key = machine_key(machine).to_owned();
+            // The previous world of this machine: which cards held worktrees, which spaces it had, and whether git has
+            // answered about all its folders (an absent card is only real then).
+            let (hosts, old_spaces, settled) = match self.model.machine(&key) {
+                Some(old) => (
+                    hollow::hosts(&self.machine_cards(old, false)),
+                    old.spaces
+                        .iter()
+                        .map(|s| s.id.clone())
+                        .collect::<HashSet<_>>(),
+                    workspaces::folders_on_screen(old)
+                        .iter()
+                        .all(|f| self.git.answered(&key, f)),
+                ),
+                None => (Vec::new(), HashSet::new(), true),
+            };
+            let marked = self.store.hollow_spaces(&key);
+            let plan = {
+                let old: HashSet<&str> = old_spaces.iter().map(String::as_str).collect();
+                let alive: HashSet<&str> = machine.spaces.iter().map(|s| s.id.as_str()).collect();
+                hollow::plan(&hosts, &marked, &old, &alive, settled)
+            };
+            for id in &plan.clear {
+                self.store.set_hollow(&key, id, None, now);
+            }
+            for (id, folder) in plan.keep {
+                self.store.set_hollow(&key, &id, Some(&folder), now);
+                // A kept card has no terminal, so the core's world has no space for it: an empty one stands in.
+                machine.spaces.push(Space {
+                    id,
+                    label: folder_name(&folder),
+                    named: false,
+                    folder,
+                    tabs: Vec::new(),
+                });
+            }
+        }
+        world
+    }
+
+    /// Lets go of a card that is kept only for its worktrees (its "Remove" does this: there is no terminal to end). The
+    /// worktrees stay, as cards of their own.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's key.
+    /// - `space`: the space's id.
+    /// - `cx`: the view context.
+    pub(super) fn drop_hollow(&mut self, machine: &str, space: &str, cx: &mut Context<Self>) {
+        self.store
+            .set_hollow(machine, space, None, store::now_secs());
+        // The empty space leaves the world at once; the next world does not bring it back because the memory is gone.
+        let mut world = self.model.world.clone();
+        for m in world
+            .machines
+            .iter_mut()
+            .filter(|m| machine_key(m) == machine)
+        {
+            m.spaces.retain(|s| !(s.id == space && s.tabs.is_empty()));
+        }
+        self.model.apply(world);
+        self.flush_store();
+        cx.notify();
+    }
+}

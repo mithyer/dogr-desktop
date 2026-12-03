@@ -121,6 +121,12 @@ pub struct SpaceData {
     /// hold the same repository (see `workspaces::build`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// The folder of a main checkout's card that holds only worktrees: set while the card's own terminals are all closed
+    /// and worktree cards still hang in it (a "hollow" card, see `hollow.rs`). The core knows a space only through its
+    /// live terminals, so Dogr remembers the card here and puts it back into every world that arrives. None for a space
+    /// that has terminals or never held worktrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hollow: Option<String>,
     /// The folder the person gave the workspace in Dogr, instead of the one the core's layout document says (the
     /// document is shared with herdr-app, so Dogr never writes it). Applied to every world that arrives, see
     /// `DogrApp::with_folders`; none while the core's own folder is used.
@@ -1101,6 +1107,71 @@ impl Store {
         true
     }
 
+    /// The cards of a machine that are kept only for the worktrees inside them (see [`SpaceData::hollow`]).
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's name (`""` for this computer).
+    ///
+    /// # Returns
+    /// The space id and the folder of each, in id order.
+    // TEST:store::tests[a_hollow_card_is_kept_and_written_only_when_it_changes]
+    pub fn hollow_spaces(&self, machine: &str) -> Vec<(String, String)> {
+        self.data
+            .machines
+            .get(machine)
+            .into_iter()
+            .flat_map(|m| m.spaces.iter())
+            .filter_map(|(id, s)| s.hollow.as_ref().map(|f| (id.clone(), f.clone())))
+            .collect()
+    }
+
+    /// Remembers that a main checkout's card is kept for its worktrees, or forgets it.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `space`: the card's space id.
+    /// - `folder`: the card's folder to remember, or `None` to forget the card (an empty folder is the same as `None`).
+    /// - `now`: unix seconds now (a kept card counts as seen, so the entry is not deleted as old).
+    ///
+    /// # Returns
+    /// Whether it differed from what was kept (only then the file has to be written).
+    // TEST:store::tests[a_hollow_card_is_kept_and_written_only_when_it_changes]
+    pub fn set_hollow(
+        &mut self,
+        machine: &str,
+        space: &str,
+        folder: Option<&str>,
+        now: u64,
+    ) -> bool {
+        let folder = folder.filter(|f| !f.is_empty());
+        let kept = self
+            .data
+            .machines
+            .get(machine)
+            .and_then(|m| m.spaces.get(space))
+            .and_then(|s| s.hollow.as_deref());
+        if kept == folder {
+            return false;
+        }
+        // Forgetting must not make an entry that is not there.
+        if folder.is_none() {
+            if let Some(entry) = self
+                .data
+                .machines
+                .get_mut(machine)
+                .and_then(|m| m.spaces.get_mut(space))
+            {
+                entry.hollow = None;
+            }
+        } else {
+            let entry = self.space_mut(machine, space);
+            entry.hollow = folder.map(str::to_owned);
+            entry.seen = now;
+        }
+        self.dirty = true;
+        true
+    }
+
     /// The pane that was chosen last among a card's panes, if any.
     ///
     /// # Parameters
@@ -1411,6 +1482,37 @@ mod tests {
         assert_eq!(loaded.parent("box", "wt"), None);
         assert!(loaded.set_parent("", "wt", "sp1", 1000));
         assert_eq!(loaded.parent("", "wt"), Some("sp1"));
+    }
+
+    #[test]
+    fn a_hollow_card_is_kept_and_written_only_when_it_changes() {
+        let dir = Scratch::new("hollow");
+        let mut store = Store::empty(Some(dir.0.clone()));
+        assert!(store.hollow_spaces("").is_empty());
+        // Forgetting what was never kept changes nothing and makes no entry.
+        assert!(!store.set_hollow("", "sp1", None, 1000));
+        assert!(!store.is_dirty());
+        assert!(store.set_hollow("", "sp1", Some("/repo"), 1000));
+        store.flush().unwrap();
+        // The same folder again and an empty one for a card that is not kept change nothing.
+        assert!(!store.set_hollow("", "sp1", Some("/repo"), 1000));
+        assert!(!store.set_hollow("", "sp2", Some(""), 1000));
+        assert!(!store.is_dirty());
+        // It comes back from the file, per machine.
+        let mut loaded = Store::load(Some(&dir.0), 1000).store;
+        assert_eq!(
+            loaded.hollow_spaces(""),
+            vec![("sp1".to_owned(), "/repo".to_owned())]
+        );
+        assert!(loaded.hollow_spaces("box").is_empty());
+        // A new folder replaces the old one, and `None` forgets the card.
+        assert!(loaded.set_hollow("", "sp1", Some("/moved"), 1000));
+        assert_eq!(
+            loaded.hollow_spaces(""),
+            vec![("sp1".to_owned(), "/moved".to_owned())]
+        );
+        assert!(loaded.set_hollow("", "sp1", None, 1000));
+        assert!(loaded.hollow_spaces("").is_empty());
     }
 
     #[test]

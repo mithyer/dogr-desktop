@@ -1433,13 +1433,23 @@ impl DogrApp {
         }
     }
 
-    /// Ends every program of a workspace (the core kills the terminals; the world then loses the space).
+    /// Ends every program of a workspace (the core kills the terminals; the world then loses the space). A card that is
+    /// kept only for its worktrees has no program: it is let go instead (see `ui/hollow_area.rs`).
     ///
     /// # Parameters
     /// - `machine`: the machine's key.
     /// - `space`: the space's id.
     /// - `cx`: the view context.
     fn close_space(&mut self, machine: &str, space: &str, cx: &mut Context<Self>) {
+        let hollow = self
+            .model
+            .machine(machine)
+            .and_then(|m| m.spaces.iter().find(|s| s.id == space))
+            .is_some_and(|s| s.tabs.is_empty());
+        if hollow {
+            self.drop_hollow(machine, space, cx);
+            return;
+        }
         let addresses: Vec<String> = self
             .model
             .machine(machine)

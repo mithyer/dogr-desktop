@@ -893,6 +893,21 @@ The owner asked for three changes in the Machines and Spaces columns, then refin
 | Left out | Nothing is recorded for worktrees made before this change; they stay where they hang now until opened once from the right card. Dragging a worktree between cards is still not possible (rule: a worktree never leaves its main checkout's card list). |
 | Tests | `workspaces[a_worktree_hangs_in_the_card_it_was_made_from]` (no parent, a parent, an unknown parent, a chain, a loop), `store[a_worktrees_parent_is_kept_and_written_only_when_it_changes]`. **Not checked in a real window** (the owner checks it: make a worktree from the second of two cards on one folder; open an existing one from the other card). |
 
+### A main card may hold only worktrees (2026-12-03)
+
+| Item | Decision |
+|---|---|
+| What the owner asked | "When a workspace has a pane row and a worktree card inside it, closing that pane row closes the whole workspace card. A card that holds only worktree cards should be allowed." |
+| Cause | The core knows a space only through its live terminals (`world.rs`: a space with no terminal is left out). When the last terminal of the main checkout's card closed, the space left the world, so `workspaces::build` no longer had a main checkout to nest the worktrees in and they became first-level cards. |
+| What is kept | `SpaceData::hollow` in `workspace.json` (`Store::hollow_spaces`, `Store::set_hollow`; written only when it changes; an older file has no such key): the folder of a card that is kept only for its worktrees. |
+| The rules | `hollow::plan` (pure, `hollow.rs`). A first-level card of the previous world that held worktrees and has no space in the new world is kept while one of those worktrees is still there, and let go when the last one is gone. A kept card whose space has terminals again is let go (it is a real card). After a start or a reconnect nothing says yet what hangs in it, so a remembered card is kept until the previous world has held it and git has answered about every folder of that world (`GitBook::answered`), so a git answer that is still missing does not delete it. A connected machine that lists no space at all lets nothing go. |
+| Where it runs | `DogrApp::with_hollow` (`ui/hollow_area.rs`), in `apply_world` before `with_folders` and before the new world replaces the old one (the old world says which cards held worktrees). It puts an empty space (no tab, the remembered folder) into the machine's list, so the card's menus, details window, git line and worktree list work as for any other card. The card draws its worktrees and no pane row; without a worktree it is not drawn at all (`workspaces::build` as before). |
+| Starting again | The card's plus menu starts a terminal, an agent or a worktree in the main folder; the space is real again as soon as the core lists it. |
+| Remove | The details window's "Remove" on a card without a terminal lets the card go (`DogrApp::drop_hollow`); the worktrees stay as first-level cards. There is no program to end. |
+| After closing the last pane | Nothing else changes: `after_close` hands the keyboard to nobody and the terminal column is blank, as for any last pane. |
+| Tests | `hollow[hosts_are_the_cards_with_worktrees, closing_the_last_pane_keeps_the_card_while_a_worktree_is_left, the_last_worktree_going_lets_the_card_go, a_card_with_terminals_again_is_forgotten, a_remembered_card_comes_back_after_a_start, a_card_that_never_got_a_worktree_goes_when_git_has_answered, an_empty_world_changes_nothing]`, `store[a_hollow_card_is_kept_and_written_only_when_it_changes]`, `git[an_answer_is_told_from_not_knowing_yet]`, `workspaces[a_main_card_may_hold_only_worktrees]`. The glue in `with_hollow` has no test of its own (it needs the window). |
+| Not checked in a real window | Close the last pane row of a card that holds a worktree (the card stays, the worktree stays inside it); close the worktree's panes too (the card goes); quit and open the app with a kept card (it comes back); the plus menu on a kept card; "Remove" on it. |
+
 ### Two ways to make a worktree: a new branch, or an existing one (2026-12-02)
 
 | Item | Decision |

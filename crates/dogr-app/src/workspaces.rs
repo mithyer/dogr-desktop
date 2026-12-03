@@ -1380,6 +1380,36 @@ mod tests {
     }
 
     #[test]
+    fn a_main_card_may_hold_only_worktrees() {
+        // The main checkout's space has no terminal (a space the app keeps for its worktrees, see `hollow.rs`): it has
+        // no tab, yet its card stays and the worktree hangs inside it instead of standing as a first-level card.
+        let mut main = space("repo", "/w/repo", Vec::new());
+        main.tabs.clear();
+        let m = machine(vec![
+            main,
+            space(
+                "fix",
+                "/w/fix",
+                vec![pane("t3", "pi", AgentStatus::Working, "/w/fix")],
+            ),
+        ]);
+        let cards = cards_of(&m, &repo_git, false);
+        assert_eq!(cards.len(), 1);
+        let main = &cards[0];
+        assert!(!main.nested && !main.is_worktree);
+        assert!(
+            matches!(main.children.as_slice(), [Child::Worktree(w)] if w.id == "fix" && w.nested)
+        );
+        // Without any worktree an empty main card is not drawn at all.
+        let alone = machine(vec![{
+            let mut main = space("repo", "/w/repo", Vec::new());
+            main.tabs.clear();
+            main
+        }]);
+        assert!(cards_of(&alone, &repo_git, false).is_empty());
+    }
+
+    #[test]
     fn a_worktree_hangs_in_the_card_it_was_made_from() {
         // Two cards hold the same repository (two workspaces in one folder), and one worktree of it.
         let m = machine(vec![
