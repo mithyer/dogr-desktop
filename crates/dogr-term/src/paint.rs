@@ -228,6 +228,64 @@ fn paint_frame_clipped(
     }
 }
 
+/// The cells of one row that a link underline covers, cut to the row.
+///
+/// # Parameters
+/// - `span`: the row, the first and the last column of the link on it (both included), as `Vt::link_at` gives them.
+/// - `cells`: how many cells the row has.
+///
+/// # Returns
+/// The first cell and the cell after the last one, or `None` when nothing of the link is on the row.
+// TEST:paint::tests[a_link_underline_is_cut_to_its_row]
+pub fn link_cells(span: (u16, u16, u16), cells: usize) -> Option<(usize, usize)> {
+    let (from, to) = (span.1 as usize, (span.2 as usize + 1).min(cells));
+    (from < to).then_some((from, to))
+}
+
+/// Underlines the link under the pointer, as herdr-app does while the link key is held: a line in the colour of the
+/// link's first character, on the underline position of the font, over the text.
+///
+/// # Parameters
+/// - `frame`: the screen that was drawn (the colour comes from its cells).
+/// - `spans`: where the link shows (row, first column, last column), from `Vt::link_at`.
+/// - `clip`: the area the screen may paint in.
+/// - `metrics`: the cell size and the underline position of the font.
+/// - `origin`: where the first cell's top-left corner is.
+/// - `window`: the paint context.
+// TEST:none yet; the cut is tested (paint::tests[a_link_underline_is_cut_to_its_row]); the line is checked by eye in a real window
+pub fn paint_link_underlines(
+    frame: &Frame,
+    spans: &[(u16, u16, u16)],
+    clip: Bounds<Pixels>,
+    metrics: &CellMetrics,
+    origin: Point<Pixels>,
+    window: &mut Window,
+) {
+    let scale = window.scale_factor();
+    // Edges round to device pixels, so the lines of the rows of one link and the cells of a row meet without seams.
+    let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
+    window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+        for span in spans {
+            let Some(row) = frame.rows.get(span.0 as usize) else {
+                continue;
+            };
+            let Some((from, to)) = link_cells(*span, row.len()) else {
+                continue;
+            };
+            let colour = hsla_of(row[from].fg);
+            let left = origin.x + metrics.size.width * from as f32;
+            let top = origin.y + metrics.size.height * span.0 as f32 + metrics.underline;
+            let width = metrics.size.width * (to - from) as f32;
+            let (x0, x1) = (snap(left), snap(left + width));
+            let (y0, y1) = (snap(top), snap(top + metrics.underline_thickness));
+            window.paint_quad(fill(
+                Bounds::new(point(x0, y0), size(x1 - x0, y1 - y0)),
+                colour,
+            ));
+        }
+    });
+}
+
 /// Draws the waiting mark over a screen that is kept on show while the program redraws for a new size: a veil in the
 /// page colour (the iOS app's `LoadingOverlay` does the same with its canvas colour) and three blocks like a terminal
 /// cursor in the middle, one lit at a time (the iOS `CursorBlocksMark`). The blocks are sized from the cell, so they
@@ -599,7 +657,9 @@ fn paint_cursor(shape: CursorShape, color: Hsla, cell: Bounds<Pixels>, window: &
 #[cfg(test)]
 mod tests {
     // Named imports, not `super::*`: that would bring in GPUI's own `test` macro, which hides the built-in `#[test]`.
-    use super::{Cell, Rgb, SearchSpan, Underline, hsla_of, match_cells, row_decorations};
+    use super::{
+        Cell, Rgb, SearchSpan, Underline, hsla_of, link_cells, match_cells, row_decorations,
+    };
     /// A cell with a character and nothing else set.
     fn cell(text: &str) -> Cell {
         Cell {
@@ -688,6 +748,16 @@ mod tests {
         assert_eq!(colour, hsla_of(Rgb(255, 0, 0)).opacity(0.6));
         let plain = row_decorations(&[underlined("a", Underline::Single)]);
         assert_eq!(plain[0].underline.unwrap().1.a, 1.0);
+    }
+    /// A link's underline is cut to the cells of its row, and one past the row's end draws nothing.
+    #[test]
+    fn a_link_underline_is_cut_to_its_row() {
+        // (row, first column, last column): the last column counts.
+        assert_eq!(link_cells((0, 2, 4), 10), Some((2, 5)));
+        assert_eq!(link_cells((1, 3, 3), 10), Some((3, 4)));
+        // A link that runs past a shorter row (an old arrangement kept on show) is cut.
+        assert_eq!(link_cells((0, 8, 14), 10), Some((8, 10)));
+        assert_eq!(link_cells((0, 10, 12), 10), None);
     }
     /// A match is cut to the cells of its row, and a match past the row's end draws nothing.
     #[test]

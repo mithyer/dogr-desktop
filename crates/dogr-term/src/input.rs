@@ -25,6 +25,24 @@ pub enum Shortcut {
     /// Open the find bar of the terminal (the view only says so, the app draws the bar).
     Find,
 }
+/// Whether the modifiers are the key that shows links and opens them with a click: Cmd on macOS, Ctrl on the other
+/// systems, held alone (no Shift or Alt, which a program's mouse reports and the system's own gestures use).
+///
+/// # Parameters
+/// - `m`: the modifiers held now.
+/// - `mac`: whether the macOS rule applies (a parameter, not a `cfg!`, so that both rules are testable here).
+///
+/// # Returns
+/// `true` while links are live.
+// TEST:input::tests[the_link_key_is_cmd_on_mac_and_ctrl_elsewhere]
+pub fn link_key(m: &Modifiers, mac: bool) -> bool {
+    let key = if mac {
+        m.platform && !m.control
+    } else {
+        m.control && !m.platform
+    };
+    key && !m.alt && !m.shift
+}
 /// Which command a key press is, if any.
 ///
 /// On macOS the commands are Cmd+C, Cmd+V, Cmd+A and Cmd+F. On the other systems Ctrl+C and Ctrl+V already mean
@@ -323,6 +341,33 @@ mod tests {
             key: key.to_owned(),
             key_char: None,
         }
+    }
+    #[test]
+    fn the_link_key_is_cmd_on_mac_and_ctrl_elsewhere() {
+        let cmd = Modifiers {
+            platform: true,
+            ..Default::default()
+        };
+        let ctrl = Modifiers {
+            control: true,
+            ..Default::default()
+        };
+        assert!(link_key(&cmd, true));
+        assert!(!link_key(&ctrl, true));
+        assert!(link_key(&ctrl, false));
+        assert!(!link_key(&cmd, false));
+        // Nothing held, or another key with it: links stay quiet.
+        assert!(!link_key(&Modifiers::default(), true));
+        assert!(!link_key(&Modifiers { shift: true, ..cmd }, true));
+        assert!(!link_key(&Modifiers { alt: true, ..cmd }, true));
+        assert!(!link_key(
+            &Modifiers {
+                platform: true,
+                control: true,
+                ..Default::default()
+            },
+            true
+        ));
     }
     #[test]
     fn shortcuts_follow_the_system() {

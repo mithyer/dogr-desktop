@@ -363,6 +363,47 @@ where
     Ok(false)
 }
 
+/// What a link in a terminal's text opens when it is clicked, for a terminal of this computer or of another machine.
+///
+/// A file path counts only when it exists here, so a terminal of another machine must not be asked: the same path
+/// there names another file, and opening the one here would be wrong. Such a terminal opens web addresses and the
+/// like, never paths and never `file:` addresses.
+///
+/// # Parameters
+/// - `link`: the text of the link as the screen shows it, or the address a program marked (OSC 8).
+/// - `cwd`: the terminal's folder on this computer, for a path that is not absolute (`None` when it is not known).
+/// - `remote`: whether the terminal runs on another machine.
+///
+/// # Returns
+/// What to hand to the system, or `None` when nothing would open.
+// TEST:links::tests[a_terminal_of_another_machine_opens_addresses_only, a_path_opens_only_when_it_exists_here]
+pub fn opens_here(link: &str, cwd: Option<&Path>, remote: bool) -> Option<Target> {
+    if remote && (!has_scheme(link) || link.starts_with("file:")) {
+        return None;
+    }
+    resolve(link, cwd).native
+}
+
+/// The folder of a terminal on this computer, from the text the core gives (`~` stands for home).
+///
+/// # Parameters
+/// - `cwd`: the folder text of the pane (the foreground process's folder, else the start folder).
+/// - `home`: this computer's home folder, if known.
+///
+/// # Returns
+/// An absolute folder, or `None` when the text is empty or a name that is not a place (and `~` without a known home).
+// TEST:links::tests[the_folder_of_a_pane_expands_home]
+pub fn folder_of(cwd: &str, home: Option<&Path>) -> Option<PathBuf> {
+    let cwd = cwd.trim();
+    if cwd == "~" {
+        return home.map(Path::to_path_buf);
+    }
+    if let Some(rest) = cwd.strip_prefix("~/") {
+        return home.map(|h| h.join(rest));
+    }
+    Path::new(cwd).is_absolute().then(|| PathBuf::from(cwd))
+}
+
 /// Hands the target to the system's default handler.
 pub fn open(target: &Target) {
     let arg = match target {
@@ -932,5 +973,47 @@ mod tests {
             assert_eq!(native_target(&url, None), Some(Target::Url(url.clone())), "{url}");
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_terminal_of_another_machine_opens_addresses_only() {
+        let here = std::env::temp_dir();
+        let path = here.to_str().unwrap();
+        // The same path on another machine is another file: never opened from here.
+        assert_eq!(opens_here(path, None, true), None);
+        assert_eq!(opens_here("./x", Some(&here), true), None);
+        assert_eq!(opens_here("file:///etc/hosts", None, true), None);
+        // A web address means the same everywhere.
+        assert_eq!(
+            opens_here("https://example.com/a", None, true),
+            Some(Target::Url("https://example.com/a".to_owned()))
+        );
+        // The terminal of this computer opens the path.
+        assert_eq!(opens_here(path, None, false), Some(Target::File(here.clone())));
+    }
+
+    #[test]
+    fn a_path_opens_only_when_it_exists_here() {
+        let dir = std::env::temp_dir().join(format!("dogr-links-here-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("note.txt"), "x").unwrap();
+        // What counts as a link in the text is decided by `find`; a name it found is looked up in the folder.
+        assert!(matches!(opens_here("note.txt", Some(&dir), false), Some(Target::File(_))));
+        assert!(matches!(opens_here("./note.txt", Some(&dir), false), Some(Target::File(_))));
+        assert_eq!(opens_here("./missing.txt", Some(&dir), false), None);
+        // A relative path needs the folder of the terminal.
+        assert_eq!(opens_here("./note.txt", None, false), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_folder_of_a_pane_expands_home() {
+        let home = Path::new("/Users/me");
+        assert_eq!(folder_of("~", Some(home)), Some(PathBuf::from("/Users/me")));
+        assert_eq!(folder_of("~/work/a", Some(home)), Some(PathBuf::from("/Users/me/work/a")));
+        assert_eq!(folder_of("/srv/app", Some(home)), Some(PathBuf::from("/srv/app")));
+        assert_eq!(folder_of("~", None), None);
+        assert_eq!(folder_of("", Some(home)), None);
+        assert_eq!(folder_of("work", Some(home)), None);
     }
 }

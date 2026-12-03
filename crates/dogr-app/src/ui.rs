@@ -2642,6 +2642,15 @@ impl Render for DogrApp {
             .size_full()
             .relative()
             .key_context("DogrApp")
+            // The link key (Cmd, Ctrl elsewhere) alone shows the links of the pane under the pointer, focused or not: that
+            // pane is drawn again when the key goes down or up although nothing else changed.
+            .on_modifiers_changed(cx.listener(|this, _: &ModifiersChangedEvent, _, cx| {
+                for pane in this.panes.values() {
+                    if pane.view.read(cx).hovered() {
+                        pane.view.update(cx, |_, cx| cx.notify());
+                    }
+                }
+            }))
             // A press on an empty part of the top edge that moves drags the window (see `ui/chrome_area.rs`).
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, _| {
                 this.drag_window(ev, window);

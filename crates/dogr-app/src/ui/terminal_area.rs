@@ -997,15 +997,51 @@ impl DogrApp {
     /// # Returns
     /// Columns and rows, or `None` when the terminal is not listed or the core gave no size.
     pub(super) fn core_grid(&self, address: &str) -> Option<(u16, u16)> {
+        let pane = self.listed_pane(address)?;
+        (pane.cols > 0 && pane.rows > 0).then_some((pane.cols, pane.rows))
+    }
+
+    /// A terminal as the core lists it: its pane in a space, or a floating terminal.
+    ///
+    /// # Parameters
+    /// - `address`: the terminal's address.
+    ///
+    /// # Returns
+    /// The pane, or `None` when the terminal is not listed.
+    fn listed_pane(&self, address: &str) -> Option<&dogr_hc::world::Pane> {
         let world = &self.model.world;
-        let pane = world.pane(address).or_else(|| {
+        world.pane(address).or_else(|| {
             world
                 .floats
                 .iter()
                 .map(|f| &f.pane)
                 .find(|p| p.address == address)
-        })?;
-        (pane.cols > 0 && pane.rows > 0).then_some((pane.cols, pane.rows))
+        })
+    }
+
+    /// Tells a terminal's view where its program runs, so that a path in its text opens on a Cmd-click: the program's
+    /// folder on this computer (the core writes `~` for home), and whether the program runs on another machine
+    /// (then only addresses open, see `dogr_term::links::opens_here`). Called at every frame; it asks for no redraw.
+    ///
+    /// # Parameters
+    /// - `address`: the terminal's address.
+    /// - `cx`: the view context.
+    // TEST:links::tests[the_folder_of_a_pane_expands_home]; the Cmd-click is checked in a real window
+    fn set_link_context(&self, address: &str, cx: &mut Context<Self>) {
+        let Some(terminal) = self.panes.get(address) else {
+            return;
+        };
+        let remote = crate::core_io::is_remote(address);
+        // The folder of a program on another machine names a place over there: no use for it here.
+        let folder = self
+            .listed_pane(address)
+            .filter(|_| !remote)
+            .and_then(|pane| {
+                dogr_term::links::folder_of(&pane.cwd, std::env::home_dir().as_deref())
+            });
+        terminal
+            .view
+            .update(cx, |view, _| view.set_link_context(folder, remote));
     }
 
     /// Compares the size the core gives each terminal on show with the grid of this window's view, once per frame
@@ -1254,6 +1290,7 @@ impl DogrApp {
         }
         // A quick terminal is in no space: a click on it chooses nothing.
         let quick = self.float_kind_of(address) == Some(FloatKind::Quick);
+        self.set_link_context(address, cx);
         let terminal = self.panes.get(address);
         let screen: AnyElement = match terminal {
             Some(terminal) => div()

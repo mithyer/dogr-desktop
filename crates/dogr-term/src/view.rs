@@ -9,7 +9,8 @@
 //! DOGR: the event logic follows herdr-app `src/terminal.rs` at 2d1464e (Apache-2.0, see NOTICE): wheel
 //! (`scroll`), mouse buttons (`mouse`), selection with edge auto-scroll (`start_selection`), input method
 //! (`impl EntityInputHandler`), search (`find_set` and the others, with the highlights drawn by `paint_frame`; the bar
-//! with its text field is the app's). Left out for now: Cmd-click links, the context menu, middle-click
+//! with its text field is the app's), links (holding Cmd, Ctrl elsewhere, underlines the web address or the file under the
+//! pointer and a click opens it: `refresh_link`, `link_at`, `left_down`). Left out for now: the context menu, middle-click
 //! paste. Where the code differs, it is written for `gpui-fast`'s
 //! public API and for one view per `Entity` instead of herdr-app's shared `Rc<RefCell<Grid>>`.
 use crate::backlog::{self, Backlog};
@@ -17,16 +18,19 @@ use crate::cell_metrics::{CellMetrics, measure};
 use crate::fonts;
 use crate::images::{DrawnImage, ImageCache, Whole, picture_at};
 use crate::input::{
-    Composition, GridSize, Shortcut, mouse_mods, scroll_delta_steps, scroll_mouse_bytes,
+    Composition, GridSize, Shortcut, link_key, mouse_mods, scroll_delta_steps, scroll_mouse_bytes,
     selection_scroll_lines, shortcut, track_mouse_button,
 };
 use crate::keys::key_bytes;
-use crate::paint::{GridFont, hsla_of, paint_frame, paint_marked, paint_wait};
+use crate::links::{self, Target};
+use crate::paint::{
+    GridFont, hsla_of, paint_frame, paint_link_underlines, paint_marked, paint_wait,
+};
 use crate::paste::{self, Clip, Refusal, Upload};
 use crate::pictures::Decoded;
 use crate::scrollbar;
 use crate::settle::{self, Settle, Step};
-use crate::vt::{Compression, Frame, Select, Theme, Vt, theme};
+use crate::vt::{Compression, Frame, LinkScan, Select, Spans, Theme, Vt, theme};
 use ghostty_sys::*;
 use gpui_kit::*;
 use std::cell::Cell;
@@ -448,6 +452,17 @@ pub struct TerminalView {
     find_queued: Option<bool>,
     /// The task that gives the search bounded steps (see [`TerminalView::find_tick`]); dropped when the bar closes.
     find_task: Option<Task<()>>,
+    /// Where the pointer rests over the view (window pixels), or `None` once it left: the link under it is looked for
+    /// there while the link key is held.
+    pointer: Option<Point<Pixels>>,
+    /// What the link under the pointer opens, while the link key is held and there is one.
+    link: Option<Target>,
+    /// Where that link shows (viewport row, first column, last column per row): the underline is drawn there.
+    link_spans: Spans,
+    /// The terminal's folder on this computer, for the paths that are not absolute (see [`TerminalView::set_link_context`]).
+    link_folder: Option<PathBuf>,
+    /// Whether the program runs on another machine: its paths name files over there, so only addresses open.
+    link_remote: bool,
 }
 impl TerminalView {
     /// A view for a program whose screen is `vt`.
@@ -515,7 +530,88 @@ impl TerminalView {
             find_open: false,
             find_queued: None,
             find_task: None,
+            pointer: None,
+            link: None,
+            link_spans: Vec::new(),
+            link_folder: None,
+            link_remote: false,
         }
+    }
+    /// Tells the view where it runs, so that a path in its text can be opened: relative ones need the program's folder, and
+    /// a program on another machine opens addresses only (see [`links::opens_here`]). Changes nothing on the screen,
+    /// so it never asks for a redraw.
+    ///
+    /// # Parameters
+    /// - `folder`: the program's folder on this computer (`None` when it is not known, or the program runs elsewhere).
+    /// - `remote`: whether the program runs on another machine.
+    // TEST:links::tests[a_terminal_of_another_machine_opens_addresses_only, the_folder_of_a_pane_expands_home]
+    pub fn set_link_context(&mut self, folder: Option<PathBuf>, remote: bool) {
+        self.link_folder = folder;
+        self.link_remote = remote;
+    }
+    /// Whether the pointer rests over the view: the window asks it when the link key goes down or up, because
+    /// the view then has to be drawn again (underline and hand pointer) although nothing else changed.
+    pub fn hovered(&self) -> bool {
+        self.pointer.is_some()
+    }
+    /// Looks for the link under the pointer while the link key is held, and keeps what the drawing and the click need.
+    ///
+    /// # Parameters
+    /// - `window`: the window (the modifiers held now).
+    fn refresh_link(&mut self, window: &Window) {
+        let found = self
+            .pointer
+            .filter(|_| link_key(&window.modifiers(), cfg!(target_os = "macos")))
+            .and_then(|at| self.link_at(at));
+        let (link, spans) = found.unzip();
+        self.link = link;
+        self.link_spans = spans.unwrap_or_default();
+    }
+    /// The link at a window position: a web address or a file that exists here, the text's own or one the program
+    /// marked (OSC 8), and where it shows.
+    ///
+    /// # Parameters
+    /// - `position`: the pointer, in window pixels.
+    ///
+    /// # Returns
+    /// What to open and the cells to underline, or `None` when no link is there (also while an old picture waits for the
+    /// program's redraw, because the cells under the pointer are then not the ones on show).
+    // TEST:vt::tests[links_follow_wrapped_lines, links_join_lines_a_program_broke], links::tests[a_path_opens_only_when_it_exists_here]; the pointer wiring is checked in a real window
+    fn link_at(&self, position: Point<Pixels>) -> Option<(Target, Spans)> {
+        if self.frozen.is_some() {
+            return None;
+        }
+        let cell = self.metrics.as_ref()?.size;
+        let (x, y) = (
+            f32::from(position.x - self.origin.x),
+            f32::from(position.y - self.origin.y),
+        );
+        if x < 0.0 || y < 0.0 {
+            return None;
+        }
+        let (col, row) = (
+            (x / f32::from(cell.width)) as u16,
+            (y / f32::from(cell.height)) as u16,
+        );
+        let (folder, remote) = (self.link_folder.as_deref(), self.link_remote);
+        let mut found = None;
+        let hit = self.vt.link_at(col, row, |text, at, scan| {
+            // Paths nothing opens (the third scan) are for link handlers, which this app does not have.
+            if scan == LinkScan::Unresolved {
+                return None;
+            }
+            let range = links::find(text, at)?;
+            let target = links::opens_here(&text[range.clone()], folder, remote)?;
+            // A path a program broke over lines counts only when the joined text is a file that exists.
+            if scan == LinkScan::Joined && !matches!(target, Target::File(_)) {
+                return None;
+            }
+            found = Some(target);
+            Some(range)
+        })?;
+        // A link the program marked (OSC 8) bypasses the text: its address is the whole destination.
+        let target = found.or_else(|| links::opens_here(&hit.target, folder, remote))?;
+        Some((target, hit.spans))
     }
     /// The keyboard focus handle, to focus the view from outside.
     pub fn focus_handle(&self) -> &FocusHandle {
@@ -1143,6 +1239,14 @@ impl TerminalView {
         if self.frozen.is_some() {
             return;
         }
+        // The link key held over a link: the click opens it with the system's own program. It is neither a report to
+        // the program nor the start of a selection (as in herdr-app).
+        if link_key(&ev.modifiers, cfg!(target_os = "macos"))
+            && let Some((target, _)) = self.link_at(ev.position)
+        {
+            links::open(&target);
+            return;
+        }
         if self.mouse(
             GHOSTTY_MOUSE_ACTION_PRESS,
             Some(ev.button),
@@ -1200,7 +1304,13 @@ impl TerminalView {
         );
     }
     /// The pointer moved over the view with no button down: a program that tracks all motion gets it.
-    fn hover(&mut self, ev: &MouseMoveEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn hover(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.pointer = Some(ev.position);
+        // Links are live only while the link key is held: the screen is drawn again for the underline and the hand
+        // pointer, and once more when the pointer leaves a link.
+        if link_key(&ev.modifiers, cfg!(target_os = "macos")) || self.link.is_some() {
+            cx.notify();
+        }
         if !self.selecting && ev.pressed_button.is_none() {
             self.mouse(GHOSTTY_MOUSE_ACTION_MOTION, None, ev.position, ev.modifiers);
         }
@@ -1632,6 +1742,17 @@ impl TerminalView {
             window,
             cx,
         );
+        // The link under the pointer (the link key is held): a line under it, over the text.
+        if self.frozen.is_none() && !self.link_spans.is_empty() {
+            paint_link_underlines(
+                &frame,
+                &self.link_spans,
+                Bounds::new(self.origin, inner),
+                &metrics,
+                self.origin,
+                window,
+            );
+        }
         // The waiting mark over the kept picture, once the redraw has taken longer than a blink.
         if self.frozen.is_some()
             && let Some(lit) = self.settle.as_ref().and_then(|s| s.mark(Instant::now()))
@@ -1786,6 +1907,7 @@ impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
         self.wire_focus(window, cx);
+        self.refresh_link(window);
         // The thumb shows only for a few seconds after the history moved (or while it is held), then fades away.
         let shown = self.bar_alpha();
         if shown > 0.0 && shown < 1.0 {
@@ -1829,7 +1951,10 @@ impl Render for TerminalView {
                             .opacity(shown * if strong { BAR_STRONG_ALPHA } else { BAR_ALPHA }))
                 }))
         });
-        div()
+        let over_link = self.link.is_some();
+        // The id is needed for the hover event; the entity makes it unique among the panes of a window.
+        let screen = div()
+            .id(("terminal-view", cx.entity_id()))
             .size_full()
             .relative()
             .bg(self.background)
@@ -1845,6 +1970,15 @@ impl Render for TerminalView {
                 this.paste_files(dropped.paths().to_vec(), false, cx)
             }))
             .on_mouse_move(cx.listener(Self::hover))
+            // The pointer left: no link is looked for until it comes back (the underline goes at once).
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !*hovered {
+                    this.pointer = None;
+                    if this.link.is_some() {
+                        cx.notify();
+                    }
+                }
+            }))
             .child(
                 canvas(
                     |_, _, _| (),
@@ -1854,7 +1988,13 @@ impl Render for TerminalView {
                 )
                 .size_full(),
             )
-            .children(bar)
+            .children(bar);
+        // The hand pointer over a link that the link key has made live.
+        if over_link {
+            screen.cursor_pointer()
+        } else {
+            screen
+        }
     }
 }
 
