@@ -18,6 +18,10 @@ use std::time::{Duration, Instant};
 /// How often the git facts are looked at (a fact is only fetched again when it is older than [`git::LIFE`]).
 const GIT_TICK: Duration = Duration::from_secs(2);
 
+/// How often the window is drawn again so that the times on the pane rows (`<1m`, `5m`, `2h`) move on. Same as herdr-app's
+/// agents list (30 s): the times count whole minutes, so half a minute is the most one can be behind.
+const AGE_TICK: Duration = Duration::from_secs(30);
+
 /// The anchor key of the plus in the column's header (the pop-up of a new workspace points at it).
 const NEW_SPACE_KEY: &str = "new-space";
 
@@ -150,6 +154,22 @@ impl DogrApp {
             loop {
                 cx.background_executor().timer(GIT_TICK).await;
                 if this.update(cx, |app, cx| app.refresh_git(cx)).is_err() {
+                    return;
+                }
+            }
+        }));
+    }
+
+    /// Starts the timer that draws the window again every [`AGE_TICK`] so that the times on the pane rows do not stand
+    /// still while nothing else changes.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    pub(super) fn start_age_timer(&mut self, cx: &mut Context<Self>) {
+        self._age_timer = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(AGE_TICK).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
                     return;
                 }
             }
@@ -1198,11 +1218,17 @@ impl DogrApp {
                         )
                         .flex_1(),
                     )
-                    .children(
-                        row.level
-                            .is_some()
-                            .then(|| div().flex_none().child(Self::dot(dot, look))),
-                    ),
+                    .children(row.level.is_some().then(|| {
+                        // Keyed by the pane, so that a dot that turns idle fades into the dim look (3 s) instead of
+                        // jumping to it; every other change is instant (see `status_dot::DotFades`).
+                        div()
+                            .flex_none()
+                            .child(crate::status_dot::status_dot_fading(
+                                &row.address,
+                                dot,
+                                look,
+                            ))
+                    })),
             )
             .child(
                 h_flex()
@@ -1899,7 +1925,7 @@ impl DogrApp {
                     t("pane.details.workspace"),
                     space_title.into_any_element(),
                 ));
-                if let Some(age) = workspaces::age_text(now_ms(), pane.since_ms) {
+                if let Some(age) = workspaces::exact_age_text(now_ms(), pane.since_ms) {
                     rows.push(info_row(
                         p,
                         t("pane.details.lastActive"),

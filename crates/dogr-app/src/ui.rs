@@ -374,6 +374,8 @@ pub struct DogrApp {
     _notify_timer: Option<Task<()>>,
     /// The timer that redraws the window while a working status dot is on show (see `start_blink_timer`).
     _blink_timer: Option<Task<()>>,
+    /// The timer that draws the window every 30 s so that the times of the pane rows move on (see `start_age_timer`).
+    _age_timer: Option<Task<()>>,
     /// The workspaces list shows only what needs the person (the header's bell switch). In memory only.
     only_needs: bool,
     /// The order of the urgency list while the pointer rests over it (the list holds still so a row does not move under a
@@ -620,6 +622,7 @@ impl DogrApp {
             clock: std::time::Instant::now(),
             _notify_timer: None,
             _blink_timer: None,
+            _age_timer: None,
             only_needs: false,
             held: RefCell::new(Vec::new()),
             list_hover: Rc::new(Cell::new(false)),
@@ -681,6 +684,7 @@ impl DogrApp {
                 app.start_git_timer(cx);
                 app.start_notify_timer(cx);
                 app.start_blink_timer(cx);
+                app.start_age_timer(cx);
                 // A scratch core starts empty: give the window a first shell so it never opens blank. The owner's own
                 // core is never given a terminal unasked.
                 if app.scratch && app.model.world.machines.iter().all(|m| m.pane_count() == 0) {

@@ -10,9 +10,14 @@
 //! refresh and, with this app's single large view, that would redraw the whole window 60 times a second. Instead the
 //! window's blink timer ([`BLINK_STEP`]) asks for a redraw a few times a second, and only while a working dot was drawn
 //! in the last frame ([`take_blink_asked`]).
+//!
+//! A dot that becomes idle after having been anything else (working, waiting, finished) does not jump to the dim look: it
+//! fades to it over [`IDLE_FADE`] ([`DotFades`], used through [`status_dot_fading`]). Every other change is instant. The
+//! fade is drawn the same way as the blink: it asks for frames through [`take_blink_asked`] while it runs, and not after.
 
-use std::sync::OnceLock;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use dogr_hc::world::AgentStatus;
@@ -36,6 +41,16 @@ pub const BLINK_STEP: Duration = Duration::from_millis(80);
 /// How strong the dot of an idle agent is drawn (60 %; it was 80 % for a few minutes on 2026-12-02, then the owner asked to
 /// look at 60 %).
 pub const IDLE_OPACITY: f32 = 0.6;
+
+/// How long a dot takes to fade into the idle look when its agent stops being anything but idle (owner, 2026-12-03: 3 s;
+/// every other change of a dot is instant).
+pub const IDLE_FADE: Duration = Duration::from_secs(3);
+
+/// How many dots [`DotFades`] remembers before it forgets the ones nobody has asked about for a while.
+const MAX_REMEMBERED: usize = 1024;
+
+/// How long a dot that nobody asks about stays remembered once [`MAX_REMEMBERED`] is passed.
+const FORGET_AFTER: Duration = Duration::from_secs(600);
 
 /// How a status dot is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,14 +167,323 @@ pub fn status_dot(colour: Hsla, look: DotLook) -> Div {
     }
 }
 
+/// What [`DotFades`] remembers about one dot between two frames.
+struct Memory {
+    /// Whether the last frame drew the dot dim (idle).
+    dim: bool,
+    /// What the last frame that was not dim showed (the colour with its opacity): the place a fade starts from.
+    last: Hsla,
+    /// The fade that is running: the colour it started from and the moment it started.
+    fade: Option<(Hsla, Instant)>,
+    /// The last frame that asked about this dot (so that the dots of panes that are gone can be forgotten).
+    touched: Instant,
+}
+
+/// The memory that lets a dot fade into the idle look instead of jumping to it.
+///
+/// A dot is known by a key (the pane's address). The rule: when a dot that was drawn solid or blinking is drawn dim, it
+/// starts a fade from what it showed last to the dim look; the fade takes [`IDLE_FADE`] and the colour and the opacity
+/// change together in a straight line. A dot that was never asked about is drawn as it is (so a window that opens on
+/// idle agents does not fade them in), and every change away from idle is instant and ends a fade that is running.
+///
+/// The struct is plain data with an explicit clock so that it can be tested without a window.
+// TEST:status_dot[a_dot_fades_into_idle_over_three_seconds, other_changes_of_a_dot_are_instant, a_dot_seen_first_as_idle_does_not_fade, a_fade_starts_from_the_blink_the_dot_had, forgotten_dots_are_dropped]
+#[derive(Default)]
+pub struct DotFades {
+    /// What each dot showed last, by key.
+    seen: HashMap<String, Memory>,
+}
+
+impl DotFades {
+    /// Works out how to draw a dot now and remembers it for the next frame.
+    ///
+    /// # Parameters
+    /// - `key`: what the dot stands for (a pane's address); the same dot must always come with the same key.
+    /// - `colour`: the dot's own colour for its status, a theme colour.
+    /// - `look`: how the dot is meant to look now (solid, blinking, dim).
+    /// - `now`: the time of this frame.
+    /// - `blink_at`: the time on the shared blink clock (see [`blink_opacity`]).
+    ///
+    /// # Returns
+    /// The colour to fill the dot with (opacity included), and whether the dot moves on its own (it blinks or it is
+    /// fading), which means another frame is wanted soon.
+    pub fn shown(
+        &mut self,
+        key: &str,
+        colour: Hsla,
+        look: DotLook,
+        now: Instant,
+        blink_at: Duration,
+    ) -> (Hsla, bool) {
+        // What the dot shows when nothing is fading.
+        let target = match look {
+            DotLook::Still => colour,
+            DotLook::Blinking => colour.opacity(blink_opacity(blink_at)),
+            DotLook::Dim => colour.opacity(IDLE_OPACITY),
+        };
+        let blinks = look == DotLook::Blinking;
+        if self.seen.len() > MAX_REMEMBERED {
+            self.seen
+                .retain(|_, m| now.saturating_duration_since(m.touched) < FORGET_AFTER);
+        }
+        let Some(memory) = self.seen.get_mut(key) else {
+            // First sight: draw it as it is, no fade.
+            self.seen.insert(
+                key.to_owned(),
+                Memory {
+                    dim: look == DotLook::Dim,
+                    last: target,
+                    fade: None,
+                    touched: now,
+                },
+            );
+            return (target, blinks);
+        };
+        memory.touched = now;
+        if look != DotLook::Dim {
+            // Anything but idle is instant, and it also cuts a fade that was running short.
+            memory.dim = false;
+            memory.fade = None;
+            memory.last = target;
+            return (target, blinks);
+        }
+        if !memory.dim {
+            // The step that matters: from not idle to idle starts a fade from what was on show.
+            memory.dim = true;
+            memory.fade = Some((memory.last, now));
+        }
+        match memory.fade {
+            Some((from, start)) => {
+                let progress =
+                    now.saturating_duration_since(start).as_secs_f32() / IDLE_FADE.as_secs_f32();
+                if progress >= 1.0 {
+                    memory.fade = None;
+                    (target, false)
+                } else {
+                    (mix(from, target, progress), true)
+                }
+            }
+            None => (target, false),
+        }
+    }
+}
+
+/// A colour part of the way from one colour to another, in a straight line through red, green, blue and opacity.
+///
+/// Hue is not mixed (the shortest way round the colour wheel would pass through colours that belong to no status).
+///
+/// # Parameters
+/// - `from`: the colour at `progress` 0.
+/// - `to`: the colour at `progress` 1.
+/// - `progress`: how far along, clamped to 0 to 1.
+///
+/// # Returns
+/// The mixed colour.
+fn mix(from: Hsla, to: Hsla, progress: f32) -> Hsla {
+    let (a, b) = (Rgba::from(from), Rgba::from(to));
+    let t = progress.clamp(0.0, 1.0);
+    let step = |x: f32, y: f32| x + (y - x) * t;
+    Hsla::from(Rgba {
+        r: step(a.r, b.r),
+        g: step(a.g, b.g),
+        b: step(a.b, b.b),
+        a: step(a.a, b.a),
+    })
+}
+
+/// The fades of the dots on screen. One for the whole process, like the blink clock, because the drawing code only has
+/// shared access to the app.
+static FADES: LazyLock<Mutex<DotFades>> = LazyLock::new(|| Mutex::new(DotFades::default()));
+
+/// A status dot of a pane that fades into the idle look instead of jumping to it (see [`DotFades`]).
+///
+/// # Parameters
+/// - `key`: the pane's address (the same dot, drawn in a card and in the urgency list, fades in step).
+/// - `colour`: the dot's colour for its status, a theme colour.
+/// - `look`: how to draw it: solid, blinking or dim.
+///
+/// # Returns
+/// An element of [`DOT_SIDE`] by [`DOT_SIDE`] that does not shrink. While the dot blinks or fades it asks for the next frame
+/// ([`take_blink_asked`]).
+// TEST:status_dot[a_dot_fades_into_idle_over_three_seconds]
+pub fn status_dot_fading(key: &str, colour: Hsla, look: DotLook) -> Div {
+    let at = BLINK_START.get_or_init(Instant::now).elapsed();
+    let (shown, moving) = FADES
+        .lock()
+        // A panic while drawing must not make every later dot panic too.
+        .unwrap_or_else(PoisonError::into_inner)
+        .shown(key, colour, look, Instant::now(), at);
+    if moving {
+        BLINK_ASKED.store(true, Ordering::Relaxed);
+    }
+    div()
+        .size(px(DOT_SIDE))
+        .flex_none()
+        .rounded_full()
+        .bg(shown)
+}
+
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use dogr_hc::world::AgentStatus;
+    use gpui_kit::{Hsla, Rgba, hsla};
 
-    use super::{BLINK_DIM, BLINK_HALF, DotLook, blink_opacity, status_dot, take_blink_asked};
+    use super::{
+        BLINK_DIM, BLINK_HALF, DotFades, DotLook, FORGET_AFTER, IDLE_FADE, IDLE_OPACITY,
+        MAX_REMEMBERED, blink_opacity, status_dot, take_blink_asked,
+    };
     use crate::agent_dots::Level;
+
+    /// Opacity of a colour the way the screen gets it.
+    fn alpha(colour: Hsla) -> f32 {
+        Rgba::from(colour).a
+    }
+
+    /// Whether two colours are the same to the eye (the colour conversion is not exact).
+    fn same(a: Hsla, b: Hsla) -> bool {
+        let (a, b) = (Rgba::from(a), Rgba::from(b));
+        (a.r - b.r).abs() < 2e-3
+            && (a.g - b.g).abs() < 2e-3
+            && (a.b - b.b).abs() < 2e-3
+            && (a.a - b.a).abs() < 2e-3
+    }
+
+    #[test]
+    fn a_dot_fades_into_idle_over_three_seconds() {
+        let mut fades = DotFades::default();
+        let t0 = Instant::now();
+        let green = hsla(0.33, 0.8, 0.5, 1.0);
+        let grey = hsla(0.0, 0.0, 0.5, 1.0);
+        let clock = Duration::ZERO;
+        // Solid first (a finished turn nobody has seen), steady: nothing moves.
+        let (c, moving) = fades.shown("t1", green, DotLook::Still, t0, clock);
+        assert!(same(c, green) && !moving);
+        // The moment it turns idle it still looks the same as before, and then it moves.
+        let (c, moving) = fades.shown("t1", grey, DotLook::Dim, t0, clock);
+        assert!(same(c, green) && moving);
+        // Halfway: halfway between the two colours and between the two opacities.
+        let (c, moving) = fades.shown("t1", grey, DotLook::Dim, t0 + IDLE_FADE / 2, clock);
+        let (g, i) = (Rgba::from(green), Rgba::from(grey));
+        let shown = Rgba::from(c);
+        assert!((shown.r - (g.r + i.r) / 2.0).abs() < 2e-3);
+        assert!((shown.g - (g.g + i.g) / 2.0).abs() < 2e-3);
+        assert!((alpha(c) - (1.0 + IDLE_OPACITY) / 2.0).abs() < 2e-3);
+        assert!(moving);
+        // After three seconds it is the plain idle look and the frames stop.
+        let (c, moving) = fades.shown("t1", grey, DotLook::Dim, t0 + IDLE_FADE, clock);
+        assert!(same(c, grey.opacity(IDLE_OPACITY)) && !moving);
+        let (c, moving) = fades.shown("t1", grey, DotLook::Dim, t0 + IDLE_FADE * 5, clock);
+        assert!(same(c, grey.opacity(IDLE_OPACITY)) && !moving);
+    }
+
+    #[test]
+    fn other_changes_of_a_dot_are_instant() {
+        let mut fades = DotFades::default();
+        let t0 = Instant::now();
+        let (green, grey, red) = (
+            hsla(0.33, 0.8, 0.5, 1.0),
+            hsla(0.0, 0.0, 0.5, 1.0),
+            hsla(0.0, 0.8, 0.5, 1.0),
+        );
+        let clock = Duration::ZERO;
+        // Idle to solid is instant.
+        fades.shown("t1", grey, DotLook::Dim, t0, clock);
+        let (c, moving) = fades.shown(
+            "t1",
+            red,
+            DotLook::Still,
+            t0 + Duration::from_secs(1),
+            clock,
+        );
+        assert!(same(c, red) && !moving);
+        // Solid to solid is instant.
+        let (c, moving) = fades.shown(
+            "t1",
+            green,
+            DotLook::Still,
+            t0 + Duration::from_secs(2),
+            clock,
+        );
+        assert!(same(c, green) && !moving);
+        // A fade that is running is cut short by the next status, with no fade back.
+        fades.shown("t1", grey, DotLook::Dim, t0 + Duration::from_secs(3), clock);
+        let (c, moving) = fades.shown("t1", grey, DotLook::Dim, t0 + Duration::from_secs(4), clock);
+        assert!(moving && alpha(c) > IDLE_OPACITY);
+        let (c, moving) = fades.shown(
+            "t1",
+            red,
+            DotLook::Still,
+            t0 + Duration::from_secs(5),
+            clock,
+        );
+        assert!(same(c, red) && !moving);
+        // And a new idle after that is a new fade, from red.
+        let (c, moving) = fades.shown("t1", grey, DotLook::Dim, t0 + Duration::from_secs(6), clock);
+        assert!(same(c, red) && moving);
+        // Idle to idle (the fade done) stays put.
+        let (c, moving) = fades.shown(
+            "t1",
+            grey,
+            DotLook::Dim,
+            t0 + Duration::from_secs(20),
+            clock,
+        );
+        assert!(same(c, grey.opacity(IDLE_OPACITY)) && !moving);
+    }
+
+    #[test]
+    fn a_dot_seen_first_as_idle_does_not_fade() {
+        let mut fades = DotFades::default();
+        let grey = hsla(0.0, 0.0, 0.5, 1.0);
+        // A window that opens on an idle agent shows it dim at once; each dot has its own memory.
+        let (c, moving) = fades.shown("t1", grey, DotLook::Dim, Instant::now(), Duration::ZERO);
+        assert!(same(c, grey.opacity(IDLE_OPACITY)) && !moving);
+        let green = hsla(0.33, 0.8, 0.5, 1.0);
+        fades.shown("t2", green, DotLook::Still, Instant::now(), Duration::ZERO);
+        let (c, moving) = fades.shown("t1", grey, DotLook::Dim, Instant::now(), Duration::ZERO);
+        assert!(same(c, grey.opacity(IDLE_OPACITY)) && !moving);
+    }
+
+    #[test]
+    fn a_fade_starts_from_the_blink_the_dot_had() {
+        let mut fades = DotFades::default();
+        let t0 = Instant::now();
+        let green = hsla(0.33, 0.8, 0.5, 1.0);
+        // The blink is at its dimmest after one half; the dot goes idle right then.
+        let (c, moving) = fades.shown("t1", green, DotLook::Blinking, t0, BLINK_HALF);
+        assert!(moving && (alpha(c) - BLINK_DIM).abs() < 2e-3);
+        let (c, _) = fades.shown(
+            "t1",
+            green,
+            DotLook::Dim,
+            t0 + Duration::from_millis(10),
+            BLINK_HALF,
+        );
+        // No jump up to full strength: the fade begins where the blink was.
+        assert!((alpha(c) - BLINK_DIM).abs() < 2e-3, "{}", alpha(c));
+    }
+
+    #[test]
+    fn forgotten_dots_are_dropped() {
+        let mut fades = DotFades::default();
+        let t0 = Instant::now();
+        let grey = hsla(0.0, 0.0, 0.5, 1.0);
+        for n in 0..=MAX_REMEMBERED {
+            fades.shown(&format!("old{n}"), grey, DotLook::Dim, t0, Duration::ZERO);
+        }
+        assert_eq!(fades.seen.len(), MAX_REMEMBERED + 1);
+        // Much later one more dot comes: the old ones nobody asked about are gone, the new one stays.
+        fades.shown(
+            "new",
+            grey,
+            DotLook::Dim,
+            t0 + FORGET_AFTER * 2,
+            Duration::ZERO,
+        );
+        assert_eq!(fades.seen.len(), 1);
+    }
 
     #[test]
     fn the_blink_swings_between_full_and_dim() {

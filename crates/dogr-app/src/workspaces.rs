@@ -55,7 +55,8 @@ pub struct PaneRow {
     pub title: String,
     /// The second line: the git branch of its folder, `detached`, or `~`.
     pub branch: String,
-    /// How long ago it last changed, in the short form (`12s`, `4m`, `2h`, `3d`); `None` when the core did not say.
+    /// How long ago it last changed, in herdr-app's short form (`<1m`, `4m`, `2h`, `3d`); `None` when the core did not say
+    /// or when the pane runs no agent (a plain shell shows no time, as in herdr-app and the iOS app).
     pub age: Option<String>,
     /// When it last changed (ms since the epoch), 0 when unknown; the urgency list sorts resting agents by it.
     pub since_ms: u64,
@@ -288,7 +289,30 @@ pub fn folders_on_screen(machine: &MachineWorld) -> Vec<String> {
     out
 }
 
-/// How long ago, in the short form: seconds under a minute, then minutes, hours, days.
+/// How long ago, in herdr-app's short form (its agents list, `duration` in `defaults/mods/agents/main.js`; the iOS app
+/// writes the same, `AgentTitle.duration`): whole minutes, `<1m` under a minute, then hours, then days.
+///
+/// # Parameters
+/// - `now_ms`: the current time, ms since the epoch.
+/// - `since_ms`: when it happened; a time in the future counts as just now.
+///
+/// # Returns
+/// `<1m`, `4m`, `2h` or `3d`; `None` when there is no time (`since_ms` is 0).
+// TEST:workspaces[ages_use_the_short_form]
+pub fn age_text(now_ms: u64, since_ms: u64) -> Option<String> {
+    if since_ms == 0 {
+        return None;
+    }
+    let minutes = now_ms.saturating_sub(since_ms) / 60_000;
+    Some(match minutes {
+        0 => "<1m".to_owned(),
+        1..=59 => format!("{minutes}m"),
+        60..=1439 => format!("{}h", minutes / 60),
+        _ => format!("{}d", minutes / 1440),
+    })
+}
+
+/// How long ago, with seconds: the pane details page keeps them (the rows use [`age_text`]).
 ///
 /// # Parameters
 /// - `now_ms`: the current time, ms since the epoch.
@@ -296,8 +320,8 @@ pub fn folders_on_screen(machine: &MachineWorld) -> Vec<String> {
 ///
 /// # Returns
 /// `12s`, `4m`, `2h` or `3d`; `None` when there is no time (`since_ms` is 0).
-// TEST:workspaces[ages_use_the_short_form]
-pub fn age_text(now_ms: u64, since_ms: u64) -> Option<String> {
+// TEST:workspaces[exact_ages_keep_the_seconds]
+pub fn exact_age_text(now_ms: u64, since_ms: u64) -> Option<String> {
     if since_ms == 0 {
         return None;
     }
@@ -578,16 +602,19 @@ fn make_row(pane: &Pane, tab: &Tab, inputs: &Inputs) -> PaneRow {
     let facts = askable(&pane.cwd)
         .then(|| (inputs.git)(&pane.cwd))
         .flatten();
+    let level = inputs.unseen.level(pane);
     PaneRow {
         address: pane.address.clone(),
         agent: pane.agent,
         program: programs::program_of(pane.agent, &pane.command),
         status: inputs.unseen.shown_status(pane),
-        level: inputs.unseen.level(pane),
+        level,
         failed: pane.failed,
         title: row_title(pane, tab, inputs.store.pane_alias(&pane.address)),
         branch: branch_line(facts.as_ref()),
-        age: age_text(inputs.now_ms, pane.since_ms),
+        // Only an agent (a row with a status dot) shows a time; a plain shell's right end stays empty, as in herdr-app's
+        // agents list and in the iOS app.
+        age: level.and_then(|_| age_text(inputs.now_ms, pane.since_ms)),
         since_ms: pane.since_ms,
         folder: pane.cwd.clone(),
     }
@@ -965,8 +992,8 @@ mod tests {
 
     use super::{
         Card, Child, Inputs, PaneRow, addresses, after_close, age_text, agent_title, branch_line,
-        build, cards_holding, first_pane, folder_tail, git_branch, git_line, initial, program_name,
-        row_title, space_count, tab_key, urgent, worktree_key,
+        build, cards_holding, exact_age_text, first_pane, folder_tail, git_branch, git_line,
+        initial, program_name, row_title, space_count, tab_key, urgent, worktree_key,
     };
     use crate::agent_dots::Level;
     use crate::store::Store;
@@ -1059,12 +1086,32 @@ mod tests {
     #[test]
     fn ages_use_the_short_form() {
         assert_eq!(age_text(100_000, 0), None);
-        assert_eq!(age_text(100_000, 88_000).as_deref(), Some("12s"));
+        // Under a minute there is no second count, only `<1m` (herdr-app's `duration`).
+        assert_eq!(age_text(100_000, 88_000).as_deref(), Some("<1m"));
+        assert_eq!(age_text(100_000, 40_001).as_deref(), Some("<1m"));
+        assert_eq!(age_text(100_000, 40_000).as_deref(), Some("1m"));
         assert_eq!(age_text(1_000_000, 760_000).as_deref(), Some("4m"));
+        // 59 minutes is still minutes, 60 are an hour; 23 hours are hours, 24 are a day.
+        assert_eq!(age_text(3_599_001, 1).as_deref(), Some("59m"));
+        assert_eq!(age_text(3_601_000, 1_000).as_deref(), Some("1h"));
         assert_eq!(age_text(10_000_000, 2_800_000).as_deref(), Some("2h"));
+        assert_eq!(age_text(86_401_000, 1_000).as_deref(), Some("1d"));
         assert_eq!(age_text(300_000_000, 40_000_000).as_deref(), Some("3d"));
         // A time in the future counts as just now.
-        assert_eq!(age_text(1_000, 5_000).as_deref(), Some("0s"));
+        assert_eq!(age_text(1_000, 5_000).as_deref(), Some("<1m"));
+    }
+
+    #[test]
+    fn exact_ages_keep_the_seconds() {
+        assert_eq!(exact_age_text(100_000, 0), None);
+        assert_eq!(exact_age_text(100_000, 88_000).as_deref(), Some("12s"));
+        assert_eq!(exact_age_text(1_000_000, 760_000).as_deref(), Some("4m"));
+        assert_eq!(exact_age_text(10_000_000, 2_800_000).as_deref(), Some("2h"));
+        assert_eq!(
+            exact_age_text(300_000_000, 40_000_000).as_deref(),
+            Some("3d")
+        );
+        assert_eq!(exact_age_text(1_000, 5_000).as_deref(), Some("0s"));
     }
 
     #[test]
