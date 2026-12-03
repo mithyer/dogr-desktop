@@ -936,10 +936,11 @@ impl DogrApp {
         // The subtitle of a folded card is the name of the pane that was chosen last in it, in place of the git line (nothing
         // when none was chosen yet or that pane is gone): the click on the card goes back to that pane. Only a folded card
         // changes; an open card keeps its git line or branch.
-        // The main card of worktrees (a first-level card with worktrees inside) has no subtitle at all: not this line, not
-        // the git line and not the chosen card's branch line below. The nested worktree cards keep theirs.
-        // TEST:workspaces[the_main_card_of_worktrees_is_told_from_the_rest]
-        let no_subtitle = card.holds_worktrees();
+        // A worktree's card (a linked worktree, nested in its main checkout's card or first-level when that is not open)
+        // has no subtitle at all: not this line, not the git line and not the chosen card's branch line below. The pane
+        // rows inside it keep their second line, and the main checkout's card is unchanged.
+        // TEST:workspaces[a_worktree_hangs_inside_its_main_checkout, a_worktree_card_stays_a_worktree_card_without_its_main_checkout]
+        let no_subtitle = card.is_worktree;
         if !open
             && !no_subtitle
             && let Some(row) = card.remembered()

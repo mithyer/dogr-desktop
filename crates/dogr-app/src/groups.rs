@@ -436,6 +436,7 @@ mod tests {
             git_branch: None,
             folder: String::new(),
             nested: false,
+            is_worktree: false,
             last_pane: None,
             children: vec![Child::Tab(TabGroup {
                 id: format!("{id}-t"),

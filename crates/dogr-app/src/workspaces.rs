@@ -124,6 +124,10 @@ pub struct Card {
     pub folder: String,
     /// Whether this card is a linked worktree drawn inside the card of its main checkout.
     pub nested: bool,
+    /// Whether the space's folder is a linked worktree (made by `git worktree add`), drawn inside its main checkout's card
+    /// or, when that checkout is not open, as a first-level card. Such a card shows no subtitle (see `card_view`).
+    // TEST:workspaces[a_worktree_hangs_inside_its_main_checkout, a_worktree_card_stays_a_worktree_card_without_its_main_checkout]
+    pub is_worktree: bool,
     /// The address of the pane that was chosen last among this card's panes (a worktree's panes included), as the store
     /// keeps it; it may name a pane that is gone, so read it through [`Card::remembered`].
     pub last_pane: Option<String>,
@@ -135,20 +139,6 @@ impl Card {
     /// Every pane row of the card, its worktrees' rows included, in the order they are drawn.
     pub fn rows(&self) -> Vec<&PaneRow> {
         self.children.iter().flat_map(Child::rows).collect()
-    }
-
-    /// Whether this is the main card of worktrees: a first-level card with at least one linked worktree drawn inside it.
-    /// Such a card shows no subtitle (no git line, no branch line, no remembered pane); the nested worktree cards keep theirs.
-    ///
-    /// # Returns
-    /// `true` for a first-level card that has a worktree child; `false` for a nested card or a card with none.
-    // TEST:workspaces[the_main_card_of_worktrees_is_told_from_the_rest]
-    pub fn holds_worktrees(&self) -> bool {
-        !self.nested
-            && self
-                .children
-                .iter()
-                .any(|c| matches!(c, Child::Worktree(_)))
     }
 
     /// The pane that was chosen last among the card's panes, when it is still among the rows shown.
@@ -728,6 +718,7 @@ fn make_card(space: &Space, facts: Option<&GitFacts>, nested: bool, inputs: &Inp
         folder: space_folder(space),
         title,
         nested,
+        is_worktree: facts.is_some_and(GitFacts::is_worktree),
         last_pane: inputs.store.last_pane(key, &space.id).map(str::to_owned),
         children: tab_groups(space, inputs)
             .into_iter()
@@ -1349,6 +1340,8 @@ mod tests {
             panic!("the worktree is a child");
         };
         assert_eq!(wt.git_line.as_deref(), Some("fix-1"));
+        // Only the worktree's card is told as a worktree card (the card view draws it without a subtitle).
+        assert!(wt.is_worktree && !main.is_worktree);
         // The card of the main checkout counts the worktree's panes too.
         assert_eq!(main.rows().len(), 2);
         assert_eq!(main.level(), Some(Level::Working));
@@ -1371,6 +1364,19 @@ mod tests {
         // A space's folder is the same rule with the space's own value.
         assert_eq!(super::space_folder(&s), "/w/second");
         assert_eq!(super::folder_or_pane("", &space("b", "", Vec::new())), "");
+    }
+
+    #[test]
+    fn a_worktree_card_stays_a_worktree_card_without_its_main_checkout() {
+        // Only the worktree is open, its main checkout is not: the card is first-level, but it is still a worktree card.
+        let m = machine(vec![space(
+            "fix",
+            "/w/fix",
+            vec![pane("t3", "pi", AgentStatus::Idle, "/w/fix")],
+        )]);
+        let cards = cards_of(&m, &repo_git, false);
+        assert_eq!(cards.len(), 1);
+        assert!(!cards[0].nested && cards[0].is_worktree);
     }
 
     #[test]
@@ -1688,6 +1694,7 @@ mod tests {
             git_branch: None,
             folder: String::new(),
             nested: false,
+            is_worktree: false,
             last_pane: None,
             children: tabs
                 .into_iter()
@@ -1768,19 +1775,6 @@ mod tests {
         c.last_pane = Some("t9".into());
         assert_eq!(c.remembered(), None);
         assert_eq!(c.target().map(|r| r.address.as_str()), Some("t3"));
-    }
-
-    #[test]
-    fn the_main_card_of_worktrees_is_told_from_the_rest() {
-        let mut main = card("main", vec![vec![row("t1", None, 0)]]);
-        // No worktree inside: an ordinary first-level card.
-        assert!(!main.holds_worktrees());
-        let mut tree = card("tree", vec![vec![row("t2", None, 0)]]);
-        tree.nested = true;
-        main.children.push(Child::Worktree(Box::new(tree.clone())));
-        // A worktree inside makes it the main card; the nested card itself is not one.
-        assert!(main.holds_worktrees());
-        assert!(!tree.holds_worktrees());
     }
 
     #[test]
