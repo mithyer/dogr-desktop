@@ -1,5 +1,12 @@
 {
   "build": {
     "root": "/Volumes/YourDisk/dogr-desktop"
+  },
+  "publish": {
+    "repository": "owner/public-release-repository",
+    "target_branch": "main",
+    "team_id": "ABCDEFGHIJ",
+    "prerelease": true,
+    "latest": false
   }
 }

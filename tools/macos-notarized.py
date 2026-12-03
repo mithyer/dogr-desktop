@@ -44,13 +44,14 @@ def run(*args: str) -> str:
 
 # Verify both integrity and the expected Developer ID before trusting any packaged app.
 # TEST:tools/test-macos-notarized.py[NotarizedTests.test_rejects_unexpected_identity]
-def verify_signed_app(app: Path, version: str, commit: str) -> None:
+def verify_signed_app(app: Path, version: str, commit: str, team_id: str = TEAM_ID) -> None:
     """Verify an arm64 app's metadata, Developer ID signature, and hardened runtime.
 
     Args:
         app: Signed app bundle to inspect.
         version: Expected Cargo package version.
         commit: Expected full source commit.
+        team_id: Expected public Apple Developer team identifier.
 
     Returns:
         None; raises ValueError or RuntimeError on any mismatch.
@@ -68,8 +69,9 @@ def verify_signed_app(app: Path, version: str, commit: str) -> None:
         raise ValueError("the signed preview must contain only arm64")
     run("codesign", "--verify", "--deep", "--strict", str(app))
     details = run("codesign", "--display", "--verbose=4", str(app))
-    if (f"TeamIdentifier={TEAM_ID}" not in details
-            or not re.search(r"^Authority=Developer ID Application: .+ \(" + TEAM_ID + r"\)$", details, re.MULTILINE)
+    if (not re.fullmatch(r"[A-Z0-9]{10}", team_id)
+            or f"TeamIdentifier={team_id}" not in details
+            or not re.search(r"^Authority=Developer ID Application: .+ \(" + re.escape(team_id) + r"\)$", details, re.MULTILINE)
             or not re.search(r"^Timestamp=.+$", details, re.MULTILINE)
             or not re.search(r"^CodeDirectory .*flags=.*runtime", details, re.MULTILINE)):
         raise ValueError("signed app lacks the expected Developer ID, timestamp, or hardened runtime")
@@ -103,7 +105,7 @@ def notarize(path: Path, key: Path, key_id: str, issuer: str) -> None:
 # Sign after inserting notices, notarize the app before creating either distribution format.
 # TEST:tools/test-macos-notarized.py[NotarizedTests.test_package_order]
 def package(app: Path, output: Path, version: str, commit: str, identity: str, keychain: Path,
-            api_key: Path, key_id: str, issuer: str) -> None:
+            api_key: Path, key_id: str, issuer: str, team_id: str = TEAM_ID) -> None:
     """Build a signed and notarized arm64 DMG and ZIP without touching the source app.
 
     Args:
@@ -116,6 +118,7 @@ def package(app: Path, output: Path, version: str, commit: str, identity: str, k
         api_key: App Store Connect API private key file.
         key_id: App Store Connect API key identifier.
         issuer: App Store Connect issuer identifier.
+        team_id: Expected public Apple Developer team identifier.
 
     Returns:
         None; failures never publish or install the app.
@@ -139,13 +142,13 @@ def package(app: Path, output: Path, version: str, commit: str, identity: str, k
         # Do not use --deep when signing: unexpected nested executables must fail verification instead.
         run("codesign", "--force", "--options", "runtime", "--timestamp", "--keychain", str(keychain),
             "--sign", identity, str(signed))
-        verify_signed_app(signed, version, commit)
+        verify_signed_app(signed, version, commit, team_id)
         submission = Path(temp) / "app-submission.zip"
         run("ditto", "-c", "-k", "--keepParent", str(signed), str(submission))
         notarize(submission, api_key, key_id, issuer)
         run("xcrun", "stapler", "staple", str(signed))
         run("xcrun", "stapler", "validate", str(signed))
-        verify_signed_app(signed, version, commit)
+        verify_signed_app(signed, version, commit, team_id)
         run("spctl", "--assess", "--type", "execute", str(signed))
         (stage / "Applications").symlink_to("/Applications")
         run("hdiutil", "create", "-volname", "Dogr", "-srcfolder", str(stage), "-format", "UDZO", str(dmg))
@@ -163,7 +166,7 @@ def package(app: Path, output: Path, version: str, commit: str, identity: str, k
     )
     (output / "release-notes.md").write_text(
         "# macOS Apple Silicon notarized preview\n\n"
-        "This private test build is signed with Developer ID and notarized by Apple. "
+        "This build is signed with Developer ID and notarized by Apple. "
         "It supports Apple Silicon and macOS 12 or newer; Intel and automatic updates are not yet supported.\n\n"
         f"Version: `{version}`  \nSource commit: `{commit}`\n\n"
         "Third-party notices and source information are included beside and inside the application.\n",

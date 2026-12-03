@@ -72,6 +72,40 @@ detached mount point are `/tmp/dogr-gh-zip-extract-d61lzc_9` and `/tmp/dogr-gh-d
 release download and extraction are under `/tmp/dogr-public-release-xgvoggz6` and `/tmp/dogr-public-extract-ezlbg9sa`.
 These scratch paths can be removed when no longer needed.
 
+## Configurable signed package and publication
+
+`tools/publish-macos.py` operates on a release app already built by the external queue; it does not build, launch or
+install the app. Add the `publish` section shown in `.dogr-local.example.json` to the shared ignored `.dogr-local.json`
+(or supply a separate JSON file with `--config`). Set `repository` to the public release repository, `target_branch`
+to a branch in that repository, and `team_id` to the expected Apple Developer team. `prerelease` and `latest` are
+explicit booleans; a prerelease cannot be marked latest. The configuration contains **no private keys or passwords**.
+
+For packaging, make the signing identity available in a keychain and supply `DOGR_SIGN_IDENTITY`,
+`DOGR_SIGN_KEYCHAIN`, `ASC_KEY_PATH`, `ASC_KEY_ID` and `ASC_ISSUER_ID` in the process environment. The API key path
+points to a protected temporary `.p8` file, not the file contents. Do not place credentials in commands, config files,
+Git, terminal history or logs. Set `FULL_COMMIT` and supply the actual app path, version and an empty destination:
+
+```sh
+python3 tools/publish-macos.py package --app /path/to/Dogr.app --output /path/to/output \
+  --version 0.1.0 --commit "$FULL_COMMIT"
+```
+
+Packaging checks the source app, inserts the reviewed offline notices, signs and notarizes the app and DMG, and
+writes a ZIP, DMG, checksums and release notes. For an explicitly authorized release, provide a narrowly scoped
+`GH_TOKEN` through the environment, set `FULL_COMMIT` and `RELEASE_TAG`, and run:
+
+```sh
+python3 tools/publish-macos.py publish --output /path/to/output \
+  --version 0.1.0 --commit "$FULL_COMMIT" --tag "$RELEASE_TAG"
+```
+
+Publication snapshots the files privately, then checks both containers, their Apple tickets, signatures, expected
+team, app metadata and notices before creating a draft; it downloads and compares all assets before making the draft public. A failed draft remains for
+manual inspection. If the final state check fails, inspect GitHub before retrying: the release may already be public.
+Revoke the scoped token to stop future publishing; do not delete an existing public release without the owner's
+approval. Keep or remove private output and temporary credentials according to the owner's retention wishes. The
+separate GitHub signing test workflow continues to produce a private artifact; it does not invoke this publisher.
+
 ## Technical assessment of the 4 decisions
 
 ### 1. Universal build: Intel verification after the Apple Silicon preview
@@ -135,7 +169,7 @@ The Apple Silicon preview above is the first approved trial. The remaining work 
 1. **Verified 2026-12-03:** the owner created a usable `Developer ID Application` certificate for team `7X9CQ3AD4W`, and the existing local App Store Connect credential submitted a scratch app to Apple. Submission `d54f601e-f8d2-4000-8e1b-3adcf561db87` was accepted. The copied app used Hardened Runtime and a secure timestamp; stapling, ticket validation, strict signature verification and `spctl --assess --type execute` passed with `source=Notarized Developer ID`. This is a local Apple Silicon test, not a published or installed release.
 2. The isolated test used a temporary keychain and removed it after signing; it did not change the login keychain's access rules. Its scratch files are under `/tmp/dogr-notary-clean-982k5t3f` and can be removed when no longer needed. A first interrupted signing attempt left an invalid scratch copy under `/tmp/dogr-notary-check-mujedfiz`; it was not installed or published.
 3. **Verified locally 2026-12-03:** `tools/macos-notarized.py` staged the independently verified public preview, inserted the offline notices before signing, used a disposable keychain, and submitted both app and signed disk image with `notarytool`. Apple accepted app submission `2def999a-6d4f-4669-9b89-9056b163a073` and DMG submission `56e4c1f0-8557-431c-97b3-d39f2539f0ee`. The stapled app passed `codesign --verify --deep --strict` and `spctl --assess --type execute`; the stapled DMG passed `codesign --verify --strict`, `hdiutil verify`, and ticket validation. The ZIP's app ticket and signature passed independently and its two notice copies matched. No app was installed or launched. Private scratch outputs are under `/tmp/dogr-notarized-pipeline-juxa8jm1` and may be removed when no longer needed.
-4. `.github/workflows/macos-arm64-notarized-test.yml` builds an exact arm64 commit and runs that script only after an explicit dispatch or a `[notarize-preview-test]` push to a `publish/arm64-notarized-*` branch. It keeps the result as a private Actions artifact for seven days; it does not publish a Release or install an app. The source build runs before secrets are exposed. The signing step uses a temporary keychain and deletes its key and API credential files on exit. Tests: `python3 tools/test-macos-notarized.py`. A hosted run and independent download still need verification.
+4. `.github/workflows/macos-arm64-notarized-test.yml` builds an exact arm64 commit and runs that script only after an explicit dispatch or a `[notarize-preview-test]` push to a `publish/arm64-notarized-*` branch. It keeps the result as a private Actions artifact for seven days; it does not publish a Release or install an app. The source build runs before secrets are exposed. The signing step uses a temporary keychain, adds it to the runner's search list, restores that list and deletes its key and API credential files on exit. Tests: `python3 tools/test-macos-notarized.py`. **Verified 2026-12-03:** hosted run `47095443361` built commit `af96ec6c809e1c4b3780b2900722bbff9c3815d1`, signed and notarized both app and DMG, and saved the private artifact. The independently downloaded DMG (SHA-256 `2101938e856a8fa351c839f38f03547cba7bdd8b830585ee76b53fafd147dee5`) and ZIP (SHA-256 `9c9420ff402e031306c001e0a65f556626ccdb5f5178bfb68ed8b3a1289d18da`) passed checksum, signature and ticket verification; the ZIP app passed Gatekeeper and carried the expected source commit, arm64 architecture and matching offline notices. The private download is under `/tmp/dogr-hosted-notarized-srw5_k8e`; remove it only when no longer needed.
 5. The private `mithyer/dogr-desktop` Actions secrets are `DOGR_SIGN_P12_BASE64`, `DOGR_SIGN_P12_PASSWORD`, `ASC_NOTARY_P8_BASE64`, `ASC_NOTARY_KEY_ID`, and `ASC_NOTARY_ISSUER_ID`; they are distinct from the existing scoped `DOGR_PUBLISH_TOKEN`. The signed workflow must not print their values. Rotate the original exported certificate and its password because that local file was previously accessible to other users and its password was disclosed; update the CI secrets after rotation. To stop CI signing, disable the workflow and remove or rotate these secrets; revoking the certificate or API key also affects every other use, so inspect those uses first.
 6. Reuse public `mithyer/dogr-desktop-publish` for a signed release only after the private hosted test passes, then test Gatekeeper on `mb17` with a quarantined `.dmg`. Extend or replace the public preview workflow for a signed Universal release after evaluating the Actions minute budget and caching.
 

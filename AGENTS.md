@@ -152,8 +152,10 @@ The reserved Collie JS core and pane page are not built or committed here.
     `--wait` or `--stop`; stopping cancels only that release's queue job. The version is in `crates/dogr-app/Cargo.toml` (the owner decides when it changes) and the settings
     page shows it with the commit. Never install over `/Applications/Dogr.app` by another way. Tests:
     `python3 tools/test-release-macos.py`; `shellcheck -s sh tools/*.sh tools/hooks/*` covers the bundle script.
-    A specifically authorized public preview instead follows `.github/workflows/macos-arm64-preview.yml` and
-    `docs/direct-release.md`; it is ad-hoc signed, not notarized, and never replaces the installed application.
+    A specifically authorized ad-hoc public preview follows `.github/workflows/macos-arm64-preview.yml` and
+    `docs/direct-release.md`. A separately authorized signed release can use `tools/publish-macos.py` with its
+    non-secret machine configuration and environment-supplied credentials; see `tools/test-publish-macos.py`.
+    Neither public path replaces the installed application.
     The workflow saves a private build artifact before attempting publication. Public previews include the offline
     `Third-Party-Notices.html` beside and inside the app; `tools/third_party_credits.py` checks the reviewed inventory in
     `resources/third-party-notices.json` against locked dependencies, native build inputs and bundled licenses. Do not

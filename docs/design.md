@@ -1522,13 +1522,34 @@ boundaries. The first hosted run `47089483404` stopped before signing because th
 Cargo had downloaded its dependencies. The second hosted run `47090173320` built successfully but codesign could
 not resolve the imported identity. A seven-second private diagnostic `47094882078` reproduced that failure and
 succeeded after adding the temporary keychain to the runner's search list. The workflow now checks credits after the
-build, adds the keychain for signing and restores the search list on exit; a successful full hosted run remains to be
-verified. The published ad-hoc preview has not changed.
+build, adds the keychain for signing and restores the search list on exit. Hosted run `47095443361` then succeeded;
+its privately downloaded app and DMG both passed signature and stapled-ticket checks, and the app passed Gatekeeper.
+The published ad-hoc preview has not changed.
 
 **Verified locally:** Apple accepted both app and DMG submissions `2def999a-6d4f-4669-9b89-9056b163a073` and
 `56e4c1f0-8557-431c-97b3-d39f2539f0ee`. Strict signatures and stapled tickets passed for both artifacts; Gatekeeper
 accepted the ZIP's app, and its two notice copies matched. Nothing was installed or launched. Credential handling,
-cleanup, remaining hosted verification and certificate rotation are in `docs/direct-release.md`.
+cleanup, hosted verification and certificate rotation are in `docs/direct-release.md`.
+
+## Configurable signed macOS publication (2026-12-03)
+
+`tools/publish-macos.py` separates packaging from the explicit act of publication. Its `package` operation accepts an
+existing queued release app, checks its version and full commit, and uses `tools/macos-notarized.py` to sign, notarize
+and staple the app and DMG. Its `publish` operation requires a new tag and verifies checksums, the configured team,
+both Apple tickets, app metadata, matching binaries and offline notices in a private snapshot before creating a GitHub
+draft. It downloads and compares every draft asset before publishing. A failed upload or comparison leaves the draft for inspection; if
+verification after the final edit fails, inspect GitHub because the release may already be public. Neither operation
+installs or launches an app. The shared ignored `.dogr-local.json` holds only public repository, branch and team settings;
+credentials are supplied separately in the environment and private key files. See `docs/direct-release.md` for commands,
+checks and cleanup. This is an arm64-only tool; it does not provide Universal builds or an updater.
+
+**Verified:** seven isolated publisher tests pass, including changed output during publication and a corrupt downloaded
+asset. The publisher checked the actual signed and notarized DMG and ZIP from hosted run `47095443361` and then exercised
+the draft, download and publish sequence against a simulated GitHub service; it did not create a public release. The
+updated packaging wrapper itself has not yet submitted a fresh build to Apple. Workspace clippy passed without warnings
+and 646 tests passed with 10 ignored on the unchanged Rust tree at `af96ec6`; the external worktree was restored. On the owner's Mac the existing shared ignored config was extended with the public
+repository, `main`, the team identifier and prerelease settings, preserving its build section. Its previous contents are
+backed up at `/tmp/dogr-publish-config-oddrvgm3/original.json`; remove only the `publish` section to roll this change back.
 
 ## blaze investigation (2026-11-27, reading documents plus a trial on this machine; kept as a record, the project has decided not to use it any more)
 
