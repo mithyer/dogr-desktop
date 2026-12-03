@@ -24,6 +24,9 @@ const NEW_SPACE_KEY: &str = "new-space";
 /// The height of one line of a card's header: the mark and the plus are centred on it, and a name of two lines starts at
 /// its top.
 const HEADER_LINE: f32 = 22.0;
+/// The size of a worktree card's title at a scale of 100 %, in logical pixels: one less than the 14 of the window's own
+/// text (`text_sm`), which the title of a first-level card keeps.
+const WORKTREE_TITLE_SIZE: f32 = 13.0;
 
 /// The line height of the two count lines of the header, in logical pixels at a scale of 100 % (two lines make 24 and
 /// fit the bar).
@@ -828,24 +831,30 @@ impl DogrApp {
                     .min_h(self.ui(HEADER_LINE))
                     .flex()
                     .items_center()
-                    .child(
+                    .child({
                         // A click on the chosen card's header opens its details, on another card it opens the card.
-                        self.clipped(
-                            cx,
-                            format!("card-name:{}:{}", context.machine, card.id),
-                            card.title.clone(),
-                            2,
-                            Some(if chosen {
-                                t("space.details.openHint")
-                            } else {
-                                t("desktop.hint.openSpace")
-                            }),
-                        )
-                        .font_weight(FontWeight::SEMIBOLD)
+                        let mut name = self
+                            .clipped(
+                                cx,
+                                format!("card-name:{}:{}", context.machine, card.id),
+                                card.title.clone(),
+                                2,
+                                Some(if chosen {
+                                    t("space.details.openHint")
+                                } else {
+                                    t("desktop.hint.openSpace")
+                                }),
+                            )
+                            .font_weight(FontWeight::SEMIBOLD);
+                        // A worktree card's title is one point smaller than a first-level card's (13 instead of 14 at
+                        // a scale of 100 %; the window text is `text_sm`), so the box inside a card reads as the lesser.
+                        if card.nested {
+                            name = name.text_size(self.ui(WORKTREE_TITLE_SIZE));
+                        }
                         // Underlined only on the chosen card, where a click opens a window (its details); on another
                         // card a click only chooses it.
-                        .link_if(chosen),
-                    ),
+                        name.link_if(chosen)
+                    }),
             );
         // The plus adds a terminal, an agent or a worktree to that workspace. Every card has it, a worktree card too. It
         // is on screen only on the chosen card, on a card the pointer is on, and on the card whose plus menu is open (so

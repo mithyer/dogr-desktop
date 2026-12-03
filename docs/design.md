@@ -961,13 +961,14 @@ The owner asked for three changes in the Machines and Spaces columns, then refin
 | Tests | `layout[a_point_belongs_to_the_column_it_lies_in_and_the_terminal_only_in_its_corner]`, `input[a_program_takes_the_mouse_only_on_its_screen_without_shift]` (`dogr-app` 313, `dogr-term` 192) |
 | Not checked in a real window | The buttons coming and going with the pointer (also after a fold click, and when the pointer leaves the window through the corner), the nested worktree card keeping the button of the spaces column, a right click in yazi (edit a file) and Shift + right click opening the menu, a right click on the pane's line of the quick window |
 
-### A chosen worktree card has a thin outline (2026-12-03)
+### A chosen worktree card has a thin outline, and its title is a point smaller (2026-12-03)
 
 | Point | Built |
 | --- | --- |
-| What the owner asked | The frame around a chosen worktree card in the spaces column becomes very thin, like the one of a chosen first-level card; the cards inside it (the pane rows) stay as they were |
+| What the owner asked | (1) The frame around a chosen worktree card in the spaces column becomes very thin, like the one of a chosen first-level card; the cards inside it (the pane rows) stay as they were. (2) The title of a worktree card is one size smaller |
+| Title size | `WORKTREE_TITLE_SIZE` (13) in `ui/spaces_area.rs`: the name of a worktree card (`card.nested`) is drawn with `text_size(self.ui(13.0))`, one less than the 14 px of the window's own text (`text_sm`) that a first-level card's name keeps; `self.ui` follows the interface scale like every other size. The header line (22 px) and the mark are unchanged; the semibold weight stays |
 | Built | `card_ring` in `ui/spaces_area.rs`: a 1 px accent border laid over the whole card (absolute, no fill, `rounded_sm`), used for the worktree card in `card_view`. The pane row's outline stays `selection_ring` (2 px). Both are overlays, so no card or row changes its size or moves when it is chosen. The first-level card is untouched (a real 1 px border, accent when chosen) |
-| Not checked in a real window | The look of a chosen worktree card next to a chosen first-level card (same line weight) and of a chosen pane row inside a chosen worktree card |
+| Not checked in a real window | The look of a chosen worktree card next to a chosen first-level card (same line weight) and of a chosen pane row inside a chosen worktree card; the smaller title next to the larger one of its main card (also at another interface scale, and a title that takes two lines) |
 
 ### Links and file paths in the terminal (2026-12-03)
 
