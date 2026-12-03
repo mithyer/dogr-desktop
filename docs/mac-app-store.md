@@ -1,6 +1,6 @@
 # Mac App Store: assessment and plan
 
-> Status on 2026-12-02: **assessment only, paused before implementation** at the owner's request. No code, signing asset, or App Store Connect record was modified.
+> Status on 2026-12-02: **assessment only, superseded by direct distribution via `dogr.dev`** (see [direct-release.md](direct-release.md)). Kept as a reference; no code, signing asset, or App Store Connect record was modified.
 
 This document records the technical blockers, current Apple account and signing state, open product decisions, and implementation plan for shipping Dogr Desktop on the Mac App Store (MAS), as well as the alternative Developer ID path used by `herdr-app`.
 

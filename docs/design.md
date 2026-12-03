@@ -1327,7 +1327,8 @@ tail -n 20 "$(git rev-parse --git-dir)/clean-target.log"   # what the hook clean
 | G | UI restructure after the iOS app: the shared `PopWindow` pop-up, machine area, workspace area, terminal area with split right / split down, git through `hc exec`, Dogr's local storage | Specified (2026-11-28, section "UI restructure, step G"); waiting for the owner's confirmation, no code yet |
 | 3 | Small verification: QuickJS runs `core-js` (needed by the chat view; it can run in parallel with version 1 or later) | Not started, waiting for the owner to pick the time |
 | 4 | Web embedding verification (`gpui-webview` loads `chat.html`) | Not done for now, at the owner's request |
-| MAS | Mac App Store feasibility assessment and release plan (`docs/mac-app-store.md`) | Documented (2026-12-02), paused before implementation at the owner's request |
+| MAS | Mac App Store feasibility assessment and release plan (`docs/mac-app-store.md`) | Superseded for now (2026-12-02): owner chose direct distribution via `dogr.dev` instead |
+| Release | Direct distribution via `dogr.dev` (`docs/direct-release.md`): Universal `arm64` + `x86_64` (`mb17` verification first, then GitHub Actions), public `mithyer/dogr-desktop-build` Releases, full auto-update, homepage side-by-side Mobile + macOS | Decisions recorded (2026-12-03), not started yet at the owner's request |
 
 ## blaze investigation (2026-11-27, reading documents plus a trial on this machine; kept as a record, the project has decided not to use it any more)
 
