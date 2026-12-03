@@ -29,11 +29,15 @@ jobs:
           password=$(openssl rand -base64 36)
           echo "::add-mask::$password"
           cleanup() {
+            if test -f "$work/search-list.txt"; then
+              python3 -c 'import pathlib,shlex,subprocess,sys; p=shlex.split(pathlib.Path(sys.argv[1]).read_text()); subprocess.run(["security", "list-keychains", "-d", "user", "-s", *p], check=False)' "$work/search-list.txt" || true
+            fi
             security delete-keychain "$DOGR_SIGN_KEYCHAIN" >/dev/null 2>&1 || true
             rm -rf "$work"
           }
           trap cleanup EXIT
           umask 077
+          security list-keychains -d user > "$work/search-list.txt"
           python3 -c 'import base64,os,pathlib; pathlib.Path(os.environ["DOGR_SIGN_KEYCHAIN"]).parent.joinpath("sign.p12").write_bytes(base64.b64decode(os.environ["DOGR_SIGN_P12_BASE64"], validate=True))'
           security create-keychain -p "$password" "$DOGR_SIGN_KEYCHAIN"
           security unlock-keychain -p "$password" "$DOGR_SIGN_KEYCHAIN"
@@ -64,5 +68,12 @@ jobs:
           found = [name for name, needles in categories.items() if any(needle in text for needle in needles)]
           print('Diagnostic failure category:', ', '.join(found) if found else 'unclassified')
           PY
-            exit 1
+            # Test the search-list hypothesis only on this disposable GitHub runner.
+            python3 -c 'import os,pathlib,shlex,subprocess; k=os.environ["DOGR_SIGN_KEYCHAIN"]; p=shlex.split(pathlib.Path(k).parent.joinpath("search-list.txt").read_text()); subprocess.run(["security", "list-keychains", "-d", "user", "-s", k, *p], check=True)'
+            if codesign --force --options runtime --timestamp --keychain "$DOGR_SIGN_KEYCHAIN" --sign '4CE9153B0CF8A7DFA206CF04CA8EF977FD551827' "$work/check" > "$work/retry.log" 2>&1; then
+              echo 'Signature after adding temporary keychain to search list: succeeded'
+            else
+              echo 'Signature after adding temporary keychain to search list: failed'
+              exit 1
+            fi
           fi
