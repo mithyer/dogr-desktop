@@ -146,6 +146,17 @@ class PreviewTests(unittest.TestCase):
             self.make_package()
         self.assertEqual(marker.read_text(), "owner data")
 
+    def test_publication_is_blocked_until_credits_are_ready(self):
+        """Neither the CLI check nor a direct publish call can bypass the unfinished credits review."""
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "test-token"}), mock.patch.object(PREVIEW, "run") as command:
+            with self.assertRaisesRegex(ValueError, "third-party credits"):
+                PREVIEW.publish(self.output, self.version, self.commit, "1234", "1")
+        command.assert_not_called()
+        self.assertFalse(self.output.exists())
+        result = subprocess.run(["python3", str(SCRIPT), "check-credits"], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("third-party credits", result.stderr)
+
     def test_publish_is_draft_until_downloads_match(self):
         """Only a verified download permits the unique prerelease to become public."""
         self.make_package()
@@ -164,7 +175,9 @@ class PreviewTests(unittest.TestCase):
                     shutil.copyfile(self.output / name, destination / name)
             return ""
 
-        with mock.patch.dict(os.environ, {"GH_TOKEN": "test-token"}), mock.patch.object(PREVIEW, "run", side_effect=gh):
+        # Exercise the post-review draft logic without disabling the real publication guard.
+        with mock.patch.object(PREVIEW, "check_publication_credits"), \
+             mock.patch.dict(os.environ, {"GH_TOKEN": "test-token"}), mock.patch.object(PREVIEW, "run", side_effect=gh):
             tag = PREVIEW.publish(self.output, self.version, self.commit, "1234", "2")
         self.assertEqual(tag, "v0.1.0-arm64-preview.1234.2")
         self.assertEqual([c[2] for c in commands], ["create", "view", "download", "edit"])
@@ -188,7 +201,9 @@ class PreviewTests(unittest.TestCase):
                                               (*PREVIEW.asset_names(self.version, self.commit), "SHA256SUMS")]})
             return ""
 
-        with mock.patch.dict(os.environ, {"GH_TOKEN": "test-token"}), mock.patch.object(PREVIEW, "run", side_effect=gh):
+        # Simulate a completed credits review only within this failure-path test.
+        with mock.patch.object(PREVIEW, "check_publication_credits"), \
+             mock.patch.dict(os.environ, {"GH_TOKEN": "test-token"}), mock.patch.object(PREVIEW, "run", side_effect=gh):
             with self.assertRaisesRegex(ValueError, "downloaded release asset"):
                 PREVIEW.publish(self.output, self.version, self.commit, "1234", "1")
         self.assertEqual([c[2] for c in commands], ["create", "view", "download"])
@@ -203,7 +218,9 @@ class PreviewTests(unittest.TestCase):
             commands.append(args)
             return json.dumps({"tagName": args[3], "isDraft": True, "isPrerelease": False, "assets": []})
 
-        with mock.patch.dict(os.environ, {"GH_TOKEN": "test-token"}), mock.patch.object(PREVIEW, "run", side_effect=gh):
+        # Simulate a completed credits review only within this failure-path test.
+        with mock.patch.object(PREVIEW, "check_publication_credits"), \
+             mock.patch.dict(os.environ, {"GH_TOKEN": "test-token"}), mock.patch.object(PREVIEW, "run", side_effect=gh):
             with self.assertRaisesRegex(ValueError, "draft metadata"):
                 PREVIEW.publish(self.output, self.version, self.commit, "1234", "1")
         self.assertEqual([c[2] for c in commands], ["create", "view"])
@@ -213,7 +230,9 @@ class PreviewTests(unittest.TestCase):
         self.make_package()
         dmg, _ = PREVIEW.asset_names(self.version, self.commit)
         (self.output / dmg).write_bytes(b"changed")
-        with mock.patch.dict(os.environ, {"GH_TOKEN": "test-token"}), mock.patch.object(PREVIEW, "run") as command:
+        # Simulate a completed credits review only within this failure-path test.
+        with mock.patch.object(PREVIEW, "check_publication_credits"), \
+             mock.patch.dict(os.environ, {"GH_TOKEN": "test-token"}), mock.patch.object(PREVIEW, "run") as command:
             with self.assertRaisesRegex(ValueError, "checksums"):
                 PREVIEW.publish(self.output, self.version, self.commit, "1234", "1")
         command.assert_not_called()
@@ -221,7 +240,9 @@ class PreviewTests(unittest.TestCase):
     def test_invalid_run_or_missing_token_cannot_publish(self):
         """Bad run identifiers and absent credentials fail before remote mutation."""
         self.make_package()
-        with mock.patch.dict(os.environ, {"GH_TOKEN": ""}), mock.patch.object(PREVIEW, "run") as command:
+        # Simulate a completed credits review only within this failure-path test.
+        with mock.patch.object(PREVIEW, "check_publication_credits"), \
+             mock.patch.dict(os.environ, {"GH_TOKEN": ""}), mock.patch.object(PREVIEW, "run") as command:
             with self.assertRaisesRegex(ValueError, "token"):
                 PREVIEW.publish(self.output, self.version, self.commit, "1234", "1")
             with self.assertRaisesRegex(ValueError, "run identifier"):
@@ -246,6 +267,14 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("test -s resources/themes/dogr.json", text)
         self.assertIn("python3 tools/macos-preview.py package", text)
         self.assertIn("python3 tools/macos-preview.py publish", text)
+        # The private artifact survives the gate, but credentials and public release come after it.
+        artifact = text.index("name: Save the preview for troubleshooting")
+        credits = text.index("python3 tools/macos-preview.py check-credits")
+        token = text.index("name: Check the publication credential")
+        publish = text.index("name: Publish the verified preview")
+        self.assertLess(artifact, credits)
+        self.assertLess(credits, token)
+        self.assertLess(token, publish)
         self.assertNotIn("python3 tools/release-macos.py", text)
         actions = re.findall(r"^\s*uses:\s*(\S+)", text, re.MULTILINE)
         self.assertEqual(len(actions), 3)

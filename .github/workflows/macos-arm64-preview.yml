@@ -26,16 +26,6 @@ jobs:
       # A cold GPUI build must fit on a standard GitHub-hosted Mac.
       CARGO_BUILD_JOBS: '2'
     steps:
-      # Fail before downloading toolchains if the separately scoped publication credential is missing or invalid.
-      - name: Check the publication credential
-        shell: bash
-        env:
-          PUBLISH_TOKEN: ${{ secrets.DOGR_PUBLISH_TOKEN }}
-        run: |
-          set -euo pipefail
-          test -n "$PUBLISH_TOKEN" || { echo 'DOGR_PUBLISH_TOKEN is missing' >&2; exit 1; }
-          GH_TOKEN="$PUBLISH_TOKEN" gh api repos/mithyer/dogr-desktop-publish --jq .full_name >/dev/null
-
       # Fetch the exact private source commit and both public submodules without retaining credentials in Git config.
       - name: Check out the desktop source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -106,6 +96,23 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+
+      # Save a private build first, but stop before reading a token or creating a public release.
+      # TEST:tools/test-macos-preview.py[WorkflowTests.test_workflow_uses_guarded_pushes_and_pinned_actions]
+      - name: Check third-party credits before publication
+        shell: bash
+        working-directory: dogr-desktop
+        run: python3 tools/macos-preview.py check-credits
+
+      # Only public publication needs the separately scoped credential; a private build does not.
+      - name: Check the publication credential
+        shell: bash
+        env:
+          PUBLISH_TOKEN: ${{ secrets.DOGR_PUBLISH_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$PUBLISH_TOKEN" || { echo 'DOGR_PUBLISH_TOKEN is missing' >&2; exit 1; }
+          GH_TOKEN="$PUBLISH_TOKEN" gh api repos/mithyer/dogr-desktop-publish --jq .full_name >/dev/null
 
       # The helper creates a draft, downloads and checks all assets, and only then publishes a prerelease.
       - name: Publish the verified preview

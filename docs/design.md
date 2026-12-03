@@ -1467,11 +1467,17 @@ without warnings, `cargo test --workspace --locked --offline` passed 646 tests w
 Cargo's build-script output named this checkout's own `resources/strings.csv` and `resources/themes/`. The external
 worktree was restored to its prior commit and its queue lock released. Isolated config, queue, packager, preview and
 release tests passed (4, 27, 5, 10 and 19 respectively), as did the English tests (11), ShellCheck, Pyright and
-`actionlint`. These checks do not claim that the hosted build or the public preview has succeeded.
+`actionlint`. After installing the updated controller and the `build-inputs/` snapshot under the idle queue locks,
+real debug jobs #14 and #15 built the new `704b47e6d1f8de48e3f2ca61f65a25630bc7555b` revision and the old
+`f99db28156926680c8fc5eb92f8bf0ec216ea60c` revision in order. Their logs named the checked-out resources and the
+installed compatibility snapshot respectively; both bundles had the expected full commit, profile and strict ad-hoc
+signature. Neither app was launched or installed. These checks do not claim that the hosted build or the public preview
+has succeeded.
 
 Rollback: revert the desktop commit and reinstall the corresponding queue controller and packager while the queue is
-idle. Retain the old `app-ios` link and compatibility snapshot until no historical build needs them. This does not remove
-or change the parent resources or any published assets.
+idle. The previous installed scripts are kept with the `.before-resources-20261203-144656-bc6d5e` suffix. Retain the
+old `app-ios` link and compatibility snapshot until no historical build needs them. This does not remove or change the
+parent resources or any published assets.
 
 ## Apple Silicon public preview (owner's decision and verification, 2026-12-03)
 
@@ -1483,6 +1489,9 @@ build inputs remain in private repositories, though the app contains its interfa
 the app identity, `arm64` architecture, minimum OS, icon and ad-hoc signature, then creates a DMG, ZIP and SHA-256
 checksums. It uploads to a draft prerelease, redownloads and hashes every asset, and only then publishes it without
 marking it as the latest release. A failed upload or check leaves a draft and, once built, a private Actions artifact.
+The workflow can save a private Actions artifact without a publication token. It then stops at `check-credits`, and a
+direct publisher call stops at the same guard: the required third-party credits page is absent, and the existing
+MPL-2.0 dependency's source and notice requirements still need review. See `docs/direct-release.md`.
 
 **Verified locally:** 10 isolated `tools/test-macos-preview.py` tests, `pyright` and `actionlint` passed; a real
 previously built `arm64` app produced a 15,274,830-byte DMG and 13,783,889-byte ZIP without launching or installing

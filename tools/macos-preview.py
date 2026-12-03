@@ -190,6 +190,20 @@ def package(app: Path, output: Path, version: str, commit: str) -> None:
     )
 
 
+# Keep the missing credits and source-availability review from being bypassed by a direct publish call.
+# TEST:tools/test-macos-preview.py[PreviewTests.test_publication_is_blocked_until_credits_are_ready]
+def check_publication_credits() -> None:
+    """Reject public publication until third-party credits and source availability are reviewed.
+
+    Returns:
+        Nothing yet; the check always fails until the required credits are implemented.
+
+    Raises:
+        ValueError: The public distribution credits and license review are incomplete.
+    """
+    raise ValueError("public preview is blocked until third-party credits and source availability are reviewed")
+
+
 # Verify local checksums and then redownload every draft asset before making it public.
 # TEST:tools/test-macos-preview.py[PreviewTests.test_publish_is_draft_until_downloads_match]
 def publish(output: Path, version: str, commit: str, run_id: str, attempt: str) -> str:
@@ -204,7 +218,12 @@ def publish(output: Path, version: str, commit: str, run_id: str, attempt: str) 
 
     Returns:
         The newly published release tag. A failed verification leaves a draft.
+
+    Raises:
+        ValueError: Publication is blocked until the credits and license review are complete.
     """
+    # This guard runs before a token is read or a GitHub draft is created.
+    check_publication_credits()
     dmg, archive = asset_names(version, commit)
     if not NUMBER_PATTERN.fullmatch(run_id) or not NUMBER_PATTERN.fullmatch(attempt):
         raise ValueError("invalid GitHub Actions run identifier or attempt")
@@ -243,19 +262,26 @@ def publish(output: Path, version: str, commit: str, run_id: str, attempt: str) 
 # Keep the command-line boundary small so the workflow never passes credentials as arguments.
 # TEST:tools/test-macos-preview.py[PreviewTests]
 def main() -> int:
-    """Run the requested package or publish operation.
+    """Run the requested package, publish, or credits-check operation.
 
     Returns:
         Zero on success, or a nonzero exit status when validation or a tool fails.
     """
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("package", "publish"))
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--version", required=True)
-    parser.add_argument("--commit", required=True)
+    parser.add_argument("operation", choices=("package", "publish", "check-credits"))
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--version")
+    parser.add_argument("--commit")
     parser.add_argument("--app", type=Path)
     options = parser.parse_args()
     try:
+        # The hosted build can save a private artifact before checking whether public release is safe.
+        if options.operation == "check-credits":
+            check_publication_credits()
+            print("Third-party credits are ready for public distribution.")
+            return 0
+        if options.output is None or options.version is None or options.commit is None:
+            raise ValueError("--output, --version and --commit are required")
         if options.operation == "package":
             if options.app is None:
                 raise ValueError("--app is required when packaging")
