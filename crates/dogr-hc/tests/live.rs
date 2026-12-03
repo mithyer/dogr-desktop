@@ -2,7 +2,8 @@
 //! `dogr_term::vt::Vt`, and a typed command read back from the screen.
 //!
 //! Run by hand (it starts a core, so it is ignored by default):
-//! `cargo test -p dogr-hc --test live -- --ignored --nocapture`
+//! `cargo test -p dogr-hc --test live -- --ignored --nocapture --test-threads=1`
+//! (one thread: the session and its folder are named from the process id, so tests that run side by side share them)
 //!
 //! Isolation (AGENTS.md "Safety"): `dogr_hc::scratch::IsolatedSession` gives the core its own session
 //! `test-<pid>`, the four `XDG_*` folders, `HOME` and `ZDOTDIR` under `/tmp/dogr-hc-test-<pid>`; the owner's
