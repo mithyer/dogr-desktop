@@ -1089,10 +1089,11 @@ impl DogrApp {
             outer
         };
         // A first-level card has a 1 px border (the accent when it is the chosen space). A worktree card has none of its
-        // own: only while it is the chosen space (a pane inside it chosen, or the worktree itself) a 2 px outline is laid
-        // over its edge, so the card does not move when it is chosen.
+        // own: only while it is the chosen space (a pane inside it chosen, or the worktree itself) a thin 1 px outline,
+        // like the first-level card's, is laid over its edge, so the card does not move when it is chosen. The pane rows
+        // inside keep their own 2 px outline.
         let outer = if card.nested {
-            outer.children((chosen && card.nested).then(|| Self::selection_ring(p)))
+            outer.children((chosen && card.nested).then(|| Self::card_ring(p)))
         } else {
             outer
                 .border_1()
@@ -1294,10 +1295,10 @@ impl DogrApp {
         })
     }
 
-    /// The outline of a chosen card or row: a 2 px accent border without a fill, laid over the whole box it is a child of
+    /// The outline of a chosen pane row: a 2 px accent border without a fill, laid over the whole box it is a child of
     /// (that box must be `relative`). It takes no click.
     ///
-    /// Both boxes that use it (a worktree card and a pane row) have `rounded_sm` corners, so the ring has them too.
+    /// The row has `rounded_sm` corners, so the ring has them too.
     ///
     /// # Parameters
     /// - `palette`: the colours (the accent is the line).
@@ -1310,6 +1311,25 @@ impl DogrApp {
             .bottom_0()
             .rounded_sm()
             .border_2()
+            .border_color(palette.accent)
+    }
+
+    /// The outline of a chosen worktree card: a thin 1 px accent border without a fill, laid over the whole card (the card
+    /// must be `relative`), the same line the chosen first-level card has as its border. It takes no click and gives the
+    /// card no extra size, so nothing moves when the card is chosen. The pane rows inside keep [`Self::selection_ring`].
+    ///
+    /// # Parameters
+    /// - `palette`: the colours (the accent is the line).
+    // No unit test: it is a picture, checked in a real window (docs/design.md, "A chosen worktree card has a thin outline").
+    fn card_ring(palette: &Palette) -> Div {
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .rounded_sm()
+            .border_1()
             .border_color(palette.accent)
     }
 
