@@ -231,7 +231,15 @@ impl EventLines {
                 }
                 t.as_object_mut().map(|r| r.remove("foreground"));
             }
-            "status" => set(&["status", "records", "reported"]),
+            "status" => {
+                set(&["status", "records", "reported"]);
+                // The time the root state last changed (core 0.1.23 and later; the schema's rule for this event): it is
+                // taken when the event has it (null included), and the last known one stays for an older core that
+                // omits it. It feeds `Pane::since_ms`, the age under a status dot.
+                if let Some(ms) = data.get("status_ms") {
+                    t["status_ms"] = ms.clone();
+                }
+            }
             "turn" => set(&["turn"]),
             "title" => set(&["title"]),
             "labels" => set(&["labels"]),
@@ -673,6 +681,27 @@ mod tests {
         assert!(connect_error("not JSON").is_none());
     }
 
+    // TEST:hc[a_status_event_carries_the_time_of_the_change_when_the_core_sends_it]
+    #[test]
+    fn a_status_event_carries_the_time_of_the_change_when_the_core_sends_it() {
+        let event = |seq: u64, data: Value| {
+            format!("{}\n", json!({"method": "event", "params": {"seq": seq, "type": "status", "terminal": "t1", "data": data}}))
+        };
+        let status_ms = |l: &EventLines| l.live()["terminals"][0]["status_ms"].clone();
+        let mut lines = EventLines::new(&json!({"seq": 1, "terminals": [{"address": "t1", "state": "live", "labels": {}, "status": null, "status_ms": 1000}]}));
+        // A core before 0.1.23 leaves the time out: the last known one stays.
+        lines.push(event(2, json!({"status": {"state": "idle"}, "records": {}, "reported": true})).as_bytes());
+        assert_eq!(status_ms(&lines), 1000);
+        // A newer core says when the state changed: it replaces the old time.
+        let got = lines.push(event(3, json!({"status": {"state": "working"}, "records": {}, "reported": true, "status_ms": 5000})).as_bytes());
+        assert!(got.terminals);
+        assert_eq!(status_ms(&lines), 5000);
+        assert_eq!(lines.live()["terminals"][0]["status"]["state"], "working");
+        // The same time again (only the records changed) changes nothing else.
+        lines.push(event(4, json!({"status": {"state": "working"}, "records": {"a": 1}, "reported": true, "status_ms": 5000})).as_bytes());
+        assert_eq!(status_ms(&lines), 5000);
+    }
+
     #[test]
     fn the_event_stream_keeps_the_terminals_as_the_core_has_them() {
         let event = |seq: u64, kind: &str, t: &str, data: Value| {
@@ -690,6 +719,7 @@ mod tests {
         lines.push(event(8, "status", "t2", json!({"status": {"state": "working"}, "records": {}, "reported": true})).as_bytes());
         lines.push(event(9, "foreground", "t2", json!({"pid": 7, "name": "vim", "argv": ["vim"], "cwd": "/src"})).as_bytes());
         assert_eq!(lines.live()["terminals"][1]["status"]["state"], "working");
+        assert!(lines.live()["terminals"][1].get("status_ms").is_none(), "an older core's event has no time: none is made up");
         assert_eq!(lines.live()["terminals"][1]["foreground"]["cwd"], "/src");
         lines.push(event(10, "finished", "t1", json!({"reason": "exited", "exit_code": 0, "signal": null, "finished_ms": 1})).as_bytes());
         assert_eq!(addresses(&lines), ["t2"], "finished: no longer live");
