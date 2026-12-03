@@ -1500,14 +1500,16 @@ choice is not legal clearance. See `docs/direct-release.md`.
 **Verified:** 13 isolated `tools/test-macos-preview.py` tests and 9 `tools/test-third-party-credits.py` tests passed.
 The latter also reject changed or linked bundled assets. With the external build lock held and parent `app-ios/` reads
 denied, the unchanged Rust inputs at `4d839ab` passed workspace clippy without warnings and 646 tests with 10 ignored;
-the previous external checkout was restored. A scratch DMG and ZIP made from the earlier GitHub app both contained matching offline notices; the ZIP app passed
-strict signature verification and the read-only DMG was detached. No app was launched or installed. Earlier, GitHub
-run `47055236469` built commit `e4f9255eb5f82fa5d6edcc99c445db6a420be399`, saved a private artifact, then intentionally
-stopped at the earlier credits guard. Its downloaded assets passed architecture, version, commit and signature checks.
-**Not yet verified:** the scoped publication credentials and a public release. The preview is not notarized, and
-Gatekeeper may block it. Disable the workflow and revoke its scoped secrets to stop publication; do not remove public
-assets without the owner's approval. Details, cleanup, input origin, unresolved license question and remaining
-Universal/signing/website work are in `docs/direct-release.md`.
+the previous external checkout was restored. GitHub run `47071776904` built commit
+`6bc587b7891d62c3b67d792441891c77a13722ae`, passed the credits and publication credential checks, and published
+[the first prerelease](https://github.com/mithyer/dogr-desktop-publish/releases/tag/v0.1.0-arm64-preview.47071776904.1).
+Both files were downloaded without credentials and matched their published SHA-256 hashes. Their apps passed strict
+ad-hoc signature checks, had the same `arm64` executable, and carried the expected version, commit and release profile.
+Both archives included identical offline notices beside and inside the app. The DMG was inspected read-only and
+detached; no app was launched or installed. The preview is not notarized, and Gatekeeper may block it. Disable the
+workflow and revoke its scoped secret to stop publication; do not remove public assets without the owner's approval.
+Details, checksums, cleanup, input origin, unresolved license question and remaining Universal/signing/website work
+are in `docs/direct-release.md`.
 
 ## blaze investigation (2026-11-27, reading documents plus a trial on this machine; kept as a record, the project has decided not to use it any more)
 
