@@ -3,18 +3,19 @@
 
 This is the entry point for "make a release" ("rl"). Run it from anywhere; it finds its own repository.
 
-    tools/release-macos.py                 check, then start the release in a detached worker and return at once
-    tools/release-macos.py --check         only the checks (clean tree, tools), nothing is built
+    tools/release-macos.py                 queue the script worktree's latest commit, then return at once
+    tools/release-macos.py --commit COMMIT release a chosen commit from that worktree's history
+    tools/release-macos.py --check         only the checks (clean tree, external builder), nothing is built
     tools/release-macos.py --running       is a release running, which stage, the end of its log
     tools/release-macos.py --wait          block until the running release ends (exit 0 = made, 1 = failed)
     tools/release-macos.py --stop          end the running release and everything it started
     tools/release-macos.py --foreground    run the release in this terminal under the same lock (the worker's mode)
-    options: --no-install (do not touch /Applications), --allow-dirty (build with uncommitted changes: the label gets a "+")
+    option: --no-install (do not touch /Applications); uncommitted changes cannot be released.
 
 What it does, in order (each stage is a line in the log and the failing one is named in the notification):
-    checks   macOS, tools present, the working tree is clean (the commit label of the build must name the code)
-    build    cargo build --release -p dogr-app
-    package  tools/package-macos.sh --no-build  ->  target/package/Dogr.app (icon, Info.plist, ad hoc signature)
+    checks   macOS, external builder available, the script's worktree clean, and a full commit captured
+    build    queue a release build of that commit in the external worktree and wait for it
+    package  verify and snapshot the queue's signed app while holding the shared build lock
     zip      out/release/Dogr-<version>-<commit>-<cpu>.zip  (to hand the app to someone else)
     install  /Applications/Dogr.app is replaced by the new bundle (the fixed place)
     verify   the installed bundle has the right version and commit, the signature holds, the program holds the label
@@ -25,6 +26,7 @@ git-ignored. macOS notifications say when it starts, when it fails and when the 
 A Dogr that is running keeps running its old copy; quit it and open it again to use the new one.
 """
 import argparse
+import contextlib
 import fcntl
 import json
 import os
@@ -33,10 +35,13 @@ import plistlib
 import shutil
 import signal
 import subprocess
+import uuid
 import sys
 import time
 from datetime import datetime
 from pathlib import Path
+
+from dogr_config import CONFIG_ENV, ConfigError, load_external_config
 
 # The repository this script belongs to (dogr-desktop).
 REPO = Path(__file__).resolve().parent.parent
@@ -48,8 +53,10 @@ LOCK = OUT / "release.lock"
 STATE = OUT / "state.json"
 # The result of the newest finished run.
 LAST = OUT / "last.json"
-# The bundle `tools/package-macos.sh` makes.
-BUNDLE = REPO / "target" / "package" / "Dogr.app"
+# Populated from the shared machine config before launching or running a release.
+EXTERNAL = None
+BUILDER = None
+BUILD_LOCK = None
 # The fixed place the app is installed to.
 INSTALLED = Path("/Applications/Dogr.app")
 # How many logs and zips are kept (the newest).
@@ -57,7 +64,7 @@ KEEP_LOGS = 20
 KEEP_ZIPS = 5
 # The stages in the order they run.
 STAGES = ["checks", "build", "package", "zip", "install", "verify"]
-# The programs the stages call.
+# The local tools needed by release verification and the external queue.
 TOOLS = ["git", "cargo", "codesign", "plutil", "ditto", "sips", "iconutil"]
 
 
@@ -67,6 +74,40 @@ class Failure(Exception):
 
 class Stopped(Exception):
     """The release was ended by `--stop` (SIGTERM)."""
+
+
+# TEST:tools/test-dogr-config.py[ConfigTests.test_shared_file_is_found_from_linked_worktree]
+def configure_external() -> None:
+    """Load the common per-machine build location before any release work.
+
+    Returns:
+        None after configuring the external builder and its shared lock.
+
+    Raises:
+        ConfigError: The local configuration is missing or invalid.
+    """
+    global EXTERNAL, BUILDER, BUILD_LOCK
+    config = load_external_config(REPO)
+    EXTERNAL = config.root
+    BUILDER = EXTERNAL / "build.sh"
+    BUILD_LOCK = EXTERNAL / ".build.lock"
+    # The queue and its detached worker must read the same file as this release.
+    os.environ[CONFIG_ENV] = str(config.config_path)
+
+
+# TEST:tools/test-release-macos.py[QueueReleaseTests.test_unconfigured_external_is_refused]
+def configured_external() -> tuple[Path, Path, Path]:
+    """Return the configured build root, launcher and shared lock.
+
+    Returns:
+        The external root, builder path and lock directory, in that order.
+
+    Raises:
+        Failure: The machine configuration has not been loaded yet.
+    """
+    if EXTERNAL is None or BUILDER is None or BUILD_LOCK is None:
+        raise Failure("the external build location has not been configured")
+    return EXTERNAL, BUILDER, BUILD_LOCK
 
 
 def read_version(cargo_toml: str) -> str:
@@ -219,17 +260,20 @@ def run(argv: list, cwd: Path = REPO) -> None:
         raise Failure(f"{Path(str(argv[0])).name} ended with status {result.returncode}")
 
 
-def capture(argv: list, cwd: Path = REPO) -> str:
+def capture(argv: list, cwd: Path | None = None) -> str:
     """Runs a short command and returns its output.
 
     Args:
         argv: the command.
-        cwd: the folder to run in.
+        cwd: the folder to run in, or the script's repository when omitted.
+
+    Returns:
+        The command's standard output.
 
     Raises:
         Failure: when the command ends with an error.
     """
-    result = subprocess.run([str(a) for a in argv], cwd=cwd, check=False, capture_output=True, text=True)
+    result = subprocess.run([str(a) for a in argv], cwd=cwd or REPO, check=False, capture_output=True, text=True)
     if result.returncode != 0:
         raise Failure(f"{argv[0]} ended with status {result.returncode}: {result.stderr.strip()}")
     return result.stdout
@@ -282,51 +326,184 @@ def current_commit() -> tuple:
     return commit_label(head, dirty), dirty
 
 
+# TEST:tools/test-release-macos.py[QueueReleaseTests.test_dirty_release_is_refused]
 def stage_checks(allow_dirty: bool) -> str:
-    """Stage 1: the things that would make the release useless, found before the long build.
+    """Stage 1: refuse an unavailable external builder or uncommitted source.
 
     Args:
-        allow_dirty: build even when the working tree has uncommitted changes.
+        allow_dirty: Legacy option, explicitly rejected because the queue builds committed code only.
 
     Returns:
-        The commit label.
+        The current checkout's short commit label.
 
     Raises:
-        Failure: with the reason.
+        Failure: The environment is unsuitable or the source is not clean.
     """
+    if allow_dirty:
+        raise Failure("--allow-dirty is no longer supported; commit changes before releasing")
     if platform.system() != "Darwin":
         raise Failure("this release is for macOS and runs on macOS only")
     missing = [t for t in TOOLS if shutil.which(t) is None]
     if missing:
         raise Failure("missing programs: " + ", ".join(missing))
-    # The project's own Zig builds libghostty (tools/install-zig.sh); a ZIG in the environment wins like in cargo.
-    if not os.environ.get("ZIG") and not (REPO / "tools" / "zig" / "zig").exists():
-        raise Failure("Zig is not installed: run tools/install-zig.sh")
-    if not (REPO / "vendor" / "ghostty" / "build.zig").exists():
-        raise Failure("vendor/ghostty is empty: run git submodule update --init --recursive")
+    _, builder, _ = configured_external()
+    if not builder.is_file() or builder.is_symlink():
+        raise Failure(f"external build launcher is missing: {builder}")
+    capture([builder, "--check"])
     label, dirty = current_commit()
-    if dirty and not allow_dirty:
-        raise Failure("the working tree has uncommitted changes; commit them first (or pass --allow-dirty)")
-    log(f"commit {label}")
+    if dirty:
+        raise Failure("the working tree has uncommitted changes; commit them first")
+    log(f"current checkout {label}")
     return label
 
 
-def stage_build() -> None:
-    """Stage 2: the optimised program."""
-    run(["cargo", "build", "--release", "-p", "dogr-app"])
+# TEST:tools/test-release-macos.py[QueueReleaseTests.test_selects_and_pins_requested_commit]
+def release_selection(requested: str, saved_branch: str = "", saved_head: str = "") -> tuple[str, str, str, str]:
+    """Snapshot the script worktree's branch and an optional commit from its history.
+
+    Args:
+        requested: Optional hexadecimal commit prefix; empty selects the captured HEAD.
+        saved_branch: Branch captured by the launcher, or empty to inspect the worktree now.
+        saved_head: Full HEAD captured by the launcher, or empty to inspect the worktree now.
+
+    Returns:
+        `(branch, head, commit, label)` with full immutable hashes and the bundle's short label.
+
+    Raises:
+        Failure: The commit is invalid or is not in the captured branch history.
+    """
+    if bool(saved_branch) != bool(saved_head):
+        raise Failure("the captured branch and HEAD must be supplied together")
+    if saved_head and (len(saved_head) not in (40, 64)
+                       or any(char not in "0123456789abcdefABCDEF" for char in saved_head)):
+        raise Failure("the captured HEAD must be a full hexadecimal commit")
+    head = capture(["git", "rev-parse", "--verify", "--end-of-options", (saved_head or "HEAD") + "^{commit}"]).strip()
+    if saved_branch:
+        branch = saved_branch
+    else:
+        branch_result = subprocess.run(["git", "symbolic-ref", "--quiet", "--short", "HEAD"], cwd=REPO,
+                                       capture_output=True, text=True, check=False)
+        branch = branch_result.stdout.strip() if branch_result.returncode == 0 else head
+    if requested and (len(requested) < 6 or any(char not in "0123456789abcdefABCDEF" for char in requested)):
+        raise Failure("--commit must be a hexadecimal commit identifier")
+    commit = capture(["git", "rev-parse", "--verify", "--end-of-options", (requested or head) + "^{commit}"]).strip()
+    # A release represents the script worktree's branch, not an unrelated branch with a similar name.
+    ancestor = subprocess.run(["git", "merge-base", "--is-ancestor", commit, head], cwd=REPO,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    if ancestor.returncode:
+        raise Failure(f"commit {commit} is not in the current branch's history")
+    label = capture(["git", "rev-parse", "--short=6", commit]).strip()
+    return branch, head, commit, label
 
 
-def stage_package() -> None:
-    """Stage 3: the app bundle (icon, Info.plist, ad hoc signature)."""
-    run([REPO / "tools" / "package-macos.sh", "--no-build"])
+# TEST:tools/test-release-macos.py[QueueReleaseTests.test_queue_receives_exact_commit_and_profile]
+def stage_build(branch: str, commit: str, pin_output: bool) -> Path:
+    """Stage 2: queue the exact release commit and wait for its completed bundle.
+
+    Args:
+        branch: Script worktree's branch, used to group the result.
+        commit: Full immutable commit captured before starting the detached worker.
+        pin_output: Whether the user explicitly requested a commit-specific output path.
+
+    Returns:
+        Stable external path of the successfully built app.
+
+    Raises:
+        Failure: Submission, the queued build, or result verification failed.
+    """
+    _, builder, _ = configured_external()
+    # The commit was checked against the captured branch at launch, not its possibly newer tip.
+    command = [builder, "--release", "--json", "--snapshot", commit, branch]
+    if pin_output:
+        command.append("--pin-output")
+    # Do not leave an untracked queued release if --stop arrives while its job ID is being recorded.
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+    job_id = None
+    try:
+        submitted = json.loads(capture(command))
+        job_id = submitted.get("id")
+        if (not isinstance(job_id, str) or submitted.get("commit") != commit
+                or submitted.get("profile") != "release" or not isinstance(submitted.get("log"), str)):
+            raise Failure("external queue returned invalid job details, commit or profile")
+        state = read_json(STATE)
+        state.update({"queue_job_id": job_id, "queue_log": submitted["log"]})
+        write_json(STATE, state)
+        log(f"external job {job_id}; log {submitted['log']}")
+    except BaseException:
+        if isinstance(job_id, str):
+            subprocess.run([str(builder), "--cancel", job_id], capture_output=True, text=True, check=False)
+        raise
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+    completed = subprocess.run([str(builder), "--wait", job_id, "--json"], cwd=REPO,
+                               capture_output=True, text=True, check=False)
+    if completed.returncode:
+        raise Failure(f"external build {job_id} failed: {completed.stdout.strip()} {completed.stderr.strip()}")
+    result = json.loads(completed.stdout)
+    if (result.get("id") != job_id or result.get("commit") != commit or result.get("profile") != "release"
+            or result.get("state") != "succeeded"):
+        raise Failure("external queue returned an unexpected completed job")
+    return Path(result["app"])
 
 
-def stage_zip(version: str, commit: str) -> Path:
+# TEST:tools/test-release-macos.py[QueueReleaseTests.test_snapshot_holds_build_lock]
+@contextlib.contextmanager
+def stage_package(bundle: Path, version: str, commit: str, full_commit: str):
+    """Stage 3: copy a verified queue bundle under the shared lock for the remaining release steps.
+
+    Args:
+        bundle: Stable queue output, which a later job could otherwise replace.
+        version: Expected app version.
+        commit: Expected short commit label.
+        full_commit: Complete immutable commit expected in the bundle.
+
+    Yields:
+        An external temporary app path safe from later queue overwrites.
+
+    Raises:
+        Failure: The bundle does not match or cannot be copied safely.
+    """
+    external, builder, build_lock = configured_external()
+    while True:
+        # Recheck the configured mount while waiting; never create a lock on an accidental fallback disk.
+        capture([builder, "--check"])
+        try:
+            build_lock.mkdir()
+            break
+        except FileExistsError:
+            time.sleep(1)
+    temp_root = external / ".release-staging" / f"release-{uuid.uuid4().hex}"
+    temp_app = temp_root / "Dogr.app"
+    try:
+        (build_lock / "pid").write_text(f"{os.getpid()}\n", encoding="utf-8")
+        (build_lock / "job").write_text("release-snapshot\n", encoding="utf-8")
+        if temp_root.parent.is_symlink() or bundle.is_symlink():
+            raise Failure("refusing a symlinked release staging or bundle path")
+        temp_root.mkdir(parents=True)
+        stage_verify(bundle, version, commit, full_commit)
+        run(["ditto", bundle, temp_app])
+        stage_verify(temp_app, version, commit, full_commit)
+    except BaseException:
+        if temp_root.exists():
+            shutil.rmtree(temp_root)
+        raise
+    finally:
+        (build_lock / "pid").unlink(missing_ok=True)
+        (build_lock / "job").unlink(missing_ok=True)
+        build_lock.rmdir()
+    try:
+        yield temp_app
+    finally:
+        shutil.rmtree(temp_root)
+
+
+def stage_zip(version: str, commit: str, bundle: Path) -> Path:
     """Stage 4: the zip next to the log, and the old zips pruned.
 
     Args:
         version: the Cargo version.
         commit: the commit label.
+        bundle: the verified, private snapshot of the queued app.
 
     Returns:
         The zip's path.
@@ -334,42 +511,72 @@ def stage_zip(version: str, commit: str) -> Path:
     target = OUT / zip_name(version, commit, platform.machine())
     target.unlink(missing_ok=True)
     # `ditto` keeps the signature, the links and the extended attributes that a plain zip loses.
-    run(["ditto", "-c", "-k", "--keepParent", BUNDLE, target])
+    run(["ditto", "-c", "-k", "--keepParent", bundle, target])
     for name in stale([p.name for p in OUT.glob("Dogr-*.zip")], KEEP_ZIPS):
         (OUT / name).unlink(missing_ok=True)
     return target
 
 
-def stage_install() -> bool:
-    """Stage 5: replace /Applications/Dogr.app.
+# TEST:tools/test-release-macos.py[QueueReleaseTests.test_install_restores_previous_app_on_failure]
+def stage_install(bundle: Path, version: str, commit: str, full_commit: str) -> bool:
+    """Stage 5: safely replace /Applications/Dogr.app with a verified queued release.
+
+    Args:
+        bundle: The private snapshot of the queued release.
+        version: Expected app version.
+        commit: Expected short commit label.
+        full_commit: Complete immutable commit expected in the bundle.
 
     Returns:
-        Whether a Dogr was running during the replacement (it keeps its old copy until it is opened again).
+        Whether a Dogr was running during the replacement.
 
     Raises:
-        Failure: when /Applications cannot be written.
+        Failure: The copy cannot be verified or the installed app cannot be replaced.
     """
     running = (
         subprocess.run(["pgrep", "-f", str(INSTALLED / "Contents/MacOS/dogr-app")], capture_output=True).returncode == 0
     )
     if running:
         log("Dogr is running now: the new copy is used after it is quit and opened again")
+    suffix = uuid.uuid4().hex
+    staged = INSTALLED.parent / f".Dogr.app.new-{suffix}"
+    backup = INSTALLED.parent / f".Dogr.app.previous-{suffix}"
+    if INSTALLED.is_symlink() or staged.exists() or backup.exists():
+        raise Failure("refusing a symlinked app or an existing temporary installation path")
     try:
-        if INSTALLED.exists():
-            shutil.rmtree(INSTALLED)
+        run(["ditto", bundle, staged])
+        stage_verify(staged, version, commit, full_commit)
+        had_old = INSTALLED.exists()
+        if had_old:
+            INSTALLED.rename(backup)
+        try:
+            staged.rename(INSTALLED)
+            stage_verify(INSTALLED, version, commit, full_commit)
+        except BaseException:
+            # If replacement or verification fails, put the previous app back before reporting failure.
+            if INSTALLED.exists():
+                INSTALLED.rename(staged)
+            if had_old:
+                backup.rename(INSTALLED)
+            raise
+        if had_old:
+            shutil.rmtree(backup)
     except OSError as error:
-        raise Failure(f"cannot replace {INSTALLED}: {error} (try sudo rm -rf {INSTALLED})") from error
-    run(["ditto", BUNDLE, INSTALLED])
+        raise Failure(f"cannot safely replace {INSTALLED}: {error}") from error
+    finally:
+        if staged.exists():
+            shutil.rmtree(staged)
     return running
 
 
-def stage_verify(app: Path, version: str, commit: str) -> None:
+def stage_verify(app: Path, version: str, commit: str, full_commit: str) -> None:
     """Stage 6: look at the finished bundle instead of trusting the steps.
 
     Args:
         app: the bundle to look at (the installed one, or the built one with `--no-install`).
         version: the Cargo version the bundle must carry.
-        commit: the commit label the bundle must carry.
+        commit: the short commit label the bundle must carry.
+        full_commit: the complete immutable commit the bundle must carry.
 
     Raises:
         Failure: when something differs.
@@ -379,6 +586,10 @@ def stage_verify(app: Path, version: str, commit: str) -> None:
         raise Failure(f"the bundle says version {info.get('CFBundleVersion')}, expected {version}")
     if info.get("DogrGitCommit") != commit:
         raise Failure(f"the bundle says commit {info.get('DogrGitCommit')}, expected {commit}")
+    if info.get("DogrGitCommitFull") != full_commit:
+        raise Failure(f"the bundle says full commit {info.get('DogrGitCommitFull')}, expected {full_commit}")
+    if info.get("DogrBuildProfile") != "release":
+        raise Failure(f"the bundle says profile {info.get('DogrBuildProfile')}, expected release")
     run(["codesign", "--verify", "--deep", "--strict", app])
     if not binary_has_label(app / "Contents" / "MacOS" / "dogr-app", commit):
         raise Failure(f"the program does not hold the label {commit} (stale build?)")
@@ -419,36 +630,41 @@ def worker(args) -> int:
     write_json(STATE, {"pid": os.getpid(), "stage": "starting", "log": log_path, "started": started.isoformat()})
 
     def on_term(_signum, _frame):
+        """Unwind the worker so its own queued build can be cancelled."""
         raise Stopped()
 
-    signal.signal(signal.SIGTERM, on_term)
+    previous_handler = signal.signal(signal.SIGTERM, on_term)
     stage = "checks"
     result = {"ok": False, "log": log_path, "started": started.isoformat()}
     try:
         set_stage(stage, log_path)
-        commit = stage_checks(args.allow_dirty)
-        version = read_version((REPO / "crates" / "dogr-app" / "Cargo.toml").read_text(encoding="utf-8"))
-        result.update({"version": version, "commit": commit})
+        stage_checks(args.allow_dirty)
+        # Keep the launcher's snapshot even if the source branch advances while the worker starts.
+        branch, head, full_commit, commit = release_selection(args.commit, args.expected_branch, args.expected_head)
+        version = read_version(capture(["git", "show", f"{full_commit}:crates/dogr-app/Cargo.toml"]))
+        result.update({"version": version, "commit": commit, "full_commit": full_commit, "branch": branch})
         notify("Dogr release", f"Started: Dogr {short_version(version)} ({commit})")
         stage = "build"
         set_stage(stage, log_path)
-        stage_build()
+        # The launcher always passes a snapshot; only an explicit user pin changes the output path.
+        pinned = args.pin_output if args.expected_head else bool(args.commit)
+        bundle = stage_build(branch, full_commit, pinned)
         stage = "package"
         set_stage(stage, log_path)
-        stage_package()
-        stage = "zip"
-        set_stage(stage, log_path)
-        zipped = stage_zip(version, commit)
-        result["zip"] = str(zipped)
-        running = False
-        if not args.no_install:
-            stage = "install"
+        with stage_package(bundle, version, commit, full_commit) as snapshot:
+            stage = "zip"
             set_stage(stage, log_path)
-            running = stage_install()
-        stage = "verify"
-        set_stage(stage, log_path)
-        app = BUNDLE if args.no_install else INSTALLED
-        stage_verify(app, version, commit)
+            zipped = stage_zip(version, commit, snapshot)
+            result["zip"] = str(zipped)
+            running = False
+            if not args.no_install:
+                stage = "install"
+                set_stage(stage, log_path)
+                running = stage_install(snapshot, version, commit, full_commit)
+            stage = "verify"
+            set_stage(stage, log_path)
+            app = bundle if args.no_install else INSTALLED
+            stage_verify(snapshot if args.no_install else app, version, commit, full_commit)
         result.update({"ok": True, "app": str(app)})
         where = str(app) if not args.no_install else f"{app} (not installed)"
         extra = " Quit and reopen Dogr to use it." if running else ""
@@ -456,6 +672,11 @@ def worker(args) -> int:
         log(f"done: {where}; zip {zipped}")
         return 0
     except Stopped:
+        job_id = read_json(STATE).get("queue_job_id")
+        if isinstance(job_id, str):
+            # Only this release's job is cancelled; unrelated queued builds continue.
+            cancelled = subprocess.run([str(BUILDER), "--cancel", job_id], capture_output=True, text=True, check=False)
+            log(f"external job cancellation: {cancelled.stdout.strip()} {cancelled.stderr.strip()}")
         result.update({"stage": stage, "error": "stopped"})
         log(f"stopped during {stage}")
         notify("Dogr release stopped", f"Stopped during {stage}.")
@@ -478,6 +699,7 @@ def worker(args) -> int:
         write_json(STATE, state)
         fcntl.flock(handle, fcntl.LOCK_UN)
         handle.close()
+        signal.signal(signal.SIGTERM, previous_handler)
 
 
 def launch(args) -> int:
@@ -494,7 +716,8 @@ def launch(args) -> int:
         print("a release is already running: see --running", file=sys.stderr)
         return 3
     try:
-        label = stage_checks(args.allow_dirty)
+        stage_checks(args.allow_dirty)
+        branch, head, commit, label = release_selection(args.commit)
     except Failure as failure:
         print(f"release refused: {failure}", file=sys.stderr)
         return 1
@@ -505,9 +728,10 @@ def launch(args) -> int:
     log_path = OUT / log_name(now, label)
     for name in stale([p.name for p in OUT.glob("release-*.log")], KEEP_LOGS - 1):
         (OUT / name).unlink(missing_ok=True)
-    command = [sys.executable, str(Path(__file__).resolve()), "--foreground", "--log-path", str(log_path)]
+    command = [sys.executable, str(Path(__file__).resolve()), "--foreground", "--log-path", str(log_path),
+               "--commit", commit, "--expected-head", head, "--expected-branch", branch]
     command += ["--no-install"] if args.no_install else []
-    command += ["--allow-dirty"] if args.allow_dirty else []
+    command += ["--pin-output"] if args.commit else []
     with open(log_path, "ab") as sink:
         # A new session, so closing the terminal does not end the release and --stop can end the whole group.
         subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=sink, stderr=subprocess.STDOUT, start_new_session=True)
@@ -550,11 +774,15 @@ def wait(_args) -> int:
     return 0 if last.get("ok") else 1
 
 
+# TEST:tools/test-release-macos.py[QueueReleaseTests.test_stop_signals_only_the_release_worker]
 def stop(_args) -> int:
-    """Ends the running release (the worker, cargo and everything they started).
+    """Ask only the release worker to stop and cancel its own queued build.
+
+    Args:
+        _args: Parsed command-line arguments, unused by this command.
 
     Returns:
-        0 when one was ended, 1 when none was running.
+        0 when the worker was signalled, or 1 when none was running.
     """
     if not lock_is_held():
         print("no release is running")
@@ -563,9 +791,10 @@ def stop(_args) -> int:
     if not isinstance(pid, int):
         print("the running release has no recorded pid", file=sys.stderr)
         return 1
-    # The worker is the leader of its own session, so its pid is also the id of its process group.
+    # A foreground worker can share the caller's process group; never signal that whole group.
+    # The worker's handler cancels its own external queue job before exiting.
     try:
-        os.killpg(os.getpgid(pid), signal.SIGTERM)
+        os.kill(pid, signal.SIGTERM)
     except ProcessLookupError:
         print("the release has already ended")
         return 1
@@ -586,7 +815,11 @@ def parse(argv=None):
     parser.add_argument("--stop", action="store_true", help="end the running release")
     parser.add_argument("--foreground", action="store_true", help="run in this terminal (the worker's mode)")
     parser.add_argument("--no-install", action="store_true", help="do not replace /Applications/Dogr.app")
-    parser.add_argument("--allow-dirty", action="store_true", help="build with uncommitted changes")
+    parser.add_argument("--allow-dirty", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--commit", default="", help="commit to release; default: latest commit of this worktree")
+    parser.add_argument("--expected-head", default="", help=argparse.SUPPRESS)
+    parser.add_argument("--expected-branch", default="", help=argparse.SUPPRESS)
+    parser.add_argument("--pin-output", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--log-path", default="", help=argparse.SUPPRESS)
     return parser.parse_args(argv)
 
@@ -600,6 +833,11 @@ def main() -> int:
         return wait(args)
     if args.stop:
         return stop(args)
+    try:
+        configure_external()
+    except ConfigError as error:
+        print(f"release refused: {error}", file=sys.stderr)
+        return 1
     if args.foreground:
         return worker(args)
     return launch(args)
