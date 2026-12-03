@@ -690,6 +690,32 @@ impl DogrApp {
         true
     }
 
+    /// Whether the program of a pane would take a right click at the pointer's place, so that the window keeps its own
+    /// menu back (see [`leaf_view_in`](Self::leaf_view_in)).
+    ///
+    /// # Parameters
+    /// - `address`: the pane that was clicked.
+    /// - `ev`: the press (its position and the modifier keys).
+    /// - `cx`: the view context (the pane's view is read).
+    ///
+    /// # Returns
+    /// `true` when the program tracks the mouse and the click is on its screen without Shift; `false` when the pane has
+    /// no terminal yet.
+    // TEST:input::tests[a_program_takes_the_mouse_only_on_its_screen_without_shift]; the click is checked in a real window
+    fn program_takes_right_click(
+        &self,
+        address: &str,
+        ev: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.panes.get(address).is_some_and(|terminal| {
+            terminal
+                .view
+                .read(cx)
+                .takes_mouse(ev.position, ev.modifiers)
+        })
+    }
+
     /// The menu a right click on a pane opens: the same buttons, in the same order and with the same state, as the pill
     /// on the pane's line ([`tools_for`]), but each as a bordered button with its picture and its name, one above the
     /// other. "Close" has the red fill of the details window's "Remove pane" button. A button that cannot work now is
@@ -1337,14 +1363,21 @@ impl DogrApp {
             }),
         )
         // A right click anywhere on the pane (its line and its screen) opens the pane's menu, with all the buttons of the
-        // line's pill. It is taken in the capture phase, before the terminal view sees it, so a program that asks for
-        // mouse reports does not get the right button (the owner's choice: the menu is on any area). While a swap
+        // line's pill. It is taken in the capture phase, before the terminal view sees it, so an agent that asks for
+        // mouse reports does not get the right button (the owner's choice: the menu is on any area). A quick terminal
+        // is different: it runs a program with a mouse logic of its own (a file manager that edits on a right click), so
+        // while that program tracks the mouse and the click is on its screen, the click goes to it and the menu only
+        // opens elsewhere (the pane's line, a program that does not track the mouse) or with Shift held. While a swap
         // waits, the cover over the pane hides this box from the pointer, so the right click only ends the wait.
         .capture_any_mouse_down(cx.listener(
             move |this, ev: &MouseDownEvent, window, cx| {
-                if ev.button == MouseButton::Right
-                    && this.open_pane_menu(&menu_target, ev.position, window, cx)
-                {
+                if ev.button != MouseButton::Right {
+                    return;
+                }
+                if quick && this.program_takes_right_click(&menu_target, ev, cx) {
+                    return;
+                }
+                if this.open_pane_menu(&menu_target, ev.position, window, cx) {
                     cx.stop_propagation();
                 }
             },

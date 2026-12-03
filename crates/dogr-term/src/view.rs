@@ -549,6 +549,26 @@ impl TerminalView {
         self.link_folder = folder;
         self.link_remote = remote;
     }
+    /// Whether a click at `pos` would go to the program: it tracks the mouse, Shift is not held and the pointer is on
+    /// the screen. The window asks this before it opens its own menu on a right click, so that a program with a
+    /// mouse logic of its own (a file manager that edits on a right click) keeps its right button.
+    ///
+    /// # Parameters
+    /// - `pos`: the pointer in window coordinates.
+    /// - `mods`: the modifier keys held.
+    ///
+    /// # Returns
+    /// `true` when [`TerminalView::mouse`] would send the press to the program.
+    // TEST:input::tests[a_program_takes_the_mouse_only_on_its_screen_without_shift]
+    pub fn takes_mouse(&self, pos: Point<Pixels>, mods: Modifiers) -> bool {
+        // The screen is the painted area; the pane's line above it and the bar are not.
+        let screen = Bounds::new(self.origin - point(self.padding, self.padding), self.area);
+        crate::input::program_takes_mouse(
+            self.vt.mouse_tracking(),
+            mods.shift,
+            self.metrics.is_some() && screen.contains(&pos),
+        )
+    }
     /// Whether the pointer rests over the view: the window asks it when the link key goes down or up, because
     /// the view then has to be drawn again (underline and hand pointer) although nothing else changed.
     pub fn hovered(&self) -> bool {

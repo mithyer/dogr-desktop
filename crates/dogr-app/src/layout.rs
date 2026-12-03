@@ -158,6 +158,52 @@ pub struct Columns {
     pub terminal: f32,
 }
 
+/// The side of the square, in the bottom-left corner of the terminal column, in which the pointer makes the button that
+/// brings a folded column back show. It is only a little larger than the button with its gap, so the button does not
+/// appear whenever the pointer is somewhere over a terminal.
+pub const CORNER_ZONE: f32 = 72.0;
+
+/// A place of the window in which the pointer makes a fold or show button appear (the buttons sit in the bottom corners
+/// of the columns and show only while the pointer is in the area they belong to).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Zone {
+    /// The machines column.
+    Machines,
+    /// The spaces column.
+    Spaces,
+    /// The bottom-left corner of the terminal column ([`CORNER_ZONE`] square).
+    TerminalCorner,
+}
+
+/// Says which zone a point of the window belongs to.
+///
+/// # Parameters
+/// - `columns`: which columns show and how wide, from [`columns`].
+/// - `x`: the point's distance from the window's left edge, in logical pixels.
+/// - `y`: the point's distance from the window's top edge.
+/// - `height`: the window's height.
+///
+/// # Returns
+/// The machines or spaces column when the point lies in it (wherever in its height), the corner of the terminal column
+/// when the point is in that corner, otherwise `None` (also for a point outside the window).
+// TEST:layout::tests[a_point_belongs_to_the_column_it_lies_in_and_the_terminal_only_in_its_corner]
+pub fn zone_at(columns: &Columns, x: f32, y: f32, height: f32) -> Option<Zone> {
+    if x < 0.0 || y < 0.0 || y > height {
+        return None;
+    }
+    let first = columns.machines.unwrap_or(0.0);
+    let second = first + columns.spaces.unwrap_or(0.0);
+    if columns.machines.is_some() && x < first {
+        Some(Zone::Machines)
+    } else if columns.spaces.is_some() && x < second {
+        Some(Zone::Spaces)
+    } else if x < second + CORNER_ZONE && y >= height - CORNER_ZONE {
+        Some(Zone::TerminalCorner)
+    } else {
+        None
+    }
+}
+
 /// The column at the window's left edge: the first one that is drawn. On macOS the window buttons sit over it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum First {
@@ -335,6 +381,43 @@ mod tests {
     /// Whether two widths are the same up to the rounding of a share of the window.
     fn near(a: f32, b: f32) -> bool {
         (a - b).abs() < 0.01
+    }
+
+    #[test]
+    fn a_point_belongs_to_the_column_it_lies_in_and_the_terminal_only_in_its_corner() {
+        let all = columns(1400.0, start(), Folded::None);
+        let (m, s) = (all.machines.unwrap(), all.spaces.unwrap());
+        let height = 800.0;
+        // A side column is hit anywhere in its height.
+        assert_eq!(zone_at(&all, 10.0, 5.0, height), Some(Zone::Machines));
+        assert_eq!(zone_at(&all, m - 1.0, 400.0, height), Some(Zone::Machines));
+        assert_eq!(zone_at(&all, m + 1.0, 400.0, height), Some(Zone::Spaces));
+        assert_eq!(
+            zone_at(&all, m + s - 1.0, 790.0, height),
+            Some(Zone::Spaces)
+        );
+        // The terminal column answers only in its bottom-left corner.
+        assert_eq!(zone_at(&all, m + s + 1.0, 400.0, height), None);
+        assert_eq!(
+            zone_at(&all, m + s + 10.0, height - 10.0, height),
+            Some(Zone::TerminalCorner)
+        );
+        assert_eq!(
+            zone_at(&all, m + s + CORNER_ZONE + 1.0, height - 10.0, height),
+            None
+        );
+        // Outside the window nothing answers.
+        assert_eq!(zone_at(&all, -1.0, 10.0, height), None);
+        assert_eq!(zone_at(&all, 10.0, height + 1.0, height), None);
+        // A folded column is not there to hit: the next one starts at the window's edge.
+        let folded = columns(1400.0, start(), Folded::Machines);
+        assert_eq!(zone_at(&folded, 5.0, 400.0, height), Some(Zone::Spaces));
+        let both = columns(1400.0, start(), Folded::Both);
+        assert_eq!(zone_at(&both, 5.0, 400.0, height), None);
+        assert_eq!(
+            zone_at(&both, 5.0, height - 5.0, height),
+            Some(Zone::TerminalCorner)
+        );
     }
 
     #[test]

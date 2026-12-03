@@ -1,5 +1,6 @@
 //! The three columns side by side: the dividers that drag, and the square buttons in the four corners at the bottom of the
-//! dividers that fold a side column away and show it again.
+//! dividers that fold a side column away and show it again. A button shows only while the pointer is in the area it
+//! belongs to (its column, or the corner of the terminal column), see [`layout::zone_at`].
 //!
 //! The widths, the limits and the folding order are the pure module [`crate::layout`]; this file is the engine wiring.
 //! A divider is a thin strip laid over the boundary of two columns (it takes the pointer, the columns themselves stay
@@ -87,7 +88,19 @@ impl DogrApp {
         // not drawn) and `second` the right edge of spaces.
         let first = columns.machines.unwrap_or(0.0);
         let second = first + columns.spaces.unwrap_or(0.0);
-        let bottom = f32::from(window.viewport_size().height) - CORNER_GAP - SQUARE;
+        let height = f32::from(window.viewport_size().height);
+        let bottom = height - CORNER_GAP - SQUARE;
+        // The zone the pointer is in now (a click that changes the columns is answered at once, because the pointer's
+        // place is kept and the zone is worked out from the columns of this frame).
+        let pointer_zone = self
+            .corner_pointer
+            .and_then(|(x, y)| layout::zone_at(columns, x, y, height));
+        // Whether a button at this place is drawn: only while the pointer is in the zone the button's middle lies in.
+        let shown = |left: f32, top: f32| {
+            pointer_zone.is_some()
+                && layout::zone_at(columns, left + SQUARE / 2.0, top + SQUARE / 2.0, height)
+                    == pointer_zone
+        };
         let mut overlays = Vec::new();
         if columns.machines.is_some() && columns.spaces.is_some() {
             overlays.push(self.divider_strip(Divider::Machines, first));
@@ -101,63 +114,96 @@ impl DogrApp {
             Folded::None => {
                 // Bottom-right of machines.
                 if columns.machines.is_some() && columns.spaces.is_some() {
-                    overlays.push(self.corner_button(
-                        "fold-machines",
-                        Corner::Fold,
-                        "desktop.columns.hideMachines",
-                        first - CORNER_GAP - SQUARE,
-                        bottom,
-                        cx,
-                    ));
+                    overlays.extend(shown(first - CORNER_GAP - SQUARE, bottom).then(|| {
+                        self.corner_button(
+                            "fold-machines",
+                            Corner::Fold,
+                            "desktop.columns.hideMachines",
+                            first - CORNER_GAP - SQUARE,
+                            bottom,
+                            cx,
+                        )
+                    }));
                 }
             }
             Folded::Machines => {
                 if columns.spaces.is_some() {
                     // Bottom-left of spaces: machines comes back. Bottom-right of spaces: spaces folds.
-                    overlays.push(self.corner_button(
-                        "show-machines",
-                        Corner::Show,
-                        "desktop.columns.showMachines",
-                        left_corner,
-                        bottom,
-                        cx,
-                    ));
-                    overlays.push(self.corner_button(
-                        "fold-spaces",
-                        Corner::Fold,
-                        "desktop.columns.hideSpaces",
-                        second - CORNER_GAP - SQUARE,
-                        bottom,
-                        cx,
-                    ));
+                    overlays.extend(shown(left_corner, bottom).then(|| {
+                        self.corner_button(
+                            "show-machines",
+                            Corner::Show,
+                            "desktop.columns.showMachines",
+                            left_corner,
+                            bottom,
+                            cx,
+                        )
+                    }));
+                    overlays.extend(shown(second - CORNER_GAP - SQUARE, bottom).then(|| {
+                        self.corner_button(
+                            "fold-spaces",
+                            Corner::Fold,
+                            "desktop.columns.hideSpaces",
+                            second - CORNER_GAP - SQUARE,
+                            bottom,
+                            cx,
+                        )
+                    }));
                 } else {
                     // A narrow window left no room for spaces: the way back is in the terminal's corner.
-                    overlays.push(self.corner_button(
-                        "show-machines",
-                        Corner::Show,
-                        "desktop.columns.showMachines",
-                        left_corner,
-                        bottom,
-                        cx,
-                    ));
+                    overlays.extend(shown(left_corner, bottom).then(|| {
+                        self.corner_button(
+                            "show-machines",
+                            Corner::Show,
+                            "desktop.columns.showMachines",
+                            left_corner,
+                            bottom,
+                            cx,
+                        )
+                    }));
                 }
             }
             Folded::Both => {
                 // Bottom-left of the terminal column (which starts at the window's edge): spaces comes back.
-                overlays.push(self.corner_button(
-                    "show-spaces",
-                    Corner::Show,
-                    "desktop.columns.showSpaces",
-                    left_corner,
-                    bottom,
-                    cx,
-                ));
+                overlays.extend(shown(left_corner, bottom).then(|| {
+                    self.corner_button(
+                        "show-spaces",
+                        Corner::Show,
+                        "desktop.columns.showSpaces",
+                        left_corner,
+                        bottom,
+                        cx,
+                    )
+                }));
             }
         }
+        let frame = *columns;
         div()
             .size_full()
             .relative()
             .bg(p.canvas)
+            // The pointer's place decides which corner buttons show. The press of a button hides nothing under it: the
+            // move events stop while the pointer is on an occluding element (a button, a pop window), and then the
+            // last place stays, which is the zone the pointer is still in.
+            .on_mouse_move(
+                cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
+                    let height = f32::from(window.viewport_size().height);
+                    let at = (f32::from(event.position.x), f32::from(event.position.y));
+                    let was = this
+                        .corner_pointer
+                        .and_then(|(x, y)| layout::zone_at(&frame, x, y, height));
+                    this.corner_pointer = Some(at);
+                    if layout::zone_at(&frame, at.0, at.1, height) != was {
+                        cx.notify();
+                    }
+                }),
+            )
+            // The pointer left the window: no zone, so no button.
+            .on_mouse_exit(cx.listener(|this, _: &MouseExitEvent, _, cx| {
+                if this.corner_pointer.take().is_some() {
+                    cx.notify();
+                }
+            }))
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<ColumnDrag>, window, cx| {
                     let ColumnDrag(divider) = *event.drag(cx);

@@ -237,6 +237,21 @@ pub fn scroll_mouse_bytes(
     }
     out
 }
+/// Whether a program that tracks the mouse would get a click: it asked for mouse reports, the pointer is on its screen
+/// and Shift is not held (Shift keeps the mouse for the terminal itself, as in every terminal).
+///
+/// # Parameters
+/// - `tracking`: whether the program asked for mouse reports.
+/// - `shift`: whether Shift is held.
+/// - `on_screen`: whether the pointer is over the terminal's screen (not on a line or a bar around it) and the cells
+///   are measured.
+///
+/// # Returns
+/// `true` when [`crate::view::TerminalView`] would send the click to the program instead of using it itself.
+// TEST:input::tests[a_program_takes_the_mouse_only_on_its_screen_without_shift]
+pub fn program_takes_mouse(tracking: bool, shift: bool, on_screen: bool) -> bool {
+    tracking && !shift && on_screen
+}
 /// Keeps the list of buttons that went down in this view, and says whether an event belongs to the view.
 /// A release or a move of a button that never went down here (it went down in another view) is not ours.
 ///
@@ -513,6 +528,17 @@ mod tests {
                 .expect("ascii")
                 .starts_with("\x1b[<65;")
         );
+    }
+    #[test]
+    fn a_program_takes_the_mouse_only_on_its_screen_without_shift() {
+        // Asked for reports, pointer on the screen, no Shift: the program gets the click.
+        assert!(program_takes_mouse(true, false, true));
+        // Shift keeps the click for the terminal.
+        assert!(!program_takes_mouse(true, true, true));
+        // A program that never asked for the mouse has nothing to get.
+        assert!(!program_takes_mouse(false, false, true));
+        // On the pane's line, or before the cells are measured, the click is not on the program's screen.
+        assert!(!program_takes_mouse(true, false, false));
     }
     #[test]
     fn only_buttons_pressed_here_are_followed() {

@@ -243,6 +243,10 @@ pub struct DogrApp {
     column_px: (f32, f32),
     /// Which side columns the person folded away (kept in the settings file, `Settings::folded`).
     folded: layout::Folded,
+    /// Where the pointer was last seen over the columns, in logical pixels from the window's top left corner (`None`
+    /// before it came, and after it left the window). The fold and show buttons of the columns draw only while this
+    /// place is in the zone they belong to ([`layout::zone_at`]).
+    corner_pointer: Option<(f32, f32)>,
     /// The connection to the core, if it started.
     core: Option<Arc<Core>>,
     /// The watch of the core; dropping it stops the follow-up. [`Watch::refresh`] reads everything again.
@@ -556,6 +560,7 @@ impl DogrApp {
             side_widths: layout::Wanted::at(startup.settings.ui_factor()),
             column_px: (layout::MACHINES_RANGE.0, layout::SPACES_RANGE.0),
             folded: startup.settings.folded,
+            corner_pointer: None,
             core: None,
             watch: None,
             scratch: true,
