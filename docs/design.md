@@ -17,6 +17,26 @@
 | Build tool | **`cargo` only, no more `blaze`** (the owner's decision of 2026-11-27; the findings of the `blaze` investigation are kept below as a record). The toolchain is pinned to Rust 1.98.1 (verified to build `gpui-kit` with `gpui-fast`) |
 | Build output | `target/` stays inside its workspace and is ignored by Git. On the owner's Mac, committed revisions can be built in a dedicated worktree on `Disk480` to reuse its `target/` (see "External build worktree"). `tools/clean-target.sh` cleans targets (a dry run by default); the post-commit hook runs it in the background at most once every 12 hours, not on a timer. The limits are 12 GB per `target`, 14 days idle, and 3 days for scratch projects (see "Build output and cleanup rules") |
 
+## Linux build and startup probe (2026-12-03)
+
+The owner asked to try Linux after the macOS Universal publisher. This is a first check, **not a Linux release**.
+The private GitHub Actions branch `publish/linux-probe-20261203220400` contains disposable probe workflows; it is not
+merged into `main` and does not publish anything. The Ubuntu 24.04 x86-64 build at commit
+`25f4764acc444d2dd9fb4cf66a5c6dfef092a7e7` differs from `dd02e84056d9e0cc9b73f5cf577c4006523466f8` only by its
+probe workflow. [Run 47122793990](https://github.com/mithyer/dogr-desktop/actions/runs/47122793990) completed
+`cargo check --locked --workspace --all-targets`, `cargo test --locked --workspace` (646 passed, 11 ignored) and
+`cargo build --locked --release -p dogr-app`. Its private, seven-day artifact is an x86-64 Linux ELF binary with
+SHA-256 `ca37a9bf685f8f33ae963f609601ae3600a6cdc6134aed8cf701ed4fe634b7f9`; no release or installer was made.
+
+A first X11 virtual-display check opened no window: the selected `gpui-fast-linux` features include Wayland, not X11.
+Headless Weston then failed because it offered no input seat. With Weston nested in a virtual X11 display to provide a
+seat, [run 47131173561](https://github.com/mithyer/dogr-desktop/actions/runs/47131173561) started the same binary in a
+scratch `HOME`, `DOGR_CONFIG_DIR`, `XDG_*` and `DOGR_SESSION=scratch`; its Wayland protocol trace showed a configured
+top-level and a committed surface. Only the test's own app and virtual displays were stopped. This proves a window
+started in that isolated environment, not that its pixels, keyboard, terminals, installation or real Linux desktop
+work correctly. Wayland and X11 on real systems, Intel macOS runtime, and Linux packaging remain to be checked.
+The test artifacts expire after seven days; the private probe branch may be removed when its owner no longer needs it.
+
 ## Goal
 
 Manage terminals and coding agents on a computer: see which one is busy and which one is waiting for you, enter any terminal at any time, and keep the programs running after you leave. The layout follows the iPad app, the terminal drawing and SSH follow herdr-app, and herdr-core is underneath.
