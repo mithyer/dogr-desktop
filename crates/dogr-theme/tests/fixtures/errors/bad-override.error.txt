@@ -1,0 +1,1 @@
+themes/bad-override.json: colors.accent: "blue" is not #rrggbb or #rrggbbaa

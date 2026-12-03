@@ -20,8 +20,8 @@ pub use herdr::{Palette, Theme, is_light, parse_theme_file, preset, resolve};
 pub const DEFAULT_NAME: &str = "dogr";
 
 /// The `dogr` theme file: a light mint theme made for the iOS app (`Resources/Themes/dogr.json` there). A hand-made file,
-/// not one of the generated Ghostty themes, so it is kept here; a test compares it with the iOS copy when that is next to it.
-/// TEST:dogr-theme::tests[shipped_default_is_the_mint_theme] and tests/parity.rs[dogr_file_matches_the_ios_copy]
+/// not one of the generated Ghostty themes, so it is kept here; a test compares it with the shared desktop snapshot.
+/// TEST:dogr-theme::tests[shipped_default_is_the_mint_theme] and tests/parity.rs[dogr_file_matches_the_shared_snapshot]
 const DOGR_FILE: &str = include_str!("../assets/themes/dogr.json");
 
 /// The presets of herdr-app and their names, in the order herdr-app lists them.

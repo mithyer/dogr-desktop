@@ -1,0 +1,14 @@
+{
+  "background": "#000043",
+  "foreground": "#f2f2f2",
+  "selection": "#c2deff",
+  "cursor": "#c7c7c7",
+  "ansi": [
+    "#1a1919", "#ff2b1e", "#57ff3d", "#ffff44", "#0004ff", "#ff2cff", "#56ffff", "#ffffff",
+    "#ffff44", "#ffff44", "#ffff44", "#fffc72", "#ffff44", "#ffff44", "#ffff44", "#ffff44"
+  ],
+  "colors": {
+    "done": "#474aff",
+    "accent": "#ffff44"
+  }
+}

@@ -21,24 +21,19 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 90
     env:
-      # Pin the private shared text, theme, and icon inputs; changing the snapshot is a reviewed source change.
-      HERDOGR_INPUTS_COMMIT: 67dbb023a349f7a9d3e737e9c99facad55cf2d57
       # Match the minimum OS version declared by the existing macOS bundle.
       MACOSX_DEPLOYMENT_TARGET: '12.0'
       # A cold GPUI build must fit on a standard GitHub-hosted Mac.
       CARGO_BUILD_JOBS: '2'
     steps:
-      # Fail before downloading toolchains if either independently scoped credential is missing or invalid.
-      - name: Check the private input and publication credentials
+      # Fail before downloading toolchains if the separately scoped publication credential is missing or invalid.
+      - name: Check the publication credential
         shell: bash
         env:
-          INPUT_TOKEN: ${{ secrets.HERDOGR_READ_TOKEN }}
           PUBLISH_TOKEN: ${{ secrets.DOGR_PUBLISH_TOKEN }}
         run: |
           set -euo pipefail
-          test -n "$INPUT_TOKEN" || { echo 'HERDOGR_READ_TOKEN is missing' >&2; exit 1; }
           test -n "$PUBLISH_TOKEN" || { echo 'DOGR_PUBLISH_TOKEN is missing' >&2; exit 1; }
-          test "$(GH_TOKEN="$INPUT_TOKEN" gh api "repos/mithyer/herdogr/git/commits/$HERDOGR_INPUTS_COMMIT" --jq .sha)" = "$HERDOGR_INPUTS_COMMIT"
           GH_TOKEN="$PUBLISH_TOKEN" gh api repos/mithyer/dogr-desktop-publish --jq .full_name >/dev/null
 
       # Fetch the exact private source commit and both public submodules without retaining credentials in Git config.
@@ -56,21 +51,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      # The iOS parent is private; only the three build input directories are needed in the runner.
-      - name: Check out the pinned private build inputs
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          repository: mithyer/herdogr
-          ref: ${{ env.HERDOGR_INPUTS_COMMIT }}
-          token: ${{ secrets.HERDOGR_READ_TOKEN }}
-          path: inputs
-          sparse-checkout: |
-            app-ios/Herdogr/l10n
-            app-ios/Herdogr/Design
-            app-ios/CollieKit/Sources/CollieKit/Resources/Themes
-          persist-credentials: false
-
-      # Keep the existing packager's sibling app-ios path, and reject stale or missing inputs.
+      # All build inputs belong to this exact source commit, without access to the separate iOS repository.
       - name: Verify source and build inputs
         shell: bash
         working-directory: dogr-desktop
@@ -78,11 +59,10 @@ jobs:
           set -euo pipefail
           test "$(uname -m)" = arm64
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git -C "$GITHUB_WORKSPACE/inputs" rev-parse HEAD)" = "$HERDOGR_INPUTS_COMMIT"
-          test -s "$GITHUB_WORKSPACE/inputs/app-ios/Herdogr/l10n/strings.csv"
-          test -s "$GITHUB_WORKSPACE/inputs/app-ios/Herdogr/Design/app-icon.svg"
-          test -d "$GITHUB_WORKSPACE/inputs/app-ios/CollieKit/Sources/CollieKit/Resources/Themes"
-          ln -s "$GITHUB_WORKSPACE/inputs/app-ios" "$GITHUB_WORKSPACE/app-ios"
+          test -s resources/strings.csv
+          test -s resources/app-icon.svg
+          test -d resources/themes
+          test -s resources/themes/dogr.json
 
       # Exercise the preview's failure paths before producing or publishing an artifact.
       - name: Test preview validation
@@ -109,6 +89,8 @@ jobs:
         working-directory: dogr-desktop
         run: |
           set -euo pipefail
+          # Check the tracked themes and fixtures before building the distributable app.
+          cargo test --locked -p dogr-theme --test parity
           cargo build --release --locked -p dogr-app
           ./tools/package-macos.sh --no-build --commit "$GITHUB_SHA"
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("crates/dogr-app/Cargo.toml", "rb"))["package"]["version"])')

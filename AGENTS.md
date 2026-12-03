@@ -44,11 +44,13 @@ crates/dogr-hc/                   # the herdr-core client (framed JSON-RPC over 
 crates/dogr-remote/               # adding machines, installing hc, the SSH flow (system `ssh`)
 crates/dogr-platform/             # one small module per OS difference (settings folder, process start, the PATH of a window app, whether the mouse button is held, whether a process id is still running (process.rs), the minute of the day on the wall clock (clock.rs); later secrets, keep awake, links)
 crates/dogr-kit/                  # RESERVED for the chat view (Collie data layer in QuickJS); nothing may depend on it yet
+resources/                        # reviewed snapshots of the shared string table, themes, and macOS icon; parity fixtures live in crates/dogr-theme/tests/fixtures/
 NOTICE                            # attribution for code copied from herdr-app and others
 ```
 
-Generated inputs (the bundled Collie JS core, the pane page, the shared string table `strings.csv`, the colour
-themes) are built in the parent repository and read from there at build time; they are never committed here.
+The desktop build reads its checked-in `resources/` snapshots, without needing the parent repository. When shared iOS
+texts, themes, fixtures or the icon change, review and update the desktop snapshots too; they do not sync themselves.
+The reserved Collie JS core and pane page are not built or committed here.
 
 ## Rules
 
@@ -103,8 +105,12 @@ themes) are built in the parent repository and read from there at build time; th
       per branch and profile, plus a full-commit subfolder only for explicit pins; a repeat replaces that app, while
       each job keeps its own log. These ad hoc bundles are not public releases. Use rule 12 for releases. The tracked
       sources are `tools/build-external-macos.py`, `tools/dogr_config.py` and `tools/package-macos.sh`; their installed
-      copies and launcher live outside the build worktree so older commits can still be built. The worktree uses Git
-      data and `app-ios` inputs from the original parent checkout. An unmounted `/Volumes` path must fail, not fall back.
+      copies and launcher live outside the build worktree so older commits can still be built. New revisions use their
+      own checked-in `resources/`; old revisions use the installed `build-inputs/` snapshot, with the previous `app-ios`
+      link as a fallback for installations not yet updated. The queue initializes build submodules but not the public
+      release submodule; if that release checkout was populated separately, it refuses a switch that would strand its
+      files. Never deinitialize it automatically: linked worktrees share Git configuration. Git data remains in the
+      original checkout. An unmounted `/Volumes` path must fail, not fall back.
     - The queue does not intercept direct `cargo` or Git commands in other worktrees. Direct `cargo` commands still
       use their own worktree's target. To test uncommitted code externally, arrange a safe, explicit copy without
       losing anyone's changes, and never run it concurrently with the queue. An interrupted build can leave a lock;

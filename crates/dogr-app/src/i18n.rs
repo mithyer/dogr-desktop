@@ -324,7 +324,7 @@ mod tests {
     }
 
     /// Every key the app's code asks for exists in the table and has a text in all twelve languages.
-    /// Skipped when the build found no table (a clone of this repository on its own).
+    /// Skipped when the build could not read the selected table, including an explicitly configured override.
     /// TEST:self (guards the keys used in `src/ui.rs` and the other modules)
     #[test]
     fn every_key_in_the_code_has_twelve_texts() {

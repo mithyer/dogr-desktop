@@ -1,0 +1,1 @@
+themes/unknown-field.json: unknown field `font`, expected one of `background`, `foreground`, `selection`, `cursor`, `ansi`, `colors` at line 23 column 8

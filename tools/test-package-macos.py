@@ -46,6 +46,7 @@ class PackageTests(unittest.TestCase):
             tool.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
             tool.chmod(0o755)
         self.env = os.environ.copy()
+        self.env.pop("DOGR_APP_ICON", None)
         self.env.update(DOGR_PACKAGE_WORKTREE=str(self.repo), PATH=f"{self.bin}:{self.env['PATH']}")
 
     def tearDown(self):
@@ -87,6 +88,29 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(info["DogrGitCommitFull"], self.commit)
             self.assertEqual(info["DogrBuildProfile"], profile)
             self.assertEqual((app / "MacOS/dogr-app").read_text(), f"synthetic {profile} binary {self.label}\n")
+
+    def test_checked_in_icon_and_compatibility_override(self):
+        """A checkout uses its own icon unless the queue explicitly selects a legacy snapshot."""
+        resources = self.repo / "resources"
+        resources.mkdir()
+        (resources / "app-icon.svg").write_text("<svg>\n<!-- checkout icon -->\n</svg>\n", encoding="utf-8")
+        compatibility = self.base / "legacy icon.svg"
+        compatibility.write_text("<svg>\n<!-- compatibility icon -->\n</svg>\n", encoding="utf-8")
+        # The fake converters only create their output; the wrapped SVG reveals which input was selected.
+        for name in ("rsvg-convert", "iconutil"):
+            tool = self.bin / name
+            tool.write_text("#!/bin/sh\nfor last do :; done\n: > \"$last\"\n", encoding="utf-8")
+            tool.chmod(0o755)
+        (self.bin / "sips").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (self.bin / "sips").chmod(0o755)
+        result = self.package("--no-build")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        wrapped = self.repo / "target/package/icon/wrapped.svg"
+        self.assertIn("checkout icon", wrapped.read_text(encoding="utf-8"))
+        self.env["DOGR_APP_ICON"] = str(compatibility)
+        result = self.package("--no-build")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("compatibility icon", wrapped.read_text(encoding="utf-8"))
 
     def test_wrong_or_dirty_commit_never_replaces_bundle(self):
         """A mismatching or dirty checkout is rejected before an old bundle is touched."""

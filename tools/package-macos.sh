@@ -9,6 +9,7 @@
 # Usage: tools/package-macos.sh [--debug] [--no-build] [--commit COMMIT]
 # Without --debug it builds a release; --no-build wraps an existing binary. --commit pins and checks the checkout.
 # An installed copy can set DOGR_PACKAGE_WORKTREE to the checkout whose inputs and target it should use.
+# DOGR_APP_ICON can select the icon snapshot when packaging an older checkout without its own resources.
 # Build it from a clean working tree: with uncommitted changes the label ends with "+" when no commit is pinned.
 # TEST:tools/test-package-macos.py
 set -eu
@@ -93,10 +94,15 @@ rm -rf "$app" "$out/icon"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$out/icon"
 cp "$binary" "$app/Contents/MacOS/dogr-app"
 
-# The icon: the iOS app's pixel dog head (one master file in the parent repository), put on the macOS icon shape (a
-# rounded square 824 points wide in a 1024 canvas, like system icons). Without the master file or rsvg-convert the
-# app gets no icon and says so.
-master="../app-ios/Herdogr/Design/app-icon.svg"
+# The icon: the checked-in snapshot of the iOS pixel dog head on the macOS rounded-square shape. Older revisions
+# can use an explicit compatibility snapshot, or the historical parent path when run without the queue.
+if [ -n "${DOGR_APP_ICON:-}" ]; then
+    master=$DOGR_APP_ICON
+elif [ -d resources ]; then
+    master="resources/app-icon.svg"
+else
+    master="../app-ios/Herdogr/Design/app-icon.svg"
+fi
 icon_name=""
 if [ -f "$master" ] && command -v rsvg-convert >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
     {

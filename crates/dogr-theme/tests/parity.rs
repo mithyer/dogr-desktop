@@ -1,14 +1,11 @@
-//! The colours this crate resolves against the expected files that herdr-app's own code made (the iOS app's parity
-//! fixtures, in the herdogr-v2 repository this one is a submodule of). When the folder is not there (a clone of
-//! dogr-desktop on its own), every test here says so and passes: the check needs the parent repository.
+//! Compare resolved colours with the iOS app's recorded parity fixtures, kept in this repository so that a standalone
+//! checkout runs the same checks. The fixtures and shared theme snapshot must be updated together.
 use std::path::{Path, PathBuf};
 
-/// The herdogr-v2 repository root above this submodule, if there is one.
-fn parent_root() -> Option<PathBuf> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    root.join("app-ios/CollieKit/Tests/CollieKitTests/Fixtures/Themes")
-        .is_dir()
-        .then_some(root)
+/// The checked-in parity fixtures, independent of any parent checkout.
+/// TEST:self[presets_match_the_expected_files, theme_files_match_the_expected_files]
+fn fixtures_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
 }
 
 /// The expected tokens of a fixture file, as a map.
@@ -20,14 +17,9 @@ fn expected(path: &Path) -> dogr_theme::Theme {
 /// TEST:self (guards `dogr_theme::by_name` presets against herdr-app's own results)
 #[test]
 fn presets_match_the_expected_files() {
-    let Some(root) = parent_root() else {
-        eprintln!("skipped: no herdogr-v2 repository above this one");
-        return;
-    };
+    let fixtures = fixtures_root();
     for name in dogr_theme::PRESETS {
-        let want = expected(&root.join(format!(
-            "app-ios/CollieKit/Tests/CollieKitTests/Fixtures/Themes/preset-{name}.tokens.json"
-        )));
+        let want = expected(&fixtures.join(format!("preset-{name}.tokens.json")));
         assert_eq!(dogr_theme::by_name(name).unwrap(), want, "preset {name}");
     }
 }
@@ -36,12 +28,8 @@ fn presets_match_the_expected_files() {
 /// TEST:self (guards the copied `resolve` and `parse_theme_file`)
 #[test]
 fn theme_files_match_the_expected_files() {
-    let Some(root) = parent_root() else {
-        eprintln!("skipped: no herdogr-v2 repository above this one");
-        return;
-    };
-    let fixtures = root.join("app-ios/CollieKit/Tests/CollieKitTests/Fixtures/Themes");
-    let themes = root.join("app-ios/CollieKit/Sources/CollieKit/Resources/Themes");
+    let fixtures = fixtures_root();
+    let themes = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/themes");
     let mut checked = 0;
     for entry in std::fs::read_dir(&fixtures).expect("fixtures") {
         let path = entry.expect("entry").path();
@@ -64,23 +52,51 @@ fn theme_files_match_the_expected_files() {
     assert!(checked >= 5, "only {checked} theme files were compared");
 }
 
-/// The shipped `dogr` theme file here is the iOS app's file (a hand-made theme; the copy must not drift).
+/// The default catalog actually embeds the checked-in theme files, not an empty or stale parent directory.
+/// TEST:self (guards `build.rs` and `catalog::shipped_text` against missing inputs)
 #[test]
-fn dogr_file_matches_the_ios_copy() {
-    let Some(root) = parent_root() else {
-        eprintln!("skipped: no herdogr-v2 repository above this one");
+fn checked_in_themes_are_embedded_by_default() {
+    // A caller deliberately selecting a different theme directory is testing its own snapshot instead.
+    if option_env!("DOGR_THEMES_DIR").is_some() {
+        eprintln!("skipped: DOGR_THEMES_DIR selected a different theme snapshot at build time");
         return;
-    };
-    let ios = std::fs::read_to_string(
-        root.join("app-ios/CollieKit/Sources/CollieKit/Resources/Themes/dogr.json"),
+    }
+    let themes = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/themes");
+    let mut checked = 0;
+    for entry in std::fs::read_dir(&themes).expect("checked-in themes") {
+        let path = entry.expect("theme entry").path();
+        if path.extension().and_then(|value| value.to_str()) != Some("json") {
+            continue;
+        }
+        let name = path
+            .file_stem()
+            .and_then(|value| value.to_str())
+            .expect("theme name");
+        let expected = std::fs::read_to_string(&path).expect("theme text");
+        assert_eq!(
+            dogr_theme::catalog::shipped_text(name),
+            Some(expected.as_str()),
+            "theme {name}"
+        );
+        checked += 1;
+    }
+    assert!(checked >= 5, "only {checked} themes were embedded");
+}
+
+/// The built-in `dogr` fallback matches the shared desktop snapshot of the iOS theme.
+/// TEST:self (guards the built-in fallback against the checked-in snapshot)
+#[test]
+fn dogr_file_matches_the_shared_snapshot() {
+    let shared = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/themes/dogr.json"),
     )
-    .expect("ios dogr.json");
+    .expect("shared dogr.json");
     let here = std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/themes/dogr.json"),
     )
     .expect("dogr.json");
     assert_eq!(
-        here, ios,
-        "crates/dogr-theme/assets/themes/dogr.json differs from the iOS app's copy"
+        here, shared,
+        "crates/dogr-theme/assets/themes/dogr.json differs from resources/themes/dogr.json"
     );
 }

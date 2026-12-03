@@ -1,0 +1,1 @@
+themes/long-ansi.json: trailing characters at line 22 column 5

@@ -1,0 +1,1 @@
+themes/ansi-with-opacity.json: ansi[5] "#11223344" is not #rrggbb
