@@ -92,13 +92,13 @@ def asset_names(version: str, commit: str, architecture: str = "arm64") -> tuple
     Args:
         version: The Cargo package version.
         commit: The full source commit hash.
-        architecture: Either `arm64` or `universal`.
+        architecture: Either `arm64` or `x86_64`.
 
     Returns:
         The DMG and ZIP filenames, in that order.
     """
     check_metadata(version, commit)
-    if architecture not in ("arm64", "universal"):
+    if architecture not in ("arm64", "x86_64"):
         raise ValueError("unsupported package architecture")
     stem = f"Dogr-{version}-{commit[:12]}-macos-{architecture}"
     return f"{stem}.dmg", f"{stem}.zip"

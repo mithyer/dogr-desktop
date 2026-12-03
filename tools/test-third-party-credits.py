@@ -85,8 +85,8 @@ class CreditsTests(unittest.TestCase):
                 credits.verify_inventory(self.data, ROOT)
 
     # TEST:tools/third_party_credits.py[verify_inventory,runtime_dependencies]
-    def test_intel_dependencies_are_checked_for_universal_packages(self):
-        """A Universal package fails closed when Intel-only notice evidence is missing."""
+    def test_intel_dependencies_are_checked_for_intel_packages(self):
+        """An Intel package fails closed when Intel-only notice evidence is missing."""
         self.graph.stop()
         def graph(_root, target=credits.TARGET):
             """Return an Intel-only dependency only for the Intel target."""

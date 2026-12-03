@@ -67,7 +67,7 @@ def load_config(path: Path) -> dict:
 # Resolve private credentials only from the current environment, never from JSON or CLI options.
 # TEST:tools/test-publish-macos.py[PublishTests.test_package_reads_credentials_from_environment]
 def package(config: dict, app: Path, output: Path, version: str, commit: str,
-            intel_app: Path | None = None) -> None:
+            architecture: str = "arm64") -> None:
     """Sign and notarize an existing release app into a fresh DMG and ZIP.
 
     Args:
@@ -76,7 +76,7 @@ def package(config: dict, app: Path, output: Path, version: str, commit: str,
         output: Empty destination directory, preserved for inspection on failure.
         version: Expected app version.
         commit: Expected full source commit recorded in the app.
-        intel_app: Optional Intel app from the same source commit for a Universal package.
+        architecture: Expected `arm64` or `x86_64` input and output architecture.
 
     Returns:
         None; this operation does not install or publish the app.
@@ -85,12 +85,9 @@ def package(config: dict, app: Path, output: Path, version: str, commit: str,
     values = [os.environ.get(name, "") for name in names]
     if not all(values):
         raise ValueError("signing or notarization environment variables are missing")
-    if intel_app is None:
-        signed.package(app, output, version, commit, values[0], Path(values[1]), Path(values[2]),
-                       values[3], values[4], config["team_id"])
-    else:
-        signed.package(app, output, version, commit, values[0], Path(values[1]), Path(values[2]),
-                       values[3], values[4], config["team_id"], intel_app=intel_app)
+    # Pass only one thin app: Intel and Apple Silicon are independent distributions.
+    signed.package(app, output, version, commit, values[0], Path(values[1]), Path(values[2]),
+                   values[3], values[4], config["team_id"], architecture=architecture)
 
 
 # Archive paths must be safe before ditto reads a package that may have been replaced.
@@ -130,7 +127,7 @@ def verify_assets(config: dict, output: Path, version: str, commit: str,
         output: Directory containing the notarized package output.
         version: Expected app version.
         commit: Expected complete source commit.
-        architecture: Expected `arm64` or `universal` package architecture.
+        architecture: Expected `arm64` or `x86_64` package architecture.
 
     Returns:
         The verified DMG, ZIP and checksum paths, in upload order.
@@ -143,7 +140,7 @@ def verify_assets(config: dict, output: Path, version: str, commit: str,
         raise ValueError("package assets are missing or are symlinks")
     if sums.read_text(encoding="utf-8") != "".join(f"{signed.preview.sha256(path)}  {path.name}\n" for path in files[:2]):
         raise ValueError("package checksums do not match")
-    expected = (signed.preview.checked_credits_page(include_intel=True) if architecture == "universal"
+    expected = (signed.preview.checked_credits_page(include_intel=True) if architecture == "x86_64"
                 else signed.preview.checked_credits_page()).encode("utf-8")
     verify_zip_paths(archive)
     with tempfile.TemporaryDirectory(prefix="dogr-publish-verify-", dir="/tmp") as temp:
@@ -197,7 +194,7 @@ def publish(config: dict, output: Path, version: str, commit: str, tag: str,
         version: Expected app version.
         commit: Expected full source commit.
         tag: Explicit new Git tag for this release.
-        architecture: Expected `arm64` or `universal` package architecture.
+        architecture: Expected `arm64` or `x86_64` package architecture.
 
     Returns:
         The published release tag; failures leave a draft for manual inspection.
@@ -230,7 +227,7 @@ def publish_staged(config: dict, output: Path, version: str, commit: str, tag: s
         version: Expected app version.
         commit: Expected full source commit.
         tag: Explicit new Git tag for this release.
-        architecture: Expected `arm64` or `universal` package architecture.
+        architecture: Expected `arm64` or `x86_64` package architecture.
 
     Returns:
         The published release tag; failures leave a draft for manual inspection.
@@ -281,10 +278,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=("package", "publish"))
     parser.add_argument("--config", type=Path, help="non-secret JSON configuration (default: shared .dogr-local.json)")
-    parser.add_argument("--app", type=Path, help="ad-hoc signed Apple Silicon release app")
-    parser.add_argument("--intel-app", type=Path, help="Intel app from the same commit; creates a Universal package")
-    parser.add_argument("--architecture", choices=("arm64", "universal"), default="arm64",
-                        help="package architecture to publish (default: arm64)")
+    parser.add_argument("--app", type=Path, help="ad-hoc signed release app for the selected architecture")
+    parser.add_argument("--architecture", choices=("arm64", "x86_64"), default="arm64",
+                        help="architecture to package or publish separately (default: arm64)")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--version", required=True)
     parser.add_argument("--commit", required=True)
@@ -295,14 +291,10 @@ def main() -> int:
         if args.operation == "package":
             if args.app is None:
                 raise ValueError("--app is required for packaging")
-            if args.architecture == "universal" and args.intel_app is None:
-                raise ValueError("Universal packaging requires --intel-app")
-            package(config, args.app, args.output, args.version, args.commit, args.intel_app)
+            package(config, args.app, args.output, args.version, args.commit, args.architecture)
         else:
             if not args.tag:
                 raise ValueError("--tag is required for publication")
-            if args.intel_app is not None:
-                raise ValueError("--intel-app is only used when packaging")
             print(f"Published release {publish(config, args.output, args.version, args.commit, args.tag, args.architecture)}")
         return 0
     except (OSError, ValueError, RuntimeError, dogr_config.ConfigError, subprocess.SubprocessError) as error:

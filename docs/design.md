@@ -19,7 +19,7 @@
 
 ## Linux build and startup probe (2026-12-03)
 
-The owner asked to try Linux after the macOS Universal publisher. This is a first check, **not a Linux release**.
+The owner asked to try Linux after the macOS publisher. This is a first check, **not a Linux release**.
 The private GitHub Actions branch `publish/linux-probe-20261203220400` contains disposable probe workflows; it is not
 merged into `main` and does not publish anything. The Ubuntu 24.04 x86-64 build at commit
 `25f4764acc444d2dd9fb4cf66a5c6dfef092a7e7` differs from `dd02e84056d9e0cc9b73f5cf577c4006523466f8` only by its
@@ -1458,7 +1458,7 @@ tail -n 20 "$(git rev-parse --git-dir)/clean-target.log"   # what the hook clean
 | 3 | Small verification: QuickJS runs `core-js` (needed by the chat view; it can run in parallel with version 1 or later) | Not started, waiting for the owner to pick the time |
 | 4 | Web embedding verification (`gpui-webview` loads `chat.html`) | Not done for now, at the owner's request |
 | MAS | Mac App Store feasibility assessment and release plan (`docs/mac-app-store.md`) | Superseded for now (2026-12-02): owner chose direct distribution via `dogr.dev` instead |
-| Release | Direct distribution via `dogr.dev` (`docs/direct-release.md`): an initial Apple Silicon preview, then a signed and notarized Universal `arm64` + `x86_64` release, full auto-update and a homepage download | Public `mithyer/dogr-desktop-publish` exists; the hosted Apple Silicon build and its private artifact passed verification. Public publication is blocked pending third-party credits and source review; Intel, signing, auto-update and website work remain open (2026-12-03) |
+| Release | Direct distribution via `dogr.dev` (`docs/direct-release.md`): separate signed and notarized Apple Silicon and Intel packages, full auto-update and a homepage download | An ad-hoc Apple Silicon preview is public; signed builds have been tested privately. Separate Intel package verification, real Intel execution, auto-update and website work remain open (2026-12-03) |
 
 ## Self-contained desktop build inputs (owner's decision, 2026-12-03)
 
@@ -1528,7 +1528,7 @@ ad-hoc signature checks, had the same `arm64` executable, and carried the expect
 Both archives included identical offline notices beside and inside the app. The DMG was inspected read-only and
 detached; no app was launched or installed. The preview is not notarized, and Gatekeeper may block it. Disable the
 workflow and revoke its scoped secret to stop publication; do not remove public assets without the owner's approval.
-Details, checksums, cleanup, input origin, unresolved license question and remaining Universal/signing/website work
+Details, checksums, cleanup, input origin, unresolved license question and remaining Intel/signing/website work
 are in `docs/direct-release.md`.
 
 ## Private Developer ID and notarization test (2026-12-03)
@@ -1561,11 +1561,16 @@ draft. It downloads and compares every draft asset before publishing. A failed u
 verification after the final edit fails, inspect GitHub because the release may already be public. Neither operation
 installs or launches an app. The shared ignored `.dogr-local.json` holds only public repository, branch and team settings;
 credentials are supplied separately in the environment and private key files. See `docs/direct-release.md` for commands,
-checks and cleanup. `--intel-app` adds a separately built, same-commit Intel slice to the Apple Silicon input; the
-publisher verifies both, checks the Intel dependency notices, merges in scratch, and signs and notarizes the Universal
-app and DMG. Use `--architecture universal` when publishing those assets. The tool does not provide an updater.
+checks and cleanup. The owner decided on 2026-12-03 to distribute Apple Silicon and Intel separately rather than as a
+Universal app. Supply one thin app per invocation and select `--architecture arm64` (the default) or `--architecture
+x86_64` for both packaging and publication. Each uses its own output directory and release tag; Intel packaging checks
+its additional dependency notices. Both apps and disk images are signed and notarized separately. The tool does not
+provide an updater. The separate thin inputs have passed architecture, metadata, minimum OS and ad-hoc signature checks,
+and the Intel-only verifier rejected an older signed Universal archive. The separate-package checks passed 10 notarized,
+8 publisher, 14 preview and 10 notice tests, plus workspace clippy and 646 workspace tests with 10 ignored. No fresh
+Intel-only notarization, Intel Mac runtime test or public release was performed for this change.
 
-**Verified:** seven isolated publisher tests pass, including changed output during publication and a corrupt downloaded
+**Earlier publisher verification:** seven isolated tests passed, including changed output during publication and a corrupt downloaded
 asset. The publisher checked the actual signed and notarized DMG and ZIP from hosted run `47095443361` and then exercised
 the draft, download and publish sequence against a simulated GitHub service; it did not create a public release. The
 updated packaging wrapper itself has not yet submitted a fresh build to Apple. Workspace clippy passed without warnings
@@ -1573,7 +1578,7 @@ and 646 tests passed with 10 ignored on the unchanged Rust tree at `af96ec6`; th
 repository, `main`, the team identifier and prerelease settings, preserving its build section. Its previous contents are
 backed up at `/tmp/dogr-publish-config-oddrvgm3/original.json`; remove only the `publish` section to roll this change back.
 
-**Universal verification (2026-12-03):** Apple Silicon and cross-compiled Intel apps from clean commit
+**Earlier Universal verification, superseded by separate packages (2026-12-03):** Apple Silicon and cross-compiled Intel apps from clean commit
 `4b05bcff0b9079e91b2f5c323013bad92ae16719` were merged, Developer ID signed and accepted by Apple for app and DMG;
 the publisher checked both slices' minimum macOS 12.0, signatures, tickets, checksums and notices. No app was installed,
 launched or published. The Intel slice has not been run on an Intel Mac, and the private hosted signing workflow still

@@ -112,6 +112,17 @@ class PreviewTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 PREVIEW.asset_names(version, commit)
 
+    # TEST:tools/macos-preview.py[asset_names]
+    def test_asset_names_keep_architectures_separate(self):
+        """Each architecture gets distinct files and Universal output is not accepted."""
+        arm = PREVIEW.asset_names(self.version, self.commit, "arm64")
+        intel = PREVIEW.asset_names(self.version, self.commit, "x86_64")
+        self.assertTrue(all("macos-arm64" in name for name in arm))
+        self.assertTrue(all("macos-x86_64" in name for name in intel))
+        self.assertTrue(set(arm).isdisjoint(intel))
+        with self.assertRaisesRegex(ValueError, "unsupported package architecture"):
+            PREVIEW.asset_names(self.version, self.commit, "universal")
+
     def test_rejects_wrong_bundle_identity(self):
         """Wrong commit, profile, icon, architecture, or signature fails before packaging."""
         for field, value in (("DogrGitCommitFull", "b" * 40), ("DogrBuildProfile", "debug"),

@@ -56,16 +56,17 @@ class PublishTests(unittest.TestCase):
             publish.package({"team_id": "ABCDEFGHIJ"}, Path("app"), Path("output"), "1.0.0", "a" * 40)
         helper.assert_called_once_with(Path("app"), Path("output"), "1.0.0", "a" * 40, "test identity",
                                        Path("/tmp/test.keychain"), Path("/tmp/test.p8"), "test-key-id",
-                                       "test-issuer", "ABCDEFGHIJ")
+                                       "test-issuer", "ABCDEFGHIJ", architecture="arm64")
 
     # TEST:tools/publish-macos.py[package]
-    def test_package_passes_intel_app_only_when_requested(self):
-        """Universal packaging forwards the second app without reading credentials from configuration."""
+    def test_package_forwards_separate_intel_architecture(self):
+        """Intel packaging forwards one app and its architecture, without merging inputs."""
         env = {"DOGR_SIGN_IDENTITY": "test identity", "DOGR_SIGN_KEYCHAIN": "/tmp/test.keychain",
                "ASC_KEY_PATH": "/tmp/test.p8", "ASC_KEY_ID": "test-key-id", "ASC_ISSUER_ID": "test-issuer"}
         with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(publish.signed, "package") as helper:
-            publish.package({"team_id": "ABCDEFGHIJ"}, Path("arm"), Path("out"), "1.0.0", "a" * 40, Path("intel"))
-        self.assertEqual(helper.call_args.kwargs, {"intel_app": Path("intel")})
+            publish.package({"team_id": "ABCDEFGHIJ"}, Path("intel"), Path("out"), "1.0.0", "a" * 40, "x86_64")
+        self.assertEqual(helper.call_args.args[0], Path("intel"))
+        self.assertEqual(helper.call_args.kwargs, {"architecture": "x86_64"})
 
     # TEST:tools/publish-macos.py[verify_zip_paths]
     def test_rejects_unsafe_archive(self):

@@ -7,7 +7,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tempfile
 
@@ -43,7 +42,7 @@ def run(*args: str) -> str:
 
 
 # Verify both integrity and the expected Developer ID before trusting any packaged app.
-# TEST:tools/test-macos-notarized.py[NotarizedTests.test_rejects_unexpected_identity]
+# TEST:tools/test-macos-notarized.py[NotarizedTests.test_rejects_unexpected_identity,NotarizedTests.test_signature_accepts_only_requested_thin_architecture]
 def verify_signed_app(app: Path, version: str, commit: str, team_id: str = TEAM_ID,
                       architecture: str = "arm64") -> None:
     """Verify a macOS app's metadata, Developer ID signature, and hardened runtime.
@@ -53,7 +52,7 @@ def verify_signed_app(app: Path, version: str, commit: str, team_id: str = TEAM_
         version: Expected Cargo package version.
         commit: Expected full source commit.
         team_id: Expected public Apple Developer team identifier.
-        architecture: Expected `arm64` or `universal` bundle architecture.
+        architecture: Expected `arm64` or `x86_64` bundle architecture.
 
     Returns:
         None; raises ValueError or RuntimeError on any mismatch.
@@ -67,13 +66,14 @@ def verify_signed_app(app: Path, version: str, commit: str, team_id: str = TEAM_
     if any(info.get(key) != value for key, value in expected.items()):
         raise ValueError("signed app metadata does not match the requested release")
     binary = app / "Contents/MacOS/dogr-app"
-    expected_arches = {"arm64": {"arm64"}, "universal": {"arm64", "x86_64"}}.get(architecture)
+    # Reject multi-architecture binaries: each distribution contains exactly one architecture.
+    expected_arches = {"arm64": {"arm64"}, "x86_64": {"x86_64"}}.get(architecture)
     if expected_arches is None or set(run("lipo", "-archs", str(binary)).split()) != expected_arches:
         raise ValueError("the signed app has unexpected architectures")
-    # Verification covers all slices; inspect each slice's identity and runtime separately too.
+    # Check the one permitted slice's identity, runtime, and deployment target.
     run("codesign", "--verify", "--deep", "--strict", str(app))
     for arch in sorted(expected_arches):
-        # A thin input was checked before merging, but publication may inspect an independently built app.
+        # Publication can also inspect an independently built app, not only this script's output.
         build = run("vtool", "-arch", arch, "-show-build", str(binary))
         minimum = re.search(r"^\s*minos\s+(\d+)\.(\d+)(?:\.(\d+))?\s*$", build, re.MULTILINE)
         if (not re.search(r"^\s*platform\s+MACOS\s*$", build, re.MULTILINE) or minimum is None
@@ -114,11 +114,11 @@ def notarize(path: Path, key: Path, key_id: str, issuer: str) -> None:
 
 
 # Sign after inserting notices, notarize the app before creating either distribution format.
-# TEST:tools/test-macos-notarized.py[NotarizedTests.test_package_order]
+# TEST:tools/test-macos-notarized.py[NotarizedTests.test_package_order,NotarizedTests.test_intel_package_keeps_a_separate_thin_binary]
 def package(app: Path, output: Path, version: str, commit: str, identity: str, keychain: Path,
             api_key: Path, key_id: str, issuer: str, team_id: str = TEAM_ID,
-            intel_app: Path | None = None) -> None:
-    """Build a signed and notarized macOS DMG and ZIP without touching the source apps.
+            architecture: str = "arm64") -> None:
+    """Build a signed and notarized macOS DMG and ZIP without touching the source app.
 
     Args:
         app: Ad-hoc signed input app from the normal packager.
@@ -131,19 +131,15 @@ def package(app: Path, output: Path, version: str, commit: str, identity: str, k
         key_id: App Store Connect API key identifier.
         issuer: App Store Connect issuer identifier.
         team_id: Expected public Apple Developer team identifier.
-        intel_app: Optional separately built Intel app with the same version and commit.
+        architecture: Expected `arm64` or `x86_64` architecture of the input and output.
 
     Returns:
         None; failures never publish or install the app.
     """
-    preview.verify_app(app, version, commit)
-    architecture = "universal" if intel_app is not None else "arm64"
-    if intel_app is not None:
-        # Check both thin inputs and Intel-specific notices before changing the output.
-        preview.verify_app(intel_app, version, commit, architecture="x86_64")
-        credits = preview.checked_credits_page(include_intel=True).encode("utf-8")
-    else:
-        credits = preview.checked_credits_page().encode("utf-8")
+    # Verify the requested thin input and Intel-specific notices before changing the output.
+    preview.verify_app(app, version, commit, architecture=architecture)
+    credits = (preview.checked_credits_page(include_intel=True) if architecture == "x86_64"
+               else preview.checked_credits_page()).encode("utf-8")
     if not identity or not keychain.is_file() or not api_key.is_file() or not key_id or not issuer:
         raise ValueError("signing and notarization credentials must be present")
     output.mkdir(parents=True, exist_ok=True)
@@ -156,13 +152,6 @@ def package(app: Path, output: Path, version: str, commit: str, identity: str, k
         stage.mkdir()
         signed = stage / "Dogr.app"
         run("ditto", str(app), str(signed))
-        if intel_app is not None:
-            # Merge only into the private staging copy; the signature below covers both slices.
-            binary = signed / "Contents/MacOS/dogr-app"
-            merged = Path(temp) / "universal-dogr-app"
-            run("lipo", "-create", str(binary), str(intel_app / "Contents/MacOS/dogr-app"), "-output", str(merged))
-            shutil.copymode(binary, merged)
-            os.replace(merged, binary)
         (signed / "Contents/Resources" / CREDITS_NAME).write_bytes(credits)
         (stage / CREDITS_NAME).write_bytes(credits)
         # Do not use --deep when signing: unexpected nested executables must fail verification instead.
@@ -191,11 +180,11 @@ def package(app: Path, output: Path, version: str, commit: str, identity: str, k
         "".join(f"{preview.sha256(path)}  {path.name}\n" for path in (dmg, archive)), encoding="utf-8"
     )
     (output / "release-notes.md").write_text(
-        f"# macOS {'Universal' if intel_app is not None else 'Apple Silicon'} notarized preview\n\n"
+        f"# macOS {'Intel' if architecture == 'x86_64' else 'Apple Silicon'} notarized preview\n\n"
         "This build is signed with Developer ID and notarized by Apple. "
-        + ("It contains Apple Silicon and Intel binaries for macOS 12 or newer. "
-           "The Intel binary has not yet been tested on an Intel Mac. " if intel_app is not None else
-           "It supports Apple Silicon and macOS 12 or newer; Intel is not supported. ")
+        + ("This package is for Intel Macs with macOS 12 or newer. "
+           "The Intel binary has not yet been tested on an Intel Mac. " if architecture == "x86_64" else
+           "This package is for Apple Silicon Macs with macOS 12 or newer. ")
         + "Automatic updates are not yet supported.\n\n"
         f"Version: `{version}`  \nSource commit: `{commit}`\n\n"
         "Third-party notices and source information are included beside and inside the application.\n",
@@ -213,7 +202,8 @@ def main() -> None:
     """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", required=True, type=Path)
-    parser.add_argument("--intel-app", type=Path, help="Intel app from the same commit for a Universal package")
+    parser.add_argument("--architecture", choices=("arm64", "x86_64"), default="arm64",
+                        help="architecture of this separate package (default: arm64)")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--version", required=True)
     parser.add_argument("--commit", required=True)
@@ -223,7 +213,7 @@ def main() -> None:
     if not all(values):
         parser.error("signing or notarization credential is missing")
     package(args.app, args.output, args.version, args.commit, values[0], Path(values[1]), Path(values[2]),
-            values[3], values[4], intel_app=args.intel_app)
+            values[3], values[4], architecture=args.architecture)
 
 
 if __name__ == "__main__":
