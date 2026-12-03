@@ -4,7 +4,7 @@
 # /Applications); call this script directly only to look at the bundle step on its own.
 # Result: target/package/Dogr.app (the build output folder, git-ignored; cleaned by tools/clean-target.sh like the rest).
 # The app is signed ad hoc (no developer account): it runs on the Mac that built it and on others after
-# "Open anyway"; it is not notarised. The version is the one in crates/dogr-app/Cargo.toml (0.1.0 is shown as 0.1);
+# "Open anyway"; it is not notarised. The version is the one in crates/dogr-app/Cargo.toml (0.2.0 is shown as 0.2);
 # the settings page also shows the git commit the build was made from (label written by crates/dogr-app/build.rs).
 # Usage: tools/package-macos.sh [--debug] [--no-build] [--commit COMMIT]
 # Without --debug it builds a release; --no-build wraps an existing binary. --commit pins and checks the checkout.

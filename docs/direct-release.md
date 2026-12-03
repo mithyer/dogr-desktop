@@ -17,7 +17,7 @@ On 2026-12-02, the owner decided to distribute Dogr Desktop directly from `dogr.
 
 | Item | Current state | Source |
 | --- | --- | --- |
-| App version and bundle ID | `0.1.0` (`CFBundleShortVersionString` `0.1`), `dev.dogr.desktop` | [crates/dogr-app/Cargo.toml](../crates/dogr-app/Cargo.toml), [tools/package-macos.sh](../tools/package-macos.sh) |
+| App version and bundle ID | `0.2.0` (`CFBundleShortVersionString` `0.2`), `dev.dogr.desktop` | [crates/dogr-app/Cargo.toml](../crates/dogr-app/Cargo.toml), [tools/package-macos.sh](../tools/package-macos.sh) |
 | Local signing identities | `Apple Development` and `Apple Distribution` (`7X9CQ3AD4W`) exist in Keychain and ASC; **`Developer ID Application` is missing** | `security find-identity -v -p codesigning`, `asc certificates list` |
 | Local packaging script | [tools/package-macos.sh](../tools/package-macos.sh) signs ad hoc (`codesign --force --sign -`), writes `LSMinimumSystemVersion` `12.0`, omits `NSHumanReadableCopyright`, and reads icon from `../app-ios/Herdogr/Design/app-icon.svg` | [tools/package-macos.sh](../tools/package-macos.sh) |
 | Local release output | [tools/release-macos.py](../tools/release-macos.py) produces `out/release/Dogr-<version>-<commit>-<cpu>.zip` and installs `/Applications/Dogr.app`; no `.dmg`, no notarization | [tools/release-macos.py](../tools/release-macos.py) |
