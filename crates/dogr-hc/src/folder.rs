@@ -3,6 +3,10 @@
 //! The same way as the git facts: the core's `machine.exec` runs `test -d <folder>` on the machine that owns the folder,
 //! so a folder of an SSH machine is checked there and never on this computer. Nothing is written or started in a
 //! terminal.
+//!
+//! A person may also type `~` or `~/work` for a folder. The core does not expand it for a terminal's start folder, and
+//! the home folder of a machine is that machine's own (an SSH machine has another one), so [`home_of`] asks the machine
+//! and [`expand_home`] puts the answer in front.
 // TEST:folder::tests (this file)
 
 use crate::Core;
@@ -56,6 +60,91 @@ pub fn is_directory(core: &Core, machine: &str, folder: &str) -> Result<bool> {
     read_check(&exec(core, machine, &check_argv(folder), None, CALL_LIMIT)?)
 }
 
+/// The program and arguments that print a machine's home folder (`$HOME`, read by the machine's own `sh`; the text of
+/// the script is fixed, nothing typed is ever put in it).
+// TEST:folder::tests[the_home_is_read_from_the_machines_own_shell]
+pub fn home_argv() -> Vec<String> {
+    vec![
+        "sh".to_owned(),
+        "-c".to_owned(),
+        "printf '%s' \"$HOME\"".to_owned(),
+    ]
+}
+
+/// Reads what [`home_argv`] printed.
+///
+/// # Parameters
+/// - `result`: what the program did.
+///
+/// # Returns
+/// The home folder without a slash at its end (`/` stays), or an error when the program failed, ran out of time or
+/// printed something that is not an absolute path on one line.
+// TEST:folder::tests[the_home_is_read_from_the_machines_own_shell, a_home_that_is_not_a_plain_path_is_refused]
+pub fn read_home(result: &ExecResult) -> Result<String> {
+    if !result.success() {
+        bail!("folder: the home folder could not be read");
+    }
+    let text = String::from_utf8_lossy(&result.stdout);
+    let home = text.trim();
+    if !askable(home) {
+        bail!("folder: the machine's home is not a plain absolute path");
+    }
+    Ok(match home.trim_end_matches('/') {
+        "" => "/".to_owned(),
+        shorter => shorter.to_owned(),
+    })
+}
+
+/// The home folder of a machine.
+///
+/// # Parameters
+/// - `core`: the connection to herdr-core.
+/// - `machine`: the machine's name; empty for this computer.
+///
+/// # Returns
+/// Its home folder, or an error when the machine did not answer.
+pub fn home_of(core: &Core, machine: &str) -> Result<String> {
+    read_home(&exec(core, machine, &home_argv(), None, CALL_LIMIT)?)
+}
+
+/// Whether a typed folder starts at the home folder: `~` alone, or `~/` and more. (`~name` is another user's home and
+/// is not expanded.)
+///
+/// # Parameters
+/// - `text`: the folder as typed.
+// TEST:folder::tests[only_a_leading_tilde_alone_or_before_a_slash_is_home]
+pub fn starts_at_home(text: &str) -> bool {
+    let text = text.trim();
+    text == "~" || text.starts_with("~/")
+}
+
+/// Puts a home folder in front of a typed `~` folder.
+///
+/// # Parameters
+/// - `text`: the folder as typed.
+/// - `home`: the machine's home folder (an absolute path).
+///
+/// # Returns
+/// The expanded folder (`~` and `~/` give the home itself, `~/work/` gives `<home>/work/`); any other text unchanged.
+// TEST:folder::tests[a_leading_tilde_becomes_the_home_folder]
+pub fn expand_home(text: &str, home: &str) -> String {
+    let text = text.trim();
+    if !starts_at_home(text) {
+        return text.to_owned();
+    }
+    let home = home.trim_end_matches('/');
+    let rest = text[1..].trim_start_matches('/');
+    if rest.is_empty() {
+        if home.is_empty() {
+            "/".to_owned()
+        } else {
+            home.to_owned()
+        }
+    } else {
+        format!("{home}/{rest}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -82,6 +171,64 @@ mod tests {
     fn an_exit_code_of_one_says_it_is_not_a_folder() {
         assert!(read_check(&ended(Some(0), false)).unwrap());
         assert!(!read_check(&ended(Some(1), false)).unwrap());
+    }
+
+    #[test]
+    fn the_home_is_read_from_the_machines_own_shell() {
+        // One fixed script; the machine's `sh` expands `$HOME`.
+        assert_eq!(home_argv()[..2], ["sh", "-c"].map(str::to_owned));
+        assert!(home_argv()[2].contains("$HOME"));
+        let said = |text: &str| ExecResult {
+            code: Some(0),
+            stdout: text.as_bytes().to_vec(),
+            ..ExecResult::default()
+        };
+        assert_eq!(read_home(&said("/Users/ray")).unwrap(), "/Users/ray");
+        // A slash at the end and a line end are dropped; the root stays the root.
+        assert_eq!(read_home(&said("/home/a/\n")).unwrap(), "/home/a");
+        assert_eq!(read_home(&said("/")).unwrap(), "/");
+    }
+
+    #[test]
+    fn a_home_that_is_not_a_plain_path_is_refused() {
+        let said = |code: Option<i32>, text: &str, timed_out: bool| ExecResult {
+            code,
+            stdout: text.as_bytes().to_vec(),
+            timed_out,
+            ..ExecResult::default()
+        };
+        // Empty (no HOME), relative, two lines, a failed program and a timeout.
+        assert!(read_home(&said(Some(0), "", false)).is_err());
+        assert!(read_home(&said(Some(0), "home", false)).is_err());
+        assert!(read_home(&said(Some(0), "/a\n/b", false)).is_err());
+        assert!(read_home(&said(Some(1), "/home/a", false)).is_err());
+        assert!(read_home(&said(Some(0), "/home/a", true)).is_err());
+    }
+
+    #[test]
+    fn only_a_leading_tilde_alone_or_before_a_slash_is_home() {
+        assert!(starts_at_home("~"));
+        assert!(starts_at_home("~/work"));
+        assert!(starts_at_home("  ~/work  "));
+        assert!(!starts_at_home("~ray/work"));
+        assert!(!starts_at_home("/a/~/b"));
+        assert!(!starts_at_home("work/~"));
+        assert!(!starts_at_home(""));
+    }
+
+    #[test]
+    fn a_leading_tilde_becomes_the_home_folder() {
+        assert_eq!(expand_home("~", "/Users/ray"), "/Users/ray");
+        assert_eq!(expand_home("~/", "/Users/ray"), "/Users/ray");
+        assert_eq!(
+            expand_home("~/work/app", "/Users/ray"),
+            "/Users/ray/work/app"
+        );
+        assert_eq!(expand_home("~//work/", "/Users/ray/"), "/Users/ray/work/");
+        assert_eq!(expand_home("~/x", "/"), "/x");
+        // Anything that does not start at home is left as typed (spaces around it go).
+        assert_eq!(expand_home(" /a/b ", "/h"), "/a/b");
+        assert_eq!(expand_home("~ray/x", "/h"), "~ray/x");
     }
 
     #[test]

@@ -349,6 +349,9 @@ pub struct DogrApp {
     agents: AgentBook,
     /// The inputs and the state of the "new workspace" page and the "add to workspace" menu while one is open.
     new_form: Option<NewForm>,
+    /// The home folder of each machine (by machine key), asked once when a typed folder starts with `~` (see
+    /// `ui/folder_area.rs`, `with_home`). An SSH machine has its own home, so it is a fact of the machine.
+    homes: HashMap<String, String>,
     /// The fields of the dialog that makes or edits a machine group while one is open (see `ui/groups_area.rs`).
     group_form: Option<groups_area::GroupForm>,
     /// Where the card that is being dragged would land (the neighbour and the side); `None` when nothing is carried.
@@ -600,6 +603,7 @@ impl DogrApp {
             git: GitBook::new(),
             agents: AgentBook::new(),
             new_form: None,
+            homes: HashMap::new(),
             group_form: None,
             reorder_over: None,
             _git_timer: None,

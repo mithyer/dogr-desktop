@@ -214,8 +214,8 @@ impl DogrApp {
         cx.subscribe_in(
             &input,
             window,
-            |this, _, event: &InputEvent, _, cx| match event {
-                InputEvent::PressEnter { .. } => this.submit(cx),
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.submit(window, cx),
                 // The page reads the words while it draws (the branch hint, the branch list): draw again on every edit.
                 InputEvent::Change => cx.notify(),
                 _ => {}
@@ -252,9 +252,9 @@ impl DogrApp {
     ///
     /// # Parameters
     /// - `cx`: the view context.
-    fn submit(&mut self, cx: &mut Context<Self>) {
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.info_pop.clone() {
-            Some(InfoPop::NewSpace { .. }) => self.create_space_here(cx),
+            Some(InfoPop::NewSpace { .. }) => self.create_space_here(window, cx),
             Some(InfoPop::Menu {
                 page: MenuPage::Create,
                 ..
@@ -473,9 +473,12 @@ impl DogrApp {
     /// The header page's button: opens a shell in the typed folder (the machine's home when it is empty) as a new
     /// workspace.
     ///
+    /// A `~` at the start of the folder is the machine's home (see `with_home`).
+    ///
     /// # Parameters
+    /// - `window`: the window (the machine may be asked for its home folder).
     /// - `cx`: the view context.
-    fn create_space_here(&mut self, cx: &mut Context<Self>) {
+    fn create_space_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(InfoPop::NewSpace { machine }) = self.info_pop.clone() else {
             return;
         };
@@ -491,19 +494,33 @@ impl DogrApp {
             form.problem = None;
         }
         cx.notify();
-        let launch = Launch {
-            argv: self.shell_for(&machine),
-            machine: machine.clone(),
-            cwd: (!folder.is_empty()).then_some(folder),
-            labels: session::new_space_labels(),
-        };
-        self.launch_terminal(launch, cx, move |app, result, cx| {
-            let problem = result.err().map(Problem::StartFailed);
-            app.settle(
-                |pop| matches!(pop, InfoPop::NewSpace { machine: m } if *m == machine),
-                problem,
-                cx,
-            );
+        let asked = machine.clone();
+        self.with_home(&asked, folder, window, cx, move |app, folder, _, cx| {
+            let Ok(folder) = folder else {
+                // `~` needs the machine's home; without it the person types the full path.
+                app.settle(
+                    |pop| matches!(pop, InfoPop::NewSpace { machine: m } if *m == machine),
+                    Some(Problem::StartFailed(
+                        "the home folder of this machine could not be read".to_owned(),
+                    )),
+                    cx,
+                );
+                return;
+            };
+            let launch = Launch {
+                argv: app.shell_for(&machine),
+                machine: machine.clone(),
+                cwd: (!folder.is_empty()).then_some(folder),
+                labels: session::new_space_labels(),
+            };
+            app.launch_terminal(launch, cx, move |app, result, cx| {
+                let problem = result.err().map(Problem::StartFailed);
+                app.settle(
+                    |pop| matches!(pop, InfoPop::NewSpace { machine: m } if *m == machine),
+                    problem,
+                    cx,
+                );
+            });
         });
     }
 
@@ -1071,7 +1088,9 @@ impl DogrApp {
                         .primary()
                         .disabled(busy)
                         .label(t("manage.newSpace"))
-                        .on_click(cx.listener(|this, _, _, cx| this.create_space_here(cx))),
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.create_space_here(window, cx)),
+                        ),
                 ),
             )
             .into_any_element()

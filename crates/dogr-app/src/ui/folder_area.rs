@@ -312,6 +312,58 @@ impl DogrApp {
         cx.notify();
     }
 
+    /// Puts the machine's home folder in place of a leading `~` of a typed folder, then goes on. A folder that does not
+    /// start at home goes on at once; the first `~` of a machine asks the machine for its home (an SSH machine has its
+    /// own) and keeps the answer for the next ones.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's key; the folder is a folder of that machine.
+    /// - `text`: the folder as typed.
+    /// - `window`: the window (the answer arrives in it).
+    /// - `cx`: the view context.
+    /// - `done`: called on the window's thread with the folder, expanded, or `Err(())` when the machine's home could
+    ///   not be read (then `~` cannot be used and the person is asked to type the full path).
+    // TEST:folder::tests[a_leading_tilde_becomes_the_home_folder] in dogr-hc (the expansion), the asking is checked in a window
+    pub(super) fn with_home(
+        &mut self,
+        machine: &str,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, Result<String, ()>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        if !dogr_hc::folder::starts_at_home(&text) {
+            done(self, Ok(text), window, cx);
+            return;
+        }
+        if let Some(home) = self.homes.get(machine) {
+            let expanded = dogr_hc::folder::expand_home(&text, home);
+            done(self, Ok(expanded), window, cx);
+            return;
+        }
+        let Some(core) = self.core.clone() else {
+            done(self, Err(()), window, cx);
+            return;
+        };
+        let machine = machine.to_owned();
+        cx.spawn_in(window, async move |this, cx| {
+            let asked = machine.clone();
+            let home = cx
+                .background_executor()
+                .spawn(async move { dogr_hc::folder::home_of(&core, &asked) })
+                .await;
+            let _ = this.update_in(cx, |app, window, cx| match home {
+                Ok(home) => {
+                    let expanded = dogr_hc::folder::expand_home(&text, &home);
+                    app.homes.insert(machine, home);
+                    done(app, Ok(expanded), window, cx);
+                }
+                Err(_) => done(app, Err(()), window, cx),
+            });
+        })
+        .detach();
+    }
+
     /// The Save button (and Enter): reads the field, asks the machine whether the folder exists, and keeps it.
     ///
     /// # Parameters
@@ -337,11 +389,23 @@ impl DogrApp {
         else {
             return;
         };
-        match folder::parse(&text, &original) {
-            Err(why) => self.set_folder_problem(Some(Problem::Folder(why)), cx),
-            Ok(Choice::Original) => self.keep_folder(pop, None, window, cx),
-            Ok(Choice::Folder(folder)) => self.check_folder(pop, folder, window, cx),
-        }
+        // `~` and `~/work` mean the machine's home; the rest of the page only knows absolute paths.
+        let (pop, machine) = (pop.clone(), machine.clone());
+        self.with_home(&machine, text, window, cx, move |app, text, window, cx| {
+            // The page was left while the machine answered: nothing is kept, nothing is shown.
+            if app.info_pop.as_ref() != Some(&pop) {
+                return;
+            }
+            let Ok(text) = text else {
+                app.set_folder_problem(Some(Problem::Folder(Refused::Unchecked)), cx);
+                return;
+            };
+            match folder::parse(&text, &original) {
+                Err(why) => app.set_folder_problem(Some(Problem::Folder(why)), cx),
+                Ok(Choice::Original) => app.keep_folder(&pop, None, window, cx),
+                Ok(Choice::Folder(folder)) => app.check_folder(&pop, folder, window, cx),
+            }
+        });
     }
 
     /// Asks the machine that owns the workspace whether the folder exists, then keeps it.
