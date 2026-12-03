@@ -1,6 +1,6 @@
 # Direct distribution via dogr.dev: plan and decisions
 
-> Status on 2026-12-03: **the public repository exists and an Apple Silicon preview workflow is being prepared**. The first GitHub-hosted build and publication are not yet verified. The preview is ad-hoc signed and not notarized; Intel verification, the signed Universal release, automatic updates, and `dogr.dev` changes remain future work.
+> Status on 2026-12-03: **the public repository exists, and an Apple Silicon preview was built and verified as a private GitHub Actions artifact**. Public publication is blocked pending third-party credits and source review. The preview is ad-hoc signed and not notarized; Intel verification, the signed Universal release, automatic updates, and `dogr.dev` changes remain future work.
 
 On 2026-12-02, the owner decided to distribute Dogr Desktop directly from `dogr.dev` rather than through the Mac App Store (see [mac-app-store.md](mac-app-store.md) for the paused MAS assessment). Direct distribution uses `Developer ID Application` signing, Hardened Runtime, and Apple notarization, avoiding App Sandbox restrictions on `hc`, system `ssh`, `~/.ssh`, `launchctl`, local shells, and `hc update`.
 
