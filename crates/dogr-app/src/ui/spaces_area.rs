@@ -904,8 +904,9 @@ impl DogrApp {
             column = column.child(div().h(self.ui(TAG_SPACER)));
         }
         let mut column = column.child(header);
-        // A folded card names the pane that was chosen last in it, under its title (nothing when none was chosen yet or that
-        // pane is gone): the click on the card goes back to that pane.
+        // The subtitle of a folded card is the name of the pane that was chosen last in it, in place of the git line (nothing
+        // when none was chosen yet or that pane is gone): the click on the card goes back to that pane. Only a folded card
+        // changes; an open card keeps its git line or branch.
         if !open && let Some(row) = card.remembered() {
             column = column.child(
                 self.clipped(
@@ -916,10 +917,11 @@ impl DogrApp {
                     None,
                 )
                 .text_xs()
-                .text_color(p.foreground),
+                .text_color(p.muted),
             );
         }
-        match (&card.git_branch, chosen && !card.nested, &card.git_line) {
+        let git_line = if open { card.git_line.clone() } else { None };
+        match (&card.git_branch, chosen && !card.nested, &git_line) {
             // The chosen first-level card shows its branch under the whole header row: it wraps and takes two lines at
             // most, then is cut with an ellipsis. A click opens the space's details window (the full branch is there),
             // pointing at this line.
