@@ -46,7 +46,6 @@ jobs:
           python3 tools/test-macos-notarized.py
           python3 tools/test-macos-preview.py
           python3 tools/test-third-party-credits.py
-          python3 tools/macos-preview.py check-credits
 
       - name: Install pinned tools
         working-directory: dogr-desktop
@@ -65,6 +64,8 @@ jobs:
           set -euo pipefail
           cargo test --locked -p dogr-theme --test parity
           cargo build --release --locked -p dogr-app
+          # The credits graph is checked offline after Cargo has downloaded its locked dependencies.
+          python3 tools/macos-preview.py check-credits
           ./tools/package-macos.sh --no-build --commit "$GITHUB_SHA"
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("crates/dogr-app/Cargo.toml", "rb"))["package"]["version"])')
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"

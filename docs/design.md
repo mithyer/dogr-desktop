@@ -1518,7 +1518,9 @@ Hardened Runtime, submits and staples the app, then signs, submits and staples t
 app. `.github/workflows/macos-arm64-notarized-test.yml` runs this separately from the public preview and saves only
 a private Actions artifact. Its credentials are available only to the signing step and the disposable keychain and
 credential files are deleted on exit. Seven isolated tests cover identity, acceptance, ordering, redaction and workflow
-boundaries. A hosted run remains to be verified; the published ad-hoc preview has not changed.
+boundaries. The first hosted run `47089483404` stopped before signing because the offline credits check ran before
+Cargo had downloaded its dependencies. The workflow now runs that check after the build and before exposing secrets;
+a successful hosted run remains to be verified. The published ad-hoc preview has not changed.
 
 **Verified locally:** Apple accepted both app and DMG submissions `2def999a-6d4f-4669-9b89-9056b163a073` and
 `56e4c1f0-8557-431c-97b3-d39f2539f0ee`. Strict signatures and stapled tickets passed for both artifacts; Gatekeeper

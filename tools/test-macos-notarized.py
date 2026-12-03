@@ -119,7 +119,8 @@ class NotarizedTests(unittest.TestCase):
         self.assertIn("contents: read", workflow)
         self.assertNotIn("DOGR_PUBLISH_TOKEN", workflow)
         self.assertNotIn("gh release", workflow)
-        self.assertLess(workflow.index("Build exact source"), workflow.index("Sign and notarize private test"))
+        self.assertLess(workflow.index("cargo build --release"), workflow.index("python3 tools/macos-preview.py check-credits"))
+        self.assertLess(workflow.index("python3 tools/macos-preview.py check-credits"), workflow.index("Sign and notarize private test"))
         self.assertIn("persist-credentials: false", workflow)
         self.assertIn("trap cleanup EXIT", workflow)
         for action in ("d23441a48e516b6c34aea4fa41551a30e30af803",
