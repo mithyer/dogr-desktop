@@ -1438,7 +1438,7 @@ tail -n 20 "$(git rev-parse --git-dir)/clean-target.log"   # what the hook clean
 | 3 | Small verification: QuickJS runs `core-js` (needed by the chat view; it can run in parallel with version 1 or later) | Not started, waiting for the owner to pick the time |
 | 4 | Web embedding verification (`gpui-webview` loads `chat.html`) | Not done for now, at the owner's request |
 | MAS | Mac App Store feasibility assessment and release plan (`docs/mac-app-store.md`) | Superseded for now (2026-12-02): owner chose direct distribution via `dogr.dev` instead |
-| Release | Direct distribution via `dogr.dev` (`docs/direct-release.md`): an initial Apple Silicon preview, then a signed and notarized Universal `arm64` + `x86_64` release, full auto-update and a homepage download | Public `mithyer/dogr-desktop-publish` exists; preview workflow prepared, but the GitHub-hosted build and publication are not yet verified. Intel, signing, auto-update and website work remain open (2026-12-03) |
+| Release | Direct distribution via `dogr.dev` (`docs/direct-release.md`): an initial Apple Silicon preview, then a signed and notarized Universal `arm64` + `x86_64` release, full auto-update and a homepage download | Public `mithyer/dogr-desktop-publish` exists; the hosted Apple Silicon build and its private artifact passed verification. Public publication is blocked pending third-party credits and source review; Intel, signing, auto-update and website work remain open (2026-12-03) |
 
 ## Self-contained desktop build inputs (owner's decision, 2026-12-03)
 
@@ -1471,8 +1471,8 @@ release tests passed (4, 27, 5, 10 and 19 respectively), as did the English test
 real debug jobs #14 and #15 built the new `704b47e6d1f8de48e3f2ca61f65a25630bc7555b` revision and the old
 `f99db28156926680c8fc5eb92f8bf0ec216ea60c` revision in order. Their logs named the checked-out resources and the
 installed compatibility snapshot respectively; both bundles had the expected full commit, profile and strict ad-hoc
-signature. Neither app was launched or installed. These checks do not claim that the hosted build or the public preview
-has succeeded.
+signature. Neither app was launched or installed. The hosted build was verified separately as recorded below; the public
+preview has not been published.
 
 Rollback: revert the desktop commit and reinstall the corresponding queue controller and packager while the queue is
 idle. The previous installed scripts are kept with the `.before-resources-20261203-144656-bc6d5e` suffix. Retain the
@@ -1487,18 +1487,21 @@ build inputs remain in private repositories, though the app contains its interfa
 `.github/workflows/macos-arm64-preview.yml` pins its Actions, builds the checked-in desktop input snapshots on
 `macos-26`, and needs only the separately scoped publication secret. `tools/macos-preview.py` checks
 the app identity, `arm64` architecture, minimum OS, icon and ad-hoc signature, then creates a DMG, ZIP and SHA-256
-checksums. It uploads to a draft prerelease, redownloads and hashes every asset, and only then publishes it without
-marking it as the latest release. A failed upload or check leaves a draft and, once built, a private Actions artifact.
+checksums. Once the credits guard is cleared, it is designed to upload to a draft prerelease, redownload and hash every
+asset, and only then publish it without marking it as the latest release. A failed upload or check leaves a draft and,
+once built, a private Actions artifact.
 The workflow can save a private Actions artifact without a publication token. It then stops at `check-credits`, and a
 direct publisher call stops at the same guard: the required third-party credits page is absent, and the existing
 MPL-2.0 dependency's source and notice requirements still need review. See `docs/direct-release.md`.
 
-**Verified locally:** 10 isolated `tools/test-macos-preview.py` tests, `pyright` and `actionlint` passed; a real
-previously built `arm64` app produced a 15,274,830-byte DMG and 13,783,889-byte ZIP without launching or installing
-it. **Not yet verified:** the hosted build, the scoped credentials, remote download and publication. The preview is
-ad-hoc signed and not notarized, and Gatekeeper may block it. Disable the workflow and revoke its scoped secrets to
-stop publication; do not remove public assets without the owner's approval. Details, the input snapshot origin, and
-the remaining Universal/signing/website work are in `docs/direct-release.md`.
+**Verified:** 11 isolated `tools/test-macos-preview.py` tests, `pyright` and `actionlint` passed. On 2026-12-03,
+GitHub run `47055236469` built commit `e4f9255eb5f82fa5d6edcc99c445db6a420be399`, saved a private artifact, then
+intentionally stopped at the credits guard. Its downloaded DMG and ZIP passed checksums, `arm64`, macOS 12.0, exact
+commit, release profile and strict ad-hoc signature checks; the mounted DMG was detached, and no app was launched or
+installed. **Not yet verified:** the scoped publication credentials and a public release. The preview is not notarized,
+and Gatekeeper may block it. Disable the workflow and revoke its scoped secrets to stop publication; do not remove
+public assets without the owner's approval. Details, cleanup, the input snapshot origin, and the remaining
+Universal/signing/website work are in `docs/direct-release.md`.
 
 ## blaze investigation (2026-11-27, reading documents plus a trial on this machine; kept as a record, the project has decided not to use it any more)
 
