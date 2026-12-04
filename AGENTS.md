@@ -154,23 +154,57 @@ The reserved Collie JS core and pane page are not built or committed here.
     `--wait` or `--stop`; stopping cancels only that release's queue job. The version is in `crates/dogr-app/Cargo.toml` (the owner decides when it changes) and the settings
     page shows it with the commit. Never install over `/Applications/Dogr.app` by another way. Tests:
     `python3 tools/test-release-macos.py`; `shellcheck -s sh tools/*.sh tools/hooks/*` covers the bundle script.
-    A specifically authorized ad-hoc public preview follows `.github/workflows/macos-arm64-preview.yml` and
-    `docs/direct-release.md`. A separately authorized signed release can use `tools/publish-macos.py` with its
-    non-secret machine configuration and environment-supplied credentials. Package Apple Silicon and Intel separately;
-    `--architecture macos-arm64,macos-x86_64` selects both thin packages, while the earlier `arm64` and `x86_64`
-    spellings remain single-target aliases. `package --github` dispatches `.github/workflows/macos-publish.yml` after it
-    is registered on the source repository's default branch; `--publish` explicitly requests a public release after all
-    selected builds verify. Without it, artifacts remain private. See `tools/test-publish-macos.py` and
-    `tools/test-macos-notarized.py`. Intel execution has not yet been verified on an Intel Mac.
-    After a stable (not prerelease) release is public, `publish-macos.py` also writes `update/<target>.json` in the public
-    repository: the small file the app's update check reads (`docs/design.md`, "Looking for a newer Dogr"); the
-    `feed` operation writes only that file for an already public release.
-    Neither public path replaces the installed application.
-    The workflow saves a private build artifact before attempting publication. Public previews include the offline
-    `Third-Party-Notices.html` beside and inside the app; `tools/third_party_credits.py` checks the reviewed inventory in
-    `resources/third-party-notices.json` against locked dependencies, native build inputs and bundled licenses. Do not
-    bypass `check-credits`: review and update the notices when those inputs change. The owner accepted the unresolved
-    Apple SDK-derived binding question for the first preview; this is not legal clearance (see `docs/direct-release.md`).
+    Public releases on GitHub are rule 13; neither path replaces the installed application by itself.
+13. **Public macOS releases are built by GitHub and published with `tools/publish-macos.py --github`, never by hand.**
+    When the owner asks to publish the macOS app ("publish", "release to GitHub"), run this from the worktree whose branch is to be
+    published:
+
+    ```text
+    python3 tools/publish-macos.py package --github --publish --architecture macos-arm64,macos-x86_64
+    ```
+
+    - **What it does.** It builds nothing locally and sends no credentials. It dispatches
+      `.github/workflows/macos-publish.yml` in the private source repository: one `macos-26` job per architecture builds a
+      thin package, signs it with the Developer ID certificate, notarizes it and verifies it (about 20 minutes each).
+      Only when every selected architecture has verified, the publish job makes one release per architecture in the
+      public `mithyer/dogr-desktop-publish`: as a draft first, with the uploaded bytes downloaded and compared, then
+      public. Tags are `<base>-macos-arm64` and `<base>-macos-x86_64`; `--tag <base>` (for example `v0.2.0`, needs
+      `--publish`) sets the base, otherwise one is made from the version, the commit and the run. Each release holds a
+      DMG, a ZIP, `SHA256SUMS` and the release notes. `--architecture macos-arm64` (or `macos-x86_64`) selects one.
+      Without `--publish` the run only keeps private artifacts for 7 days: use it as a dry run.
+    - **Before running.** (1) Commit: the script refuses a checkout with uncommitted changes, and builds the checked-out
+      branch and commit (`--ref` and `--commit` select others). (2) The commit must be on GitHub: the script refuses when
+      `origin/<branch>` does not point at it. Pushing is the owner's decision (rule 2): when it is not pushed, ask before
+      pushing that one branch, and never force-push. (3) The workflow must exist on the default branch of the private
+      repository (it does, on `main`). (4) The released version is the one in `crates/dogr-app/Cargo.toml`; the owner
+      decides when it changes (rule 12).
+    - **Preview or stable** is decided by `publish.prerelease` in the machine configuration (`.dogr-local.json`; the
+      owner's has been `true` since 2026-12-03). A preview is marked pre-release, is never "latest" and writes no update
+      file. A stable release (`false`) also writes `update/<target>.json` in the public repository, which is what makes
+      the apps' update check offer it (`docs/design.md`, "Looking for a newer Dogr"); its version must be higher than
+      the one already in that file. When the request does not say which one is wanted, ask; never edit the
+      configuration unasked. `latest` stays `false`, because the two architectures are separate releases.
+    - **After it starts** it prints `GitHub build started: <run URL>`. Tell the owner and give the URL, then return: do
+      not wait for or poll the run (the same as rule 12). For an explicit status request use
+      `gh run view <id> -R mithyer/dogr-desktop`. If the script says "dispatch was not confirmed", look at the Actions
+      list before trying again, as a run may exist.
+    - **Credentials** live only in the private repository's Actions secrets (`DOGR_SIGN_P12_BASE64`,
+      `DOGR_SIGN_P12_PASSWORD`, `ASC_NOTARY_P8_BASE64`, `ASC_NOTARY_KEY_ID`, `ASC_NOTARY_ISSUER_ID`,
+      `DOGR_PUBLISH_TOKEN`); never print, commit or paste their values (rule 4).
+    - **When part of it fails.** A failed build or check for any architecture stops all publication. A release that is
+      public but whose update file failed is completed with `python3 tools/publish-macos.py feed --tag <tag> ...` (same
+      arguments as the publish step; it writes only that file).
+    - **Other paths.** The local operations `package` (with `--app`), `verify` and `publish` work on apps built by hand and
+      are for troubleshooting. An explicitly authorized ad-hoc Apple Silicon preview follows
+      `.github/workflows/macos-arm64-preview.yml` and `docs/direct-release.md`. Intel execution has not yet been
+      verified on an Intel Mac.
+    - **Notices.** Public packages include the offline `Third-Party-Notices.html` beside and inside the app;
+      `tools/third_party_credits.py` checks the reviewed inventory in `resources/third-party-notices.json` against locked
+      dependencies, native build inputs and bundled licenses. Do not bypass `check-credits`: review and update the
+      notices when those inputs change. The owner accepted the unresolved Apple SDK-derived binding question for the
+      first preview; this is not legal clearance (see `docs/direct-release.md`).
+    - Tests: `python3 tools/test-publish-macos.py`, `python3 tools/test-macos-notarized.py`,
+      `python3 tools/test-macos-preview.py`, `python3 tools/test-third-party-credits.py`.
 
 ## Safety when testing
 
