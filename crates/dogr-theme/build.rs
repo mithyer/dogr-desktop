@@ -1,22 +1,21 @@
 //! Build script: embeds the shipped theme files so Dogr offers the same themes as the iOS app.
 //!
-//! The files are the iOS app's `Resources/Themes` folder in the herdogr-v2 repository this one is a submodule of (the
-//! hand-made themes and 858 Ghostty themes made by `tools/ghostty-themes.py` there). They are read at build time and
-//! never committed here (AGENTS.md: shared inputs come from the parent repository). `DOGR_THEMES_DIR` names another
-//! folder. When no folder is found the build still works, and only the `dogr` theme and the four presets remain.
+//! `resources/themes` is a reviewed snapshot of the iOS app's `Resources/Themes` folder, including the hand-made
+//! and Ghostty themes. `DOGR_THEMES_DIR` names another folder. When no folder is found the build still works, and only
+//! the `dogr` theme and the four presets remain.
 //!
 //! It writes `shipped.rs` into `OUT_DIR`: a sorted table of `(name, file text)`, each text embedded with `include_str!`.
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
+/// Embed the selected snapshot as a sorted table used by the theme catalog.
+/// TEST:tests/parity.rs[theme_files_match_the_expected_files]
 fn main() {
     println!("cargo:rerun-if-env-changed=DOGR_THEMES_DIR");
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let dir = std::env::var_os("DOGR_THEMES_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            manifest.join("../../../app-ios/CollieKit/Sources/CollieKit/Resources/Themes")
-        });
+        .unwrap_or_else(|| manifest.join("../../resources/themes"));
     println!("cargo:rerun-if-changed={}", dir.display());
     let mut files: Vec<(String, PathBuf)> = Vec::new();
     match (std::fs::read_dir(&dir), dir.canonicalize()) {

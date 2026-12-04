@@ -1,0 +1,1 @@
+themes/short-ansi.json: invalid length 15, expected an array of length 16 at line 21 column 3

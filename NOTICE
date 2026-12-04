@@ -89,7 +89,15 @@ JetBrains Mono (https://www.jetbrains.com/lp/mono/), SIL Open Font License 1.1
   herdr-app `assets/fonts/`; the license text is next to them (OFL-JetBrainsMono.txt).
 
 iTerm2-Color-Schemes through Ghostty's themes (https://github.com/mbadolato/iTerm2-Color-Schemes), MIT License
-  crates/dogr-theme/build.rs embeds every theme file of the herdogr-v2 repository's
-  app-ios/CollieKit/Sources/CollieKit/Resources/Themes folder into the binary (never committed here): 858 themes
-  generated from Ghostty's list by that repository's tools/ghostty-themes.py, plus a few hand-made ones. The license
-  text is in that folder (LICENSE-iTerm2-Color-Schemes.txt). A credits page that shows it must exist before a release.
+  resources/themes/ is a snapshot of herdogr-v2's app-ios/CollieKit/Sources/CollieKit/Resources/Themes at parent
+  commit 67dbb023a349f7a9d3e737e9c99facad55cf2d57: 858 themes generated from Ghostty's list by that repository's
+  tools/ghostty-themes.py, plus hand-made themes. The license is in resources/themes/LICENSE-iTerm2-Color-Schemes.txt;
+  one trailing space was removed from its introduction, with no change to the license terms.
+  crates/dogr-theme/tests/fixtures/ contains the corresponding parent app-ios/CollieKit/Tests/CollieKitTests/Fixtures/Themes
+  files from that commit. A credits page that shows the license must exist before a release.
+
+Dogr shared inputs (the owner's herdogr-v2 repository)
+  resources/strings.csv and resources/app-icon.svg are snapshots of app-ios/Herdogr/l10n/strings.csv and
+  app-ios/Herdogr/Design/app-icon.svg at parent commit 67dbb023a349f7a9d3e737e9c99facad55cf2d57.
+  Since 2026-12-04 resources/strings.csv also holds keys that exist only here (desktop.menu.parentAsk.*,
+  desktop.menu.error.parentNotMade, desktop.menu.recentFolders, desktop.menu.defaultFolder); they are not in the parent table.

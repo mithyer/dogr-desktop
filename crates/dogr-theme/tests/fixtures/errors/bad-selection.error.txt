@@ -1,0 +1,1 @@
+themes/bad-selection.json: selection "#12" is not #rrggbb

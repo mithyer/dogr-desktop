@@ -1,0 +1,129 @@
+# Build only an explicitly requested Apple Silicon preview; this is not the signed public release.
+# TEST:tools/test-macos-preview.py
+name: macOS arm64 preview
+
+on:
+  # Manual runs become available after this workflow is merged to the default branch.
+  workflow_dispatch:
+  # A dedicated branch permits the first trial before the workflow reaches the default branch.
+  push:
+    branches:
+      - 'publish/arm64-preview-*'
+
+# The source checkout needs no write access; the separate publication token is limited to the public repository.
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    # A push alone is not enough: its commit message must explicitly request a public preview.
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[publish-preview]')
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      # Match the minimum OS version declared by the existing macOS bundle.
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
+      # A cold GPUI build must fit on a standard GitHub-hosted Mac.
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      # Fetch the exact private source commit and both public submodules without retaining credentials in Git config.
+      - name: Check out the desktop source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: dogr-desktop
+          ref: ${{ github.sha }}
+          submodules: recursive
+          persist-credentials: false
+
+      # Select a known Python with tomllib instead of relying on the Xcode-provided system version.
+      - name: Select Python 3.12
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+
+      # All build inputs belong to this exact source commit, without access to the separate iOS repository.
+      - name: Verify source and build inputs
+        shell: bash
+        working-directory: dogr-desktop
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -s resources/strings.csv
+          test -s resources/app-icon.svg
+          test -d resources/themes
+          test -s resources/themes/dogr.json
+          test -s resources/third-party-notices.json
+
+      # Exercise the preview's failure paths before producing or publishing an artifact.
+      - name: Test preview validation
+        shell: bash
+        working-directory: dogr-desktop
+        run: |
+          python3 tools/test-macos-preview.py
+          python3 tools/test-third-party-credits.py
+
+      # The repository's installer checks the project's pinned Zig download against its SHA-256.
+      - name: Install the pinned build tools
+        shell: bash
+        working-directory: dogr-desktop
+        run: |
+          set -euo pipefail
+          ./tools/install-zig.sh
+          if ! command -v rsvg-convert >/dev/null; then brew install librsvg; fi
+          command -v rsvg-convert
+          rustc --version
+          cargo --version
+
+      # Keep the normal local installer out of CI: it would replace /Applications/Dogr.app.
+      - name: Build and package the exact source commit
+        id: package
+        shell: bash
+        working-directory: dogr-desktop
+        run: |
+          set -euo pipefail
+          # Check the tracked themes and fixtures before building the distributable app.
+          cargo test --locked -p dogr-theme --test parity
+          cargo build --release --locked -p dogr-app
+          ./tools/package-macos.sh --no-build --commit "$GITHUB_SHA"
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("crates/dogr-app/Cargo.toml", "rb"))["package"]["version"])')
+          python3 tools/macos-preview.py package --app target/package/Dogr.app --output target/preview --version "$version" --commit "$GITHUB_SHA"
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+
+      # Keep a private Actions artifact if publication fails, rather than silently losing a successful build.
+      - name: Save the preview for troubleshooting
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dogr-macos-arm64-preview-${{ github.run_id }}-${{ github.run_attempt }}
+          path: dogr-desktop/target/preview/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      # Reject stale notice evidence before reading the publication token or creating a draft.
+      # TEST:tools/test-macos-preview.py[WorkflowTests.test_workflow_uses_guarded_pushes_and_pinned_actions]
+      - name: Check third-party credits before publication
+        shell: bash
+        working-directory: dogr-desktop
+        run: python3 tools/macos-preview.py check-credits
+
+      # Only public publication needs the separately scoped credential; a private build does not.
+      - name: Check the publication credential
+        shell: bash
+        env:
+          PUBLISH_TOKEN: ${{ secrets.DOGR_PUBLISH_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$PUBLISH_TOKEN" || { echo 'DOGR_PUBLISH_TOKEN is missing' >&2; exit 1; }
+          GH_TOKEN="$PUBLISH_TOKEN" gh api repos/mithyer/dogr-desktop-publish --jq .full_name >/dev/null
+
+      # The helper creates a draft, downloads and checks all assets, and only then publishes a prerelease.
+      - name: Publish the verified preview
+        shell: bash
+        working-directory: dogr-desktop
+        env:
+          GH_TOKEN: ${{ secrets.DOGR_PUBLISH_TOKEN }}
+          DOGR_VERSION: ${{ steps.package.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 tools/macos-preview.py publish --output target/preview --version "$DOGR_VERSION" --commit "$GITHUB_SHA"

@@ -1,0 +1,16 @@
+{
+  "background": "#222225",
+  "foreground": "#ededed",
+  "selection": "#384564",
+  "cursor": "#e0d9b9",
+  "ansi": [
+    "#000000", "#d00e18", "#138034", "#ffcb3e", "#006bb3", "#783482", "#455271", "#ededed",
+    "#5d504a", "#f07e18", "#b1d130", "#fff120", "#4fc2fd", "#de0071", "#5d504a", "#ffffff"
+  ],
+  "colors": {
+    "blocked": "#f07e18",
+    "done": "#4fc2fd",
+    "accent": "#4fc2fd",
+    "ansi2": "#b1d130"
+  }
+}

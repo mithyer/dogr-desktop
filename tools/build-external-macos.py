@@ -31,6 +31,8 @@ from dogr_config import CONFIG_ENV, ConfigError, load_external_config
 BASE = None
 # The dispatcher polls an existing build lock rather than assuming it is stale.
 POLL_SECONDS = 1
+# This public repository carries release assets, not inputs needed to compile the app.
+PUBLISH_SUBMODULE = "distribution/dogr-desktop-publish"
 
 
 class Failure(Exception):
@@ -192,6 +194,36 @@ def check_disk(base: Path) -> None:
         raise Failure("A build, target, result, or queue path is a symlink; refusing to build.")
 
 
+# TEST:tools/test-build-external-macos.py[BuildQueueTests.test_build_inputs_prefer_checkout_and_support_old_revisions]
+def build_inputs(worktree: Path, base: Path) -> tuple[Path, Path, Path]:
+    """Select a complete text, theme and icon snapshot for the checked-out revision.
+
+    Args:
+        worktree: The selected revision's clean build worktree.
+        base: The configured build root with optional compatibility inputs.
+
+    Returns:
+        Paths to the text table, theme directory, and SVG icon, in that order.
+
+    Raises:
+        Failure: The selected snapshot is incomplete or no compatible inputs exist.
+    """
+    # Old revisions do not contain resources; prefer an installed desktop snapshot over the legacy parent link.
+    candidates = [
+        (worktree / "resources", ("strings.csv", "themes", "app-icon.svg")),
+        (base / "build-inputs", ("strings.csv", "themes", "app-icon.svg")),
+        (base / "app-ios", ("Herdogr/l10n/strings.csv",
+                            "CollieKit/Sources/CollieKit/Resources/Themes", "Herdogr/Design/app-icon.svg")),
+    ]
+    for root, names in candidates:
+        if root.exists() or root.is_symlink():
+            strings, themes, icon = (root / name for name in names)
+            if not strings.is_file() or not themes.is_dir() or not icon.is_file():
+                raise Failure(f"Incomplete desktop build inputs at {root}.")
+            return strings, themes, icon
+    raise Failure("No desktop build inputs or historical compatibility snapshot was found.")
+
+
 # TEST:tools/test-build-external-macos.py[BuildQueueTests.test_result_directories_reject_symlinks]
 def make_result_directory(root: Path, directory: Path) -> None:
     """Create an output directory without following links inside the managed result root.
@@ -238,6 +270,32 @@ def capture(argv: list, cwd: Path) -> str:
     if result.returncode:
         raise Failure(f"{argv[0]} failed ({result.returncode}): {result.stderr.strip()}")
     return result.stdout
+
+
+# TEST:tools/test-build-external-macos.py[BuildQueueTests.test_build_submodules_allow_historical_switches]
+def guard_publish_submodule_switch(worktree: Path, target: str) -> None:
+    """Refuse a historical checkout that would strand a populated publication submodule.
+
+    Args:
+        worktree: The clean external Git worktree about to switch revisions.
+        target: The full commit selected for the build.
+
+    Returns:
+        None when switching will not disturb a populated publication checkout.
+
+    Raises:
+        Failure: The old revision lacks a publication submodule that still contains files.
+    """
+    path = PUBLISH_SUBMODULE
+    current = capture(["git", "ls-tree", "HEAD", "--", path], worktree)
+    desired = capture(["git", "ls-tree", target, "--", path], worktree)
+    if not current.startswith("160000 ") or desired.startswith("160000 "):
+        return
+    checkout = worktree / path
+    # Do not deinitialize it: that would alter Git configuration shared by all linked worktrees.
+    if checkout.is_symlink() or (checkout.exists() and (not checkout.is_dir() or any(checkout.iterdir()))):
+        raise Failure("The publication submodule checkout contains files and is absent from the requested revision; "
+                      "refusing to remove or overwrite it.")
 
 
 # TEST:tools/test-build-external-macos.py[BuildQueueTests.test_commit_is_snapshotted_at_submission]
@@ -545,11 +603,8 @@ class BuildQueue:
         if capture(["git", "status", "--porcelain", "--untracked-files=normal"], self.worktree).strip():
             raise Failure("The external worktree has uncommitted or untracked files.")
         zig = self.worktree / "tools/zig/zig"
-        inputs = [self.base / "app-ios/Herdogr/l10n/strings.csv",
-                  self.base / "app-ios/CollieKit/Sources/CollieKit/Resources/Themes",
-                  self.base / "app-ios/Herdogr/Design/app-icon.svg"]
-        if not os.access(zig, os.X_OK) or not all(item.exists() for item in inputs):
-            raise Failure("The local Zig or shared app-ios build inputs are missing.")
+        if not os.access(zig, os.X_OK):
+            raise Failure("The local Zig is missing or is not executable.")
         env = os.environ.copy()
         target = self.worktree / "target"
         packager = self.base / "package-macos.sh"
@@ -558,8 +613,15 @@ class BuildQueue:
         profile = job_profile(job)
         env.update(CARGO_TARGET_DIR=str(target), CARGO_BUILD_BUILD_DIR=str(target), ZIG=str(zig),
                    ZIG_GLOBAL_CACHE_DIR=str(target / "zig-global-cache"), DOGR_PACKAGE_WORKTREE=str(self.worktree))
+        guard_publish_submodule_switch(self.worktree, job["commit"])
         self._run(["git", "switch", "--detach", job["commit"]], log_path, env)
-        self._run(["git", "submodule", "update", "--init", "--recursive"], log_path, env)
+        # Fetch all build submodules, but never initialize the public release repository in this reusable checkout.
+        self._run(["git", "submodule", "update", "--init", "--recursive", "--", ".",
+                   f":(exclude){PUBLISH_SUBMODULE}"], log_path, env)
+        # Resolve after checkout: new commits carry their own inputs, while old ones use a compatibility snapshot.
+        strings, themes, icon = build_inputs(self.worktree, self.base)
+        env.update(DOGR_STRINGS_CSV=str(strings), DOGR_THEMES_DIR=str(themes), DOGR_APP_ICON=str(icon))
+        append_log(log_path, f"Build inputs: {strings}, {themes}, {icon}")
         # Both the compiler and packager receive the same immutable commit, even when the branch moves.
         label = capture(["git", "rev-parse", "--short=6", job["commit"]], self.worktree).strip()
         env["DOGR_GIT_COMMIT"] = label

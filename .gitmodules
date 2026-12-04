@@ -2,3 +2,6 @@
 	path = vendor/ghostty
 	url = https://github.com/ghostty-org/ghostty
 	shallow = true
+[submodule "distribution/dogr-desktop-publish"]
+	path = distribution/dogr-desktop-publish
+	url = https://github.com/mithyer/dogr-desktop-publish.git

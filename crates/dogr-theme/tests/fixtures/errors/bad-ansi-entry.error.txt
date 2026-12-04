@@ -1,0 +1,1 @@
+themes/bad-ansi-entry.json: ansi[3] "red" is not #rrggbb

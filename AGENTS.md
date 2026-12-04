@@ -35,7 +35,7 @@ Every other feature of the iOS app is wanted on the desktop; when one is not cle
 Cargo.toml, rust-toolchain.toml   # one workspace; Rust 1.98.1; Zig 0.17.1 builds libghostty (ghostty-sys); tools/install-zig.sh puts it in tools/zig/ and .cargo/config.toml points ZIG there
 vendor/ghostty/                   # git submodule (ghostty-org/ghostty, shallow, tag vt-1.0.2 = libghostty-vt 1.0.2; herdr-app is still on an older commit, so vt.rs is ported by hand); clone with --recursive
 docs/design.md                    # design, decisions, verification results, cleanup rules, rollback and risks (English; keep it current, see rule 11)
-tools/                            # clean-target.sh (+ test): cleanup of build output, run by the post-commit hook, see rule 10; install-zig.sh: the project-local Zig 0.17.1 (SHA-256 checked, `tools/zig/` is git-ignored); build-external-macos.py (+ test): the owner's external build queue, see rule 10; release-macos.py: the macOS release ("rl", see rule 12) with package-macos.sh (the bundle step) and test-release-macos.py; pi-render-cost.mjs: manual measurement of what one render of the pi agent costs with a long transcript (docs/design.md, "Lag with a long transcript"); check-core-update.py (+ test-check-core-update.py): reads a new herdr-core release against what the app uses and moves the recommended version only when nothing is wrong (docs/design.md, "Checking a new herdr-core release")
+tools/                            # clean-target.sh (+ test): cleanup of build output, run by the post-commit hook, see rule 10; install-zig.sh: the project-local Zig 0.17.1 (SHA-256 checked, `tools/zig/` is git-ignored); build-external-macos.py (+ test): the owner's external build queue, see rule 10; release-macos.py: the local macOS release ("rl", see rule 12) with package-macos.sh (the bundle step) and test-release-macos.py; macos-preview.py (+ test): the ad-hoc Apple Silicon preview packages and draft-first GitHub publication, see docs/direct-release.md; pi-render-cost.mjs: manual measurement of what one render of the pi agent costs with a long transcript (docs/design.md, "Lag with a long transcript"); check-core-update.py (+ test-check-core-update.py): reads a new herdr-core release against what the app uses and moves the recommended version only when nothing is wrong (docs/design.md, "Checking a new herdr-core release")
 crates/dogr-app/                  # the binary: window, three-column screen (machines, spaces, terminal), settings page with the interface scale and the terminal text size, and the remembered window size (settings.rs, settings_panel.rs; the size is noted in ui/chrome_area.rs), the theme drop-down with its colour strips and Light/Dark boxes (theme_picker.rs), the pop-up control every panel opens in and the hint bubble that takes no click (pop_window.rs), the colours, delay and cut-text test of the hover hints (hover_tip.rs) and their wiring for buttons and for cut text (ui/hover_area.rs), the install page that stands in for the terminal while no herdr-core can be used (setup.rs: the plain data, ui/setup_area.rs: the page, its installer and the file chooser), the "Update now" of the settings' herdr-core section: ui/core_update_area.rs, the plan of the agent dots on a machine card (agent_dots.rs; the rows are as long as the card is wide) and the status dot with its blinking working form and dimmed idle form (status_dot.rs); the note "another window sets this terminal's size" as plain data (size_note.rs: when a difference between the core's size and this window's grid has lasted long enough to show); the find bar of a pane (find.rs: the line that counts the matches, as plain data; ui/find_area.rs: the bar, its text field and its keys); local notifications: the rules and the memory of each agent pane as plain data (notify.rs) and the once-a-second look that posts them (ui/notify_area.rs); machine groups as plain data (groups.rs: groups, listings, machine pictures, merged lists) with their windows and the merged list's drawing (ui/groups_area.rs); the memory of finished-but-unseen agents (unseen.rs); the pane chosen when the window was closed, kept in `workspace.json` and brought back at the next start (choice.rs: when to keep and when to wait; model.rs `Model::restore`; ui/choice_area.rs: the wiring, which also keeps the pane chosen last in each card, `Store::set_last_pane`, so that a card's click goes back to it); main cards that hold only worktrees after their last terminal closed: the rules as plain data (hollow.rs) and the wiring that puts an empty space back into every world (ui/hollow_area.rs); the cards, urgency list and git lines of the workspace column as plain data (workspaces.rs) and their drawing and pop-ups (ui/spaces_area.rs); what the header plus and the card plus offer, as plain data (menu.rs), and their two pop-ups (ui/new_area.rs); moving cards and tab groups by hand: the rules (reorder.rs) and the drag wiring (ui/drag_area.rs); the split layout rules, swapping two panes included (split.rs), and the terminal column that draws them with the two split buttons, each pane's top line with the buttons that show while the pointer is on it: swap, float, split right, split down, close, and the sets of a floating window, and the right-click menu of a pane with the same buttons (ui/terminal_area.rs); the big preview of a clicked terminal picture (ui/preview_area.rs); changing a workspace's folder: what the page offers and accepts as plain data (folder.rs), the page and the person's folder laid over every world (ui/folder_area.rs; kept in workspace.json, never written to the core's layout document); the top edge of the window: the see-through title bar, the 28 px strip with the window buttons' room, the app icon, "Dogr" and the settings gear, and the window drag (ui/chrome_area.rs); floating terminals: a pane lifted into a window over the pane area, or a quick-command terminal started from the bar (ui/float_area.rs; the quick commands list in quick.rs, its edit dialog in quick_panel.rs, the built-in lazygit and yazi with their installed-check and install scripts in tools.rs); the pictures of the programs (icons.rs, assets/program-icons: herdr-app's SVG files, drawn as mask or image, squared when served); Dogr's own names, order and splits in `workspace.json` (store.rs); texts from strings.csv
 crates/ghostty-sys/               # generated bindings to libghostty-vt (build.rs runs Zig on vendor/ghostty; from herdr-app)
 crates/dogr-theme/                # themes: herdr-app's colour code (from herdr-app), the named colours, and the catalog of the shipped themes (embedded by build.rs, no GPUI)
@@ -44,11 +44,15 @@ crates/dogr-hc/                   # the herdr-core client (framed JSON-RPC over 
 crates/dogr-remote/               # adding machines, installing hc, the SSH flow (system `ssh`)
 crates/dogr-platform/             # one small module per OS difference (settings folder, process start, the PATH of a window app, whether the mouse button is held, whether a process id is still running (process.rs), the minute of the day on the wall clock (clock.rs); later secrets, keep awake, links)
 crates/dogr-kit/                  # RESERVED for the chat view (Collie data layer in QuickJS); nothing may depend on it yet
+resources/                        # reviewed snapshots of the shared string table, themes, and macOS icon; parity fixtures live in crates/dogr-theme/tests/fixtures/
 NOTICE                            # attribution for code copied from herdr-app and others
 ```
 
-Generated inputs (the bundled Collie JS core, the pane page, the shared string table `strings.csv`, the colour
-themes) are built in the parent repository and read from there at build time; they are never committed here.
+The desktop build reads its checked-in `resources/` snapshots, without needing the parent repository. When shared iOS
+texts, themes, fixtures or the icon change, review and update the desktop snapshots too; they do not sync themselves.
+Texts that only the desktop uses (`desktop.*`) are written in `resources/strings.csv` alone (owner's decision of 2026-12-04):
+the parent repository is not changed for them.
+The reserved Collie JS core and pane page are not built or committed here.
 
 ## Rules
 
@@ -103,8 +107,12 @@ themes) are built in the parent repository and read from there at build time; th
       per branch and profile, plus a full-commit subfolder only for explicit pins; a repeat replaces that app, while
       each job keeps its own log. These ad hoc bundles are not public releases. Use rule 12 for releases. The tracked
       sources are `tools/build-external-macos.py`, `tools/dogr_config.py` and `tools/package-macos.sh`; their installed
-      copies and launcher live outside the build worktree so older commits can still be built. The worktree uses Git
-      data and `app-ios` inputs from the original parent checkout. An unmounted `/Volumes` path must fail, not fall back.
+      copies and launcher live outside the build worktree so older commits can still be built. New revisions use their
+      own checked-in `resources/`; old revisions use the installed `build-inputs/` snapshot, with the previous `app-ios`
+      link as a fallback for installations not yet updated. The queue initializes build submodules but not the public
+      release submodule; if that release checkout was populated separately, it refuses a switch that would strand its
+      files. Never deinitialize it automatically: linked worktrees share Git configuration. Git data remains in the
+      original checkout. An unmounted `/Volumes` path must fail, not fall back.
     - The queue does not intercept direct `cargo` or Git commands in other worktrees. Direct `cargo` commands still
       use their own worktree's target. To test uncommitted code externally, arrange a safe, explicit copy without
       losing anyone's changes, and never run it concurrently with the queue. An interrupted build can leave a lock;
@@ -134,7 +142,7 @@ themes) are built in the parent repository and read from there at build time; th
     assumptions, and keep a rollback or cleanup note for anything that touches the owner's machine. The iOS behaviour
     that the desktop app mirrors is documented in the parent repository's `herdogr-app.md` (Chinese); ask the owner before
     dropping an iOS feature.
-12. **Releases are made with `tools/release-macos.py`, never by hand.** When the owner asks for a release or a package
+12. **Local releases and installations use `tools/release-macos.py`, never a manual install.** When the owner asks for a local release or a package
     ("rl", "make a release"), commit your own work first (the script refuses uncommitted changes and `--allow-dirty`),
     then run the script from anywhere. It builds the script worktree's branch through the configured build queue. An
     optional `--commit <hash>` selects an ancestor of that branch; otherwise its captured HEAD is used. It checks the
@@ -146,6 +154,20 @@ themes) are built in the parent repository and read from there at build time; th
     `--wait` or `--stop`; stopping cancels only that release's queue job. The version is in `crates/dogr-app/Cargo.toml` (the owner decides when it changes) and the settings
     page shows it with the commit. Never install over `/Applications/Dogr.app` by another way. Tests:
     `python3 tools/test-release-macos.py`; `shellcheck -s sh tools/*.sh tools/hooks/*` covers the bundle script.
+    A specifically authorized ad-hoc public preview follows `.github/workflows/macos-arm64-preview.yml` and
+    `docs/direct-release.md`. A separately authorized signed release can use `tools/publish-macos.py` with its
+    non-secret machine configuration and environment-supplied credentials. Package Apple Silicon and Intel separately;
+    `--architecture macos-arm64,macos-x86_64` selects both thin packages, while the earlier `arm64` and `x86_64`
+    spellings remain single-target aliases. `package --github` dispatches `.github/workflows/macos-publish.yml` after it
+    is registered on the source repository's default branch; `--publish` explicitly requests a public release after all
+    selected builds verify. Without it, artifacts remain private. See `tools/test-publish-macos.py` and
+    `tools/test-macos-notarized.py`. Intel execution has not yet been verified on an Intel Mac.
+    Neither public path replaces the installed application.
+    The workflow saves a private build artifact before attempting publication. Public previews include the offline
+    `Third-Party-Notices.html` beside and inside the app; `tools/third_party_credits.py` checks the reviewed inventory in
+    `resources/third-party-notices.json` against locked dependencies, native build inputs and bundled licenses. Do not
+    bypass `check-credits`: review and update the notices when those inputs change. The owner accepted the unresolved
+    Apple SDK-derived binding question for the first preview; this is not legal clearance (see `docs/direct-release.md`).
 
 ## Safety when testing
 

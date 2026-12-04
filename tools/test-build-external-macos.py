@@ -44,6 +44,97 @@ class BuildQueueTests(unittest.TestCase):
         """Remove only the scratch tree created by this test."""
         self.temp.cleanup()
 
+    def test_build_inputs_prefer_checkout_and_support_old_revisions(self):
+        """Use the checked-out snapshot, then installed compatibility inputs, then the old parent layout."""
+        def create_snapshot(root):
+            """Create three distinct input paths within this test's scratch tree."""
+            root.mkdir(parents=True, exist_ok=True)
+            (root / "strings.csv").write_text("texts", encoding="utf-8")
+            (root / "themes").mkdir()
+            (root / "app-icon.svg").write_text("icon", encoding="utf-8")
+
+        checkout = self.worktree / "resources"
+        installed = self.base / "build-inputs"
+        create_snapshot(checkout)
+        create_snapshot(installed)
+        selected = BUILD.build_inputs(self.worktree, self.base)
+        self.assertEqual(selected, (checkout / "strings.csv", checkout / "themes", checkout / "app-icon.svg"))
+        (checkout / "app-icon.svg").unlink()
+        with self.assertRaisesRegex(BUILD.Failure, "Incomplete desktop build inputs"):
+            BUILD.build_inputs(self.worktree, self.base)
+        shutil.rmtree(checkout)
+        self.assertEqual(BUILD.build_inputs(self.worktree, self.base)[0], installed / "strings.csv")
+        shutil.rmtree(installed)
+        legacy = self.base / "app-ios"
+        strings = legacy / "Herdogr/l10n/strings.csv"
+        themes = legacy / "CollieKit/Sources/CollieKit/Resources/Themes"
+        icon = legacy / "Herdogr/Design/app-icon.svg"
+        strings.parent.mkdir(parents=True)
+        strings.touch()
+        themes.mkdir(parents=True)
+        icon.parent.mkdir(parents=True)
+        icon.touch()
+        self.assertEqual(BUILD.build_inputs(self.worktree, self.base), (strings, themes, icon))
+        shutil.rmtree(legacy)
+        with self.assertRaisesRegex(BUILD.Failure, "No desktop build inputs"):
+            BUILD.build_inputs(self.worktree, self.base)
+
+    def test_build_submodules_allow_historical_switches(self):
+        """Initialize build dependencies, not the public release repository, and preserve existing files."""
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+
+        def git(directory, *args):
+            """Run Git in this test's isolated repository with no user-level configuration."""
+            return subprocess.run(["git", *args], cwd=directory, env=env, check=True,
+                                  capture_output=True, text=True).stdout.strip()
+
+        def repository(path):
+            """Create a small committed submodule repository, including an ignored private file name."""
+            path.mkdir()
+            git(path, "init", "-q")
+            git(path, "config", "user.name", "Test")
+            git(path, "config", "user.email", "test@example.invalid")
+            (path / ".gitignore").write_text("private.txt\n", encoding="utf-8")
+            (path / "README").write_text("test\n", encoding="utf-8")
+            git(path, "add", ".")
+            git(path, "commit", "-qm", "initial")
+
+        dependency = self.base / "dependency"
+        publication = self.base / "publication"
+        source = self.base / "source"
+        for path in (dependency, publication, source):
+            repository(path)
+        git(source, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(dependency), "vendor/ghostty")
+        git(source, "commit", "-qam", "add build dependency")
+        old = git(source, "rev-parse", "HEAD")
+        git(source, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(publication),
+            BUILD.PUBLISH_SUBMODULE)
+        git(source, "commit", "-qam", "add publication repository")
+        new = git(source, "rev-parse", "HEAD")
+        git(self.base, "clone", "-q", "--no-local", str(source), str(self.worktree))
+
+        # The real update path keeps every build submodule but leaves publication uninitialized.
+        git(self.worktree, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "--recursive", "--",
+            ".", f":(exclude){BUILD.PUBLISH_SUBMODULE}")
+        self.assertTrue((self.worktree / "vendor/ghostty/.git").exists())
+        release_checkout = self.worktree / BUILD.PUBLISH_SUBMODULE
+        self.assertFalse((release_checkout / ".git").exists())
+        BUILD.guard_publish_submodule_switch(self.worktree, old)
+        git(self.worktree, "switch", "--detach", old)
+        self.assertEqual(git(self.worktree, "status", "--porcelain", "--untracked-files=normal"), "")
+
+        # If someone separately initialized the publication checkout, never delete even ignored personal files.
+        git(self.worktree, "switch", "--detach", new)
+        git(self.worktree, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "--",
+            BUILD.PUBLISH_SUBMODULE)
+        private_file = release_checkout / "private.txt"
+        private_file.write_text("keep", encoding="utf-8")
+        self.assertEqual(git(self.worktree, "status", "--porcelain", "--untracked-files=normal"), "")
+        with self.assertRaisesRegex(BUILD.Failure, "publication submodule checkout contains files"):
+            BUILD.guard_publish_submodule_switch(self.worktree, old)
+        self.assertEqual(private_file.read_text(encoding="utf-8"), "keep")
+        self.assertEqual(git(self.worktree, "rev-parse", "HEAD"), new)
+
     def test_branch_folders_are_safe_and_distinct(self):
         """Similar branch names and path characters cannot select the same output folder."""
         first = BUILD.branch_folder("feature/one")
@@ -383,12 +474,10 @@ queue.drain()
         zig.parent.mkdir(parents=True)
         zig.write_text("#!/bin/sh\n", encoding="utf-8")
         zig.chmod(0o755)
-        for name in ("app-ios/Herdogr/l10n/strings.csv",
-                     "app-ios/CollieKit/Sources/CollieKit/Resources/Themes",
-                     "app-ios/Herdogr/Design/app-icon.svg"):
+        for name in ("build-inputs/strings.csv", "build-inputs/themes", "build-inputs/app-icon.svg"):
             item = self.base / name
             item.parent.mkdir(parents=True, exist_ok=True)
-            item.touch()
+            item.mkdir() if name.endswith("/themes") else item.touch()
         (self.base / "package-macos.sh").touch()
         binary = self.worktree / "target/debug/dogr-app"
         binary.parent.mkdir(parents=True)
@@ -428,12 +517,10 @@ queue.drain()
         zig.write_text("#!/bin/sh\n", encoding="utf-8")
         zig.chmod(0o755)
         (self.base / "package-macos.sh").touch()
-        for name in ("app-ios/Herdogr/l10n/strings.csv",
-                     "app-ios/CollieKit/Sources/CollieKit/Resources/Themes",
-                     "app-ios/Herdogr/Design/app-icon.svg"):
+        for name in ("build-inputs/strings.csv", "build-inputs/themes", "build-inputs/app-icon.svg"):
             item = self.base / name
             item.parent.mkdir(parents=True, exist_ok=True)
-            item.touch()
+            item.mkdir() if name.endswith("/themes") else item.touch()
         commands = []
         current = {}
 
@@ -471,11 +558,18 @@ queue.drain()
                 current["identity"] = "replacement"
                 self.queue._build(path, job)
                 self.assertEqual((Path(job["app"]) / "identity").read_text(), "replacement")
+        submodules = [item[0] for item in commands if item[0][:3] == ["git", "submodule", "update"]]
+        self.assertTrue(submodules)
+        self.assertTrue(all(f":(exclude){BUILD.PUBLISH_SUBMODULE}" in command for command in submodules))
         cargo = [item for item in commands if item[0][0] == "cargo"]
         packages = [item for item in commands if item[0][0] == "sh"]
         self.assertNotIn("--release", cargo[0][0])
         self.assertIn("--release", cargo[-1][0])
         self.assertTrue(all(item[1]["DOGR_GIT_COMMIT"] == "aaaaaa" for item in cargo))
+        for _, env in cargo + packages:
+            self.assertEqual(env["DOGR_STRINGS_CSV"], str(self.base / "build-inputs/strings.csv"))
+            self.assertEqual(env["DOGR_THEMES_DIR"], str(self.base / "build-inputs/themes"))
+            self.assertEqual(env["DOGR_APP_ICON"], str(self.base / "build-inputs/app-icon.svg"))
         self.assertTrue(all("--commit" in item[0] and "a" * 40 in item[0] for item in packages))
         self.assertIn("--debug", packages[0][0])
         self.assertNotIn("--debug", packages[-1][0])

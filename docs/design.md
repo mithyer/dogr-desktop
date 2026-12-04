@@ -17,6 +17,26 @@
 | Build tool | **`cargo` only, no more `blaze`** (the owner's decision of 2026-11-27; the findings of the `blaze` investigation are kept below as a record). The toolchain is pinned to Rust 1.98.1 (verified to build `gpui-kit` with `gpui-fast`) |
 | Build output | `target/` stays inside its workspace and is ignored by Git. On the owner's Mac, committed revisions can be built in a dedicated worktree on `Disk480` to reuse its `target/` (see "External build worktree"). `tools/clean-target.sh` cleans targets (a dry run by default); the post-commit hook runs it in the background at most once every 12 hours, not on a timer. The limits are 12 GB per `target`, 14 days idle, and 3 days for scratch projects (see "Build output and cleanup rules") |
 
+## Linux build and startup probe (2026-12-03)
+
+The owner asked to try Linux after the macOS publisher. This is a first check, **not a Linux release**.
+The private GitHub Actions branch `publish/linux-probe-20261203220400` contains disposable probe workflows; it is not
+merged into `main` and does not publish anything. The Ubuntu 24.04 x86-64 build at commit
+`25f4764acc444d2dd9fb4cf66a5c6dfef092a7e7` differs from `dd02e84056d9e0cc9b73f5cf577c4006523466f8` only by its
+probe workflow. [Run 47122793990](https://github.com/mithyer/dogr-desktop/actions/runs/47122793990) completed
+`cargo check --locked --workspace --all-targets`, `cargo test --locked --workspace` (646 passed, 11 ignored) and
+`cargo build --locked --release -p dogr-app`. Its private, seven-day artifact is an x86-64 Linux ELF binary with
+SHA-256 `ca37a9bf685f8f33ae963f609601ae3600a6cdc6134aed8cf701ed4fe634b7f9`; no release or installer was made.
+
+A first X11 virtual-display check opened no window: the selected `gpui-fast-linux` features include Wayland, not X11.
+Headless Weston then failed because it offered no input seat. With Weston nested in a virtual X11 display to provide a
+seat, [run 47131173561](https://github.com/mithyer/dogr-desktop/actions/runs/47131173561) started the same binary in a
+scratch `HOME`, `DOGR_CONFIG_DIR`, `XDG_*` and `DOGR_SESSION=scratch`; its Wayland protocol trace showed a configured
+top-level and a committed surface. Only the test's own app and virtual displays were stopped. This proves a window
+started in that isolated environment, not that its pixels, keyboard, terminals, installation or real Linux desktop
+work correctly. Wayland and X11 on real systems, Intel macOS runtime, and Linux packaging remain to be checked.
+The test artifacts expire after seven days; the private probe branch may be removed when its owner no longer needs it.
+
 ## Goal
 
 Manage terminals and coding agents on a computer: see which one is busy and which one is waiting for you, enter any terminal at any time, and keep the programs running after you leave. The layout follows the iPad app, the terminal drawing and SSH follow herdr-app, and herdr-core is underneath.
@@ -64,7 +84,7 @@ Manage terminals and coding agents on a computer: see which one is busy and whic
 | Machine card and space card | Machine card: name, connection state (online / connecting / offline), "Spaces N · Panes M", the number of items that need you; a space card lists its panes (agent name, status dot). Selecting another machine clears the selected space and pane, following the iOS app (`dogr-app/src/model.rs`, 5 unit tests) |
 | Terminal column | A thin bar on top with "machine / space · pane", and a "Screen / Chat" switch on the right (chat is greyed out, reserved); the content is a live terminal, demo lines or an empty hint |
 | Colours | All from the theme: the new crate `dogr-theme` is herdr-app's colour code (byte for byte the same as the copy in the parent repository's `tools/herdr-theme-oracle`). The default theme is `dogr` (the same default as the iOS app, a light mint), and the environment variable `DOGR_THEME` (a theme name or a file path) can change it. The theme's colour names are wired to the toolkit's colours by herdr-app's own mapping (`dogr-app/src/palette.rs`); the terminal's 16 colours and its background follow the theme too |
-| Texts | No hard-coded text: everything is a key, taken from the same master table as the iOS app, `app-ios/Herdogr/l10n/strings.csv` of the parent repository (copied in at build time by `build.rs`; the environment variable `DOGR_STRINGS_CSV` can point somewhere else), in twelve languages. The language follows the system, and the environment variable `DOGR_LANG` can force one. A test scans every key the code uses and checks that each key has text in all twelve languages |
+| Texts | No hard-coded text: everything is a key from `resources/strings.csv`, a checked-in snapshot of the iOS app's shared table (copied in at build time by `build.rs`; `DOGR_STRINGS_CSV` can point somewhere else), in twelve languages. The language follows the system, and `DOGR_LANG` can force one. A test checks the app's text keys in all twelve languages |
 | Data | No longer sample data: the machines, spaces and panes in the window all come from herdr-core (see the next section, "Machines, spaces, panes") |
 
 ### Machines, spaces, panes (2026-11-28, option D)
@@ -85,7 +105,7 @@ Manage terminals and coding agents on a computer: see which one is busy and whic
 | Part | State |
 | --- | --- |
 | How to open it | The gear at the right end of the window's title row (on macOS, in the first column that is drawn; see "Top edge" below), or the shortcut `Cmd+,` (`Ctrl+,` on other systems). Since 2026-11-28 it is a dialog in the middle of the window (no arrow, a veil behind it, see "Centred dialog" under `PopWindow`); a click on the veil or `Esc` closes it (`dogr-app/src/settings_panel.rs`, `dogr-app/src/pop_window.rs`) |
-| Theme | A searchable drop-down (our own, `theme_picker.rs`) that lists every theme shipped with the iOS app (`dogr-theme/build.rs` embeds the 868 files from the parent repository's `app-ios/CollieKit/.../Resources/Themes` into the program at build time, and they are not committed), ordered from lightest to darkest (the same rule as the iOS app); choosing one changes it at once: the colours all over the window and the terminal's background and 16 colours change together. The owner's own themes go into `themes/` in the settings folder (herdr-app theme files, `.json`); a theme with the same name overrides the shipped one, and the "Reload" button of the panel reads them again; a file that cannot be read is listed in the panel with its file name and the reason, and does not affect the other themes (`dogr-theme/src/catalog.rs`). Every row has a small picture of the theme and the open menu has a Light and Dark filter to the left of the search box, see "Theme list: pictures and the Light and Dark boxes" |
+| Theme | A searchable drop-down (our own, `theme_picker.rs`) that lists the iOS app's theme snapshot (`dogr-theme/build.rs` embeds the 868 checked-in JSON files from `resources/themes/`), ordered from lightest to darkest (the same rule as the iOS app); choosing one changes it at once: the colours all over the window and the terminal's background and 16 colours change together. The owner's own themes go into `themes/` in the settings folder (herdr-app theme files, `.json`); a theme with the same name overrides the shipped one, and the "Reload" button of the panel reads them again; a file that cannot be read is listed in the panel with its file name and the reason, and does not affect the other themes (`dogr-theme/src/catalog.rs`). Every row has a small picture of the theme and the open menu has a Light and Dark filter to the left of the search box, see "Theme list: pictures and the Light and Dark boxes" |
 | Language | Twelve languages plus "System", each shown by its own native name (English, Deutsch, ...). Choosing one changes it at once, and the text of the whole UI changes on the spot; the priority is the environment variable `DOGR_LANG` over the setting, and the setting over the system (`dogr-app/src/i18n.rs`) |
 | Interface text size | A minus button, the current percentage and a plus button (icons, no words), 80% to 140% in steps of 10%, default 100%; see "Interface text size" below (added 2026-11-28) |
 | Terminal text size | Headed "Terminal text size" since the interface scale was added. A minus button, the current value and a plus button (icons, no words), 8 to 32 points, default 14, shortcuts `Cmd+=` / `Cmd+-` / `Cmd+0` (larger, smaller, reset). Every open terminal changes size at once; the number of cells is recalculated for the window and the programs in the terminals are told (`TerminalView::set_font_size`). Only the terminal text changes; the interface has its own scale |
@@ -670,7 +690,7 @@ The owner asked for three changes in the Machines and Spaces columns, then refin
 | Item | Decision |
 |---|---|
 | What the owner asked | (1) The top bar fills the window like herdr-app's: no white strip; when the machines column is pushed to the top the settings button goes up with it but the title stays where it is; the window buttons are followed by the app's icon and "Dogr"; the spaces and terminal columns start right at the top. (2) The bottom of the settings shows the recommended and the current herdr-core version and updates an older core by itself. (3) Reordering cards was wrong: the first card could not be dropped under the second, it had to be dragged on to the top of the third; second-level rows and the panes of a split could not be moved at all. (4) Machine and group cards lose the info icon: the title is the click, underlined under the pointer; the word "Online" gets smaller so the capsule stays on its row. Then: the app icon is the iOS one (an SVG), and (final) the settings gear sits at the right end of the title row; when the machines column is hidden the Spaces header moves down under the window buttons. |
-| Top edge (macOS) | `ui/chrome_area.rs`. The system title bar is see-through (`appears_transparent`, buttons put at 12/7 by `traffic_light_position`) and the app drags the window itself (a press that moves 4 px starts the move, a double click zooms: `drag_handle`, `drag_window`). The first column that is drawn (`layout::Columns::first`: machines, else spaces, else the terminal) carries a **28 px strip** above its header: room for the three window buttons (72 px, they end at about 72 and the picture starts 4 px after), the iOS app icon (`assets/icons/dogr-app.svg`, 14 px, rounded), "Dogr" and, at the right end, the settings gear (20 px). The header under it keeps its place, so the Spaces header drops under the window buttons the moment machines is folded and takes the gear with it. When both side columns are folded the terminal bar holds the room, icon and name at its left and the gear next to the split buttons (`terminal_bar_gear`; the gear is not inside a drag handle, so a double click on it cannot zoom the window). Other systems have no strip and keep their own title bar: the gear stays at the right end of the machines header there. |
+| Top edge (macOS) | `ui/chrome_area.rs`. The system title bar is see-through (`appears_transparent`, buttons put at 12/7 by `traffic_light_position`) and the app drags the window itself (a press that moves 4 px starts the move, a double click zooms: `drag_handle`, `drag_window`). The first column that is drawn (`layout::Columns::first`: machines, else spaces, else the terminal) carries a **28 px strip** above its header: room for the three window buttons (72 px, they end at about 72 and the picture starts 4 px after), the shared app icon (`resources/app-icon.svg`, 14 px, rounded), "Dogr" and, at the right end, the settings gear (20 px). The header under it keeps its place, so the Spaces header drops under the window buttons the moment machines is folded and takes the gear with it. When both side columns are folded the terminal bar holds the room, icon and name at its left and the gear next to the split buttons (`terminal_bar_gear`; the gear is not inside a drag handle, so a double click on it cannot zoom the window). Other systems have no strip and keep their own title bar: the gear stays at the right end of the machines header there. |
 | Narrow columns | The strip has to fit in the narrowest machines column (150 px at 100 %): 72 + 4 + 14 + 4 + the name (about 29) + 2 + 20 + 2 = 147. The window buttons do not shrink with the interface text, so the lower limit of the machines column stays 150 at a scale below 100 % (`Wanted::machines_range`; before this, at 80 % the limit was 120 and the name was cut to "…"); the spaces column (190 x 0.8 = 152) is wide enough as it is. |
 | Group and machine titles | No info button on a group card: the name is the click, with `Link` (underline only while the pointer is on it), key `desktop.hint.openGroupDetails`; the "Online" state word is 10 pt and the `herdr-core` capsule follows it on the same row when it fits. |
 | Reorder zones | Cause: the engine gives a drop only to the innermost element that listens for drops, so a pane row or a worktree inside a card swallowed the drop meant for its card's gap, and the gap between two cards was dead. Fix: the line that shows where the card would land carries everything the drop needs (`reorder::Over`: machine, container, key, siblings, after), the root element hears every drop (`ui/drag_area.rs` `finish_reorder`) and makes the move `reorder::drop_order(carried, over)` says; zones reach half of the gap on each side (`reorder::in_zone`), so the lower half of one card and the upper half of the next are one area. Rows inside a card, the panes of a split and tab groups move in their own list under the same rule. |
@@ -958,7 +978,7 @@ The owner asked for three changes in the Machines and Spaces columns, then refin
 | What changes for the owner | Worktrees made by Dogr from now on go to the new place; herdr-app and Collie keep making theirs in `~/.herdr/worktrees`, so the two places now hold different worktrees. Worktrees that exist stay where they are: nothing moves and nothing breaks (the "open" page lists `git worktree list`, not a folder, and a card finds its worktree by git facts). To return to the shared place, change the one line in `SCRIPT` and `DEFAULT_PARENTS`. |
 | Shown on the page | Both ways of the create page (`create_page`, `ui/new_area.rs`) show a line under the parent field: "Default folder" and the folder as data, `~/.dogr/worktrees/<name of the repository folder>` (`worktree::default_parent(top)`). It is drawn only when the repository is known (a main checkout), and it says what the empty field means; a typed parent replaces it. |
 | Kept together | `worktree::DEFAULT_PARENTS` (what the page shows) and the script's `$HOME/.dogr/worktrees` are two spellings of one place; a test reads the script and fails when they differ. |
-| Texts | New key (twelve languages, in the parent repository's `app-ios/Herdogr/l10n/strings.csv`): `desktop.menu.defaultFolder`. The two notes that say "leave blank to use the default" are unchanged (they name no path). |
+| Texts | New key (twelve languages, in `resources/strings.csv`): `desktop.menu.defaultFolder`. The two notes that say "leave blank to use the default" are unchanged (they name no path). |
 | Tests | `worktree[the_default_parent_is_shown_as_the_script_makes_it, a_worktree_goes_to_the_default_place]`. **Not checked in a real window** (the owner checks it: open a card's menu, New worktree; both ways show "Default folder ~/.dogr/worktrees/<repository>" under the parent field; make one and look for the folder). |
 
 ### Recently closed workspaces on the new workspace page (2026-12-04)
@@ -971,7 +991,7 @@ The owner asked for three changes in the Machines and Spaces columns, then refin
 | When it runs | `DogrApp::note_closed(&world)` (`ui/new_area.rs`), in `apply_world` after `with_folders` and before the world replaces the old one, and in `drop_hollow`. A machine that cannot be reached is skipped, and a machine whose previous world was not connected has nothing to compare with. A first world records nothing as closed. |
 | The page | Under the list of open folders a section "Recently closed" (`desktop.menu.recentFolders`), `menu::recent_closed(closed, open, RECENT_SHOWN = 5)`: the remembered folders without the ones that are open now, latest first. A click fills the folder field like a row above (`folder_row`). The section is not drawn when it would be empty. Only paths are shown (no titles), as asked. |
 | Limits | A folder that no longer exists on the machine (a removed worktree) is still listed and is not checked; starting there behaves as for any folder typed by hand. A break in the line that makes a machine report fewer spaces at once is not told from closing them; the folders come back as open at the next world and leave the list (`update_closed` takes out the open ones), so only a break of more than `CLOSED_KEEP` workspaces could push a real entry out. |
-| Texts | New key (twelve languages, in the parent repository's `app-ios/Herdogr/l10n/strings.csv`): `desktop.menu.recentFolders`. |
+| Texts | New key (twelve languages, in `resources/strings.csv`): `desktop.menu.recentFolders`. |
 | Tests | `menu[workspaces_that_left_are_told_by_their_folders, recent_folders_skip_the_open_ones_and_stop_at_the_limit]`, `store[closed_folders_are_kept_latest_first_and_written_only_when_they_change]`. **Not checked in a real window** (the owner checks it: close a workspace, press the header `+`: its folder is listed under "Recently closed", a click fills the field; open it again: it leaves the list; restart the app: the list is still there). |
 
 ### A missing parent folder is asked about (2026-12-04)
@@ -983,7 +1003,7 @@ The owner asked for three changes in the Machines and Spaces columns, then refin
 | The question | `NewForm::ask_parent` holds the typed folder. While it is set, `create_page` draws `parent_question` instead of the form: a title, one sentence, the folder as typed (data), **Cancel** and a primary **Create folder**. Cancel clears it and the form comes back with everything typed, so the folder can be corrected. Create folder starts the second try (`start_worktree(true, ..)`). Enter does nothing while the question shows (`start_worktree` returns early), so only the two buttons answer. If the pop-up or the page was left while the machine thought, the plain "missing" line goes to the status line (`ask_parent`, as `settle` does for any late problem). |
 | The write | `worktree::add(.., create_parent)` passes `1` as the script's `$7`. With it the script makes the folder with `mkdir -p` (and what is missing above it) before the worktree. It first finds the nearest folder that exists, resolves it with `pwd -P`, and refuses with exit 15 (`AddError::InsideRepository`) when the folder to make would lie inside the repository, so nothing is made on a refusal (also through a symlink). A folder that cannot be made (a file in the way, no permission) is exit 19, `AddError::ParentNotMade(<the system's sentence>)`, shown with `desktop.menu.error.parentNotMade` and the sentence as it is. The default place (empty parent field) is made with `mkdir -p` as before, and a failure there is exit 19 too. |
 | Safety | Nothing is made without a yes. A refusal after the yes leaves the folders that were already made by `mkdir -p`; they are empty and are not removed (a partial chain is not worth a guess about what the owner wanted). Remote machines run the same script through `machine.exec`, so the question works for them too. |
-| Texts | New keys (twelve languages, in the parent repository's `app-ios/Herdogr/l10n/strings.csv`): `desktop.menu.parentAsk.title`, `desktop.menu.parentAsk.body`, `desktop.menu.parentAsk.create`, `desktop.menu.error.parentNotMade`. Cancel is `common.cancel`. |
+| Texts | New keys (twelve languages, in `resources/strings.csv`): `desktop.menu.parentAsk.title`, `desktop.menu.parentAsk.body`, `desktop.menu.parentAsk.create`, `desktop.menu.error.parentNotMade`. Cancel is `common.cancel`. |
 | Tests | `worktree[a_missing_parent_is_made_only_when_asked, a_parent_to_make_inside_the_repository_is_refused_before_anything_is_made, a_parent_that_cannot_be_made_says_why, every_exit_code_has_its_error]`, `menu[a_missing_parent_asks_once, every_problem_has_words]`, live `a_worktree_is_added_on_the_machine_that_owns_the_repository` (the parent is made on both the scratch core and the loop machine). **Not checked in a real window** (the owner checks it: type a parent that does not exist and press Create: the question shows; Cancel returns to the form; Create folder makes the folder and opens the shell in the new worktree; a parent inside the repository still shows its red line). |
 
 ### Two ways to make a worktree: a new branch, or an existing one (2026-12-02)
@@ -1183,7 +1203,7 @@ The owner asked for three changes in the Machines and Spaces columns, then refin
 
 ### Texts
 
-New keys go into the shared table `app-ios/Herdogr/l10n/strings.csv` of the parent repository under `desktop.*`, each with all twelve languages in the same commit, and are checked with `python3 tools/l10n.py check` and `python3 tools/check-l10n.py` in the parent. A release made by the build queue reads the texts from the build root's `build-inputs/strings.csv` snapshot, not from the parent repository, for every revision that has no checked-in `resources/` (this branch before it takes in `main`; `main` has `resources/strings.csv`). Found 2026-12-04: the six keys added that day (`desktop.menu.parentAsk.*`, `desktop.menu.error.parentNotMade`, `desktop.menu.recentFolders`, `desktop.menu.defaultFolder`) were in the parent's table but not in the snapshot, so the released app showed the keys themselves. The snapshot was refreshed from the parent's table (a copy `strings.csv.before-desktop-menu-20261204` stays beside it). **Whenever a key is added on a branch that has no `resources/`, copy the parent's table over `build-inputs/strings.csv` before the release**; a branch that has taken in `main` adds the key to `resources/strings.csv` instead. Every iOS key that already says the same thing is reused (`manage.workspaceMenu.*`, `manage.folder.*`, `overview.needsYou`, `workspaces.mode.title`, `workspaces.fold`, `manage.newSpace`, `space.details.counts`, `machines.forget`, ...). The three titles are English words in every language.
+**The texts are owned by this repository (2026-12-04, owner's decision: the desktop app no longer depends on the parent repository).** New `desktop.*` keys are written only in `resources/strings.csv`, each with all twelve languages, and the parent table is not touched for them; `i18n::tests[every_key_in_the_code_has_twelve_texts]` fails when a key used in the code has no text in a language. The six keys of that day (`desktop.menu.parentAsk.*`, `desktop.menu.error.parentNotMade`, `desktop.menu.recentFolders`, `desktop.menu.defaultFolder`) are the first ones that exist only here. The reason this was settled: a release of a branch without `resources/` read the queue's `build-inputs/strings.csv` copy, which lacked the keys, and the app showed the keys themselves; with the table in the repository every revision builds with its own texts. Keys that the iOS app has too are copied from the parent table when they are wanted (review them, the two tables do not sync). Every iOS key that already says the same thing is reused (`manage.workspaceMenu.*`, `manage.folder.*`, `overview.needsYou`, `workspaces.mode.title`, `workspaces.fold`, `manage.newSpace`, `space.details.counts`, `machines.forget`, ...). The three titles are English words in every language.
 
 ### Work plan
 
@@ -1351,7 +1371,7 @@ dogr-desktop/                       # submodule: mithyer/dogr-desktop (private)
 
 - Run the three-column UI (scratch session only): `cargo run -p dogr-app`; optional environment variables are `DOGR_THEME` (a theme name or a file path, default `dogr`), `DOGR_LANG` (the language, for example `zh-Hans`) and `DOGR_STRINGS_CSV` (the path of the master table, read at build time).
 - Live terminal checks (scratch session only, the owner's `default` session is not touched): `cargo test -p dogr-hc --test live -- --ignored --nocapture --test-threads=1` (no window); `cargo run -p dogr-app --example live` (opens a window). They need `hc` on the PATH and Zig 0.16.0. With the environment variable `DOGR_STATS=1` it prints the frames and the bytes read every second; closing it with "Quit" in the window (Cmd+Q) cleans up the scratch session by itself, and one that was killed is cleaned up at the next start.
-- Inputs other than build output (Collie's JS bundle, the pane page, the master table `strings.csv`, the theme files) are generated in the parent repository and read from there at build time; they are not committed to the submodule.
+- The desktop's string table, theme files, icon and theme parity fixtures are reviewed snapshots committed here. The reserved Collie JS bundle and pane page are not built or committed here.
 - Files copied from other projects keep their original license header, and `NOTICE` records the source path and the upstream commit.
 
 ### Version, release and install on macOS (2026-11-30)
@@ -1364,7 +1384,7 @@ dogr-desktop/                       # submodule: mithyer/dogr-desktop (private)
 | Release entry point | `tools/release-macos.py` (tests `tools/test-release-macos.py`). It captures the branch and full commit of the script's own worktree, submits a release build to the configured queue, snapshots the verified app under the build lock, zips it, installs it and verifies it. `--commit <hash>` selects an ancestor of that branch; without it, the captured HEAD is used. It returns at once; the detached worker writes `out/release/release-<time>-<commit>.log` (`latest.log` points at the newest) and requests macOS notifications. One release at a time (`flock` in `out/release/release.lock`). `--check`, `--running`, `--wait`, `--stop`, `--foreground` and `--no-install` remain available; `--stop` cancels only this release's queue job. The owner's word is "rl": start the script, report the log, and do not wait. |
 | The checks | macOS, the required tools, configured worktree, Zig, inputs, clean source worktree and matching immutable commit. Uncommitted changes and the old `--allow-dirty` option are refused: the queue builds committed code only. A failed installed-bundle verification restores the previous app. |
 | Fixed places | The app: `/Applications/Dogr.app` (replaced each time). The zip for handing it to someone: `out/release/Dogr-<version>-<commit>-<cpu>.zip` (the newest 5 are kept). Logs: `out/release/` (the newest 20). The result of the newest run: `out/release/last.json`. `out/` is git-ignored. |
-| The bundle | `tools/package-macos.sh` (the low-level step used by the queue): `Dogr.app` with `Info.plist` (identifier `dev.dogr.desktop`, the same name as the settings folder; `DogrGitCommit`, `DogrGitCommitFull` and `DogrBuildProfile`), the icon and an **ad hoc signature**. The icon is the iOS app's pixel dog head (`app-ios/Herdogr/Design/app-icon.svg`) on the macOS rounded-square shape (824 of 1024 points), made with `rsvg-convert`, `sips` and `iconutil`; a clip path is measured in the user space of the element that uses it, so the clip sits on an outer group and the scaling on an inner one. |
+| The bundle | `tools/package-macos.sh` (the low-level step used by the queue): `Dogr.app` with `Info.plist` (identifier `dev.dogr.desktop`, the same name as the settings folder; `DogrGitCommit`, `DogrGitCommitFull` and `DogrBuildProfile`), the icon and an **ad hoc signature**. The icon is the iOS app's pixel dog head (`resources/app-icon.svg`) on the macOS rounded-square shape (824 of 1024 points), made with `rsvg-convert`, `sips` and `iconutil`; a clip path is measured in the user space of the element that uses it, so the clip sits on an outer group and the scaling on an inner one. |
 | Not notarised | There is no developer-account signature, so a copy sent to another Mac needs "Open anyway" the first time. The copy installed on the Mac that built it opens normally. |
 | A running Dogr | The installer replaces the folder under a running app; it keeps its old copy until it is quit and opened again (the notification says so). |
 | `PATH` of a window app | An app started from Finder gets `/usr/bin:/bin:/usr/sbin:/sbin`, without the folder of `hc` (`~/.local/bin`). `dogr_platform::path::complete_own` adds `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin` and `/usr/local/bin` after the existing entries, only those that exist, first thing in `main` (before any thread, because `set_var` is unsafe). Nothing is added on Windows. Tests: `path::tests`. |
@@ -1417,7 +1437,7 @@ first, while no build runs, and do not delete or overwrite an existing setup wit
 | Worktree and cache | `/Volumes/Disk480/dogr-desktop/build-worktree` is checked out detached at each selected commit. Cargo's target and build directories stay at that worktree's own `target/`; Zig's global cache is `target/zig-global-cache`. Its local Zig 0.17.1 is also on the external disk. |
 | Logs and notifications | Each job has its own `build.log` and `job.json` under `builds/<branch>/.jobs/<job-id>/`; the metadata records the complete commit, profile and state. Notifications name debug or release when a running build starts, succeeds, fails or is cancelled; cancelling a job before it starts is recorded in its log. A notification command failure is logged, but actual display depends on macOS settings. The dispatcher has `.build-queue/dispatcher.log`. |
 | Bundles | A successful job verifies an ad hoc `Dogr.app` and publishes it at `builds/<branch-name-and-hash>/<debug-or-release>/Dogr.app`; an explicit commit adds `/<full-commit>/` before `Dogr.app`. Equivalent `main` and `refs/heads/main` share a path. Repeating a build safely replaces that app rather than accumulating copies; each log remains separate. The app metadata records the full commit and profile. Queue bundles are not notarized and the queue never installs them; releases still use rule 12. |
-| Inputs on the internal disk | The Git worktree still relies on the original repository's Git data. `/Volumes/Disk480/dogr-desktop/app-ios` points to the parent checkout's `app-ios` for strings, themes and the icon; the Rust toolchain and the usual Cargo source/download caches also remain on the internal disk. |
+| Inputs on the internal disk | The Git worktree still relies on the original repository's Git data; Rust and the usual Cargo source/download caches remain on the internal disk. New commits carry their own text, themes and icon. Old commits use a desktop `build-inputs/` snapshot at the configured root; the earlier `app-ios` link is a compatibility fallback for installations without that snapshot. |
 | Safety | For `/Volumes/<name>/...` the controller checks the named mount with `diskutil`, refuses linked volume-path components and never knowingly falls back when unmounted. A path alone cannot distinguish a different disk mounted at the same name; no volume UUID is stored. Local roots are allowed. It also rejects a dirty build worktree, unsafe result paths and a Cargo executable outside the expected host path. `.build.lock` covers checkout through bundle copy. The lock coordinates these helpers only; do not run direct builds or Git checkouts in the build worktree concurrently. |
 | What gets built | Only files committed in the chosen revision. Changes left uncommitted in a different worktree are **not** included. To test those on the external disk, arrange an explicit, safe copy into the build worktree without overwriting anyone's changes; do not run the helper at the same time. |
 | Other worktrees | A direct `cargo build`, `cargo clippy`, or `cargo test` in a different worktree still uses that worktree's own configured target. The helper does not intercept those commands. There is no `sccache` or parallel multi-worktree cache in this setup. |
@@ -1425,7 +1445,9 @@ first, while no build runs, and do not delete or overwrite an existing setup wit
 The installed launcher is `/Volumes/Disk480/dogr-desktop/build.sh`; it supplies the primary worktree's absolute
 `DOGR_LOCAL_CONFIG` unless explicitly overridden. Its controller is `build-queue.py`, with sibling `dogr_config.py`
 and `package-macos.sh`. When updating them, first ensure there are no queued or running jobs and no `.build.lock`;
-replace each installed file atomically from a `.next` copy only while the dispatcher and metadata locks are held.
+replace each installed file atomically from a `.next` copy only while the dispatcher and metadata locks are held. Install
+a reviewed copy of `resources/` as `build-inputs/` at the same root for historical commits; stage it beside the old copy
+and preserve the old copy until the replacement is verified.
 Do not let another caller submit during this update. This keeps the controller independent of old checkouts. The older
 launcher and controller have `before-config` backups on this Mac; restoring them requires an idle queue and may lose
 newer options. The still older `build.sh.before-queue-20261203` has no queue.
@@ -1459,7 +1481,7 @@ script with an explicitly reviewed policy, then check that the worktree is clean
 rather than deleting Git metadata by hand. Do not use `worktree remove` to bypass the cleanup script for a remaining
 `target/`. The current `builds/` apps, per-job logs, and older per-job bundles are outside `target/` and are **not**
 deleted automatically; they take disk space until the owner explicitly chooses obsolete results to remove while the
-queue is idle. Remove the machine-local launcher, controller, packager, config module and `app-ios` link only when no longer needed. If Git refuses a worktree with
+queue is idle. Remove the machine-local launcher, controller, packager, config module, compatibility inputs and `app-ios` link only when no longer needed. If Git refuses a worktree with
 initialized submodules, inspect the reason before proceeding; never delete the parent checkout or its `app-ios` source.
 Unmounting the disk stops these builds; it does not move their output to another disk.
 
@@ -1544,7 +1566,147 @@ tail -n 20 "$(git rev-parse --git-dir)/clean-target.log"   # what the hook clean
 | 3 | Small verification: QuickJS runs `core-js` (needed by the chat view; it can run in parallel with version 1 or later) | Not started, waiting for the owner to pick the time |
 | 4 | Web embedding verification (`gpui-webview` loads `chat.html`) | Not done for now, at the owner's request |
 | MAS | Mac App Store feasibility assessment and release plan (`docs/mac-app-store.md`) | Superseded for now (2026-12-02): owner chose direct distribution via `dogr.dev` instead |
-| Release | Direct distribution via `dogr.dev` (`docs/direct-release.md`): Universal `arm64` + `x86_64` (`mb17` verification first, then GitHub Actions), public `mithyer/dogr-desktop-build` Releases, full auto-update, homepage side-by-side Mobile + macOS | Decisions recorded (2026-12-03), not started yet at the owner's request |
+| Release | Direct distribution via `dogr.dev` (`docs/direct-release.md`): separate signed and notarized Apple Silicon and Intel packages, full auto-update and a homepage download | An ad-hoc Apple Silicon preview is public; signed builds have been tested privately. Separate Intel package verification, real Intel execution, auto-update and website work remain open (2026-12-03) |
+
+## Self-contained desktop build inputs (owner's decision, 2026-12-03)
+
+The owner asked to keep the inputs needed for desktop builds in private `mithyer/dogr-desktop`, not to grant the build
+access to the separate private `mithyer/herdogr` repository. `resources/strings.csv`, `resources/app-icon.svg` and
+`resources/themes/` are snapshots of the parent at `67dbb023a349f7a9d3e737e9c99facad55cf2d57`; the 73 associated
+parity files live in `crates/dogr-theme/tests/fixtures/`. The 870 files in the theme snapshot include 868 JSON themes
+and two notices; their license remains alongside them and is listed in `NOTICE`. The parent originals were not moved.
+
+A standalone desktop checkout uses its own snapshots by default, and the CI workflow verifies them before building;
+`DOGR_STRINGS_CSV`, `DOGR_THEMES_DIR` and `DOGR_APP_ICON` still select explicit alternatives. The theme parity tests now
+require the checked-in fixtures instead of silently passing when the parent is absent. Keep shared changes in sync by
+reviewing the upstream and desktop diffs together; no automatic synchronization is claimed. The local external queue
+selects the checked-out snapshot after switching revisions; for older commits it uses the installed `build-inputs/`
+snapshot, or the original parent link only when that compatibility copy is not installed. An incomplete snapshot is an
+error, not a reason to mix inputs from different sources. The build log records the selected input paths. The window's
+embedded app icon and the macOS bundle use the same checked-in SVG, rather than two copies. The queue initializes all
+build submodules except the publication-only submodule. A scratch Git test confirmed that initializing the latter
+leaves an untracked directory when switching to older revisions; if it was populated separately, the queue refuses the
+switch instead of removing files. It never runs `git submodule deinit`, which would also change shared Git settings in
+the other linked worktrees.
+
+Verification on 2026-12-03: in the external build worktree, with macOS sandbox rules denying reads from the parent
+`app-ios/` directory and no input override variables, `cargo clippy --workspace --all-targets --locked --offline` passed
+without warnings, `cargo test --workspace --locked --offline` passed 646 tests with 10 ignored, and the debug app built.
+Cargo's build-script output named this checkout's own `resources/strings.csv` and `resources/themes/`. The external
+worktree was restored to its prior commit and its queue lock released. Isolated config, queue, packager, preview and
+release tests passed (4, 27, 5, 10 and 19 respectively), as did the English tests (11), ShellCheck, Pyright and
+`actionlint`. After installing the updated controller and the `build-inputs/` snapshot under the idle queue locks,
+real debug jobs #14 and #15 built the new `704b47e6d1f8de48e3f2ca61f65a25630bc7555b` revision and the old
+`f99db28156926680c8fc5eb92f8bf0ec216ea60c` revision in order. Their logs named the checked-out resources and the
+installed compatibility snapshot respectively; both bundles had the expected full commit, profile and strict ad-hoc
+signature. Neither app was launched or installed. The hosted build was verified separately as recorded below; the public
+preview has not been published.
+
+Rollback: revert the desktop commit and reinstall the corresponding queue controller and packager while the queue is
+idle. The previous installed scripts are kept with the `.before-resources-20261203-144656-bc6d5e` suffix. Retain the
+old `app-ios` link and compatibility snapshot until no historical build needs them. This does not remove or change the
+parent resources or any published assets.
+
+## Apple Silicon public preview (owner's decision and verification, 2026-12-03)
+
+The owner approved a GitHub-hosted `arm64` preview before Intel verification. The public
+`mithyer/dogr-desktop-publish` repository is a submodule at `distribution/dogr-desktop-publish`; raw source and
+build inputs remain in private repositories, though the app contains its interface text, themes and icon.
+`.github/workflows/macos-arm64-preview.yml` pins its Actions, builds the checked-in desktop input snapshots on
+`macos-26`, and needs only the separately scoped publication secret. `tools/macos-preview.py` checks
+the app identity, `arm64` architecture, minimum OS, icon and ad-hoc signature, then creates a DMG, ZIP and SHA-256
+checksums. `resources/third-party-notices.json` stores the original notices and exact MPL source locations for the
+reviewed arm64 dependency graph, native libraries and bundled assets. `tools/third_party_credits.py` checks those
+against the current lockfile, workspace manifests, Ghostty submodule, native build inputs and license files; it renders
+a self-contained page beside and inside the app. The temporary app is signed and verified again after the page is added.
+The publisher verifies both archives' notices and the DMG app before creating a draft, redownloads and hashes every
+asset, and only then publishes the prerelease without marking it latest. A failed upload or check leaves a draft and,
+once built, a private Actions artifact. Do not bypass a stale-credits failure: review updated dependencies and notices.
+The owner chose to proceed with this preview despite an upstream question about Apple SDK-derived bindings; that
+choice is not legal clearance. See `docs/direct-release.md`.
+
+**Verified:** 13 isolated `tools/test-macos-preview.py` tests and 9 `tools/test-third-party-credits.py` tests passed.
+The latter also reject changed or linked bundled assets. With the external build lock held and parent `app-ios/` reads
+denied, the unchanged Rust inputs at `4d839ab` passed workspace clippy without warnings and 646 tests with 10 ignored;
+the previous external checkout was restored. GitHub run `47071776904` built commit
+`6bc587b7891d62c3b67d792441891c77a13722ae`, passed the credits and publication credential checks, and published
+[the first prerelease](https://github.com/mithyer/dogr-desktop-publish/releases/tag/v0.1.0-arm64-preview.47071776904.1).
+Both files were downloaded without credentials and matched their published SHA-256 hashes. Their apps passed strict
+ad-hoc signature checks, had the same `arm64` executable, and carried the expected version, commit and release profile.
+Both archives included identical offline notices beside and inside the app. The DMG was inspected read-only and
+detached; no app was launched or installed. The preview is not notarized, and Gatekeeper may block it. Disable the
+workflow and revoke its scoped secret to stop publication; do not remove public assets without the owner's approval.
+Details, checksums, cleanup, input origin, unresolved license question and remaining Intel/signing/website work
+are in `docs/direct-release.md`.
+
+## Private Developer ID and notarization test (2026-12-03)
+
+`tools/macos-notarized.py` stages the checked arm64 app and offline notices, signs with a temporary keychain and
+Hardened Runtime, submits and staples the app, then signs, submits and staples the DMG; the ZIP contains the stapled
+app. `.github/workflows/macos-arm64-notarized-test.yml` runs this separately from the public preview and saves only
+a private Actions artifact. Its credentials are available only to the signing step and the disposable keychain and
+credential files are deleted on exit. Seven isolated tests cover identity, acceptance, ordering, redaction and workflow
+boundaries. The first hosted run `47089483404` stopped before signing because the offline credits check ran before
+Cargo had downloaded its dependencies. The second hosted run `47090173320` built successfully but codesign could
+not resolve the imported identity. A seven-second private diagnostic `47094882078` reproduced that failure and
+succeeded after adding the temporary keychain to the runner's search list. The workflow now checks credits after the
+build, adds the keychain for signing and restores the search list on exit. Hosted run `47095443361` then succeeded;
+its privately downloaded app and DMG both passed signature and stapled-ticket checks, and the app passed Gatekeeper.
+The published ad-hoc preview has not changed.
+
+**Verified locally:** Apple accepted both app and DMG submissions `2def999a-6d4f-4669-9b89-9056b163a073` and
+`56e4c1f0-8557-431c-97b3-d39f2539f0ee`. Strict signatures and stapled tickets passed for both artifacts; Gatekeeper
+accepted the ZIP's app, and its two notice copies matched. Nothing was installed or launched. Credential handling,
+cleanup, hosted verification and certificate rotation are in `docs/direct-release.md`.
+
+## Configurable signed macOS publication (2026-12-03)
+
+`tools/publish-macos.py` separates packaging from the explicit act of publication. Its `package` operation accepts an
+existing queued release app, checks its version and full commit, and uses `tools/macos-notarized.py` to sign, notarize
+and staple the app and DMG. Its `publish` operation requires a new tag and verifies checksums, the configured team,
+both Apple tickets, app metadata, matching binaries and offline notices in a private snapshot before creating a GitHub
+draft. It downloads and compares every draft asset before publishing. A failed upload or comparison leaves the draft for inspection; if
+verification after the final edit fails, inspect GitHub because the release may already be public. Neither operation
+installs or launches an app. The shared ignored `.dogr-local.json` holds only public repository, branch and team settings;
+credentials are supplied separately in the environment and private key files. See `docs/direct-release.md` for commands,
+checks and cleanup. The owner decided on 2026-12-03 to distribute Apple Silicon and Intel separately rather than as a
+Universal app. A single-target request selects `--architecture arm64` (the default) or `--architecture x86_64`;
+a multi-target request supplies one thin app per selected architecture. Each uses its own output directory and release
+tag; Intel packaging checks its additional dependency notices. Both apps and disk images are signed and notarized
+separately. The tool does not provide an updater. The separate thin inputs have passed architecture, metadata, minimum OS and ad-hoc signature checks,
+and the Intel-only verifier rejected an older signed Universal archive. The separate-package checks passed 10 notarized,
+8 publisher, 14 preview and 10 notice tests, plus workspace clippy and 646 workspace tests with 10 ignored. No fresh
+Intel-only notarization, Intel Mac runtime test or public release was performed for this change.
+
+**GitHub and multi-target publication (2026-12-04):** `package --github --architecture macos-arm64,macos-x86_64`
+dispatches a matrix to build the exact committed source on GitHub, with a separate signed and notarized private
+artifact for each target. Without `--publish`, it does not create a public release. With `--publish`, the final job
+runs only after all matrix jobs succeed and rechecks every downloaded package before receiving the public-repository
+token; each release is still created and verified separately, so a later failure may leave an earlier release public
+or a draft behind. Local requests accept one `--app target=path` per target and follow the same all-target check before
+publication. The `arm64` and `x86_64` single-target aliases retain their previous output layout. Source must be clean,
+already pushed and still match the remote ref; the workflow must be registered on the source repository's default
+branch. No automatic push, local app launch or installation occurs. The 23 publisher tests include the actual workflow
+planning script, moved-ref rejection, dispatch payload, failed target and publication ordering; actionlint and Pyright
+pass. On the same check, the existing queue cancellation test failed intermittently (`failed` instead of `cancelled`);
+its cause was not captured. The next 31 full queue-suite runs and 50 isolated cancellation runs passed; this change does
+not modify the queue. The new hosted workflow has not yet run, and the Intel target is cross-compiled, not run on an
+Intel Mac. See `docs/direct-release.md` for commands, credentials and recovery.
+
+**Earlier publisher verification:** seven isolated tests passed, including changed output during publication and a corrupt downloaded
+asset. The publisher checked the actual signed and notarized DMG and ZIP from hosted run `47095443361` and then exercised
+the draft, download and publish sequence against a simulated GitHub service; it did not create a public release. The
+updated packaging wrapper itself has not yet submitted a fresh build to Apple. Workspace clippy passed without warnings
+and 646 tests passed with 10 ignored on the unchanged Rust tree at `af96ec6`; the external worktree was restored. On the owner's Mac the existing shared ignored config was extended with the public
+repository, `main`, the team identifier and prerelease settings, preserving its build section. Its previous contents are
+backed up at `/tmp/dogr-publish-config-oddrvgm3/original.json`; remove only the `publish` section to roll this change back.
+
+**Earlier Universal verification, superseded by separate packages (2026-12-03):** Apple Silicon and cross-compiled Intel apps from clean commit
+`4b05bcff0b9079e91b2f5c323013bad92ae16719` were merged, Developer ID signed and accepted by Apple for app and DMG;
+the publisher checked both slices' minimum macOS 12.0, signatures, tickets, checksums and notices. No app was installed,
+launched or published. The Intel slice has not been run on an Intel Mac, and the private hosted signing workflow still
+builds arm64 only. A scratch package had an incorrect Intel sentence in its release notes before the generator was fixed;
+that package must not be published. Details, checksums, release commands and cleanup are in `docs/direct-release.md`.
 
 ## blaze investigation (2026-11-27, reading documents plus a trial on this machine; kept as a record, the project has decided not to use it any more)
 

@@ -1,0 +1,120 @@
+# A private, explicitly requested test; it never publishes or installs an application.
+# TEST:tools/test-macos-notarized.py[NotarizedTests.test_workflow_stays_private]
+name: macOS arm64 notarized test
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'publish/arm64-notarized-*'
+
+# The build reads private source only; the test does not receive the public release token.
+permissions:
+  contents: read
+
+jobs:
+  notarized-test:
+    # Only an explicit dispatch or a matching commit on the dedicated branch may use signing secrets.
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[notarize-preview-test]')
+    runs-on: macos-26
+    timeout-minutes: 120
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - name: Check out exact source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: dogr-desktop
+          ref: ${{ github.sha }}
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Select Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+
+      # Run safety checks before exposing any signing or notarization credentials to a step.
+      - name: Validate inputs and tests
+        working-directory: dogr-desktop
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 tools/test-macos-notarized.py
+          python3 tools/test-macos-preview.py
+          python3 tools/test-third-party-credits.py
+
+      - name: Install pinned tools
+        working-directory: dogr-desktop
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./tools/install-zig.sh
+          if ! command -v rsvg-convert >/dev/null; then brew install librsvg; fi
+
+      # The existing packager creates only an ad-hoc input and does not touch /Applications.
+      - name: Build exact source
+        id: build
+        working-directory: dogr-desktop
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p dogr-theme --test parity
+          cargo build --release --locked -p dogr-app
+          # The credits graph is checked offline after Cargo has downloaded its locked dependencies.
+          python3 tools/macos-preview.py check-credits
+          ./tools/package-macos.sh --no-build --commit "$GITHUB_SHA"
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("crates/dogr-app/Cargo.toml", "rb"))["package"]["version"])')
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+
+      # A disposable keychain limits key access and is deleted, including on failure.
+      - name: Sign and notarize private test
+        working-directory: dogr-desktop
+        shell: bash
+        env:
+          DOGR_SIGN_P12_BASE64: ${{ secrets.DOGR_SIGN_P12_BASE64 }}
+          DOGR_SIGN_P12_PASSWORD: ${{ secrets.DOGR_SIGN_P12_PASSWORD }}
+          ASC_NOTARY_P8_BASE64: ${{ secrets.ASC_NOTARY_P8_BASE64 }}
+          ASC_KEY_ID: ${{ secrets.ASC_NOTARY_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_NOTARY_ISSUER_ID }}
+          DOGR_VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          test -n "$DOGR_SIGN_P12_BASE64" && test -n "$DOGR_SIGN_P12_PASSWORD"
+          test -n "$ASC_NOTARY_P8_BASE64" && test -n "$ASC_KEY_ID" && test -n "$ASC_ISSUER_ID"
+          work=$(mktemp -d "$RUNNER_TEMP/dogr-sign.XXXXXXXX")
+          export DOGR_SIGN_KEYCHAIN="$work/signing.keychain-db" ASC_KEY_PATH="$work/notary.p8"
+          password=$(openssl rand -base64 36)
+          echo "::add-mask::$password"
+          cleanup() {
+            if test -f "$work/search-list.txt"; then
+              python3 -c 'import pathlib,shlex,subprocess,sys; p=shlex.split(pathlib.Path(sys.argv[1]).read_text()); subprocess.run(["security", "list-keychains", "-d", "user", "-s", *p], check=False)' "$work/search-list.txt" || true
+            fi
+            security delete-keychain "$DOGR_SIGN_KEYCHAIN" >/dev/null 2>&1 || true
+            rm -rf "$work"
+          }
+          trap cleanup EXIT
+          umask 077
+          security list-keychains -d user > "$work/search-list.txt"
+          python3 -c 'import base64,os,pathlib; pathlib.Path(os.environ["ASC_KEY_PATH"]).write_bytes(base64.b64decode(os.environ["ASC_NOTARY_P8_BASE64"], validate=True)); pathlib.Path(os.environ["DOGR_SIGN_KEYCHAIN"]).parent.joinpath("sign.p12").write_bytes(base64.b64decode(os.environ["DOGR_SIGN_P12_BASE64"], validate=True))'
+          security create-keychain -p "$password" "$DOGR_SIGN_KEYCHAIN"
+          security unlock-keychain -p "$password" "$DOGR_SIGN_KEYCHAIN"
+          security import "$work/sign.p12" -k "$DOGR_SIGN_KEYCHAIN" -P "$DOGR_SIGN_P12_PASSWORD" -T /usr/bin/codesign >/dev/null
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$DOGR_SIGN_KEYCHAIN" >/dev/null
+          # On a fresh runner codesign cannot resolve the identity unless its keychain is in the search list.
+          python3 -c 'import os,pathlib,shlex,subprocess; k=os.environ["DOGR_SIGN_KEYCHAIN"]; p=shlex.split(pathlib.Path(k).parent.joinpath("search-list.txt").read_text()); subprocess.run(["security", "list-keychains", "-d", "user", "-s", k, *p], check=True)'
+          export DOGR_SIGN_IDENTITY='4CE9153B0CF8A7DFA206CF04CA8EF977FD551827'
+          python3 tools/macos-notarized.py --app target/package/Dogr.app --output target/notarized-test --version "$DOGR_VERSION" --commit "$GITHUB_SHA"
+
+      # Keep the test private; publishing needs a separate reviewed workflow and permission.
+      - name: Save private notarized test artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dogr-macos-arm64-notarized-test-${{ github.run_id }}-${{ github.run_attempt }}
+          path: dogr-desktop/target/notarized-test/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

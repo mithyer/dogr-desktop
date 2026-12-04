@@ -1,9 +1,8 @@
 //! Build script: puts the shared texts table where `src/i18n.rs` can embed it, and the git commit the build is made from.
 //!
-//! The table is ONE csv file of the whole project, `app-ios/Herdogr/l10n/strings.csv` in the herdogr-v2 repository this
-//! one is a submodule of (twelve languages, `table,key,en,de,...`). It is read at build time and never committed here
-//! (AGENTS.md: generated and shared inputs are read from the parent repository). `DOGR_STRINGS_CSV` names another file.
-//! When no file is found the build still works with an empty table, so every text shows its key (and a warning says why).
+//! The table in `resources/strings.csv` is a reviewed snapshot of the iOS app's shared table (twelve languages,
+//! `table,key,en,de,...`). `DOGR_STRINGS_CSV` can name another file. When no file is found the build still works with
+//! an empty table, so every text shows its key (and a warning says why).
 //!
 //! The commit is written as the environment variable `DOGR_GIT_COMMIT` (read by `src/about.rs`): the first six characters
 //! of `HEAD`, with a `+` when the working tree has uncommitted changes, the same label the iOS app shows. No git, or
@@ -43,6 +42,8 @@ fn commit_label(manifest: &std::path::Path) -> Option<String> {
     Some(if dirty { format!("{commit}+") } else { commit })
 }
 
+/// Embed the selected text table and record the source commit for the app.
+/// TEST:i18n::tests[switching_the_language_changes_the_texts]
 fn main() {
     println!("cargo:rerun-if-env-changed=DOGR_GIT_COMMIT");
     println!("cargo:rerun-if-env-changed=DOGR_STRINGS_CSV");
@@ -62,6 +63,7 @@ fn main() {
         "../../Cargo.toml",
         "../../Cargo.lock",
         "../../docs",
+        "../../resources",
     ] {
         println!(
             "cargo:rerun-if-changed={}",
@@ -77,7 +79,7 @@ fn main() {
     }
     let source = std::env::var_os("DOGR_STRINGS_CSV")
         .map(PathBuf::from)
-        .unwrap_or_else(|| manifest.join("../../../app-ios/Herdogr/l10n/strings.csv"));
+        .unwrap_or_else(|| manifest.join("../../resources/strings.csv"));
     println!("cargo:rerun-if-changed={}", source.display());
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR")).join("strings.csv");
     match std::fs::read_to_string(&source) {

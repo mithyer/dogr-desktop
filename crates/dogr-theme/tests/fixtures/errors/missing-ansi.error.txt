@@ -1,0 +1,1 @@
+themes/missing-ansi.json: missing field `ansi` at line 5 column 1

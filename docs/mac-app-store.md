@@ -13,7 +13,7 @@ This document records the technical blockers, current Apple account and signing 
 | App crate version | `0.2.0` (`CFBundleShortVersionString` `0.2`, `CFBundleVersion` `0.2.0`) | [crates/dogr-app/Cargo.toml](../crates/dogr-app/Cargo.toml), [tools/package-macos.sh](../tools/package-macos.sh) |
 | Bundle identifier | `dev.dogr.desktop` (`cx.set_app_identity("dev.dogr.desktop", "Dogr")`) | [crates/dogr-app/src/main.rs](../crates/dogr-app/src/main.rs), [tools/package-macos.sh](../tools/package-macos.sh) |
 | Minimum macOS | `LSMinimumSystemVersion` = `12.0` | [tools/package-macos.sh](../tools/package-macos.sh) |
-| App icon | `Dogr.icns` built from `../app-ios/Herdogr/Design/app-icon.svg` | [tools/package-macos.sh](../tools/package-macos.sh) |
+| App icon | `Dogr.icns` built from the checked-in `resources/app-icon.svg` snapshot | [tools/package-macos.sh](../tools/package-macos.sh) |
 | Signing | Ad hoc (`codesign --force --deep --sign -`), no entitlements, no provisioning profile, no `.pkg` | [tools/package-macos.sh](../tools/package-macos.sh), [tools/release-macos.py](../tools/release-macos.py) |
 | Installed Rust target | `aarch64-apple-darwin` only (`x86_64-apple-darwin` is not installed) | `rustup target list --installed` |
 | Missing MAS plist keys | No `ITSAppUsesNonExemptEncryption`, no `NSHumanReadableCopyright`, non-monotonic `CFBundleVersion` (`0.2.0`) | [tools/package-macos.sh](../tools/package-macos.sh) |

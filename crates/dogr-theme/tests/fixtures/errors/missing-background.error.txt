@@ -1,0 +1,1 @@
+themes/missing-background.json: missing field `background` at line 22 column 1

@@ -79,8 +79,9 @@ const KEYBOARD_FILE: &str = include_str!("../assets/icons/keyboard.svg");
 /// the top of the first column. It is artwork with its own colours, not a theme colour, and is not an icon of the toolkit.
 pub const APP_PATH: &str = "icons/dogr-app.svg";
 
-/// The text of the app's picture, a copy of `app-ios/Herdogr/Design/app-icon.svg` (the master of the iOS app icon).
-const APP_FILE: &str = include_str!("../assets/icons/dogr-app.svg");
+/// The same checked-in icon snapshot used by the macOS packager, originally from the iOS app.
+/// TEST:icons[the_app_picture_is_served]
+const APP_FILE: &str = include_str!("../../../resources/app-icon.svg");
 
 /// The side of the square a picture is rewritten to, in SVG units.
 const SIDE: u32 = 96;
@@ -621,7 +622,7 @@ mod tests {
         use gpui_kit::AssetSource;
         let served = super::Assets.load(super::APP_PATH).unwrap().unwrap();
         let text = String::from_utf8(served.into_owned()).unwrap();
-        // The master of the iOS app icon, with its own colours (no `currentColor`).
+        // The shared icon snapshot keeps its own colours (no `currentColor`).
         assert!(text.contains("<svg") && text.contains("#97C9B5"));
     }
 

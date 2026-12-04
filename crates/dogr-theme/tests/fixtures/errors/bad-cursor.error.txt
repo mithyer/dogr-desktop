@@ -1,0 +1,1 @@
+themes/bad-cursor.json: cursor "#zzzzzz" is not #rrggbb

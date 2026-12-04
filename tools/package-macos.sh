@@ -6,9 +6,12 @@
 # The app is signed ad hoc (no developer account): it runs on the Mac that built it and on others after
 # "Open anyway"; it is not notarised. The version is the one in crates/dogr-app/Cargo.toml (0.2.0 is shown as 0.2);
 # the settings page also shows the git commit the build was made from (label written by crates/dogr-app/build.rs).
-# Usage: tools/package-macos.sh [--debug] [--no-build] [--commit COMMIT]
+# Usage: tools/package-macos.sh [--debug] [--no-build] [--commit COMMIT] [--target TRIPLE]
 # Without --debug it builds a release; --no-build wraps an existing binary. --commit pins and checks the checkout.
+# An explicit macOS target uses a separate target/package/<triple>/Dogr.app to preserve the host bundle.
+# TEST:tools/test-package-macos.py[PackageTests.test_intel_target_has_a_separate_bundle]
 # An installed copy can set DOGR_PACKAGE_WORKTREE to the checkout whose inputs and target it should use.
+# DOGR_APP_ICON can select the icon snapshot when packaging an older checkout without its own resources.
 # Build it from a clean working tree: with uncommitted changes the label ends with "+" when no commit is pinned.
 # TEST:tools/test-package-macos.py
 set -eu
@@ -18,10 +21,20 @@ cd "${DOGR_PACKAGE_WORKTREE:-$(dirname "$0")/..}"
 build=1
 profile=release
 requested_commit=""
+target_triple=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --no-build) build=0 ;;
         --debug) profile=debug ;;
+        --target)
+            if [ "$#" -lt 2 ]; then
+                echo "package-macos: --target needs a macOS target triple" >&2; exit 2
+            fi
+            case "$2" in
+                aarch64-apple-darwin|x86_64-apple-darwin) target_triple=$2 ;;
+                *) echo "package-macos: unsupported macOS target $2" >&2; exit 2 ;;
+            esac
+            shift ;;
         --commit)
             if [ "$#" -lt 2 ] || [ -z "$2" ]; then
                 echo "package-macos: --commit needs a commit" >&2; exit 2
@@ -70,13 +83,23 @@ if [ "$build" = 1 ]; then
     if [ -n "$requested_commit" ]; then
         export DOGR_GIT_COMMIT="$commit"
     fi
-    if [ "$profile" = release ]; then
+    # Explicit cross targets keep Cargo's artifacts separate from the host build.
+    if [ -n "$target_triple" ]; then
+        if [ "$profile" = release ]; then
+            cargo build --release --target "$target_triple" -p dogr-app
+        else
+            cargo build --target "$target_triple" -p dogr-app
+        fi
+    elif [ "$profile" = release ]; then
         cargo build --release -p dogr-app
     else
         cargo build -p dogr-app
     fi
 fi
 binary="target/$profile/dogr-app"
+if [ -n "$target_triple" ]; then
+    binary="target/$target_triple/$profile/dogr-app"
+fi
 if [ ! -x "$binary" ]; then
     echo "package-macos: $binary is missing (run without --no-build)" >&2
     exit 1
@@ -88,15 +111,23 @@ if [ -n "$requested_commit" ] && ! LC_ALL=C grep -a -F -q -- "$commit" "$binary"
 fi
 
 out="target/package"
+if [ -n "$target_triple" ]; then
+    out="$out/$target_triple"
+fi
 app="$out/Dogr.app"
 rm -rf "$app" "$out/icon"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$out/icon"
 cp "$binary" "$app/Contents/MacOS/dogr-app"
 
-# The icon: the iOS app's pixel dog head (one master file in the parent repository), put on the macOS icon shape (a
-# rounded square 824 points wide in a 1024 canvas, like system icons). Without the master file or rsvg-convert the
-# app gets no icon and says so.
-master="../app-ios/Herdogr/Design/app-icon.svg"
+# The icon: the checked-in snapshot of the iOS pixel dog head on the macOS rounded-square shape. Older revisions
+# can use an explicit compatibility snapshot, or the historical parent path when run without the queue.
+if [ -n "${DOGR_APP_ICON:-}" ]; then
+    master=$DOGR_APP_ICON
+elif [ -d resources ]; then
+    master="resources/app-icon.svg"
+else
+    master="../app-ios/Herdogr/Design/app-icon.svg"
+fi
 icon_name=""
 if [ -f "$master" ] && command -v rsvg-convert >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
     {
