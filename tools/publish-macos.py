@@ -8,6 +8,8 @@ TEST:tools/test-publish-macos.py[PublishTests]
 """
 
 import argparse
+import base64
+import datetime
 import importlib.util
 import json
 import os
@@ -39,6 +41,8 @@ TARGETS = {
     "macos-arm64": ("arm64", "aarch64-apple-darwin"),
     "macos-x86_64": ("x86_64", "x86_64-apple-darwin"),
 }
+# The shape of the update file the app reads (crates/dogr-app/src/app_update.rs, FEED_SCHEMA); change both together.
+FEED_SCHEMA = 1
 # Historical spellings remain available for the existing single-target CLI.
 TARGET_ALIASES = {"arm64": "macos-arm64", "x86_64": "macos-x86_64"}
 # A dispatch requires this workflow to exist on the source repository's default branch.
@@ -475,6 +479,146 @@ def publish_staged(config: dict, output: Path, version: str, commit: str, tag: s
     return tag
 
 
+# The app compares versions the same way (crates/dogr-app/src/app_update.rs, parse_version).
+# TEST:tools/test-publish-macos.py[PublishTests.test_feed_versions_are_three_plain_numbers]
+def parse_version(text: str) -> tuple[int, int, int]:
+    """Read a version of exactly three plain numbers, the form Cargo uses.
+
+    Args:
+        text: For example `0.2.0`.
+
+    Returns:
+        The three numbers; any other shape raises ValueError.
+    """
+    if not isinstance(text, str) or not re.fullmatch(r"[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}", text):
+        raise ValueError("the version must be three plain numbers such as 0.2.0")
+    major, minor, patch = (int(part) for part in text.split("."))
+    return major, minor, patch
+
+
+# The update file of one target lives at a fixed path of the public repository's target branch.
+# TEST:tools/test-publish-macos.py[PublishTests.test_feed_document_describes_the_release_without_addresses]
+def feed_document(target: str, version: str, commit: str, tag: str, directory: Path,
+                  published: str) -> dict:
+    """Describe a published release for the app's update check.
+
+    Args:
+        target: Canonical package target, such as `macos-arm64`.
+        version: Application version of the release.
+        commit: Full source commit of the release.
+        tag: Release tag on GitHub.
+        directory: Verified package output of this target (the ZIP and DMG are measured here).
+        published: UTC time of the publication, as `YYYY-MM-DDTHH:MM:SSZ`.
+
+    Returns:
+        The JSON document. It carries no download address: the app builds the release page address from
+        its fixed repository and the tag, so a damaged file cannot send anyone to another site.
+    """
+    dmg_name, zip_name = signed.preview.asset_names(version, commit, TARGETS[target][0])
+
+    def entry(name: str) -> dict:
+        path = directory / name
+        return {"name": name, "size": path.stat().st_size, "sha256": signed.preview.sha256(path)}
+
+    return {"schema": FEED_SCHEMA, "target": target, "version": version, "tag": tag, "commit": commit,
+            "published": published, "zip": entry(zip_name), "dmg": entry(dmg_name)}
+
+
+# A missing file is normal for the first stable release; any other failure stops publication.
+# TEST:tools/test-publish-macos.py[PublishTests.test_feed_is_read_with_its_revision_and_a_missing_file_is_none]
+def read_feed(config: dict, target: str) -> tuple[dict | None, str | None]:
+    """Read the current update file of a target from the public repository.
+
+    Args:
+        config: Validated non-secret release settings.
+        target: Canonical package target.
+
+    Returns:
+        The parsed document and the file's revision (needed to replace it), or `(None, None)` when the file does
+        not exist yet. Any other failure raises.
+    """
+    endpoint = (f"repos/{config['repository']}/contents/update/{target}.json"
+                f"?ref={quote(config['target_branch'], safe='')}")
+    command = ["gh", "api", "--hostname", "github.com", "--method", "GET",
+               "-H", "Accept: application/vnd.github+json", endpoint]
+    result = subprocess.run(command, text=True, capture_output=True, check=False)
+    if result.returncode:
+        # `gh` reports a missing file as "HTTP 404"; that is the only failure that is not an error here.
+        if "HTTP 404" in result.stderr:
+            return None, None
+        raise RuntimeError("GitHub API request failed; check CLI authentication and repository permissions")
+    data = json.loads(result.stdout)
+    try:
+        document = json.loads(base64.b64decode(data["content"]))
+    except ValueError as error:
+        raise ValueError(f"the existing update file of {target} is not valid JSON; fix or delete it first") from error
+    return document, data["sha"]
+
+
+# A release must be newer than what the feed already offers, or the app would never see it.
+# TEST:tools/test-publish-macos.py[PublishTests.test_feed_must_not_go_back_to_an_older_version]
+def check_feed_order(version: str, target: str, existing: dict | None) -> None:
+    """Refuse a version that is not higher than the one the update file offers.
+
+    Args:
+        version: Application version about to be published.
+        target: Canonical package target (for the message).
+        existing: The current update file's document, or None when there is none.
+
+    Returns:
+        None; raises ValueError when the new version is not strictly higher.
+    """
+    wanted = parse_version(version)
+    if existing is None:
+        return
+    try:
+        current = parse_version(existing.get("version"))
+    except (ValueError, AttributeError) as error:
+        raise ValueError(f"the update file of {target} has an unreadable version; fix or delete it first") from error
+    if wanted <= current:
+        raise ValueError(f"the update file of {target} already offers {existing['version']}; "
+                         f"a new release needs a higher version than that")
+
+
+# Stable releases only: a preview must never reach the update check of people who run a real version.
+# TEST:tools/test-publish-macos.py[PublishTests.test_feed_is_written_only_for_a_public_stable_release]
+def publish_feed(config: dict, target: str, version: str, commit: str, tag: str, directory: Path,
+                 published: str | None = None) -> None:
+    """Write the update file of a target after its release is public and stable.
+
+    Args:
+        config: Validated non-secret release settings.
+        target: Canonical package target.
+        version: Application version of the release.
+        commit: Full source commit of the release.
+        tag: Release tag on GitHub.
+        directory: Verified package output of this target.
+        published: UTC time to record (default: now).
+
+    Returns:
+        None; raises when the release is not public and stable, when the version would go backwards, or when
+        GitHub refuses the write.
+    """
+    repository = f"github.com/{config['repository']}"
+    dmg_name, zip_name = signed.preview.asset_names(version, commit, TARGETS[target][0])
+    view = json.loads(signed.run("gh", "release", "view", tag, "--repo", repository,
+                                 "--json", "tagName,isDraft,isPrerelease,assets"))
+    names = {item.get("name") for item in view.get("assets", [])}
+    if (view.get("tagName") != tag or view.get("isDraft") is not False
+            or view.get("isPrerelease") is not False or not {dmg_name, zip_name} <= names):
+        raise ValueError("the update file is written only for a public, stable release that has both packages")
+    existing, revision = read_feed(config, target)
+    check_feed_order(version, target, existing)
+    when = published or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    text = json.dumps(feed_document(target, version, commit, tag, directory, when), indent=2) + "\n"
+    payload = {"message": f"Offer Dogr {version} for {target}",
+               "content": base64.b64encode(text.encode("utf-8")).decode("ascii"),
+               "branch": config["target_branch"]}
+    if revision:
+        payload["sha"] = revision
+    github_api("PUT", f"repos/{config['repository']}/contents/update/{target}.json", payload)
+
+
 # Validate every derived tag before any target is made public.
 # TEST:tools/test-publish-macos.py[PublishTests.test_legacy_single_target_and_multi_target_outputs]
 def release_tag(base: str, target: str, multiple: bool) -> str:
@@ -535,11 +679,51 @@ def publish_targets(config: dict, output: Path, version: str, commit: str, targe
     """
     tags = {target: release_tag(tag, target, len(targets) > 1) for target in targets}
     verify_targets(config, output, version, commit, targets, grouped)
+    # Only a stable release moves the update file; a preview never does. A version that would not move it forward is
+    # found now, before any release is public, not after.
+    stable = not config["prerelease"]
+    if stable:
+        for target in targets:
+            check_feed_order(version, target, read_feed(config, target)[0])
     for target in targets:
         result = publish(config, output_directory(output, target, grouped), version, commit,
                          tags[target], TARGETS[target][0])
         # Record each completed release before starting another, so partial success is visible.
         print(f"Published {target}: {result}", flush=True)
+        if stable:
+            try:
+                publish_feed(config, target, version, commit, result, output_directory(output, target, grouped))
+            except (OSError, ValueError, RuntimeError) as error:
+                raise ValueError(f"{target} is public as {result} but its update file was not written ({error}); "
+                                 f"run the feed operation with the same arguments to write it") from error
+            print(f"Update file written: {target}", flush=True)
+
+
+# The recovery path when a release is public but its update file could not be written.
+# TEST:tools/test-publish-macos.py[PublishTests.test_feed_operation_writes_only_for_stable_releases]
+def publish_feeds(config: dict, output: Path, version: str, commit: str, targets: list[str],
+                  tag: str, grouped: bool) -> None:
+    """Write the update files of already public stable releases.
+
+    Args:
+        config: Validated non-secret release settings.
+        output: Output root, or the single legacy output directory.
+        version: Application version of the releases.
+        commit: Full source commit of the releases.
+        targets: Validated canonical package targets.
+        tag: Release tag base; multi-target requests receive target suffixes.
+        grouped: Whether each target lives in its own output subdirectory.
+
+    Returns:
+        None; raises when the settings are for previews or a release is not public and stable.
+    """
+    if config["prerelease"]:
+        raise ValueError("preview releases have no update file; set prerelease to false for a stable release")
+    tags = {target: release_tag(tag, target, len(targets) > 1) for target in targets}
+    verify_targets(config, output, version, commit, targets, grouped)
+    for target in targets:
+        publish_feed(config, target, version, commit, tags[target], output_directory(output, target, grouped))
+        print(f"Update file written: {target}", flush=True)
 
 
 # A failed build or signature check for any target prevents all publication.
@@ -580,7 +764,7 @@ def main() -> int:
         Zero on success; a nonzero exit code on validation or tool failure.
     """
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("package", "verify", "publish"))
+    parser.add_argument("operation", choices=("package", "verify", "publish", "feed"))
     parser.add_argument("--config", type=Path, help="non-secret JSON configuration (default: shared .dogr-local.json)")
     parser.add_argument("--app", action="append", default=[], help="local app path, or target=path for each target")
     parser.add_argument("--architecture", default="arm64", help="comma-separated platform/CPU targets (default: arm64)")
@@ -626,6 +810,10 @@ def main() -> int:
                 raise ValueError("verify does not accept --app, --publish or --tag")
             verify_targets(config, args.output, args.version, args.commit, targets, grouped)
             print("All requested packages verified")
+        elif args.operation == "feed":
+            if args.app or args.publish or not args.tag:
+                raise ValueError("feed requires --tag and does not accept --app or --publish")
+            publish_feeds(config, args.output, args.version, args.commit, targets, args.tag, grouped)
         else:
             if args.app or args.publish or not args.tag:
                 raise ValueError("publish requires --tag and does not accept --app or --publish")

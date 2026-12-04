@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Exercise configurable publishing without signing, publishing, or real credentials."""
 
+import base64
+import hashlib
 import importlib.util
 import json
 import os
@@ -200,7 +202,7 @@ class PublishTests(unittest.TestCase):
         with (mock.patch.object(publish, "package", side_effect=lambda _c, app, *_a: events.append(("package", app.name))),
               mock.patch.object(publish, "verify_assets", side_effect=lambda _c, path, *_a: events.append(("verify", path.name))),
               mock.patch.object(publish, "publish", side_effect=lambda _c, path, _v, _s, tag, _a: events.append(("publish", path.name, tag)))):
-            publish.package_targets({}, apps, Path("/tmp/out"), "1.0.0", "a" * 40, targets, True, "v1", True)
+            publish.package_targets({"prerelease": True}, apps, Path("/tmp/out"), "1.0.0", "a" * 40, targets, True, "v1", True)
         self.assertEqual(events, [("package", "macos-arm64"), ("package", "macos-x86_64"),
                                   ("verify", "macos-arm64"), ("verify", "macos-x86_64"),
                                   ("publish", "macos-arm64", "v1-macos-arm64"),
@@ -363,6 +365,185 @@ class PublishTests(unittest.TestCase):
         self.assertLess(text.index("Verify every downloaded package"), text.index("DOGR_PUBLISH_TOKEN"))
         self.assertIn("workflow_dispatch:", text)
         self.assertIn("github.sha", text)
+
+    # TEST:tools/publish-macos.py[parse_version]
+    def test_feed_versions_are_three_plain_numbers(self):
+        """The version of an update file is read the way the app reads it."""
+        self.assertEqual(publish.parse_version("0.2.0"), (0, 2, 0))
+        self.assertEqual(publish.parse_version("10.20.30"), (10, 20, 30))
+        for bad in ("", "1", "1.2", "1.2.3.4", "1.2.x", "1.2.3-beta", "+1.2.3", " 1.2.3", "1.2.1234567890", None):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                publish.parse_version(bad)
+
+    # TEST:tools/publish-macos.py[feed_document]
+    def test_feed_document_describes_the_release_without_addresses(self):
+        """The update file names the packages and their hashes but carries no download address."""
+        with tempfile.TemporaryDirectory(prefix="dogr-feed-test-") as temp:
+            root = Path(temp)
+            dmg_name, zip_name = publish.signed.preview.asset_names("1.0.0", "a" * 40)
+            (root / dmg_name).write_bytes(b"dmg bytes")
+            (root / zip_name).write_bytes(b"zip bytes!")
+            document = publish.feed_document("macos-arm64", "1.0.0", "a" * 40, "v1-macos-arm64", root,
+                                             "2026-12-04T10:00:00Z")
+        self.assertEqual(set(document), {"schema", "target", "version", "tag", "commit", "published", "zip", "dmg"})
+        self.assertEqual((document["schema"], document["target"], document["version"], document["tag"]),
+                         (1, "macos-arm64", "1.0.0", "v1-macos-arm64"))
+        self.assertEqual(document["zip"], {"name": zip_name, "size": 10, "sha256": hashlib.sha256(b"zip bytes!").hexdigest()})
+        self.assertEqual(document["dmg"]["size"], 9)
+        self.assertNotIn("http", json.dumps(document))
+
+    # TEST:tools/publish-macos.py[read_feed]
+    def test_feed_is_read_with_its_revision_and_a_missing_file_is_none(self):
+        """Only a 404 means there is no update file yet; every other failure stops the release."""
+        config = {"repository": "owner/releases", "target_branch": "main"}
+        content = base64.b64encode(json.dumps({"version": "0.2.0"}).encode()).decode()
+        found = subprocess.CompletedProcess([], 0, json.dumps({"content": content, "sha": "abc"}), "")
+        missing = subprocess.CompletedProcess([], 1, "", "gh: Not Found (HTTP 404)")
+        refused = subprocess.CompletedProcess([], 1, "", "gh: Forbidden (HTTP 403)")
+        with mock.patch.object(publish.subprocess, "run", return_value=found) as run:
+            self.assertEqual(publish.read_feed(config, "macos-arm64"), ({"version": "0.2.0"}, "abc"))
+            self.assertEqual(run.call_args.args[0][-1],
+                             "repos/owner/releases/contents/update/macos-arm64.json?ref=main")
+        with mock.patch.object(publish.subprocess, "run", return_value=missing):
+            self.assertEqual(publish.read_feed(config, "macos-arm64"), (None, None))
+        with mock.patch.object(publish.subprocess, "run", return_value=refused), self.assertRaises(RuntimeError):
+            publish.read_feed(config, "macos-arm64")
+        broken = subprocess.CompletedProcess([], 0, json.dumps({"content": base64.b64encode(b"{").decode(), "sha": "x"}), "")
+        with mock.patch.object(publish.subprocess, "run", return_value=broken), self.assertRaises(ValueError):
+            publish.read_feed(config, "macos-arm64")
+
+    # TEST:tools/publish-macos.py[check_feed_order]
+    def test_feed_must_not_go_back_to_an_older_version(self):
+        """A release must be strictly newer than the one the update file already offers."""
+        publish.check_feed_order("0.3.0", "macos-arm64", None)
+        publish.check_feed_order("0.3.0", "macos-arm64", {"version": "0.2.9"})
+        publish.check_feed_order("0.10.0", "macos-arm64", {"version": "0.9.0"})
+        for current in ("0.3.0", "0.4.0", "junk"):
+            with self.subTest(current=current), self.assertRaises(ValueError):
+                publish.check_feed_order("0.3.0", "macos-arm64", {"version": current})
+        with self.assertRaises(ValueError):
+            publish.check_feed_order("0.3", "macos-arm64", None)
+
+    # TEST:tools/publish-macos.py[publish_feed]
+    def test_feed_is_written_only_for_a_public_stable_release(self):
+        """The update file follows a release that GitHub shows as public, stable and complete."""
+        config = {"repository": "owner/releases", "target_branch": "main", "team_id": "ABCDEFGHIJ",
+                  "prerelease": False, "latest": False}
+        with tempfile.TemporaryDirectory(prefix="dogr-feed-test-") as temp:
+            root = Path(temp)
+            names = publish.signed.preview.asset_names("1.0.0", "a" * 40)
+            for name in names:
+                (root / name).write_bytes(name.encode())
+
+            def view(**changes):
+                """The answer of `gh release view` for a good release, with some fields changed."""
+                data = {"tagName": "v1", "isDraft": False, "isPrerelease": False,
+                        "assets": [{"name": name} for name in names]}
+                return json.dumps({**data, **changes})
+
+            def write(answer, existing=(None, None)):
+                """Run publish_feed against a pretend GitHub and return the mocked write."""
+                with (mock.patch.object(publish.signed, "run", return_value=answer),
+                      mock.patch.object(publish, "read_feed", return_value=existing),
+                      mock.patch.object(publish, "github_api") as api):
+                    try:
+                        publish.publish_feed(config, "macos-arm64", "1.0.0", "a" * 40, "v1", root, "2026-12-04T10:00:00Z")
+                    finally:
+                        self.last_api = api
+                return self.last_api
+
+            api = write(view())
+            method, endpoint, payload = api.call_args.args
+            self.assertEqual((method, endpoint), ("PUT", "repos/owner/releases/contents/update/macos-arm64.json"))
+            self.assertEqual(payload["branch"], "main")
+            self.assertNotIn("sha", payload)
+            document = json.loads(base64.b64decode(payload["content"]))
+            self.assertEqual((document["version"], document["published"]), ("1.0.0", "2026-12-04T10:00:00Z"))
+            # An existing file is replaced by its revision.
+            api = write(view(), ({"version": "0.9.0"}, "abc"))
+            self.assertEqual(api.call_args.args[2]["sha"], "abc")
+            # A draft, a preview, another tag, a missing package or a version that is not newer writes nothing.
+            for answer, existing in ((view(isDraft=True), (None, None)), (view(isPrerelease=True), (None, None)),
+                                     (view(tagName="other"), (None, None)), (view(assets=[]), (None, None)),
+                                     (view(), ({"version": "1.0.0"}, "abc"))):
+                with self.subTest(answer=answer, existing=existing), self.assertRaises(ValueError):
+                    write(answer, existing)
+                self.last_api.assert_not_called()
+
+    # TEST:tools/publish-macos.py[publish_targets]
+    def test_feed_follows_every_stable_release_and_never_a_preview(self):
+        """A stable release writes its update file after it is public; a preview never touches it."""
+        targets = ["macos-arm64", "macos-x86_64"]
+        stable = {"prerelease": False}
+        events = []
+
+        def fake_publish(_config, path, _version, _commit, tag, _arch):
+            """Record a publication and answer with its tag."""
+            events.append(("publish", tag))
+            return tag
+
+        def run(config, feed_error=None, existing=None):
+            """Publish both targets with every outside step replaced by a recorder."""
+            events.clear()
+
+            def fake_read(*_args):
+                """Record a read of the update file and answer with the given current document."""
+                events.append("read")
+                return existing, "s"
+
+            def fake_feed(_config, target, *_args):
+                """Record an update file write, failing when the test asks for it."""
+                events.append(("feed", target))
+                if feed_error:
+                    raise feed_error
+
+            with (mock.patch.object(publish, "verify_targets"),
+                  mock.patch.object(publish, "read_feed", side_effect=fake_read),
+                  mock.patch.object(publish, "publish", side_effect=fake_publish),
+                  mock.patch.object(publish, "publish_feed", side_effect=fake_feed)):
+                publish.publish_targets(config, Path("/tmp/out"), "1.0.0", "a" * 40, targets, "v1", True)
+
+        # Both update files are checked before any release is public, and each follows its own release.
+        run(stable)
+        self.assertEqual(events, ["read", "read", ("publish", "v1-macos-arm64"), ("feed", "macos-arm64"),
+                                  ("publish", "v1-macos-x86_64"), ("feed", "macos-x86_64")])
+        # A preview never reads or writes the update file.
+        run({"prerelease": True})
+        self.assertEqual(events, [("publish", "v1-macos-arm64"), ("publish", "v1-macos-x86_64")])
+        # A version that is not newer stops everything before the first release is public.
+        with self.assertRaises(ValueError):
+            run(stable, existing={"version": "1.0.0"})
+        self.assertNotIn(("publish", "v1-macos-arm64"), events)
+        # A failed write is reported with the way to repeat it, and the next target is not started.
+        with self.assertRaises(ValueError) as caught:
+            run(stable, feed_error=ValueError("boom"))
+        self.assertIn("public as v1-macos-arm64", str(caught.exception))
+        self.assertIn("feed operation", str(caught.exception))
+        self.assertNotIn(("publish", "v1-macos-x86_64"), events)
+
+    # TEST:tools/publish-macos.py[publish_feeds, main]
+    def test_feed_operation_writes_only_for_stable_releases(self):
+        """The recovery command writes the update files of public stable releases and refuses previews."""
+        targets = ["macos-arm64", "macos-x86_64"]
+        with (mock.patch.object(publish, "verify_targets"), mock.patch.object(publish, "publish_feed") as write):
+            with self.assertRaises(ValueError):
+                publish.publish_feeds({"prerelease": True}, Path("/tmp/out"), "1.0.0", "a" * 40, targets, "v1", True)
+            write.assert_not_called()
+            publish.publish_feeds({"prerelease": False}, Path("/tmp/out"), "1.0.0", "a" * 40, targets, "v1", True)
+            self.assertEqual([call.args[1:5] for call in write.call_args_list],
+                             [("macos-arm64", "1.0.0", "a" * 40, "v1-macos-arm64"),
+                              ("macos-x86_64", "1.0.0", "a" * 40, "v1-macos-x86_64")])
+        command = ["publish-macos.py", "feed", "--config", "/tmp/config.json", "--architecture", "macos-arm64",
+                   "--output", "/tmp/out", "--version", "1.0.0", "--commit", "a" * 40, "--tag", "v1-macos-arm64"]
+        with (mock.patch.object(sys, "argv", command), mock.patch.object(publish, "load_config", return_value={}),
+              mock.patch.object(publish, "publish_feeds") as feeds):
+            self.assertEqual(publish.main(), 0)
+        feeds.assert_called_once_with({}, Path("/tmp/out"), "1.0.0", "a" * 40, ["macos-arm64"], "v1-macos-arm64", True)
+        # The tag is required: without it nothing is written.
+        with (mock.patch.object(sys, "argv", command[:-2]), mock.patch.object(publish, "load_config", return_value={}),
+              mock.patch.object(publish, "publish_feeds") as feeds):
+            self.assertEqual(publish.main(), 1)
+        feeds.assert_not_called()
 
 
 if __name__ == "__main__":
