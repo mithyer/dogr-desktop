@@ -1562,13 +1562,28 @@ verification after the final edit fails, inspect GitHub because the release may 
 installs or launches an app. The shared ignored `.dogr-local.json` holds only public repository, branch and team settings;
 credentials are supplied separately in the environment and private key files. See `docs/direct-release.md` for commands,
 checks and cleanup. The owner decided on 2026-12-03 to distribute Apple Silicon and Intel separately rather than as a
-Universal app. Supply one thin app per invocation and select `--architecture arm64` (the default) or `--architecture
-x86_64` for both packaging and publication. Each uses its own output directory and release tag; Intel packaging checks
-its additional dependency notices. Both apps and disk images are signed and notarized separately. The tool does not
-provide an updater. The separate thin inputs have passed architecture, metadata, minimum OS and ad-hoc signature checks,
+Universal app. A single-target request selects `--architecture arm64` (the default) or `--architecture x86_64`;
+a multi-target request supplies one thin app per selected architecture. Each uses its own output directory and release
+tag; Intel packaging checks its additional dependency notices. Both apps and disk images are signed and notarized
+separately. The tool does not provide an updater. The separate thin inputs have passed architecture, metadata, minimum OS and ad-hoc signature checks,
 and the Intel-only verifier rejected an older signed Universal archive. The separate-package checks passed 10 notarized,
 8 publisher, 14 preview and 10 notice tests, plus workspace clippy and 646 workspace tests with 10 ignored. No fresh
 Intel-only notarization, Intel Mac runtime test or public release was performed for this change.
+
+**GitHub and multi-target publication (2026-12-04):** `package --github --architecture macos-arm64,macos-x86_64`
+dispatches a matrix to build the exact committed source on GitHub, with a separate signed and notarized private
+artifact for each target. Without `--publish`, it does not create a public release. With `--publish`, the final job
+runs only after all matrix jobs succeed and rechecks every downloaded package before receiving the public-repository
+token; each release is still created and verified separately, so a later failure may leave an earlier release public
+or a draft behind. Local requests accept one `--app target=path` per target and follow the same all-target check before
+publication. The `arm64` and `x86_64` single-target aliases retain their previous output layout. Source must be clean,
+already pushed and still match the remote ref; the workflow must be registered on the source repository's default
+branch. No automatic push, local app launch or installation occurs. The 23 publisher tests include the actual workflow
+planning script, moved-ref rejection, dispatch payload, failed target and publication ordering; actionlint and Pyright
+pass. On the same check, the existing queue cancellation test failed intermittently (`failed` instead of `cancelled`);
+its cause was not captured. The next 31 full queue-suite runs and 50 isolated cancellation runs passed; this change does
+not modify the queue. The new hosted workflow has not yet run, and the Intel target is cross-compiled, not run on an
+Intel Mac. See `docs/direct-release.md` for commands, credentials and recovery.
 
 **Earlier publisher verification:** seven isolated tests passed, including changed output during publication and a corrupt downloaded
 asset. The publisher checked the actual signed and notarized DMG and ZIP from hosted run `47095443361` and then exercised

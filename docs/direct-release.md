@@ -74,9 +74,9 @@ These scratch paths can be removed when no longer needed.
 
 ## Configurable signed package and publication
 
-`tools/publish-macos.py` operates on a release app already built by the external queue; it does not build, launch or
-install the app. Add the `publish` section shown in `.dogr-local.example.json` to the shared ignored `.dogr-local.json`
-(or supply a separate JSON file with `--config`). Set `repository` to the public release repository, `target_branch`
+`tools/publish-macos.py` packages existing local release apps or asks GitHub Actions to build them; neither path launches
+or installs an app. Add the `publish` section shown in `.dogr-local.example.json` to the shared ignored
+`.dogr-local.json` (or supply a separate JSON file with `--config`). Set `repository` to the public release repository, `target_branch`
 to a branch in that repository, and `team_id` to the expected Apple Developer team. `prerelease` and `latest` are
 explicit booleans; a prerelease cannot be marked latest. The configuration contains **no private keys or passwords**.
 
@@ -99,7 +99,7 @@ x86_64-apple-darwin --toolchain 1.98.1` if necessary. Within the build worktree,
 The latter is written separately to `target/package/x86_64-apple-darwin/Dogr.app`. Follow the external queue's build
 lock and clean-checkout rules; do not run these commands concurrently with another build in that worktree.
 
-Run the publisher separately for each ad-hoc signed app, using distinct empty output directories. It checks the selected
+The earlier single-target commands remain supported with distinct empty output directories. The publisher checks each
 app's full commit, version, single architecture and minimum macOS version before signing; the Intel run also verifies
 the Intel-specific credits. No binaries are merged:
 
@@ -119,16 +119,61 @@ python3 tools/publish-macos.py publish --output /path/to/output \
   --version 0.1.0 --commit "$FULL_COMMIT" --tag "$RELEASE_TAG"
 ```
 
-Select `--architecture arm64` or `--architecture x86_64` for the corresponding output directory; the default is
-`arm64`. Filenames contain `macos-arm64` or `macos-x86_64`. Each invocation creates a new release and therefore needs
-its own tag; it does not add assets to an existing release. The current signed workflow's hosted test still builds
-only Apple Silicon, and Intel execution on `mb17` is not yet verified. For example, the Intel publication uses
-`--output /path/to/intel-output --architecture x86_64 --tag "$INTEL_RELEASE_TAG"`; use a different tag and the
-Apple Silicon output for the other package.
+Select `--architecture arm64` or `--architecture x86_64` for the corresponding legacy output directory; the default is
+`arm64`. Filenames contain `macos-arm64` or `macos-x86_64`. Each release needs its own tag; the publisher does not add
+assets to an existing release. Intel execution on `mb17` is not yet verified.
 
-Publication snapshots the files privately, then checks both containers, their Apple tickets, signatures, expected
-team, app metadata and notices before creating a draft; it downloads and compares all assets before making the draft public. A failed draft remains for
-manual inspection. If the final state check fails, inspect GitHub before retrying: the release may already be public.
+To package both existing local apps in one request, give each a platform-qualified name. The results go into separate
+`macos-arm64/` and `macos-x86_64/` directories under the output root:
+
+```sh
+python3 tools/publish-macos.py package --architecture macos-arm64,macos-x86_64 \
+  --app macos-arm64=/path/to/arm64/Dogr.app --app macos-x86_64=/path/to/x86_64/Dogr.app \
+  --output /path/to/output --version 0.1.0 --commit "$FULL_COMMIT"
+```
+
+Add `--publish` to that command only when public publication is intended. It first packages and verifies **all**
+requested targets, then creates an independent release for each. Supply `--tag "$RELEASE_TAG"` to choose the tag base;
+otherwise a unique base is generated. Multi-target releases append `-macos-arm64` and `-macos-x86_64` respectively.
+The local publication step also needs the narrowly scoped `GH_TOKEN` in its environment. The existing `publish`
+operation accepts the same comma-separated targets and output root, with an explicit tag base.
+
+### Build on GitHub Actions
+
+The source repository's **default branch** must already contain `.github/workflows/macos-publish.yml`; GitHub does not
+register a manually dispatched workflow from a feature branch alone. Push the chosen source branch or tag separately,
+keep the local checkout clean and authenticate `gh` for the private source repository. The command does **not** push
+code. It resolves the current branch and commit, confirms the remote ref still names that exact commit, reads the app
+version from that commit, and prints the newly created run URL. `--ref`, `--commit` and `--version` can select or check
+an already-pushed snapshot. A branch that advances before the workflow starts fails its own commit check.
+
+```sh
+# Build, sign and notarize both packages; keep the seven-day Actions artifacts private.
+python3 tools/publish-macos.py package --github --architecture macos-arm64,macos-x86_64
+
+# This explicitly publishes separate public releases after every requested package verifies.
+python3 tools/publish-macos.py package --github --architecture macos-arm64,macos-x86_64 --publish
+```
+
+The build matrix runs on Apple Silicon macOS runners, cross-compiling the Intel target; it does not test on an Intel
+Mac. GitHub repository secrets `DOGR_SIGN_P12_BASE64`, `DOGR_SIGN_P12_PASSWORD`, `ASC_NOTARY_P8_BASE64`,
+`ASC_NOTARY_KEY_ID` and `ASC_NOTARY_ISSUER_ID` are needed even for a private build because it signs and notarizes the
+packages. `DOGR_PUBLISH_TOKEN`, scoped to the public release repository, is exposed only to the final publication step.
+The public certificate fingerprint defaults to the tested identity and can be changed through the non-secret GitHub
+Actions variable `DOGR_SIGN_IDENTITY`. No private key or password belongs in the config, command line or Git.
+
+The GitHub publication job runs only if every matrix job succeeds. It downloads and verifies every requested package
+before obtaining the publication token. Publication snapshots each package privately, checks both containers, their
+Apple tickets, signatures, expected team, app metadata and notices before creating a draft, and downloads and compares
+every asset before making that release public. This prevents a **build or verification** failure from publishing a
+subset; GitHub cannot make several releases transactional. If a later upload or public edit fails, an earlier release
+may already be public and a draft may remain. Check the run log and release page before retrying or cleaning up. If the
+initial dispatch response is lost, inspect Actions before retrying because a run may already have started.
+
+**Verification status (2026-12-04):** the multi-target command, publication ordering and workflow planning have been
+exercised with isolated tests and the workflow has passed actionlint. The new workflow has not yet been registered or
+run on GitHub; no new public release was made for this change. The older, single-architecture hosted signing test
+remains the verified GitHub result.
 Revoke the scoped token to stop future publishing; do not delete an existing public release without the owner's
 approval. Keep or remove private output and temporary credentials according to the owner's retention wishes. The
 separate GitHub signing test workflow continues to produce a private artifact; it does not invoke this publisher.

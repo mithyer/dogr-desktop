@@ -154,9 +154,11 @@ The reserved Collie JS core and pane page are not built or committed here.
     `python3 tools/test-release-macos.py`; `shellcheck -s sh tools/*.sh tools/hooks/*` covers the bundle script.
     A specifically authorized ad-hoc public preview follows `.github/workflows/macos-arm64-preview.yml` and
     `docs/direct-release.md`. A separately authorized signed release can use `tools/publish-macos.py` with its
-    non-secret machine configuration and environment-supplied credentials. Package and publish Apple Silicon and Intel
-    separately: `--architecture arm64` (the default) or `--architecture x86_64` selects one thin app and its own output.
-    See `tools/test-publish-macos.py` and
+    non-secret machine configuration and environment-supplied credentials. Package Apple Silicon and Intel separately;
+    `--architecture macos-arm64,macos-x86_64` selects both thin packages, while the earlier `arm64` and `x86_64`
+    spellings remain single-target aliases. `package --github` dispatches `.github/workflows/macos-publish.yml` after it
+    is registered on the source repository's default branch; `--publish` explicitly requests a public release after all
+    selected builds verify. Without it, artifacts remain private. See `tools/test-publish-macos.py` and
     `tools/test-macos-notarized.py`. Intel execution has not yet been verified on an Intel Mac.
     Neither public path replaces the installed application.
     The workflow saves a private build artifact before attempting publication. Public previews include the offline
