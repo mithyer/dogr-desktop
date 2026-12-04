@@ -264,10 +264,12 @@ def dispatch_github(repository: str, ref: str, config: dict, targets: list[str],
               "publish": publish_directly, "repository": config["repository"],
               "target_branch": config["target_branch"], "team_id": config["team_id"],
               "prerelease": config["prerelease"], "latest": config["latest"], "tag": tag}
-    # A lost response may still mean a run was created; callers must inspect Actions before retrying.
+    # Without `return_run_details` GitHub answers 204 with no body (since 2026-02), so the run could not be confirmed
+    # although it had started (seen on 2026-12-04). A lost response may still mean a run was created; callers must
+    # inspect Actions before retrying.
     try:
         response = json.loads(github_api("POST", f"repos/{repository}/actions/workflows/{GITHUB_WORKFLOW}/dispatches",
-                                         {"ref": ref, "inputs": inputs}))
+                                         {"ref": ref, "inputs": inputs, "return_run_details": True}))
         run_id, url = response["workflow_run_id"], response["html_url"]
         if not isinstance(run_id, int) or url != f"https://github.com/{repository}/actions/runs/{run_id}":
             raise ValueError("unexpected run details")

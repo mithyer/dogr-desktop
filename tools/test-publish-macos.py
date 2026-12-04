@@ -241,6 +241,8 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(url, "https://github.com/owner/source/actions/runs/123")
         payload = api.call_args.args[2]
         self.assertEqual(payload["ref"], "feature/test")
+        # Without this flag GitHub returns no body and the run cannot be told from a lost request.
+        self.assertIs(payload["return_run_details"], True)
         self.assertEqual(payload["inputs"]["targets"], "macos-arm64,macos-x86_64")
         self.assertEqual(payload["inputs"]["source_commit"], "a" * 40)
         self.assertTrue(payload["inputs"]["publish"])
