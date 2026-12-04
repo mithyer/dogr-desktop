@@ -44,6 +44,11 @@ pub const COLOUR_SLOTS: usize = 6;
 /// The longest alias that is kept, in characters.
 pub const ALIAS_LIMIT: usize = 120;
 
+/// How many closed workspaces' folders are kept for a machine. The "new workspace" page shows only a few of them
+/// (`menu::RECENT_SHOWN`); the rest is room, because folders that are open again are dropped from the list and the page
+/// hides the ones that are open now.
+pub const CLOSED_KEEP: usize = 20;
+
 /// The name the core and herdr-app give the home space; it takes no colour of its own.
 const HOME_SPACE: &str = "~";
 
@@ -166,6 +171,11 @@ pub struct MachineData {
     /// Its spaces by id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub spaces: BTreeMap<String, SpaceData>,
+    /// The folders of the workspaces that were closed, the latest first, at most [`CLOSED_KEEP`]. Not cleaned by age (a
+    /// folder is useful for longer than a pane's alias is), only by count and by being open again. The "new workspace"
+    /// page offers them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closed: Vec<String>,
     /// The split layout of its tabs by tab id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub splits: BTreeMap<String, TabSplits>,
@@ -1172,6 +1182,63 @@ impl Store {
         true
     }
 
+    /// The folders of the workspaces that were closed on a machine (see [`MachineData::closed`]).
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's name (`""` for this computer).
+    ///
+    /// # Returns
+    /// The folders, the latest closed first; empty when none is kept.
+    // TEST:store::tests[closed_folders_are_kept_latest_first_and_written_only_when_they_change]
+    pub fn closed_folders(&self, machine: &str) -> &[String] {
+        self.data
+            .machines
+            .get(machine)
+            .map_or(&[], |m| m.closed.as_slice())
+    }
+
+    /// Remembers the folders of workspaces that were just closed, and forgets the ones that are open again.
+    ///
+    /// The new folders go to the front (a folder that was already kept moves up, so it is there once); a folder in
+    /// `open` is taken out, whether it was kept before or is new (a machine that came back after a break reports every
+    /// workspace as "left" and "open" at once, and only the open mark is true); the list is cut to [`CLOSED_KEEP`].
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `closed`: the folders of the workspaces that left the world just now (any order, may repeat).
+    /// - `open`: the folders that workspaces are in now.
+    ///
+    /// # Returns
+    /// Whether the kept list changed (only then the file has to be written).
+    // TEST:store::tests[closed_folders_are_kept_latest_first_and_written_only_when_they_change]
+    pub fn update_closed(&mut self, machine: &str, closed: &[String], open: &[String]) -> bool {
+        let kept = self.closed_folders(machine);
+        let mut next: Vec<String> = Vec::with_capacity(closed.len() + kept.len());
+        for folder in closed.iter().chain(kept) {
+            if !folder.is_empty() && !open.contains(folder) && !next.contains(folder) {
+                next.push(folder.clone());
+            }
+        }
+        next.truncate(CLOSED_KEEP);
+        if next == kept {
+            return false;
+        }
+        // An empty list must not make an entry for a machine that has none.
+        if next.is_empty() {
+            if let Some(entry) = self.data.machines.get_mut(machine) {
+                entry.closed.clear();
+            }
+        } else {
+            self.data
+                .machines
+                .entry(machine.to_owned())
+                .or_default()
+                .closed = next;
+        }
+        self.dirty = true;
+        true
+    }
+
     /// The pane that was chosen last among a card's panes, if any.
     ///
     /// # Parameters
@@ -1373,8 +1440,8 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::{
-        ALIAS_LIMIT, FILE, LIFE_SECONDS, Mode, SplitDir, SplitNode, Store, VERSION, ordered,
-        splits_key,
+        ALIAS_LIMIT, CLOSED_KEEP, FILE, LIFE_SECONDS, Mode, SplitDir, SplitNode, Store, VERSION,
+        ordered, splits_key,
     };
     use crate::model::Remembered;
     use dogr_hc::world::{MachineWorld, Pane, Space, Tab};
@@ -1513,6 +1580,49 @@ mod tests {
         );
         assert!(loaded.set_hollow("", "sp1", None, 1000));
         assert!(loaded.hollow_spaces("").is_empty());
+    }
+
+    #[test]
+    fn closed_folders_are_kept_latest_first_and_written_only_when_they_change() {
+        let s = |x: &str| x.to_owned();
+        let dir = Scratch::new("closed");
+        let mut store = Store::empty(Some(dir.0.clone()));
+        // Nothing closed, nothing open: nothing changes and no machine entry is made.
+        assert!(!store.update_closed("", &[], &[]));
+        assert!(!store.is_dirty());
+        assert!(store.closed_folders("").is_empty());
+        // Two folders closed in one world: both kept, in the order given.
+        assert!(store.update_closed("", &[s("/a"), s("/b")], &[]));
+        assert_eq!(store.closed_folders(""), ["/a", "/b"]);
+        store.flush().unwrap();
+        // The same again changes nothing, so the file is not written.
+        assert!(!store.update_closed("", &[s("/a")], &[]));
+        assert!(!store.update_closed("", &[], &[s("/elsewhere")]));
+        assert!(!store.is_dirty());
+        // A folder closed again moves to the front and is there once; empty folders are ignored.
+        assert!(store.update_closed("", &[s("/b"), s("")], &[]));
+        assert_eq!(store.closed_folders(""), ["/b", "/a"]);
+        // A folder that is open again leaves the list, and one that is both "left" and "open" is not kept at all.
+        assert!(store.update_closed("", &[s("/c")], &[s("/b"), s("/c")]));
+        assert_eq!(store.closed_folders(""), ["/a"]);
+        // The list is per machine and comes back from the file.
+        assert!(store.update_closed("box", &[s("/m")], &[]));
+        store.flush().unwrap();
+        let mut loaded = Store::load(Some(&dir.0), 1000).store;
+        assert_eq!(loaded.closed_folders(""), ["/a"]);
+        assert_eq!(loaded.closed_folders("box"), ["/m"]);
+        // It is not cleaned by age: a machine with only this list survives the usual cleaning.
+        assert!(!loaded.gc(LATE));
+        assert_eq!(loaded.closed_folders("box"), ["/m"]);
+        // Only the latest `CLOSED_KEEP` stay.
+        let many: Vec<String> = (0..CLOSED_KEEP + 5).map(|i| format!("/f{i}")).collect();
+        assert!(loaded.update_closed("", &many, &[]));
+        assert_eq!(loaded.closed_folders("").len(), CLOSED_KEEP);
+        assert_eq!(loaded.closed_folders("")[0], "/f0");
+        // Emptying the list leaves no empty entry behind.
+        assert!(loaded.update_closed("box", &[], &[s("/m")]));
+        assert!(loaded.closed_folders("box").is_empty());
+        assert!(!loaded.update_closed("box", &[], &[]));
     }
 
     #[test]

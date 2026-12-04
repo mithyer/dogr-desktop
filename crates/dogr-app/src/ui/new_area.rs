@@ -1112,24 +1112,23 @@ impl DogrApp {
             .machine(machine)
             .map(|m| menu::known_folders(&m.spaces))
             .unwrap_or_default();
-        let rows = folders.into_iter().enumerate().map(|(i, folder)| {
-            let fill = folder.clone();
-            let hover = p.hover;
-            div()
-                .id(("known-folder", i))
-                .px_2()
-                .py_1()
-                .rounded_sm()
-                .text_xs()
-                .min_w_0()
-                .truncate()
-                .hover(move |s| s.bg(hover))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.fill(Field::Folder, fill.clone(), window, cx);
-                }))
-                .child(folder)
-        });
+        // The folders of workspaces that were closed lately, except the ones that are open (those are listed above).
+        let recent = menu::recent_closed(
+            self.store.closed_folders(machine),
+            &folders,
+            menu::RECENT_SHOWN,
+        );
+        // Both lists are built now, one after the other: each row's click handler needs the view context.
+        let rows: Vec<AnyElement> = folders
+            .into_iter()
+            .enumerate()
+            .map(|(i, folder)| self.folder_row(("known-folder", i), folder, cx))
+            .collect();
+        let recent_rows: Vec<AnyElement> = recent
+            .into_iter()
+            .enumerate()
+            .map(|(i, folder)| self.folder_row(("closed-folder", i), folder, cx))
+            .collect();
         let busy = form.busy;
         v_flex()
             .gap_3()
@@ -1158,6 +1157,13 @@ impl DogrApp {
                             .children(rows),
                     ),
             )
+            // Only when something was closed lately: the section is not drawn empty.
+            .children((!recent_rows.is_empty()).then(|| {
+                v_flex()
+                    .gap_1()
+                    .child(self.section("desktop.menu.recentFolders"))
+                    .child(v_flex().children(recent_rows))
+            }))
             .children(self.problem_view(&form.problem))
             .child(
                 h_flex().justify_end().child(
@@ -1171,6 +1177,59 @@ impl DogrApp {
                 ),
             )
             .into_any_element()
+    }
+
+    /// One folder of the header page's lists: a row that puts the folder into the input when clicked.
+    ///
+    /// # Parameters
+    /// - `id`: the row's element id (a name and the row's number, so two lists never share one).
+    /// - `folder`: the folder, shown as it is (data) and written into the input on a click.
+    /// - `cx`: the view context.
+    fn folder_row(
+        &self,
+        id: (&'static str, usize),
+        folder: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let fill = folder.clone();
+        let hover = self.palette.hover;
+        div()
+            .id(id)
+            .px_2()
+            .py_1()
+            .rounded_sm()
+            .text_xs()
+            .min_w_0()
+            .truncate()
+            .hover(move |s| s.bg(hover))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.fill(Field::Folder, fill.clone(), window, cx);
+            }))
+            .child(folder)
+            .into_any_element()
+    }
+
+    /// Keeps, for the header page, the folders of the workspaces that left a machine's world since the last one, and
+    /// forgets the folders that workspaces are in again. It must run before the new world replaces the old one (the old
+    /// world says what left). A machine that cannot be reached is left alone: its list says nothing about its spaces.
+    ///
+    /// # Parameters
+    /// - `world`: the world that is about to replace the model's.
+    // TEST:menu::tests[workspaces_that_left_are_told_by_their_folders], store::tests[closed_folders_are_kept_latest_first_and_written_only_when_they_change]
+    pub(super) fn note_closed(&mut self, world: &World) {
+        for machine in world.machines.iter().filter(|m| m.connected()) {
+            let key = machine_key(machine);
+            // The first world of a machine, and one after a break in the line, have nothing to compare with.
+            let left = self
+                .model
+                .machine(key)
+                .filter(|old| old.connected())
+                .map(|old| menu::left_folders(&old.spaces, &machine.spaces))
+                .unwrap_or_default();
+            let open = menu::known_folders(&machine.spaces);
+            self.store.update_closed(key, &left, &open);
+        }
     }
 
     /// The first page of a card's menu: a terminal, the machine's agents, and the worktree rows.

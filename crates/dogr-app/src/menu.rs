@@ -62,6 +62,50 @@ pub fn known_folders(spaces: &[Space]) -> Vec<String> {
     folders
 }
 
+/// How many recently closed workspaces the header's page lists under the folders that are open.
+pub const RECENT_SHOWN: usize = 5;
+
+/// The folders of the workspaces that left a machine's world between two worlds: the ones the old world had and the new
+/// one has not (by id). The store keeps them for the header's page ([`crate::store::Store::update_closed`]).
+///
+/// # Parameters
+/// - `old`: the machine's workspaces in the world before.
+/// - `new`: the machine's workspaces in the world that arrived.
+///
+/// # Returns
+/// The folder of each workspace that left (empty ones skipped), in the old world's order, each once.
+// TEST:menu::tests[workspaces_that_left_are_told_by_their_folders]
+pub fn left_folders(old: &[Space], new: &[Space]) -> Vec<String> {
+    let mut folders: Vec<String> = Vec::new();
+    for space in old.iter().filter(|s| !new.iter().any(|n| n.id == s.id)) {
+        let folder = space_folder(space);
+        if !folder.is_empty() && !folders.contains(&folder) {
+            folders.push(folder);
+        }
+    }
+    folders
+}
+
+/// The recently closed folders the header's page lists: the ones kept as closed that no workspace is in now, the
+/// latest first, a few of them.
+///
+/// # Parameters
+/// - `closed`: the folders kept as closed, latest first ([`crate::store::Store::closed_folders`]).
+/// - `open`: the folders the machine's workspaces are in now ([`known_folders`]); those are listed above already.
+/// - `limit`: how many to list ([`RECENT_SHOWN`]).
+///
+/// # Returns
+/// At most `limit` folders, in the order given.
+// TEST:menu::tests[recent_folders_skip_the_open_ones_and_stop_at_the_limit]
+pub fn recent_closed(closed: &[String], open: &[String], limit: usize) -> Vec<String> {
+    closed
+        .iter()
+        .filter(|f| !open.contains(f))
+        .take(limit)
+        .cloned()
+        .collect()
+}
+
 /// The worktrees the "open" page lists: every work tree of the repository except the main checkout, bare entries and
 /// entries whose folder is gone.
 ///
@@ -264,8 +308,8 @@ pub fn words(problem: &Problem) -> Words {
 #[cfg(test)]
 mod tests {
     use super::{
-        Gate, Problem, asks_for_parent, branch_rows, chosen_branch, gate, known_folders, openable,
-        space_in, words,
+        Gate, Problem, asks_for_parent, branch_rows, chosen_branch, gate, known_folders,
+        left_folders, openable, recent_closed, space_in, words,
     };
     use crate::folder::Refused;
     use dogr_hc::git::{GitFacts, Worktree};
@@ -389,6 +433,30 @@ mod tests {
         );
         // A branch a work tree has checked out cannot be clicked into a choice.
         assert_eq!(chosen_branch(Some("main"), &all), None);
+    }
+
+    #[test]
+    fn workspaces_that_left_are_told_by_their_folders() {
+        let old = [space("a", "/x"), space("b", "/y"), space("c", "/y")];
+        // `b` and `c` left and share a folder: it is told once; `a` stayed.
+        let new = [space("a", "/x"), space("d", "/z")];
+        assert_eq!(left_folders(&old, &new), ["/y"]);
+        // Nothing left, and the first world (nothing before), tell nothing.
+        assert!(left_folders(&old, &old).is_empty());
+        assert!(left_folders(&[], &new).is_empty());
+        // Everything closed: every folder is told, in the old order.
+        assert_eq!(left_folders(&old, &[]), ["/x", "/y"]);
+    }
+
+    #[test]
+    fn recent_folders_skip_the_open_ones_and_stop_at_the_limit() {
+        let closed: Vec<String> = ["/a", "/b", "/c", "/d"].map(str::to_owned).into();
+        let open = ["/b".to_owned()];
+        // The order of the memory is kept (latest first); an open folder is listed above, not again here.
+        assert_eq!(recent_closed(&closed, &open, 5), ["/a", "/c", "/d"]);
+        // The limit counts what is shown, not what was skipped.
+        assert_eq!(recent_closed(&closed, &open, 2), ["/a", "/c"]);
+        assert!(recent_closed(&[], &open, 5).is_empty());
     }
 
     #[test]

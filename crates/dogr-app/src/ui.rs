@@ -721,6 +721,9 @@ impl DogrApp {
         let world = self.with_hollow(world);
         // The folders the person gave to workspaces replace the core's (see `ui/folder_area.rs`).
         let world = self.with_folders(world);
+        // The folders of workspaces that left are kept for the "new workspace" page, while the old world is still there
+        // to say what left (see `note_closed` in `ui/new_area.rs`).
+        self.note_closed(&world);
         // A choice made since the last world is the person's: keep it before the world changes anything.
         self.note_choice();
         self.note_last_pane();

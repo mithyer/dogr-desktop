@@ -85,6 +85,8 @@ impl DogrApp {
         {
             m.spaces.retain(|s| !(s.id == space && s.tabs.is_empty()));
         }
+        // The card is closed for good: its folder goes to the "recently closed" list of the new workspace page.
+        self.note_closed(&world);
         self.model.apply(world);
         self.flush_store();
         cx.notify();
