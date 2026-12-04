@@ -12,6 +12,10 @@
 //! says [`AddError::BranchExists`], and an existing branch that is gone says [`AddError::BranchMissing`]. [`branch_state`]
 //! lets the screen tell which branches are free before the button is pressed.
 //!
+//! A parent folder that is typed and does not exist is refused ([`AddError::ParentMissing`]) so the screen can ask the person
+//! whether to make it; the same call with `create_parent` set makes it (every step, `mkdir -p`), after checking that it
+//! would not lie inside the repository, so nothing is made that would be refused anyway.
+//!
 //! Closing a space never removes the folder, and nothing here deletes anything.
 // TEST:worktree::tests (this file), live[a_worktree_is_added_on_the_machine_that_owns_the_repository] (crates/dogr-hc/tests/live.rs)
 use crate::Core;
@@ -88,8 +92,12 @@ pub enum AddError {
     NoFolderName,
     /// The folder is not a git repository on that machine.
     NotRepository,
-    /// The parent folder does not exist there.
+    /// The parent folder does not exist there (and was not to be made: ask the person, then call again with
+    /// `create_parent`).
     ParentMissing,
+    /// The parent folder was to be made (or is the default place) and the machine could not make it (the text is the
+    /// machine's own sentence, for example "Permission denied").
+    ParentNotMade(String),
     /// The folder would be inside the repository itself.
     InsideRepository,
     /// The folder exists already (the text is its path).
@@ -189,29 +197,42 @@ pub fn slug(branch: &str) -> String {
 
 /// The script the machine runs. Arguments: `$1` the main checkout, `$2` the branch, `$3` the folder name, `$4` the
 /// base (empty: the repository's current commit; used only by `new`), `$5` the parent folder (empty: the default
-/// place), `$6` the way: `new` (make the branch) or `existing` (check the branch out as it is).
+/// place), `$6` the way: `new` (make the branch) or `existing` (check the branch out as it is), `$7` `1` when a typed
+/// parent folder that does not exist may be made (else it is refused with 13).
 ///
 /// The exit code says which check failed, so the app can show its own sentence in the person's language:
-/// 11 not a repository, 12 no folder name, 13 the parent is missing, 14 the folder exists, 15 the folder would be in
-/// the repository, 16 git refused (its sentence is on the error output), 17 `existing` but no such branch, 18 `new`
-/// but the branch exists. The line `dogr-worktree:<folder>` is printed before git runs; the folder is spelled with
-/// every link resolved, as `git worktree list` prints it.
-const SCRIPT: &str = r#"top=$1; branch=$2; slug=$3; base=$4; parent=$5; mode=$6
+/// 11 not a repository, 12 no folder name, 13 the typed parent is missing (and `$7` is not `1`), 14 the folder exists,
+/// 15 the folder would be in the repository, 16 git refused (its sentence is on the error output), 17 `existing` but
+/// no such branch, 18 `new` but the branch exists, 19 the parent folder could not be made (`mkdir`'s sentence is on the
+/// error output). The line `dogr-worktree:<folder>` is printed before git runs; the folder is spelled with every
+/// link resolved, as `git worktree list` prints it.
+///
+/// A parent that is to be made is checked against the repository first: the script walks up to the nearest folder that
+/// exists, resolves its links, puts the missing steps back and refuses (15) when the result lies inside the
+/// repository, so a refused request leaves no new folder behind.
+const SCRIPT: &str = r#"top=$1; branch=$2; slug=$3; base=$4; parent=$5; mode=$6; create=$7
 [ -d "$top" ] && git -C "$top" rev-parse --git-dir >/dev/null 2>&1 || exit 11
 [ -n "$slug" ] || exit 12
+real_top=$(cd "$top" && pwd -P)
 if [ -z "$parent" ]; then
   dir=$HOME/.herdr/worktrees/$(basename "$top")
-  mkdir -p "$dir" || exit 13
+  mkdir -p "$dir" || exit 19
 else
   case "$parent" in
     "~") dir=$HOME ;;
     "~/"*) dir=$HOME/${parent#"~/"} ;;
     *) dir=$parent ;;
   esac
-  [ -d "$dir" ] || exit 13
+  if [ ! -d "$dir" ]; then
+    [ "$create" = 1 ] || exit 13
+    near=$dir; rest=
+    while [ ! -d "$near" ]; do rest=/$(basename "$near")$rest; near=$(dirname "$near"); done
+    wanted=$(cd "$near" && pwd -P)$rest
+    case "$wanted/" in "$real_top"/*) exit 15 ;; esac
+    mkdir -p "$dir" || exit 19
+  fi
 fi
 dir=$(cd "$dir" && pwd -P) || exit 13
-real_top=$(cd "$top" && pwd -P)
 case "$dir/" in "$real_top"/*) exit 15 ;; esac
 target=$dir/$slug
 printf 'dogr-worktree:%s\n' "$target"
@@ -234,15 +255,18 @@ fi
 /// - `slug`: the folder name ([`slug`]).
 /// - `from`: where the branch comes from; a new branch's base is empty for the current commit.
 /// - `parent`: the parent folder; empty for the default place.
+/// - `create_parent`: whether a typed parent folder that does not exist may be made.
 ///
 /// # Returns
 /// The argument list for `machine.exec`.
+// TEST:worktree::tests[a_missing_parent_is_made_only_when_asked]
 pub fn script_argv(
     top: &str,
     branch: &str,
     slug: &str,
     from: Source<'_>,
     parent: &str,
+    create_parent: bool,
 ) -> Vec<String> {
     let (base, mode) = match from {
         Source::New(base) => (base, "new"),
@@ -259,6 +283,7 @@ pub fn script_argv(
         base,
         parent,
         mode,
+        if create_parent { "1" } else { "" },
     ]
     .map(String::from)
     .to_vec()
@@ -289,6 +314,9 @@ pub fn read_outcome(result: &ExecResult) -> Result<String, AddError> {
         Some(11) => Err(AddError::NotRepository),
         Some(12) => Err(AddError::NoFolderName),
         Some(13) => Err(AddError::ParentMissing),
+        Some(19) => Err(AddError::ParentNotMade(
+            String::from_utf8_lossy(&result.stderr).trim().to_owned(),
+        )),
         Some(14) => Err(AddError::TargetExists(folder)),
         Some(15) => Err(AddError::InsideRepository),
         Some(16) => Err(AddError::Git(
@@ -316,9 +344,12 @@ pub fn read_outcome(result: &ExecResult) -> Result<String, AddError> {
 /// - `branch`: the branch's name (to make, or the existing one to use).
 /// - `from`: a new branch with its base (empty: the repository's current commit), or an existing branch.
 /// - `parent`: the parent folder; empty for `~/.herdr/worktrees/<repository folder name>`.
+/// - `create_parent`: whether a typed parent folder that does not exist may be made. `false` refuses it with
+///   [`AddError::ParentMissing`] (the screen then asks the person); `true` makes it first.
 ///
 /// # Returns
 /// The worktree's folder as the machine spells it, or why it was not made.
+// TEST:worktree::tests[a_missing_parent_is_made_only_when_asked], live[a_worktree_is_added_on_the_machine_that_owns_the_repository]
 pub fn add(
     core: &Core,
     machine: &str,
@@ -326,6 +357,7 @@ pub fn add(
     branch: &str,
     from: Source<'_>,
     parent: &str,
+    create_parent: bool,
 ) -> Result<String, AddError> {
     if !ref_ok(branch) {
         return Err(AddError::Branch);
@@ -340,7 +372,7 @@ pub fn add(
     if name.is_empty() {
         return Err(AddError::NoFolderName);
     }
-    let argv = script_argv(top, branch, &name, from, parent);
+    let argv = script_argv(top, branch, &name, from, parent, create_parent);
     let result = exec(core, machine, &argv, None, ADD_LIMIT)
         .map_err(|e| AddError::Unknown(format!("{e:#}")))?;
     match read_outcome(&result) {
@@ -442,19 +474,25 @@ mod tests {
             assert!(status.success(), "git {args:?}");
         }
 
-        /// Makes a new branch the way the script does (from `base`, empty for the current commit).
+        /// Makes a new branch the way the script does (from `base`, empty for the current commit). A parent that is
+        /// missing is refused.
         fn add(
             &self,
             branch: &str,
             base: &str,
             parent: &str,
         ) -> (ExecResult, Result<String, AddError>) {
-            self.run(branch, Source::New(base), parent)
+            self.run(branch, Source::New(base), parent, false)
+        }
+
+        /// The same, with a missing parent folder made on the way.
+        fn add_making(&self, branch: &str, parent: &str) -> (ExecResult, Result<String, AddError>) {
+            self.run(branch, Source::New(""), parent, true)
         }
 
         /// Checks an existing branch out the way the script does.
         fn add_existing(&self, branch: &str) -> (ExecResult, Result<String, AddError>) {
-            self.run(branch, Source::Existing, "")
+            self.run(branch, Source::Existing, "", false)
         }
 
         /// Runs the script as the machine would and reads the outcome.
@@ -463,6 +501,7 @@ mod tests {
             branch: &str,
             from: Source<'_>,
             parent: &str,
+            create_parent: bool,
         ) -> (ExecResult, Result<String, AddError>) {
             let argv = script_argv(
                 self.repo().to_str().unwrap(),
@@ -470,6 +509,7 @@ mod tests {
                 &slug(branch),
                 from,
                 parent,
+                create_parent,
             );
             let out = Command::new(&argv[0])
                 .args(&argv[1..])
@@ -593,6 +633,12 @@ mod tests {
             Err(AddError::ParentMissing)
         );
         assert_eq!(
+            read_outcome(&ended(19, "", "mkdir: /w: Permission denied\n")),
+            Err(AddError::ParentNotMade(
+                "mkdir: /w: Permission denied".into()
+            ))
+        );
+        assert_eq!(
             read_outcome(&ended(14, "dogr-worktree:/w/x\n", "")),
             Err(AddError::TargetExists("/w/x".into()))
         );
@@ -691,13 +737,80 @@ mod tests {
         // Not a repository: the plain folder.
         let plain = area.base.join("plain");
         std::fs::create_dir_all(&plain).unwrap();
-        let argv = script_argv(plain.to_str().unwrap(), "x", "x", Source::New(""), "");
+        let argv = script_argv(
+            plain.to_str().unwrap(),
+            "x",
+            "x",
+            Source::New(""),
+            "",
+            false,
+        );
         let out = Command::new(&argv[0])
             .args(&argv[1..])
             .env("HOME", area.home())
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(11));
+    }
+
+    #[test]
+    fn a_missing_parent_is_made_only_when_asked() {
+        let area = Area::new();
+        let parent = area.base.join("deep/er/trees");
+        let text = parent.to_str().unwrap();
+        // Not asked: refused, and nothing is made.
+        assert_eq!(area.add("one", "", text).1, Err(AddError::ParentMissing));
+        assert!(!area.base.join("deep").exists());
+        // Asked: every missing step is made and the worktree goes inside.
+        let folder = area.add_making("one", text).1.expect("parent made");
+        assert_eq!(Path::new(&folder), parent.join("one"));
+        assert_eq!(branch_of(&folder), "one");
+        // A parent that is there is used as it is (the flag changes nothing).
+        let again = area.add_making("two", text).1.expect("parent used");
+        assert_eq!(Path::new(&again), parent.join("two"));
+        // `~` steps are made under the machine's home.
+        let home_made = area
+            .add_making("three", "~/made/here")
+            .1
+            .expect("under home");
+        assert_eq!(
+            Path::new(&home_made),
+            area.home().canonicalize().unwrap().join("made/here/three")
+        );
+    }
+
+    #[test]
+    fn a_parent_to_make_inside_the_repository_is_refused_before_anything_is_made() {
+        let area = Area::new();
+        let inside = area.repo().join("new/sub");
+        let refused = area.add_making("i", inside.to_str().unwrap()).1;
+        assert_eq!(refused, Err(AddError::InsideRepository));
+        assert!(
+            !area.repo().join("new").exists(),
+            "no folder was left behind"
+        );
+        // Also through a link that leads into the repository.
+        let link = area.base.join("link");
+        std::os::unix::fs::symlink(area.repo(), &link).unwrap();
+        let through = link.join("other/deep");
+        let refused = area.add_making("j", through.to_str().unwrap()).1;
+        assert_eq!(refused, Err(AddError::InsideRepository));
+        assert!(!area.repo().join("other").exists());
+    }
+
+    #[test]
+    fn a_parent_that_cannot_be_made_says_why() {
+        let area = Area::new();
+        // A step of the path is a file, so `mkdir -p` cannot go on.
+        let blocker = area.base.join("blocker");
+        std::fs::write(&blocker, b"x").unwrap();
+        let wanted = blocker.join("sub");
+        match area.add_making("k", wanted.to_str().unwrap()).1 {
+            Err(AddError::ParentNotMade(why)) => {
+                assert!(!why.is_empty(), "the machine's sentence is kept")
+            }
+            other => panic!("expected ParentNotMade, got {other:?}"),
+        }
     }
 
     #[test]
@@ -750,13 +863,16 @@ mod tests {
     fn values_are_arguments_not_script() {
         // A branch name with a quote or a dollar is refused by the name check, and even a value that reached the
         // script would be one argument; the script text has no place a value is pasted into.
-        assert!(SCRIPT.contains("top=$1; branch=$2; slug=$3; base=$4; parent=$5; mode=$6"));
+        assert!(
+            SCRIPT.contains("top=$1; branch=$2; slug=$3; base=$4; parent=$5; mode=$6; create=$7")
+        );
         let argv = script_argv(
             "/r",
             "b'; touch /tmp/dogr-never; '",
             "s",
             Source::New(""),
             "",
+            false,
         );
         assert_eq!(argv[4], "/r");
         assert_eq!(argv[5], "b'; touch /tmp/dogr-never; '");

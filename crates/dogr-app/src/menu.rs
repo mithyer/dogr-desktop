@@ -187,6 +187,22 @@ impl Words {
     }
 }
 
+/// Whether a refused worktree should turn into the question "create this parent folder?" instead of an error line.
+///
+/// Only a typed parent folder that does not exist asks, and only the first time: when the owner has already said yes
+/// (`creating`), a second "missing" is a real problem and is shown as one, so the page can never loop.
+///
+/// # Parameters
+/// - `error`: what the script answered.
+/// - `creating`: whether this try already asked the script to make the parent.
+///
+/// # Returns
+/// `true` when the page should ask the owner.
+// TEST:menu::tests[a_missing_parent_asks_once]
+pub fn asks_for_parent(error: &AddError, creating: bool) -> bool {
+    matches!(error, AddError::ParentMissing) && !creating
+}
+
 /// The words for a problem.
 ///
 /// # Parameters
@@ -204,6 +220,11 @@ pub fn words(problem: &Problem) -> Words {
             AddError::NoFolderName => Words::key("desktop.menu.error.noFolderName"),
             AddError::NotRepository => Words::key("desktop.menu.error.notRepository"),
             AddError::ParentMissing => Words::key("desktop.menu.error.parentMissing"),
+            // The system's own sentence says why the folder could not be made (a file in the way, no permission).
+            AddError::ParentNotMade(why) => Words {
+                detail: Some(why.clone()).filter(|w| !w.is_empty()),
+                ..Words::key("desktop.menu.error.parentNotMade")
+            },
             AddError::InsideRepository => Words::key("desktop.menu.error.inside"),
             AddError::BranchExists => Words::key("desktop.menu.error.branchExists"),
             AddError::BranchMissing => Words::key("desktop.menu.error.branchMissing"),
@@ -243,7 +264,8 @@ pub fn words(problem: &Problem) -> Words {
 #[cfg(test)]
 mod tests {
     use super::{
-        Gate, Problem, branch_rows, chosen_branch, gate, known_folders, openable, space_in, words,
+        Gate, Problem, asks_for_parent, branch_rows, chosen_branch, gate, known_folders, openable,
+        space_in, words,
     };
     use crate::folder::Refused;
     use dogr_hc::git::{GitFacts, Worktree};
@@ -377,6 +399,19 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_parent_asks_once() {
+        // First refusal for a missing parent: ask. After a yes: it is an error, never a second question.
+        assert!(asks_for_parent(&AddError::ParentMissing, false));
+        assert!(!asks_for_parent(&AddError::ParentMissing, true));
+        // Nothing else turns into a question.
+        assert!(!asks_for_parent(&AddError::InsideRepository, false));
+        assert!(!asks_for_parent(
+            &AddError::ParentNotMade("x".into()),
+            false
+        ));
+    }
+
+    #[test]
     fn every_problem_has_words() {
         for problem in [
             Problem::Add(AddError::Branch),
@@ -385,6 +420,7 @@ mod tests {
             Problem::Add(AddError::NoFolderName),
             Problem::Add(AddError::NotRepository),
             Problem::Add(AddError::ParentMissing),
+            Problem::Add(AddError::ParentNotMade("mkdir: x".into())),
             Problem::Add(AddError::InsideRepository),
             Problem::Add(AddError::BranchExists),
             Problem::Add(AddError::BranchMissing),
@@ -406,6 +442,17 @@ mod tests {
                     || w.key.starts_with("manage.workspaceMenu.")
             );
         }
+        // The reason a folder could not be made is shown as it is; an empty one shows nothing.
+        let not_made = words(&Problem::Add(AddError::ParentNotMade("mkdir: x".into())));
+        assert_eq!(
+            (not_made.key, not_made.detail.as_deref()),
+            ("desktop.menu.error.parentNotMade", Some("mkdir: x"))
+        );
+        assert!(
+            words(&Problem::Add(AddError::ParentNotMade(String::new())))
+                .detail
+                .is_none()
+        );
         let exists = words(&Problem::Add(AddError::TargetExists("/w/x".into())));
         assert_eq!(exists.detail.as_deref(), Some("/w/x"));
         // Git's own sentence is shown as it is; an empty one shows nothing.

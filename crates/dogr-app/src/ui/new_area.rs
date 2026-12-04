@@ -88,6 +88,9 @@ pub(super) struct NewForm {
     busy: bool,
     /// What went wrong the last time, shown above the button.
     problem: Option<Problem>,
+    /// The typed parent folder that does not exist on the machine, while the create page asks whether to make it
+    /// ([`DogrApp::parent_question`]). `None` shows the form as usual.
+    ask_parent: Option<String>,
     /// The repository's worktrees (the open page, and the new-worktree page for its branch hint).
     trees: Trees,
     /// The repository's local branches (the new-worktree page only); `None` until they are read or when that failed.
@@ -641,13 +644,26 @@ impl DogrApp {
         menu::chosen_branch(form.picked.as_deref(), &rows).map(str::to_owned)
     }
 
-    /// The make-a-worktree button: checks what was chosen or typed, runs `git worktree add` on the machine and, when
-    /// the worktree is there, opens a shell in it as a new workspace. A new branch also remembers which branch it
-    /// started from; an existing branch has no base to remember.
+    /// The make-a-worktree button: the first try. A typed parent folder that is missing does not end in an error line:
+    /// the page asks whether to make it ([`DogrApp::ask_parent`]) and the answer starts the second try.
     ///
     /// # Parameters
     /// - `cx`: the view context.
     fn create_worktree(&mut self, cx: &mut Context<Self>) {
+        self.start_worktree(false, cx);
+    }
+
+    /// Checks what was chosen or typed, runs `git worktree add` on the machine and, when the worktree is there, opens
+    /// a shell in it as a new workspace. A new branch also remembers which branch it started from; an existing
+    /// branch has no base to remember.
+    ///
+    /// # Parameters
+    /// - `make_parent`: the owner said yes to making the typed parent folder, so the machine makes it (and what is
+    ///   missing above it) before the worktree. Never `true` on the first try: a folder is only made after the
+    ///   question.
+    /// - `cx`: the view context.
+    // TEST:menu::tests[a_missing_parent_asks_once]
+    fn start_worktree(&mut self, make_parent: bool, cx: &mut Context<Self>) {
         let Some((machine, space, MenuPage::Create)) = self.menu_state() else {
             return;
         };
@@ -659,11 +675,14 @@ impl DogrApp {
         let Some(form) = &self.new_form else {
             return;
         };
-        if form.busy {
+        // While the question shows, Enter must not start a try: only its two buttons answer.
+        if form.busy || form.ask_parent.is_some() {
             return;
         }
         let existing = form.mode == CreateMode::Existing;
         let parent = Self::text_of(&form.parent, cx);
+        // The folder as typed, kept for the question (the script call takes `parent`).
+        let typed_parent = parent.clone();
         let (branch, base) = if existing {
             // Nothing chosen yet: the button is dim and Enter does nothing.
             let Some(branch) = Self::chosen_branch(form, cx) else {
@@ -715,11 +734,15 @@ impl DogrApp {
                     } else {
                         Source::New(&base)
                     };
-                    worktree::add(&core, &asked, &top, &branch, from, &parent)
+                    worktree::add(&core, &asked, &top, &branch, from, &parent, make_parent)
                 })
                 .await;
             let _ = this.update(cx, |app, cx| match result {
                 Ok(folder) => app.open_made_worktree(machine, space, folder, started_from, cx),
+                // A missing parent is a question, not an error; after a yes it is an error like any other.
+                Err(error) if menu::asks_for_parent(&error, make_parent) => {
+                    app.ask_parent(machine, space, typed_parent, cx);
+                }
                 Err(error) => {
                     let same = move |pop: &InfoPop| {
                         matches!(pop, InfoPop::Menu { machine: m, space: s, .. } if *m == machine && *s == space)
@@ -729,6 +752,60 @@ impl DogrApp {
             });
         })
         .detach();
+    }
+
+    /// Turns the create page into the question "make this parent folder?", when the page that started the try is
+    /// still the one on show. If it was left meanwhile the plain "missing" line goes to the status line instead, as
+    /// any other late problem does ([`DogrApp::settle`]).
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's key.
+    /// - `space`: the workspace whose menu made the try.
+    /// - `parent`: the parent folder as typed.
+    /// - `cx`: the view context.
+    fn ask_parent(
+        &mut self,
+        machine: String,
+        space: String,
+        parent: String,
+        cx: &mut Context<Self>,
+    ) {
+        let on_show = matches!(
+            self.menu_state(),
+            Some((m, s, MenuPage::Create)) if m == machine && s == space
+        );
+        if !on_show {
+            let same = move |pop: &InfoPop| matches!(pop, InfoPop::Menu { machine: m, space: s, .. } if *m == machine && *s == space);
+            self.settle(same, Some(Problem::Add(AddError::ParentMissing)), cx);
+            return;
+        }
+        if let Some(form) = &mut self.new_form {
+            form.busy = false;
+            form.problem = None;
+            form.ask_parent = Some(parent);
+        }
+        cx.notify();
+    }
+
+    /// The answer to the question "make this parent folder?".
+    ///
+    /// # Parameters
+    /// - `make`: `true` for yes: the second try makes the folder. `false` for no: the form comes back with what was
+    ///   typed, so the folder can be corrected.
+    /// - `cx`: the view context.
+    fn answer_parent(&mut self, make: bool, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.new_form else {
+            return;
+        };
+        // No question open (a double click, a late click): nothing to answer.
+        if form.ask_parent.take().is_none() {
+            return;
+        }
+        if make {
+            self.start_worktree(true, cx);
+        } else {
+            cx.notify();
+        }
     }
 
     /// Opens a shell in a worktree that was just made, as a new workspace, and remembers its base branch.
@@ -1385,6 +1462,10 @@ impl DogrApp {
         let p = &self.palette;
         let empty = NewForm::default();
         let form = self.new_form.as_ref().unwrap_or(&empty);
+        // The machine said the typed parent is missing: ask before anything is made.
+        if let Some(parent) = &form.ask_parent {
+            return self.parent_question(parent, cx);
+        }
         let head = match self.gate_of(machine, space) {
             Gate::Ready { branch, .. } => Some(branch),
             _ => None,
@@ -1463,6 +1544,56 @@ impl DogrApp {
                         .label(t("manage.workspaceMenu.create"))
                         .on_click(cx.listener(|this, _, _, cx| this.create_worktree(cx))),
                 ),
+            )
+            .into_any_element()
+    }
+
+    /// The question that replaces the create page when the typed parent folder does not exist on the machine: what
+    /// is asked, the folder as typed, and the two answers.
+    ///
+    /// # Parameters
+    /// - `parent`: the parent folder as typed (data, shown as it is).
+    /// - `cx`: the view context.
+    // TEST:menu::tests[a_missing_parent_asks_once] (the rule for when it shows)
+    fn parent_question(&self, parent: &str, cx: &mut Context<Self>) -> AnyElement {
+        let p = &self.palette;
+        v_flex()
+            .gap_3()
+            .p_4()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(t("desktop.menu.parentAsk.title")),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(p.muted)
+                    .child(t("desktop.menu.parentAsk.body")),
+            )
+            // The folder is data: shown as typed, and allowed to break when it is long.
+            .child(
+                div()
+                    .min_w_0()
+                    .text_color(p.foreground)
+                    .child(parent.to_owned()),
+            )
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("parent-cancel")
+                            .outline()
+                            .label(t("common.cancel"))
+                            .on_click(cx.listener(|this, _, _, cx| this.answer_parent(false, cx))),
+                    )
+                    .child(
+                        Button::new("parent-make")
+                            .primary()
+                            .label(t("desktop.menu.parentAsk.create"))
+                            .on_click(cx.listener(|this, _, _, cx| this.answer_parent(true, cx))),
+                    ),
             )
             .into_any_element()
     }

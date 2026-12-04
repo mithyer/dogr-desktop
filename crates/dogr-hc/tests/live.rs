@@ -644,8 +644,16 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
     let parent_text = parent.to_str().unwrap();
 
     for (machine, branch) in [("", "feat/here"), ("loop", "feat/there")] {
-        let folder = worktree::add(&core, machine, top, branch, Source::New(""), parent_text)
-            .unwrap_or_else(|e| panic!("{machine:?}: {e:?}"));
+        let folder = worktree::add(
+            &core,
+            machine,
+            top,
+            branch,
+            Source::New(""),
+            parent_text,
+            false,
+        )
+        .unwrap_or_else(|e| panic!("{machine:?}: {e:?}"));
         let expected = parent.join(worktree::slug(branch));
         assert_eq!(folder, expected.to_str().unwrap());
         let trees = list_worktrees(&core, machine, top).expect("worktree list");
@@ -657,7 +665,15 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
         );
         // The same request again: the folder is there and git lists it with this branch, so it counts as done.
         assert_eq!(
-            worktree::add(&core, machine, top, branch, Source::New(""), parent_text),
+            worktree::add(
+                &core,
+                machine,
+                top,
+                branch,
+                Source::New(""),
+                parent_text,
+                false
+            ),
             Ok(folder),
             "{machine:?}: a retry after a lost answer"
         );
@@ -670,22 +686,55 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
         "feat/here",
         Source::New("main"),
         parent.join("x").to_str().unwrap(),
+        false,
     ) {
         Err(worktree::AddError::ParentMissing) => {}
         other => panic!("a missing parent: {other:?}"),
     }
+    // The same request with the permission to make the folder makes it, on both machines, and the worktree goes in.
+    for (machine, branch) in [("", "feat/made-here"), ("loop", "feat/made-there")] {
+        let made = parent.join(format!("made-{}", worktree::slug(branch)));
+        let folder = worktree::add(
+            &core,
+            machine,
+            top,
+            branch,
+            Source::New("main"),
+            made.to_str().unwrap(),
+            true,
+        )
+        .unwrap_or_else(|e| panic!("{machine:?}: a parent to make: {e:?}"));
+        assert_eq!(folder, made.join(worktree::slug(branch)).to_str().unwrap());
+        assert!(made.is_dir(), "{machine:?}: the parent was made");
+    }
     // A new branch whose name is taken is refused; the same branch as an existing one is used as it is.
     run_git(&base, &app, &["branch", "taken"]);
     assert_eq!(
-        worktree::add(&core, "", top, "taken", Source::New(""), parent_text),
+        worktree::add(&core, "", top, "taken", Source::New(""), parent_text, false),
         Err(worktree::AddError::BranchExists)
     );
-    match worktree::add(&core, "", top, "taken", Source::Existing, parent_text) {
+    match worktree::add(
+        &core,
+        "",
+        top,
+        "taken",
+        Source::Existing,
+        parent_text,
+        false,
+    ) {
         Ok(folder) => assert_eq!(folder, parent.join("taken").to_str().unwrap()),
         other => panic!("an existing branch: {other:?}"),
     }
     assert_eq!(
-        worktree::add(&core, "", top, "no-such", Source::Existing, parent_text),
+        worktree::add(
+            &core,
+            "",
+            top,
+            "no-such",
+            Source::Existing,
+            parent_text,
+            false
+        ),
         Err(worktree::AddError::BranchMissing)
     );
     // The list the page reads to tell the person before the button is pressed.
@@ -698,7 +747,8 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
             plain.to_str().unwrap(),
             "x",
             Source::New(""),
-            parent_text
+            parent_text,
+            false
         ),
         Err(worktree::AddError::NotRepository)
     );
