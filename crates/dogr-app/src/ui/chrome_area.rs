@@ -218,8 +218,23 @@ impl DogrApp {
     /// - `cx`: the view context (the click handler).
     pub(super) fn settings_gear(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = &self.palette;
+        // A newer Dogr was found: a small dot on the gear, so the person sees it without opening the settings.
+        let update_dot = matches!(
+            self.app_update,
+            Some(crate::app_update::Status::Available(_))
+        )
+        .then(|| {
+            div()
+                .absolute()
+                .top(self.ui(3.0))
+                .right(self.ui(3.0))
+                .size(self.ui(7.0))
+                .rounded_full()
+                .bg(p.accent)
+        });
         div()
             .id("open-settings")
+            .relative()
             .size(self.ui(22.0))
             .flex_none()
             .flex()
@@ -241,6 +256,7 @@ impl DogrApp {
                 this.open_settings(anchor, window, cx);
             }))
             .child(Icon::new(IconName::Settings).size_4())
+            .children(update_dot)
             .child(self.track(GEAR_KEY))
     }
 

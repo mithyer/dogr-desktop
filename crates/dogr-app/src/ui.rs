@@ -57,6 +57,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod app_update_area;
 mod choice_area;
 mod chrome_area;
 mod columns_area;
@@ -377,6 +378,10 @@ pub struct DogrApp {
     _blink_timer: Option<Task<()>>,
     /// The timer that draws the window every 30 s so that the times of the pane rows move on (see `start_age_timer`).
     _age_timer: Option<Task<()>>,
+    /// What the app knows about a newer Dogr (`ui/app_update_area.rs`); `None` on a system that has no update file.
+    app_update: Option<crate::app_update::Status>,
+    /// The timer of the automatic look for a newer Dogr (see `start_update_timer`).
+    _update_timer: Option<Task<()>>,
     /// The workspaces list shows only what needs the person (the header's bell switch). In memory only.
     only_needs: bool,
     /// The order of the urgency list while the pointer rests over it (the list holds still so a row does not move under a
@@ -624,6 +629,8 @@ impl DogrApp {
             _notify_timer: None,
             _blink_timer: None,
             _age_timer: None,
+            app_update: crate::app_update::target_name().map(|_| crate::app_update::Status::Idle),
+            _update_timer: None,
             only_needs: false,
             held: RefCell::new(Vec::new()),
             list_hover: Rc::new(Cell::new(false)),
@@ -696,6 +703,8 @@ impl DogrApp {
             // No core to show: the page that installs it (or says why the connection failed) stands in the terminal column.
             Err(why) => app.open_setup(&why),
         }
+        // The look for a newer Dogr needs no core: it runs behind the setup page too.
+        app.start_update_timer(cx);
         app
     }
 
@@ -1267,6 +1276,7 @@ impl DogrApp {
             session_name_in_use: self.session_name_in_use.clone(),
             core: self.core_versions.clone(),
             core_update: self.core_update.clone(),
+            app_update: self.app_update.clone(),
             themes: self
                 .catalog
                 .entries()
@@ -1375,6 +1385,12 @@ impl DogrApp {
             }
             SettingsEvent::Restart => self.restart(cx),
             SettingsEvent::UpdateCore => self.update_core_now(window, cx),
+            SettingsEvent::CheckUpdate => self.check_for_update(true, cx),
+            SettingsEvent::UpdateCheck(on) => {
+                self.settings.update_check = *on;
+                self.save_settings();
+            }
+            SettingsEvent::OpenRelease => self.open_release(),
         }
         self.refresh_settings(window, cx);
         cx.notify();

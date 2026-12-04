@@ -270,7 +270,8 @@ The Apple Silicon preview above is the first approved trial. The remaining work 
 6. Reuse public `mithyer/dogr-desktop-publish` for a signed release only after the private hosted test passes, then test Gatekeeper on `mb17` with a quarantined `.dmg`. Extend or replace the public preview workflow for separate signed releases after evaluating the Actions minute budget and caching.
 
 ### Phase 3: Desktop auto-update
-1. Finalize Sparkle 2 vs self-built Rust updater and implement signature-verified background/manual update + relaunch.
+0. **Step 1 built (2026-12-04): the update file and the check.** `tools/publish-macos.py` writes `update/<target>.json` on the `main` branch of the public repository after a stable release is public (never for a prerelease, never with a version that is not higher); the app reads it 30 s after the start and every 6 h and says in the settings (and with a dot on the gear) that a newer version exists, with a button that opens the release page. Nothing is downloaded or installed yet. Details, privacy note and rollback: `docs/design.md`, "Looking for a newer Dogr". The first stable release must be published before any app can see an update.
+1. Finalize Sparkle 2 vs self-built Rust updater and implement signature-verified background/manual update + relaunch (steps 2 and 3: download and check the ZIP against the file's `sha256` and the Developer ID team, then replace and relaunch with rollback).
 2. Test an end-to-end upgrade from an older signed version to a newer signed version via `dogr-desktop-publish` Releases.
 
 ### Phase 4: `dogr.dev` website update

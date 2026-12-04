@@ -1,5 +1,5 @@
-//! The settings panel: theme, language, interface text scale, terminal text size and which herdr-core (and which of
-//! its sessions) the window talks to.
+//! The settings panel: theme, language, interface text scale, terminal text size, which herdr-core (and which of
+//! its sessions) the window talks to, and the look for a newer Dogr.
 //!
 //! The panel only shows and asks. It never changes the app itself: each choice is sent to the window as a
 //! [`SettingsEvent`], which applies it, saves it and sends the new state back with [`SettingsPanel::show`]. So there
@@ -8,6 +8,7 @@
 //! Every text is a key of the shared table; file names, paths and the words of an error are shown as they are. The
 //! twelve language names are the languages' own names (data, not UI text), the same as the iOS app shows.
 // TEST:settings_panel::tests (this file)
+use crate::app_update::{Problem as AppProblem, Status as AppUpdate};
 use crate::i18n::{LANGUAGES, t, tf};
 use crate::notify::{self, Field, Rules};
 use crate::palette::Palette;
@@ -53,6 +54,12 @@ pub enum SettingsEvent {
     Restart,
     /// The person asked to update herdr-core now (`hc update`; the window starts again when it worked).
     UpdateCore,
+    /// The person asked to look for a newer Dogr now (works while the automatic look is off).
+    CheckUpdate,
+    /// The person switched the automatic look for a newer Dogr on or off.
+    UpdateCheck(bool),
+    /// The person asked to open the release page of the newer Dogr that was found.
+    OpenRelease,
 }
 
 /// Everything the panel shows. The window builds it from its own state.
@@ -68,6 +75,9 @@ pub struct PanelState {
     pub core: CoreVersions,
     /// What the "Update now" button is doing.
     pub core_update: CoreUpdate,
+    /// What the app knows about a newer Dogr (`crate::app_update`); `None` on a system that has no update file, where
+    /// the section is left out.
+    pub app_update: Option<AppUpdate>,
     /// The themes, lightest first, each with the colours drawn beside its name.
     pub themes: Vec<ThemeRow>,
     /// Theme files that could not be used.
@@ -110,6 +120,38 @@ fn core_note(upgrade: &Upgrade) -> Option<(&'static str, Option<&str>)> {
         Upgrade::Upgraded { from } => Some(("desktop.settings.core.upgraded", Some(from))),
         Upgrade::Failed { message } => Some(("desktop.settings.core.failed", Some(message))),
         Upgrade::Skipped => Some(("desktop.settings.core.skipped", None)),
+    }
+}
+
+/// The sentence of the updates section: the key of its text, the value it holds, and whether it is a failure.
+///
+/// # Parameters
+/// - `status`: what the app knows about a newer Dogr.
+///
+/// # Returns
+/// `None` while no look was made (the section then shows only its buttons).
+// TEST:settings_panel::tests[the_update_section_says_what_the_look_found]
+fn update_note(status: &AppUpdate) -> Option<(&'static str, Option<String>, bool)> {
+    match status {
+        AppUpdate::Idle => None,
+        AppUpdate::Checking => Some(("desktop.settings.update.checking", None, false)),
+        AppUpdate::UpToDate => Some(("desktop.settings.update.upToDate", None, false)),
+        AppUpdate::Available(offer) => Some((
+            "desktop.settings.update.available",
+            Some(offer.shown_version()),
+            false,
+        )),
+        AppUpdate::Failed(AppProblem::Fetch(why)) => Some((
+            "desktop.settings.update.error.fetch",
+            Some(why.clone()),
+            true,
+        )),
+        AppUpdate::Failed(AppProblem::Invalid) => {
+            Some(("desktop.settings.update.error.invalid", None, true))
+        }
+        AppUpdate::Failed(AppProblem::TooNew) => {
+            Some(("desktop.settings.update.error.tooNew", None, true))
+        }
     }
 }
 
@@ -381,6 +423,19 @@ impl SettingsPanel {
         }
         self.state = state;
         cx.notify();
+    }
+
+    /// Shows what the look for a newer Dogr found, without a new state of everything else: the look ends while the
+    /// panel is open, on a timer that has no window to hand over.
+    ///
+    /// # Parameters
+    /// - `status`: the new status (`None` leaves the section out).
+    /// - `cx`: the panel's context.
+    pub fn set_app_update(&mut self, status: Option<AppUpdate>, cx: &mut Context<Self>) {
+        if self.state.app_update != status {
+            self.state.app_update = status;
+            cx.notify();
+        }
     }
 
     /// A heading of a section.
@@ -916,6 +971,61 @@ impl Render for SettingsPanel {
                 .children(failure)
                 .children(manual_row)
         };
+        // Updates of Dogr itself: what the look at the small update file found, a button to look now, and one to open the
+        // release page when a newer version exists. Nothing is installed here (docs/design.md, "Looking for a newer Dogr").
+        let updates = state.app_update.as_ref().map(|status| {
+            let checking = *status == AppUpdate::Checking;
+            let available = matches!(status, AppUpdate::Available(_));
+            let note = update_note(status).map(|(key, value, failed)| {
+                let text = match value {
+                    Some(value) => tf(key, &[&value]),
+                    None => t(key),
+                };
+                let line = self.hint(text);
+                if failed {
+                    line.text_color(p.blocked)
+                } else if available {
+                    line.text_color(p.accent)
+                } else {
+                    line
+                }
+            });
+            v_flex()
+                .gap_1()
+                .child(self.heading(t("desktop.settings.update.title")))
+                .children(note)
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            Button::new("update-check")
+                                .outline()
+                                .disabled(checking)
+                                .label(t("desktop.settings.update.check"))
+                                .on_click(
+                                    cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::CheckUpdate)),
+                                ),
+                        )
+                        .children(available.then(|| {
+                            Button::new("update-download")
+                                .primary()
+                                .label(t("desktop.settings.update.download"))
+                                .on_click(
+                                    cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenRelease)),
+                                )
+                        })),
+                )
+                .child(
+                    Switch::new("update-auto")
+                        .checked(state.settings.update_check)
+                        .label(t("desktop.settings.update.auto"))
+                        .on_click(cx.listener(|_, checked: &bool, _, cx| {
+                            cx.emit(SettingsEvent::UpdateCheck(*checked));
+                        })),
+                )
+                .child(self.hint(t("desktop.settings.update.hint")))
+        });
         // Only the content: the pop window (`pop_window.rs`) draws the border, the background, the scroll and the arrow,
         // and closes on a click outside or Esc, so there is no "Done" button.
         v_flex()
@@ -949,6 +1059,7 @@ impl Render for SettingsPanel {
             .child(text_size)
             .child(notifications)
             .child(session)
+            .children(updates)
             .child(core)
             .children(
                 state
@@ -962,9 +1073,10 @@ impl Render for SettingsPanel {
 #[cfg(test)]
 mod tests {
     use super::{
-        ENDONYMS, PanelState, core_note, language_choices, position, restart_needed,
-        shown_session_name, shown_version,
+        AppProblem, AppUpdate, ENDONYMS, PanelState, core_note, language_choices, position,
+        restart_needed, shown_session_name, shown_version, update_note,
     };
+    use crate::app_update::Offer;
     use crate::i18n::LANGUAGES;
     use crate::session::{CoreUpdate, CoreVersions, Upgrade};
     use crate::settings::{DEFAULT_SESSION, SYSTEM_LANGUAGE, SessionKind, Settings};
@@ -981,12 +1093,48 @@ mod tests {
             session_name_in_use: name_in_use.to_owned(),
             core: CoreVersions::default(),
             core_update: CoreUpdate::default(),
+            app_update: None,
             themes: Vec::new(),
             problems: Vec::new(),
             themes_dir: None,
             config_dir: None,
             notice: None,
             shortcuts: Default::default(),
+        }
+    }
+
+    #[test]
+    fn the_update_section_says_what_the_look_found() {
+        assert_eq!(update_note(&AppUpdate::Idle), None);
+        assert_eq!(
+            update_note(&AppUpdate::Checking),
+            Some(("desktop.settings.update.checking", None, false))
+        );
+        assert_eq!(
+            update_note(&AppUpdate::UpToDate),
+            Some(("desktop.settings.update.upToDate", None, false))
+        );
+        let offer = Offer {
+            version: "0.3.0".into(),
+            tag: "v0.3.0-macos-arm64".into(),
+            commit: "a".repeat(40),
+        };
+        // The version is shown the short way, like the running one.
+        assert_eq!(
+            update_note(&AppUpdate::Available(offer)),
+            Some((
+                "desktop.settings.update.available",
+                Some("0.3".into()),
+                false
+            ))
+        );
+        // Every failure is marked as one (it is drawn red).
+        for problem in [
+            AppProblem::Fetch("no network".into()),
+            AppProblem::Invalid,
+            AppProblem::TooNew,
+        ] {
+            assert!(update_note(&AppUpdate::Failed(problem)).is_some_and(|(_, _, failed)| failed));
         }
     }
 

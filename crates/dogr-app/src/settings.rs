@@ -156,6 +156,11 @@ pub struct Settings {
     /// looks (see `dogr_hc::core_bin`). The key is left out of the file until one is chosen.
     #[serde(rename = "core", default, skip_serializing_if = "Option::is_none")]
     pub core: Option<String>,
+    /// Whether the app looks for a newer Dogr by itself (see [`crate::app_update`]): once after the start and then every
+    /// few hours, by reading one small file from GitHub. On by default; "Check now" in the settings works either way.
+    /// A file from before this setting has no key and gets the struct's default (`true`).
+    #[serde(rename = "updateCheck")]
+    pub update_check: bool,
 }
 
 impl Default for Settings {
@@ -173,6 +178,7 @@ impl Default for Settings {
             window_size: None,
             folded: crate::layout::Folded::None,
             core: None,
+            update_check: true,
         }
     }
 }
@@ -409,6 +415,18 @@ mod tests {
         assert_eq!(d.session_name, DEFAULT_SESSION);
     }
 
+    // TEST:settings[an_old_file_checks_for_updates_until_the_person_says_no]
+    #[test]
+    fn an_old_file_checks_for_updates_until_the_person_says_no() {
+        let scratch = Scratch::new("update-check");
+        // A file from before the setting: no key, so the default (on).
+        std::fs::write(scratch.0.join(FILE), r#"{ "fontSize": 14 }"#).unwrap();
+        assert!(Settings::load(&scratch.0).settings.update_check);
+        // A person's "off" is kept.
+        std::fs::write(scratch.0.join(FILE), r#"{ "updateCheck": false }"#).unwrap();
+        assert!(!Settings::load(&scratch.0).settings.update_check);
+    }
+
     // TEST:settings[a_fresh_start_has_the_built_in_buttons, an_old_file_gets_the_built_in_buttons_once]
     #[test]
     fn a_fresh_start_has_the_built_in_buttons() {
@@ -487,6 +505,8 @@ mod tests {
             }),
             folded: crate::layout::Folded::Machines,
             core: Some("/opt/herdr/bin/herdr-core".to_owned()),
+            // The opposite of the default, so the round trip proves the key is kept.
+            update_check: false,
         };
         settings.save(&scratch.0.join("deeper")).expect("save");
         let loaded = Settings::load(&scratch.0.join("deeper"));
