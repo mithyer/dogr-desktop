@@ -1525,9 +1525,32 @@ impl DogrApp {
         if let Some(parent) = &form.ask_parent {
             return self.parent_question(parent, cx);
         }
-        let head = match self.gate_of(machine, space) {
-            Gate::Ready { branch, .. } => Some(branch),
-            _ => None,
+        // The main checkout's head, and the folder a worktree goes into when the parent is left empty (the machine's
+        // `~`, with this repository's folder name): the page shows both, so nothing is made in an unknown place.
+        let (head, default_folder) = match self.gate_of(machine, space) {
+            Gate::Ready { branch, top } => (Some(branch), Some(worktree::default_parent(&top))),
+            _ => (None, None),
+        };
+        // The default folder under the parent field of both ways: a label, then the folder as data.
+        let default_line = |p: &Palette| -> AnyElement {
+            default_folder.clone().map_or_else(
+                || div().into_any_element(),
+                |folder| {
+                    h_flex()
+                        .gap_1()
+                        .text_xs()
+                        .text_color(p.muted)
+                        .child(t("desktop.menu.defaultFolder"))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(p.foreground)
+                                .child(folder),
+                        )
+                        .into_any_element()
+                },
+            )
         };
         let existing = form.mode == CreateMode::Existing;
         // The Create button of the existing-branch way waits until a branch is chosen.
@@ -1541,6 +1564,7 @@ impl DogrApp {
                 self.branch_list(form, chosen.as_deref(), cx),
                 self.labelled("manage.workspaceMenu.parent", &form.parent)
                     .into_any_element(),
+                default_line(p),
                 div()
                     .text_xs()
                     .text_color(p.muted)
@@ -1576,6 +1600,7 @@ impl DogrApp {
                 ),
                 self.labelled("manage.workspaceMenu.parent", &form.parent)
                     .into_any_element(),
+                default_line(p),
                 div()
                     .text_xs()
                     .text_color(p.muted)

@@ -2,9 +2,10 @@
 //!
 //! The rules follow Collie (`bridge/worktree-add.ts`, `worktree-folder.ts`, `worktree-branch.ts`, `worktree-base.ts`) so
 //! that a worktree made here and one made on the phone look the same: the folder is `<parent>/<slug of the branch>`,
-//! the default parent is `~/.herdr/worktrees/<name of the repository folder>`, and a branch that is created is never
-//! tracked. Names are checked here first (a refusal costs no call), then the machine runs one fixed script that gets its
-//! values as arguments, never pasted into the text.
+//! the default parent is `~/.dogr/worktrees/<name of the repository folder>` (Dogr's own place since 2026-12-04; herdr-app
+//! and Collie use `~/.herdr/worktrees`), and a branch that is created is never tracked. Names are checked here first
+//! (a refusal costs no call), then the machine runs one fixed script that gets its values as arguments, never pasted
+//! into the text.
 //!
 //! There are two ways to make one, and the person chooses ([`Source`]): a new branch started from a base
 //! (`git worktree add -b <branch> <folder> <base>`), or a branch that exists already
@@ -31,6 +32,30 @@ const PARENT_MAX: usize = 4096;
 
 /// The longest branch or base name accepted.
 const REF_MAX: usize = 200;
+
+/// The folder, as typed with `~` for the machine's home, that holds the worktree folders of every repository when the
+/// parent field is left empty. The script ([`SCRIPT`]) spells the same place as `$HOME/.dogr/worktrees`; a test keeps
+/// the two together. The create page shows it ([`default_parent`]).
+// TEST:worktree::tests[the_default_parent_is_shown_as_the_script_makes_it]
+pub const DEFAULT_PARENTS: &str = "~/.dogr/worktrees";
+
+/// The folder a worktree goes into when the parent field is left empty: [`DEFAULT_PARENTS`] and the name of the
+/// repository's folder, as the create page shows it.
+///
+/// # Parameters
+/// - `top`: the main checkout of the repository.
+///
+/// # Returns
+/// `~/.dogr/worktrees/<name of the repository folder>`; only the first part when the folder has no name.
+// TEST:worktree::tests[the_default_parent_is_shown_as_the_script_makes_it]
+pub fn default_parent(top: &str) -> String {
+    let name = crate::world::folder_name(top);
+    if name.is_empty() {
+        DEFAULT_PARENTS.to_owned()
+    } else {
+        format!("{DEFAULT_PARENTS}/{name}")
+    }
+}
 
 /// The first line of the answer: the folder the worktree has (or would have), as the machine spells it.
 const FOLDER_MARK: &str = "dogr-worktree:";
@@ -215,7 +240,7 @@ const SCRIPT: &str = r#"top=$1; branch=$2; slug=$3; base=$4; parent=$5; mode=$6;
 [ -n "$slug" ] || exit 12
 real_top=$(cd "$top" && pwd -P)
 if [ -z "$parent" ]; then
-  dir=$HOME/.herdr/worktrees/$(basename "$top")
+  dir=$HOME/.dogr/worktrees/$(basename "$top")
   mkdir -p "$dir" || exit 19
 else
   case "$parent" in
@@ -343,7 +368,7 @@ pub fn read_outcome(result: &ExecResult) -> Result<String, AddError> {
 /// - `top`: the main checkout of the repository (never a worktree folder).
 /// - `branch`: the branch's name (to make, or the existing one to use).
 /// - `from`: a new branch with its base (empty: the repository's current commit), or an existing branch.
-/// - `parent`: the parent folder; empty for `~/.herdr/worktrees/<repository folder name>`.
+/// - `parent`: the parent folder; empty for `~/.dogr/worktrees/<repository folder name>` ([`default_parent`]).
 /// - `create_parent`: whether a typed parent folder that does not exist may be made. `false` refuses it with
 ///   [`AddError::ParentMissing`] (the screen then asks the person); `true` makes it first.
 ///
@@ -396,8 +421,8 @@ pub fn add(
 #[cfg(all(test, unix))]
 mod tests {
     use super::{
-        AddError, BranchState, SCRIPT, Source, branch_state, parent_ok, read_outcome, ref_ok,
-        script_argv, slug,
+        AddError, BranchState, DEFAULT_PARENTS, SCRIPT, Source, branch_state, default_parent,
+        parent_ok, read_outcome, ref_ok, script_argv, slug,
     };
     use crate::exec::ExecResult;
     use crate::git::Worktree;
@@ -600,6 +625,18 @@ mod tests {
     }
 
     #[test]
+    fn the_default_parent_is_shown_as_the_script_makes_it() {
+        // What the page shows is what the script makes: the same place under the home folder.
+        let place = DEFAULT_PARENTS.strip_prefix("~/").expect("starts at home");
+        assert!(SCRIPT.contains(&format!("dir=$HOME/{place}/$(basename \"$top\")")));
+        assert_eq!(default_parent("/w/app"), "~/.dogr/worktrees/app");
+        // A trailing slash does not make the name empty; a folder without a name shows the root of the place only.
+        assert_eq!(default_parent("/w/app/"), "~/.dogr/worktrees/app");
+        assert_eq!(default_parent("/"), DEFAULT_PARENTS);
+        assert_eq!(default_parent(""), DEFAULT_PARENTS);
+    }
+
+    #[test]
     fn every_exit_code_has_its_error() {
         let ended = |code: i32, out: &str, err: &str| ExecResult {
             code: Some(code),
@@ -677,7 +714,7 @@ mod tests {
         let area = Area::new();
         let (_, outcome) = area.add("feat/login", "", "");
         let folder = outcome.expect("added");
-        let expected = area.home().join(".herdr/worktrees/app/feat-login");
+        let expected = area.home().join(".dogr/worktrees/app/feat-login");
         assert_eq!(Path::new(&folder), expected.canonicalize().unwrap());
         assert_eq!(branch_of(&folder), "feat/login");
     }
