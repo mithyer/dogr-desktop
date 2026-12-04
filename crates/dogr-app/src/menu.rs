@@ -150,6 +150,32 @@ pub fn branch_rows(
     free
 }
 
+/// The branches offered under the base field of the new-branch way: the local branches whose name has the typed words
+/// in it (any case). Unlike [`branch_rows`] a branch that a work tree has checked out is offered too, because a base
+/// is only where the new branch starts from; git has no objection to that.
+///
+/// # Parameters
+/// - `typed`: the words in the base field (trimmed here); empty offers every branch.
+/// - `branches`: the local branch names, in git's order ([`dogr_hc::git::list_branches`]).
+///
+/// # Returns
+/// The names to show. Empty when nothing matches, and also when the only match is the very name that is typed (the
+/// base is chosen then, there is nothing left to pick).
+// TEST:menu::tests[the_base_list_offers_the_branches_that_match_what_is_typed]
+pub fn base_choices(typed: &str, branches: &[String]) -> Vec<String> {
+    let typed = typed.trim();
+    let needle = typed.to_lowercase();
+    let shown: Vec<String> = branches
+        .iter()
+        .filter(|b| needle.is_empty() || b.to_lowercase().contains(&needle))
+        .cloned()
+        .collect();
+    if shown.len() == 1 && shown[0] == typed {
+        return Vec::new();
+    }
+    shown
+}
+
 /// The branch the "existing branch" way will use: the one that was clicked while it is still in the list, else the
 /// only one in the list that can be used (so typing a name and pressing Enter works), else none.
 ///
@@ -308,8 +334,8 @@ pub fn words(problem: &Problem) -> Words {
 #[cfg(test)]
 mod tests {
     use super::{
-        Gate, Problem, asks_for_parent, branch_rows, chosen_branch, gate, known_folders,
-        left_folders, openable, recent_closed, space_in, words,
+        Gate, Problem, asks_for_parent, base_choices, branch_rows, chosen_branch, gate,
+        known_folders, left_folders, openable, recent_closed, space_in, words,
     };
     use crate::folder::Refused;
     use dogr_hc::git::{GitFacts, Worktree};
@@ -391,6 +417,24 @@ mod tests {
             .map(|t| t.path.as_str())
             .collect();
         assert_eq!(paths, ["/w/a"]);
+    }
+
+    #[test]
+    fn the_base_list_offers_the_branches_that_match_what_is_typed() {
+        let branches: Vec<String> = ["feat/Login", "main", "main-old", "release"]
+            .map(String::from)
+            .to_vec();
+        // Nothing typed: every branch, in git's order, the checked-out ones too (a base may be any branch).
+        assert_eq!(base_choices("", &branches), branches);
+        assert_eq!(base_choices("   ", &branches), branches);
+        // Words match any case, anywhere in the name, and are trimmed.
+        assert_eq!(base_choices(" LOGIN", &branches), ["feat/Login"]);
+        assert_eq!(base_choices("main", &branches), ["main", "main-old"]);
+        // The only match being the name typed in full leaves nothing to pick.
+        assert!(base_choices("release", &branches).is_empty());
+        assert!(base_choices("zzz", &branches).is_empty());
+        // A ref that is not a local branch (a tag, a commit) finds nothing and is simply used as typed.
+        assert!(base_choices("v1.2", &branches).is_empty());
     }
 
     #[test]

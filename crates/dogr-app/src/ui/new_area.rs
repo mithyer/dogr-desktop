@@ -80,6 +80,13 @@ pub(super) struct NewForm {
     picked: Option<String>,
     /// The branch or ref the new worktree starts from (empty: the main checkout's own head).
     base: Option<Entity<InputState>>,
+    /// The list of existing branches under the base field is open ([`DogrApp::base_list`]). It opens when the base
+    /// field gets the keyboard, is clicked or is typed in, and shuts when a branch is picked or another field gets the
+    /// keyboard.
+    base_open: bool,
+    /// The branch a click put into the base field. While the field holds exactly it the list stays shut (the choice
+    /// is made), so the edit and the focus events of the click itself do not open it again.
+    base_clicked: Option<String>,
     /// The folder that will hold the new worktree's folder (empty: the default place).
     parent: Option<Entity<InputState>>,
     /// The path of the worktree to open.
@@ -217,15 +224,95 @@ impl DogrApp {
         cx.subscribe_in(
             &input,
             window,
-            |this, _, event: &InputEvent, window, cx| match event {
+            |this, input, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.submit(window, cx),
-                // The page reads the words while it draws (the branch hint, the branch list): draw again on every edit.
-                InputEvent::Change => cx.notify(),
+                // The page reads the words while it draws (the branch hint, the branch lists): draw again on every edit.
+                InputEvent::Change => {
+                    this.base_field_edited(input, cx);
+                    cx.notify();
+                }
+                InputEvent::Focus => this.input_focused(input, cx),
                 _ => {}
             },
         )
         .detach();
         input
+    }
+
+    /// An input of the page got the keyboard: the list of branches belongs to the base field, so it opens for that field
+    /// and shuts for any other. The click that picked a branch hands the keyboard back to the field; the list stays
+    /// shut then, because the choice is made.
+    ///
+    /// # Parameters
+    /// - `input`: the field that got the keyboard.
+    /// - `cx`: the view context.
+    fn input_focused(&mut self, input: &Entity<InputState>, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.new_form else {
+            return;
+        };
+        let is_base = form.base.as_ref() == Some(input);
+        let chosen = form.base_clicked.as_deref() == Some(input.read(cx).value().as_ref());
+        let open = is_base && !chosen;
+        if form.base_open != open {
+            form.base_open = open;
+            cx.notify();
+        }
+    }
+
+    /// The base field was edited: typing opens the list again (it narrows as the words grow), except for the edit
+    /// that is the text a click on a branch has just put there.
+    ///
+    /// # Parameters
+    /// - `input`: the field that changed.
+    /// - `cx`: the view context.
+    // TEST:menu::tests[the_base_list_offers_the_branches_that_match_what_is_typed] (the rows only)
+    fn base_field_edited(&mut self, input: &Entity<InputState>, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.new_form else {
+            return;
+        };
+        if form.base.as_ref() != Some(input) {
+            return;
+        }
+        if form.base_clicked.as_deref() != Some(input.read(cx).value().as_ref()) {
+            form.base_clicked = None;
+            form.base_open = true;
+        }
+    }
+
+    /// A click on a branch of the list under the base field: it is written into the field, the list shuts, and the
+    /// keyboard stays in the field (Enter then makes the worktree).
+    ///
+    /// # Parameters
+    /// - `name`: the branch.
+    /// - `window`: the window.
+    /// - `cx`: the view context.
+    fn pick_base(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.new_form else {
+            return;
+        };
+        // Order matters: the memory comes first, so the edit and focus events of the lines below see a choice made.
+        form.base_clicked = Some(name.clone());
+        form.base_open = false;
+        form.problem = None;
+        if let Some(input) = form.base.clone() {
+            input.update(cx, |state, cx| state.set_value(name, window, cx));
+            self.focus_input(&input, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// A click inside the base field opens the list again (the field may already have the keyboard, which gives no
+    /// focus event).
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    fn open_base_list(&mut self, cx: &mut Context<Self>) {
+        if let Some(form) = &mut self.new_form
+            && !form.base_open
+        {
+            form.base_open = true;
+            cx.notify();
+        }
     }
 
     /// Gives the keyboard to an input.
@@ -1511,6 +1598,77 @@ impl DogrApp {
             .into_any_element()
     }
 
+    /// The branches under the base field, as a small list to click: the local branches the typed words keep. Nothing
+    /// is drawn while the list is shut, while the branches are not read, or when nothing is left to pick.
+    ///
+    /// # Parameters
+    /// - `form`: the page's state (its branches, once read, and whether the list is open).
+    /// - `cx`: the view context.
+    // TEST:menu::tests[the_base_list_offers_the_branches_that_match_what_is_typed] (the rows)
+    fn base_list(&self, form: &NewForm, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !form.base_open {
+            return None;
+        }
+        let branches = form.branches.as_ref()?;
+        let rows = menu::base_choices(&Self::text_of(&form.base, cx), branches);
+        if rows.is_empty() {
+            return None;
+        }
+        let p = &self.palette;
+        let hover = p.hover;
+        let rows =
+            rows.into_iter().enumerate().map(|(i, name)| {
+                let pick = name.clone();
+                div()
+                    .id(("base-row", i))
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.pick_base(pick.clone(), window, cx)
+                    }))
+                    .child(div().text_sm().min_w_0().truncate().child(name))
+            });
+        Some(
+            v_flex()
+                .id("base-list")
+                .max_h(px(160.0))
+                .overflow_y_scroll()
+                .border_1()
+                .border_color(p.border)
+                .rounded_md()
+                .children(rows)
+                .into_any_element(),
+        )
+    }
+
+    /// The base field of the new-branch way: its label, the input, and under it the list of existing branches while that
+    /// is open. A click inside the input opens the list (caught before the input uses it, so the input keeps working).
+    ///
+    /// # Parameters
+    /// - `form`: the page's state.
+    /// - `cx`: the view context.
+    fn base_field(&self, form: &NewForm, cx: &mut Context<Self>) -> Div {
+        let list = self.base_list(form, cx);
+        v_flex()
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(self.palette.muted)
+                    .child(t("manage.workspaceMenu.base")),
+            )
+            .children(form.base.as_ref().map(|input| {
+                div()
+                    .id("base-field")
+                    .capture_any_mouse_down(cx.listener(|this, _, _, cx| this.open_base_list(cx)))
+                    .child(Input::new(input))
+            }))
+            .children(list)
+    }
+
     /// The form that makes a worktree: a strip that chooses the way, then that way's fields.
     ///
     /// # Parameters
@@ -1577,8 +1735,7 @@ impl DogrApp {
                     .into_any_element(),
                 self.branch_hint(form, cx)
                     .map_or_else(|| div().into_any_element(), IntoElement::into_any_element),
-                self.labelled("manage.workspaceMenu.base", &form.base)
-                    .into_any_element(),
+                self.base_field(form, cx).into_any_element(),
                 head.map_or_else(
                     || div().into_any_element(),
                     |branch| {
