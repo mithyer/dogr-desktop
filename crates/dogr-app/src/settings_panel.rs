@@ -8,6 +8,7 @@
 //! Every text is a key of the shared table; file names, paths and the words of an error are shown as they are. The
 //! twelve language names are the languages' own names (data, not UI text), the same as the iOS app shows.
 // TEST:settings_panel::tests (this file)
+use crate::app_install::{Install, Problem as InstallProblem, Step as InstallStep};
 use crate::app_update::{Problem as AppProblem, Status as AppUpdate};
 use crate::i18n::{LANGUAGES, t, tf};
 use crate::notify::{self, Field, Rules};
@@ -60,6 +61,10 @@ pub enum SettingsEvent {
     UpdateCheck(bool),
     /// The person asked to open the release page of the newer Dogr that was found.
     OpenRelease,
+    /// The person asked to install the newer Dogr that was found: download it, check it and keep it ready.
+    InstallUpdate,
+    /// The person asked to finish the install now: replace the app and start it again.
+    FinishUpdate,
 }
 
 /// Everything the panel shows. The window builds it from its own state.
@@ -78,6 +83,11 @@ pub struct PanelState {
     /// What the app knows about a newer Dogr (`crate::app_update`); `None` on a system that has no update file, where
     /// the section is left out.
     pub app_update: Option<AppUpdate>,
+    /// What the install of the newer Dogr is doing; `None` while nothing was started.
+    pub app_install: Option<Install>,
+    /// Whether this copy can replace itself (it runs from an app folder); without it the section offers the release
+    /// page only.
+    pub can_install: bool,
     /// The themes, lightest first, each with the colours drawn beside its name.
     pub themes: Vec<ThemeRow>,
     /// Theme files that could not be used.
@@ -131,7 +141,7 @@ fn core_note(upgrade: &Upgrade) -> Option<(&'static str, Option<&str>)> {
 /// # Returns
 /// `None` while no look was made (the section then shows only its buttons).
 // TEST:settings_panel::tests[the_update_section_says_what_the_look_found]
-fn update_note(status: &AppUpdate) -> Option<(&'static str, Option<String>, bool)> {
+pub(crate) fn update_note(status: &AppUpdate) -> Option<(&'static str, Option<String>, bool)> {
     match status {
         AppUpdate::Idle => None,
         AppUpdate::Checking => Some(("desktop.settings.update.checking", None, false)),
@@ -152,6 +162,54 @@ fn update_note(status: &AppUpdate) -> Option<(&'static str, Option<String>, bool
         AppUpdate::Failed(AppProblem::TooNew) => {
             Some(("desktop.settings.update.error.tooNew", None, true))
         }
+    }
+}
+
+/// The sentence of the updates section while an install runs, waits or has failed: the key of its text, the value it
+/// holds, and whether it is a failure. It takes the place of [`update_note`].
+///
+/// # Parameters
+/// - `install`: what the install is doing.
+// TEST:settings_panel::tests[the_install_says_what_it_is_doing]
+pub(crate) fn install_note(install: &Install) -> (&'static str, Option<String>, bool) {
+    match install {
+        Install::Working(InstallStep::Downloading, version) => (
+            "desktop.settings.update.working.download",
+            Some(crate::about::short_version(version)),
+            false,
+        ),
+        Install::Working(InstallStep::Checking, version) => (
+            "desktop.settings.update.working.check",
+            Some(crate::about::short_version(version)),
+            false,
+        ),
+        Install::Ready(staged) => (
+            "desktop.settings.update.ready",
+            Some(crate::about::short_version(&staged.version)),
+            false,
+        ),
+        Install::Failed(InstallProblem::Download(why)) => (
+            "desktop.settings.update.error.download",
+            Some(why.clone()),
+            true,
+        ),
+        Install::Failed(InstallProblem::Damaged) => {
+            ("desktop.settings.update.error.damaged", None, true)
+        }
+        Install::Failed(InstallProblem::Unpack) => {
+            ("desktop.settings.update.error.unpack", None, true)
+        }
+        Install::Failed(InstallProblem::NotTrusted) => {
+            ("desktop.settings.update.error.untrusted", None, true)
+        }
+        Install::Failed(InstallProblem::NotHere) => {
+            ("desktop.settings.update.error.notHere", None, true)
+        }
+        Install::Failed(InstallProblem::Swap(why)) => (
+            "desktop.settings.update.error.swap",
+            Some(why.clone()),
+            true,
+        ),
     }
 }
 
@@ -434,6 +492,18 @@ impl SettingsPanel {
     pub fn set_app_update(&mut self, status: Option<AppUpdate>, cx: &mut Context<Self>) {
         if self.state.app_update != status {
             self.state.app_update = status;
+            cx.notify();
+        }
+    }
+
+    /// Shows what the install of a newer Dogr is doing, like [`SettingsPanel::set_app_update`].
+    ///
+    /// # Parameters
+    /// - `install`: the new state (`None` when nothing runs).
+    /// - `cx`: the panel's context.
+    pub fn set_app_install(&mut self, install: Option<Install>, cx: &mut Context<Self>) {
+        if self.state.app_install != install {
+            self.state.app_install = install;
             cx.notify();
         }
     }
@@ -971,12 +1041,21 @@ impl Render for SettingsPanel {
                 .children(failure)
                 .children(manual_row)
         };
-        // Updates of Dogr itself: what the look at the small update file found, a button to look now, and one to open the
-        // release page when a newer version exists. Nothing is installed here (docs/design.md, "Looking for a newer Dogr").
+        // Updates of Dogr itself: what the look at the small update file found, and what the install does. The buttons: look
+        // now, install (download, check, keep ready), restart to finish, and the release page for doing it by hand.
+        // (docs/design.md, "Looking for a newer Dogr" and "Installing a newer Dogr")
         let updates = state.app_update.as_ref().map(|status| {
             let checking = *status == AppUpdate::Checking;
             let available = matches!(status, AppUpdate::Available(_));
-            let note = update_note(status).map(|(key, value, failed)| {
+            let install = state.app_install.as_ref();
+            let working = matches!(install, Some(Install::Working(..)));
+            let ready = matches!(install, Some(Install::Ready(_)));
+            // An install in progress, waiting or failed speaks instead of the look.
+            let note = match install {
+                Some(install) => Some(install_note(install)),
+                None => update_note(status),
+            }
+            .map(|(key, value, failed)| {
                 let text = match value {
                     Some(value) => tf(key, &[&value]),
                     None => t(key),
@@ -984,14 +1063,14 @@ impl Render for SettingsPanel {
                 let line = self.hint(text);
                 if failed {
                     line.text_color(p.blocked)
-                } else if available {
+                } else if available || ready {
                     line.text_color(p.accent)
                 } else {
                     line
                 }
             });
             v_flex()
-                .gap_1()
+                .gap_2()
                 .child(self.heading(t("desktop.settings.update.title")))
                 .children(note)
                 .child(
@@ -1001,16 +1080,35 @@ impl Render for SettingsPanel {
                         .child(
                             Button::new("update-check")
                                 .outline()
-                                .disabled(checking)
+                                .disabled(checking || working)
                                 .label(t("desktop.settings.update.check"))
                                 .on_click(
                                     cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::CheckUpdate)),
                                 ),
                         )
-                        .children(available.then(|| {
-                            Button::new("update-download")
+                        // Install: only for a copy that can replace itself, and not while one is running or ready.
+                        .children((available && state.can_install && !working && !ready).then(
+                            || {
+                                Button::new("update-install")
+                                    .primary()
+                                    .label(t("desktop.settings.update.install"))
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(SettingsEvent::InstallUpdate)
+                                    }))
+                            },
+                        ))
+                        .children(ready.then(|| {
+                            Button::new("update-restart")
                                 .primary()
-                                .label(t("desktop.settings.update.download"))
+                                .label(t("desktop.settings.restart.action"))
+                                .on_click(
+                                    cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::FinishUpdate)),
+                                )
+                        }))
+                        .children(available.then(|| {
+                            Button::new("update-page")
+                                .outline()
+                                .label(t("desktop.settings.update.page"))
                                 .on_click(
                                     cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenRelease)),
                                 )
@@ -1073,10 +1171,11 @@ impl Render for SettingsPanel {
 #[cfg(test)]
 mod tests {
     use super::{
-        AppProblem, AppUpdate, ENDONYMS, PanelState, core_note, language_choices, position,
-        restart_needed, shown_session_name, shown_version, update_note,
+        AppProblem, AppUpdate, ENDONYMS, Install, InstallProblem, InstallStep, PanelState,
+        core_note, install_note, language_choices, position, restart_needed, shown_session_name,
+        shown_version, update_note,
     };
-    use crate::app_update::Offer;
+    use crate::app_update::{Asset, Offer};
     use crate::i18n::LANGUAGES;
     use crate::session::{CoreUpdate, CoreVersions, Upgrade};
     use crate::settings::{DEFAULT_SESSION, SYSTEM_LANGUAGE, SessionKind, Settings};
@@ -1094,6 +1193,8 @@ mod tests {
             core: CoreVersions::default(),
             core_update: CoreUpdate::default(),
             app_update: None,
+            app_install: None,
+            can_install: false,
             themes: Vec::new(),
             problems: Vec::new(),
             themes_dir: None,
@@ -1118,6 +1219,11 @@ mod tests {
             version: "0.3.0".into(),
             tag: "v0.3.0-macos-arm64".into(),
             commit: "a".repeat(40),
+            zip: Asset {
+                name: "Dogr-0.3.0-aaaaaaaa-arm64.zip".into(),
+                size: 1,
+                sha256: "b".repeat(64),
+            },
         };
         // The version is shown the short way, like the running one.
         assert_eq!(
@@ -1136,6 +1242,57 @@ mod tests {
         ] {
             assert!(update_note(&AppUpdate::Failed(problem)).is_some_and(|(_, _, failed)| failed));
         }
+    }
+
+    #[test]
+    fn the_install_says_what_it_is_doing() {
+        use std::path::PathBuf;
+        // Working: the step and the version in the short form, not drawn as a failure.
+        assert_eq!(
+            install_note(&Install::Working(InstallStep::Downloading, "0.3.0".into())),
+            (
+                "desktop.settings.update.working.download",
+                Some("0.3".into()),
+                false
+            )
+        );
+        assert_eq!(
+            install_note(&Install::Working(InstallStep::Checking, "0.3.0".into())),
+            (
+                "desktop.settings.update.working.check",
+                Some("0.3".into()),
+                false
+            )
+        );
+        let staged = crate::app_install::Staged {
+            bundle: PathBuf::from("/Applications/Dogr.app"),
+            staging: PathBuf::from("/Applications/.Dogr-update-0.3.0"),
+            app: PathBuf::from("/Applications/.Dogr-update-0.3.0/Dogr.app"),
+            version: "0.3.0".into(),
+        };
+        assert_eq!(
+            install_note(&Install::Ready(staged)),
+            ("desktop.settings.update.ready", Some("0.3".into()), false)
+        );
+        // Every failure has its own text and is drawn as one; the ones that carry a reason hold it.
+        let failures = [
+            (InstallProblem::Download("curl: (22)".into()), true),
+            (InstallProblem::Damaged, false),
+            (InstallProblem::Unpack, false),
+            (InstallProblem::NotTrusted, false),
+            (InstallProblem::NotHere, false),
+            (InstallProblem::Swap("denied".into()), true),
+        ];
+        let mut keys = Vec::new();
+        for (problem, has_reason) in failures {
+            let (key, value, failed) = install_note(&Install::Failed(problem));
+            assert!(failed, "{key}");
+            assert_eq!(value.is_some(), has_reason, "{key}");
+            keys.push(key);
+        }
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), 6, "each failure has a text of its own");
     }
 
     #[test]

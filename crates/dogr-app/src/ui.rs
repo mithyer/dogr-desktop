@@ -380,6 +380,13 @@ pub struct DogrApp {
     _age_timer: Option<Task<()>>,
     /// What the app knows about a newer Dogr (`ui/app_update_area.rs`); `None` on a system that has no update file.
     app_update: Option<crate::app_update::Status>,
+    /// What the install of a newer Dogr is doing (`ui/app_update_area.rs`); `None` until the person starts one.
+    app_install: Option<crate::app_install::Install>,
+    /// Whether this copy can replace itself (it runs from an app folder); found once at the start.
+    can_install: bool,
+    /// The version whose reminder in the window's bottom right corner the person closed (in memory only: the reminder
+    /// comes back at the next start while the version is still newer).
+    update_dismissed: Option<String>,
     /// The timer of the automatic look for a newer Dogr (see `start_update_timer`).
     _update_timer: Option<Task<()>>,
     /// The workspaces list shows only what needs the person (the header's bell switch). In memory only.
@@ -630,6 +637,9 @@ impl DogrApp {
             _blink_timer: None,
             _age_timer: None,
             app_update: crate::app_update::target_name().map(|_| crate::app_update::Status::Idle),
+            app_install: None,
+            can_install: Self::running_bundle().is_some(),
+            update_dismissed: None,
             _update_timer: None,
             only_needs: false,
             held: RefCell::new(Vec::new()),
@@ -1277,6 +1287,8 @@ impl DogrApp {
             core: self.core_versions.clone(),
             core_update: self.core_update.clone(),
             app_update: self.app_update.clone(),
+            app_install: self.app_install.clone(),
+            can_install: self.can_install,
             themes: self
                 .catalog
                 .entries()
@@ -1391,6 +1403,8 @@ impl DogrApp {
                 self.save_settings();
             }
             SettingsEvent::OpenRelease => self.open_release(),
+            SettingsEvent::InstallUpdate => self.install_update(cx),
+            SettingsEvent::FinishUpdate => self.finish_update(cx),
         }
         self.refresh_settings(window, cx);
         cx.notify();
@@ -2734,6 +2748,7 @@ impl Render for DogrApp {
             .child(self.columns_view(&columns, window, cx))
             .children(self.preview_view(window, cx))
             .children(self.swap_hint())
+            .children(self.update_toast(cx))
             .children(self.hover_hint())
             .children(self.pop_window(cx))
     }

@@ -3,12 +3,15 @@
 //! The first step of the in-app update (docs/design.md, "Looking for a newer Dogr"). The publisher
 //! (`tools/publish-macos.py`) writes `update/<target>.json` to the public release repository after a stable release is
 //! public (the file says which version is the newest one for one kind of Mac). The app reads that one file with the
-//! system `curl`, compares the version with its own and tells the person; the person then opens the release page. Nothing
-//! is downloaded or installed here.
+//! system `curl`, compares the version with its own and tells the person; the person then opens the release page or
+//! lets the app install it (`crate::app_install` downloads, checks and swaps the app).
 //!
-//! What the app trusts: only the version, the tag and the commit of the file, and only in a fixed shape. The address of
-//! the release page is built from [`REPOSITORY`] and the tag, never read from the file, so a damaged or altered file
-//! cannot send the person to another site. This module is plain data and text plus one `curl` call (no GPUI).
+//! What the app trusts: only the version, the tag, the commit and the package's name, size and checksum of the file, and
+//! only in a fixed shape. The addresses of the release page and of the package are built from [`REPOSITORY`], the tag
+//! and the checked name, never read from the file, so a damaged or altered file cannot send the person to another site.
+//! The checksum only tells a damaged download from a whole one: what makes a package trusted is its Developer ID
+//! signature, which `crate::app_install` checks after the download. This module is plain data and text plus one `curl`
+//! call (no GPUI).
 // TEST:app_update::tests (this file); the file the publisher writes: tools/test-publish-macos.py[PublishTests]
 
 use serde::Deserialize;
@@ -36,6 +39,9 @@ const FETCH_SECONDS: &str = "15";
 /// The most bytes the update file may have (it is a few hundred bytes); a longer answer is not an update file.
 const FEED_MAX_BYTES: usize = 16 * 1024;
 
+/// The most bytes the package may have (the zip is a few tens of megabytes); the feed's size is checked against this.
+pub const PACKAGE_MAX_BYTES: u64 = 512 * 1024 * 1024;
+
 /// The environment variable that points the app at another update file (an address or a `file://` path), for tests and
 /// for a mirror. The release page address does not follow it.
 pub const FEED_OVERRIDE: &str = "DOGR_UPDATE_FEED";
@@ -49,6 +55,19 @@ pub struct Offer {
     pub tag: String,
     /// The full source commit of the release (40 lowercase hexadecimal characters).
     pub commit: String,
+    /// The package (the ZIP of the app) the install downloads.
+    pub zip: Asset,
+}
+
+/// One file of the release, as the update file describes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asset {
+    /// The file name on the release page (checked: `Dogr-` start, `.zip` end, plain characters, no path).
+    pub name: String,
+    /// The size in bytes (1 up to [`PACKAGE_MAX_BYTES`]).
+    pub size: u64,
+    /// The SHA-256 as 64 lowercase hexadecimal characters.
+    pub sha256: String,
 }
 
 impl Offer {
@@ -65,6 +84,28 @@ impl Offer {
     // TEST:app_update::tests[the_release_page_comes_from_the_tag_and_not_from_the_file]
     pub fn release_url(&self) -> String {
         format!("https://github.com/{REPOSITORY}/releases/tag/{}", self.tag)
+    }
+
+    /// The address of the package, built from the fixed repository, the checked tag and the checked file name.
+    ///
+    /// # Parameters
+    /// - `base`: another folder address to take the file from instead of the release (tests only: the caller passes
+    ///   it in debug builds alone), or `None`.
+    ///
+    /// # Returns
+    /// For example `https://github.com/mithyer/dogr-desktop-publish/releases/download/v0.3.0-macos-arm64/Dogr-0.3-1a2b3c4d-arm64.zip`.
+    // TEST:app_update::tests[the_package_address_comes_from_the_tag_and_the_name]
+    pub fn package_url(&self, base: Option<&str>) -> String {
+        match base
+            .map(|b| b.trim_end_matches('/'))
+            .filter(|b| !b.is_empty())
+        {
+            Some(base) => format!("{base}/{}", self.zip.name),
+            None => format!(
+                "https://github.com/{REPOSITORY}/releases/download/{}/{}",
+                self.tag, self.zip.name
+            ),
+        }
     }
 }
 
@@ -181,6 +222,19 @@ struct RawFeed {
     tag: String,
     /// Its source commit.
     commit: String,
+    /// The package of the release.
+    zip: RawAsset,
+}
+
+/// A file of the release as the update file writes it (`name`, `size`, `sha256`).
+#[derive(Deserialize)]
+struct RawAsset {
+    /// The file name.
+    name: String,
+    /// The size in bytes.
+    size: u64,
+    /// The SHA-256 in hexadecimal.
+    sha256: String,
 }
 
 /// Tells whether a tag is safe to put into the release page address.
@@ -195,6 +249,29 @@ fn tag_ok(tag: &str) -> bool {
         && tag.len() <= 128
         && !tag.contains("..")
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
+/// Tells whether the package the file describes can be used: a plain file name, a size that fits and a checksum that
+/// is a SHA-256.
+///
+/// # Parameters
+/// - `asset`: the package entry of the update file.
+// TEST:app_update::tests[a_feed_with_a_bad_package_is_invalid]
+fn asset_ok(asset: &RawAsset) -> bool {
+    let name_ok = asset.name.len() <= 128
+        && asset.name.starts_with("Dogr-")
+        && asset.name.ends_with(".zip")
+        && !asset.name.contains("..")
+        && asset
+            .name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    let hash_ok = asset.sha256.len() == 64
+        && asset
+            .sha256
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    name_ok && hash_ok && (1..=PACKAGE_MAX_BYTES).contains(&asset.size)
 }
 
 /// Reads the update file.
@@ -232,6 +309,7 @@ pub fn parse_feed(text: &str, target: &str) -> Result<Offer, Problem> {
         || parse_version(&raw.version).is_none()
         || !tag_ok(&raw.tag)
         || !commit_ok
+        || !asset_ok(&raw.zip)
     {
         return Err(Problem::Invalid);
     }
@@ -239,6 +317,11 @@ pub fn parse_feed(text: &str, target: &str) -> Result<Offer, Problem> {
         version: raw.version,
         tag: raw.tag,
         commit: raw.commit,
+        zip: Asset {
+            name: raw.zip.name,
+            size: raw.zip.size,
+            sha256: raw.zip.sha256,
+        },
     })
 }
 
@@ -286,7 +369,7 @@ pub fn after_check(before: &Status, found: Status, manual: bool) -> Status {
 /// # Parameters
 /// - `said`: the program's error output.
 // TEST:app_update::tests[the_last_line_curl_said_is_kept_short]
-fn last_line(said: &str) -> String {
+pub(crate) fn last_line(said: &str) -> String {
     let line = said
         .lines()
         .rev()
@@ -356,8 +439,9 @@ mod tests {
     /// A good update file for the `macos-arm64` target at the given version.
     fn feed(version: &str) -> String {
         format!(
-            r#"{{"schema":1,"target":"macos-arm64","version":"{version}","tag":"v{version}-macos-arm64","commit":"{}","published":"2026-12-04T10:00:00Z","zip":{{"name":"a.zip","size":1,"sha256":"00"}}}}"#,
-            "a".repeat(40)
+            r#"{{"schema":1,"target":"macos-arm64","version":"{version}","tag":"v{version}-macos-arm64","commit":"{}","published":"2026-12-04T10:00:00Z","zip":{{"name":"Dogr-{version}-aaaaaaaa-arm64.zip","size":1234567,"sha256":"{}"}}}}"#,
+            "a".repeat(40),
+            "b".repeat(64)
         )
     }
 
@@ -400,6 +484,60 @@ mod tests {
         assert_eq!(offer.version, "0.3.0");
         assert_eq!(offer.tag, "v0.3.0-macos-arm64");
         assert_eq!(offer.commit, "a".repeat(40));
+        assert_eq!(offer.zip.name, "Dogr-0.3.0-aaaaaaaa-arm64.zip");
+        assert_eq!(offer.zip.size, 1_234_567);
+        assert_eq!(offer.zip.sha256, "b".repeat(64));
+    }
+
+    #[test]
+    fn a_feed_with_a_bad_package_is_invalid() {
+        let good = feed("0.3.0");
+        let name = "Dogr-0.3.0-aaaaaaaa-arm64.zip";
+        for bad in [
+            // A path, another start or end, a hidden folder climb, a space.
+            good.replace(name, "../Dogr-x.zip"),
+            good.replace(name, "sub/Dogr-x.zip"),
+            good.replace(name, "Other-0.3.0.zip"),
+            good.replace(name, "Dogr-0.3.0.dmg"),
+            good.replace(name, "Dogr-0..3.zip"),
+            good.replace(name, "Dogr 0.3.zip"),
+            // A size of nothing, or larger than a package can be.
+            good.replace("1234567", "0"),
+            good.replace("1234567", "999999999999"),
+            // A checksum of the wrong length, upper case or not hexadecimal.
+            good.replace(&"b".repeat(64), &"b".repeat(63)),
+            good.replace(&"b".repeat(64), &"B".repeat(64)),
+            good.replace(&"b".repeat(64), &"g".repeat(64)),
+            // No package at all.
+            good.replace(
+                &format!(
+                    r#","zip":{{"name":"{name}","size":1234567,"sha256":"{}"}}"#,
+                    "b".repeat(64)
+                ),
+                "",
+            ),
+        ] {
+            assert_eq!(
+                parse_feed(&bad, "macos-arm64"),
+                Err(Problem::Invalid),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_package_address_comes_from_the_tag_and_the_name() {
+        let offer = parse_feed(&feed("0.3.0"), "macos-arm64").expect("offer");
+        assert_eq!(
+            offer.package_url(None),
+            "https://github.com/mithyer/dogr-desktop-publish/releases/download/v0.3.0-macos-arm64/Dogr-0.3.0-aaaaaaaa-arm64.zip"
+        );
+        // A folder replaces the release (tests); an empty one changes nothing.
+        assert_eq!(
+            offer.package_url(Some("file:///tmp/x/")),
+            "file:///tmp/x/Dogr-0.3.0-aaaaaaaa-arm64.zip"
+        );
+        assert_eq!(offer.package_url(Some("")), offer.package_url(None));
     }
 
     #[test]

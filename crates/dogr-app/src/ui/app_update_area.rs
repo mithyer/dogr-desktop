@@ -3,9 +3,18 @@
 //! The rules are in `crate::app_update` (plain data, tested on its own). This file only wires them to the window: it
 //! asks the app update module to read the small update file off the window's thread, keeps the answer in
 //! `DogrApp::app_update`, hands it to the settings panel when that is open, and draws a dot on the gear (see
-//! `chrome_area.rs`) when a newer version exists. Nothing is downloaded or installed.
+//! `chrome_area.rs`) when a newer version exists.
+//!
+//! The install (docs/design.md, "Installing a newer Dogr") is wired here too: "Update now" downloads and checks the new
+//! app off the window's thread (`crate::app_install::fetch`, then `check`) and keeps the result in
+//! `DogrApp::app_install`; "Restart now" swaps the app and starts it again (`crate::app_install::finish`).
+//!
+//! The reminder in the bottom right corner of the window ([`DogrApp::update_toast`]) is drawn here; what it says and
+//! which buttons it has is decided by `crate::update_toast` (plain data, tested on its own).
 use super::*;
+use crate::app_install::{self, Install, Step};
 use crate::app_update::{self, Status};
+use crate::update_toast::{self, Action};
 
 impl DogrApp {
     /// Starts the timer of the automatic look: the first one [`app_update::FIRST_CHECK_DELAY`] after the start (the start
@@ -16,6 +25,13 @@ impl DogrApp {
     pub(super) fn start_update_timer(&mut self, cx: &mut Context<Self>) {
         if app_update::target_name().is_none() {
             return;
+        }
+        // What an earlier run of the install left (an unpacked package nobody finished) goes now, before a new one starts.
+        if let Some(bundle) = Self::running_bundle() {
+            let work = app_install::work_dir(self.config_dir.as_deref());
+            cx.background_executor()
+                .spawn(async move { app_install::clean_up(&bundle, &work) })
+                .detach();
         }
         self._update_timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -90,5 +106,236 @@ impl DogrApp {
         if let Some(Status::Available(offer)) = &self.app_update {
             dogr_term::links::open(&dogr_term::links::Target::Url(offer.release_url()));
         }
+    }
+
+    /// The update reminder in the bottom right corner of the window: the sentence of the settings page (a newer Dogr, the
+    /// progress of the install, "ready", or why it failed) with the buttons that fit ("Update now", "Restart now", the
+    /// release page) and a close button that silences it for that version until the next start.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context (the click handlers).
+    ///
+    /// # Returns
+    /// The reminder; `None` when no newer version is known or the person closed it.
+    // TEST:update_toast::tests (what shows and which buttons); the drawing is checked in a real window
+    pub(super) fn update_toast(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let toast = update_toast::plan(
+            self.app_update.as_ref(),
+            self.app_install.as_ref(),
+            self.can_install,
+            self.update_dismissed.as_deref(),
+        )?;
+        let p = &self.palette;
+        let (key, value, failed) = toast.note;
+        let text = match value {
+            Some(value) => tf(key, &[&value]),
+            None => t(key),
+        };
+        let version = toast.version;
+        let mut buttons = h_flex().gap_2().items_center();
+        for action in toast.actions {
+            buttons = match action {
+                Action::Install => buttons.child(
+                    Button::new("toast-update-install")
+                        .primary()
+                        .small()
+                        .label(t("desktop.settings.update.install"))
+                        .on_click(cx.listener(|this, _, _, cx| this.install_update(cx))),
+                ),
+                Action::Restart => buttons.child(
+                    Button::new("toast-update-restart")
+                        .primary()
+                        .small()
+                        .label(t("desktop.settings.restart.action"))
+                        .on_click(cx.listener(|this, _, _, cx| this.finish_update(cx))),
+                ),
+                Action::Page => buttons.child(
+                    Button::new("toast-update-page")
+                        .outline()
+                        .small()
+                        .label(t("desktop.settings.update.page"))
+                        .on_click(cx.listener(|this, _, _, _| this.open_release())),
+                ),
+                // The close button is the small cross in the corner of the card, drawn below, not a button of the row.
+                Action::Close => buttons,
+            };
+        }
+        let close_id = "toast-update-close";
+        let close = div()
+            .id(close_id)
+            .size(self.ui(20.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_sm()
+            .text_color(p.muted)
+            .hover(|s| s.bg(p.hover).text_color(p.foreground))
+            .cursor_pointer()
+            .tip(self, cx, close_id, t("common.close"))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.update_dismissed = Some(version.clone());
+                cx.notify();
+            }))
+            .child(Icon::new(IconName::Close).size_3p5());
+        let line = div()
+            .flex_1()
+            .min_w_0()
+            .text_color(if failed { p.blocked } else { p.foreground })
+            .child(text);
+        Some(
+            div()
+                .id("update-toast")
+                .absolute()
+                .bottom(self.ui(16.0))
+                .right(self.ui(16.0))
+                .w(self.ui(320.0))
+                .max_w_full()
+                .p_3()
+                .gap_2()
+                .flex()
+                .flex_col()
+                .rounded_md()
+                .border_1()
+                .border_color(p.border)
+                .bg(p.chrome)
+                .shadow_lg()
+                // The card takes the clicks on it; the window below must not get them (it would end a swap's wait, and so on).
+                .occlude()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_start()
+                        .child(
+                            div()
+                                .mt(self.ui(5.0))
+                                .size(self.ui(7.0))
+                                .flex_none()
+                                .rounded_full()
+                                .bg(if failed { p.blocked } else { p.accent }),
+                        )
+                        .child(line)
+                        .child(close),
+                )
+                .child(buttons)
+                .into_any_element(),
+        )
+    }
+
+    /// The app folder this copy runs from, when it can replace itself.
+    ///
+    /// # Returns
+    /// `.../Dogr.app`; `None` for a run from a build folder (`cargo run`) or an unknown path.
+    pub(super) fn running_bundle() -> Option<std::path::PathBuf> {
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| app_install::running_bundle(&exe))
+    }
+
+    /// Keeps a new install state, hands it to the settings panel when that is open and draws the window again.
+    ///
+    /// # Parameters
+    /// - `install`: the new state.
+    /// - `cx`: the view context.
+    fn set_app_install(&mut self, install: Option<Install>, cx: &mut Context<Self>) {
+        // An answer that needs the person (ready to restart, or failed) must not stay hidden behind an old "close".
+        if matches!(install, Some(Install::Ready(_) | Install::Failed(_))) {
+            self.update_dismissed = None;
+        }
+        self.app_install = install.clone();
+        if let Some(panel) = &self.settings_panel {
+            panel.update(cx, |panel, cx| panel.set_app_install(install, cx));
+        }
+        cx.notify();
+    }
+
+    /// Downloads the newer Dogr and checks it: "Update now". Both steps run off the window's thread; the panel shows
+    /// which one. The result waits for "Restart now" ([`DogrApp::finish_update`]); the installed app is not touched.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    // TEST:app_install::tests (the steps); the wiring is checked in a real window
+    pub(super) fn install_update(&mut self, cx: &mut Context<Self>) {
+        let Some(Status::Available(offer)) = self.app_update.clone() else {
+            return;
+        };
+        // One install at a time, and not again while a checked package waits.
+        if matches!(
+            self.app_install,
+            Some(Install::Working(..) | Install::Ready(_))
+        ) {
+            return;
+        }
+        let Some(bundle) = Self::running_bundle() else {
+            self.set_app_install(Some(Install::Failed(app_install::Problem::NotHere)), cx);
+            return;
+        };
+        // Pressing "Update now" shows the progress again, also for a version whose reminder was closed.
+        self.update_dismissed = None;
+        let work = app_install::work_dir(self.config_dir.as_deref());
+        let options = app_install::Options::from_env(
+            &|name| std::env::var(name).ok(),
+            cfg!(debug_assertions),
+        );
+        let version = offer.version.clone();
+        self.set_app_install(
+            Some(Install::Working(Step::Downloading, version.clone())),
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            let (offer_a, options_a) = (offer.clone(), options.clone());
+            let fetched = cx
+                .background_executor()
+                .spawn(async move { app_install::fetch(&offer_a, &bundle, &work, &options_a) })
+                .await;
+            let fetched = match fetched {
+                Ok(fetched) => fetched,
+                Err(problem) => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.set_app_install(Some(Install::Failed(problem)), cx)
+                    });
+                    return;
+                }
+            };
+            let _ = this.update(cx, |app, cx| {
+                app.set_app_install(Some(Install::Working(Step::Checking, version)), cx)
+            });
+            let staged = cx
+                .background_executor()
+                .spawn(async move { app_install::check(&offer, fetched, &options) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                let state = match staged {
+                    Ok(staged) => Install::Ready(staged),
+                    Err(problem) => Install::Failed(problem),
+                };
+                app.set_app_install(Some(state), cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Replaces the app with the checked one and starts it again: "Restart now" of the updates section. A failure leaves
+    /// the old app in its place and says why.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    // TEST:app_install::tests[the_swap_keeps_the_old_app_aside, the_swap_puts_the_old_app_back_when_it_fails]
+    pub(super) fn finish_update(&mut self, cx: &mut Context<Self>) {
+        let Some(Install::Ready(staged)) = self.app_install.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let done = cx
+                .background_executor()
+                .spawn(async move { app_install::finish(&staged) })
+                .await;
+            let _ = this.update(cx, |app, cx| match done {
+                // The executable path now leads to the new app, so the restart starts the new version.
+                Ok(()) => app.restart(cx),
+                Err(problem) => app.set_app_install(Some(Install::Failed(problem)), cx),
+            });
+        })
+        .detach();
     }
 }
