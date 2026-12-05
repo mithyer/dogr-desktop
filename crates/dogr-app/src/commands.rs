@@ -283,6 +283,31 @@ pub fn available(facts: &Facts) -> Vec<Row> {
     rows
 }
 
+/// Whether a row of the list may still be run: the window may have changed since the list was made. A command that acts
+/// on the pane that has the keyboard (the pane buttons) must still be offered now AND must act on the very pane the list
+/// was made for; otherwise a stale "Close pane" row would close the pane that took the place of the one that went.
+///
+/// # Parameters
+/// - `command`: the command of the row that was chosen.
+/// - `listed_pane`: the pane that had the keyboard when the list was made.
+/// - `now_pane`: the pane that has the keyboard now.
+/// - `now`: what works now ([`available`] again).
+///
+/// # Returns
+/// `true` when the command can be run as the list said.
+// TEST:commands[a_row_made_for_another_pane_is_not_run, a_row_that_no_longer_works_is_not_run]
+pub fn still_works(
+    command: Command,
+    listed_pane: Option<&str>,
+    now_pane: Option<&str>,
+    now: &[Row],
+) -> bool {
+    if matches!(command, Command::Pane(_)) && listed_pane != now_pane {
+        return false;
+    }
+    now.iter().any(|row| row.command == command)
+}
+
 /// The shortcut that does the same as a command, as the key caps to show beside it.
 ///
 /// # Parameters
@@ -611,21 +636,93 @@ mod tests {
     #[test]
     fn a_word_of_the_name_beats_a_keyword_of_another_command() {
         let rows = available(&facts());
-        // Titles as a person sees them: the keyword "terminal" is on the split commands, the name word on one only.
+        // Titles as a person sees them. "terminal" is a keyword of the split and close commands; here it is also a word
+        // of the name of one other command, which has to come first for that word.
         let t: Vec<String> = rows
             .iter()
             .map(|r| match r.command {
-                Command::NewSpace => "New space".to_owned(),
+                Command::NewSpace => "Open terminal".to_owned(),
                 Command::Pane(PaneAction::SplitRight) => "Split right".to_owned(),
                 Command::Pane(PaneAction::SplitDown) => "Split down".to_owned(),
                 _ => r.title_key.to_owned(),
             })
             .collect();
-        let used = [Command::Pane(PaneAction::SplitDown)];
-        let hits = rank(&rows, &t, &groups(), "term", &used);
+        let hits = rank(&rows, &t, &groups(), "terminal", &[]);
         let listed = order(&rows, &hits);
-        assert!(listed.contains(&Command::Pane(PaneAction::SplitDown)));
-        let hits = rank(&rows, &t, &groups(), "new", &used);
+        assert_eq!(listed[0], Command::NewSpace, "the name comes first");
+        // The commands that have the word only as a keyword still follow it.
+        assert!(listed.contains(&Command::Pane(PaneAction::SplitRight)));
+        assert!(listed.contains(&Command::Pane(PaneAction::Close)));
+        // A command used lately does not outrank a name that matches the typed word.
+        let used = [Command::Pane(PaneAction::SplitDown)];
+        let hits = rank(&rows, &t, &groups(), "open", &used);
         assert_eq!(order(&rows, &hits)[0], Command::NewSpace);
+    }
+
+    #[test]
+    fn a_row_made_for_another_pane_is_not_run() {
+        let rows = available(&facts());
+        let close = Command::Pane(PaneAction::Close);
+        // The pane the list was made for is still the one that has the keyboard: the row may run.
+        assert!(still_works(close, Some("a:1"), Some("a:1"), &rows));
+        // That pane went and another took the keyboard: a stale "Close pane" must not close the new one.
+        assert!(!still_works(close, Some("a:1"), Some("a:2"), &rows));
+        assert!(!still_works(close, Some("a:1"), None, &rows));
+        // Commands that do not act on a pane do not care which pane it was.
+        assert!(still_works(
+            Command::Settings,
+            Some("a:1"),
+            Some("a:2"),
+            &rows
+        ));
+    }
+
+    #[test]
+    fn a_row_that_no_longer_works_is_not_run() {
+        let before = available(&facts());
+        // The window changed: the columns are folded, so "hide machines" is not offered any more.
+        let after = available(&Facts {
+            folded: Folded::Both,
+            ..facts()
+        });
+        assert!(still_works(Command::FoldColumn, None, None, &before));
+        assert!(!still_works(Command::FoldColumn, None, None, &after));
+        assert!(still_works(Command::UnfoldColumn, None, None, &after));
+    }
+
+    /// The names of the groups and of the commands are chosen in code (tables), so the scan of the literal calls does not
+    /// see them: each has a text in every language, whatever the state of the window.
+    #[test]
+    fn every_command_and_group_has_twelve_texts() {
+        for group in Group::ALL {
+            crate::i18n::twelve_texts(group.label_key()).unwrap();
+        }
+        let everything = Facts {
+            folded: Folded::None,
+            only_needs: false,
+            panes: vec![
+                PaneAction::SplitRight,
+                PaneAction::SplitDown,
+                PaneAction::Float,
+                PaneAction::PutBack,
+                PaneAction::Swap,
+                PaneAction::Close,
+            ],
+            can_find: true,
+            can_make_space: true,
+        };
+        // Every state that changes the titles (the folded columns, the needs switch) is listed.
+        for folded in [Folded::None, Folded::Machines, Folded::Both] {
+            for only_needs in [false, true] {
+                let facts = Facts {
+                    folded,
+                    only_needs,
+                    ..everything.clone()
+                };
+                for row in available(&facts) {
+                    crate::i18n::twelve_texts(row.title_key).unwrap();
+                }
+            }
+        }
     }
 }

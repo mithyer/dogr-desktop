@@ -209,10 +209,26 @@ impl DogrApp {
     /// # Parameters
     /// - `index`: the place in the newest-to-oldest list.
     /// - `cx`: the view context.
+    // TEST:find::tests[a_stale_row_is_not_followed]
     fn find_pick(&mut self, index: usize, cx: &mut Context<Self>) {
-        if let Some(view) = self.find_view(cx) {
-            view.update(cx, |view, cx| view.find_select(index, cx));
+        let Some(view) = self.find_view(cx) else {
+            return;
+        };
+        // The row on show was read a moment ago and the terminal goes on printing: follow the click only when the match
+        // at that place is still the one the row shows. Otherwise the list is read again and the person looks once more,
+        // instead of landing on another match.
+        let shown = self
+            .search
+            .as_ref()
+            .and_then(|panel| panel.find_lines.iter().find(|line| line.index == index))
+            .cloned();
+        let now = view.read(cx).find_lines(index, 1).into_iter().next();
+        if !find::same_row(shown.as_ref(), now.as_ref()) {
+            self.find_refresh(cx);
+            cx.notify();
+            return;
         }
+        view.update(cx, |view, cx| view.find_select(index, cx));
     }
 
     /// Goes to another match.
@@ -246,6 +262,24 @@ impl DogrApp {
         if let Some(view) = self.panes.get(address).map(|pane| pane.view.clone()) {
             view.update(cx, |view, cx| view.find_set(&words, cx));
         }
+    }
+
+    /// Whether the pane that the find page searches has gone for good (closed, not just attached anew after a lost
+    /// connection): neither the world nor the attached terminals list it. The page has nothing to search then.
+    ///
+    /// # Returns
+    /// `true` when the panel is on the find page and its pane is gone.
+    pub(super) fn find_pane_gone(&self) -> bool {
+        let Some(panel) = self.search.as_ref() else {
+            return false;
+        };
+        if panel.page != search_area::Page::Find {
+            return false;
+        }
+        let Some(pane) = panel.find_pane.as_deref() else {
+            return false;
+        };
+        !self.panes.contains_key(pane) && !self.model.addresses().contains(&pane)
     }
 
     /// Forgets the words of panes that are gone. Called every frame, and does nothing when none was ever kept.
@@ -340,6 +374,11 @@ impl DogrApp {
         let lines: Vec<SearchLine> = panel
             .map(|panel| panel.find_lines.clone())
             .unwrap_or_default();
+        // A line can only be gone to once the search has counted every match; until then it is drawn plain (no pointer,
+        // no hover), because a click would do nothing.
+        let ready = self
+            .find_view(cx)
+            .is_some_and(|view| view.read(cx).find_progress().complete);
         // The list is newest first; the terminal reads the other way, so the rows are turned round.
         let rows = lines.into_iter().rev().map(|line| {
             let index = line.index;
@@ -363,13 +402,18 @@ impl DogrApp {
                 .h(self.ui(LINE_HEIGHT))
                 .px_3()
                 .gap_2()
-                .items_center()
-                .cursor_pointer()
-                .hover(|s| s.bg(p.hover))
-                .on_click(cx.listener(move |this, _, _window, cx| {
-                    cx.stop_propagation();
-                    this.find_pick(index, cx);
-                }))
+                .items_center();
+            let row = if ready {
+                row.cursor_pointer()
+                    .hover(|s| s.bg(p.hover))
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        cx.stop_propagation();
+                        this.find_pick(index, cx);
+                    }))
+            } else {
+                row
+            };
+            let row = row
                 .child(
                     div()
                         .flex_1()

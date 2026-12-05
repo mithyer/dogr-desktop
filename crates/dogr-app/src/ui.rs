@@ -2652,8 +2652,19 @@ impl Render for DogrApp {
             window.focus(&self.pop_focus, cx);
             self.pop_focus_pending = false;
         }
+        // The search panel and a pop window are never open together. A pop window that opens (its button was clicked
+        // next to the find page, or the settings shortcut was used) takes the keyboard; the panel would stay open
+        // without it and, once the pop window closed, keep the terminal from getting the keyboard back.
+        if self.search.is_some() && self.pop_open() {
+            self.close_search(cx);
+        }
         // A find page that was asked for opens now, and its field takes the keyboard (so the terminal must not).
         self.open_pending_find(window, cx);
+        // The pane the find page searches is gone for good: nothing is left to search, so the panel closes (the words
+        // of that pane are forgotten just below).
+        if self.find_pane_gone() {
+            self.close_search(cx);
+        }
         self.prune_finds();
         if self.focus_pending
             && self.preview.is_none()

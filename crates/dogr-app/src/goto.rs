@@ -20,9 +20,10 @@ use dogr_hc::world::AgentStatus;
 /// How many hits the list keeps; more would only be scrolled past.
 pub const HIT_LIMIT: usize = 60;
 
-/// What a kind named in the typed text adds to the things of that kind: more than any difference between two matches,
-/// so the kind comes first and the match decides the order inside it.
-const KIND_BONUS: f32 = 1000.0;
+/// The best score a match of letters that are only in order can have. A plain piece of the text scores at least 70 (a
+/// hundred, less at most 30 for a long text), so even a long word spread over a text never beats a piece that is there
+/// whole.
+const SCATTERED_MAX: f32 = 69.0;
 
 /// How many folders at the end of a path the second line of a workspace shows.
 const PATH_TAIL: usize = 3;
@@ -201,6 +202,9 @@ pub struct Hit {
     pub index: usize,
     /// How good the match is (higher is better).
     pub score: f32,
+    /// Whether the thing is of a kind that the typed text names. Those come first whatever their score, and the score
+    /// decides the order inside each of the two groups.
+    pub named: bool,
     /// The part of the thing that matched, when the row has to say it (the branch, the path).
     pub tag: Option<Field>,
     /// The places (counted in characters) of the name that matched, to draw them in another colour.
@@ -484,6 +488,66 @@ pub fn tail_path(path: &str, keep: usize) -> String {
     format!(".../{}", parts[parts.len() - keep..].join("/"))
 }
 
+/// How many rows of a list fit under the top of the panel in the window that is open now, so that the list is never
+/// cut off by the bottom edge (a short window gets a short list and the cursor still stays in sight).
+///
+/// # Parameters
+/// - `room`: the height that is left for the rows, in pixels (the window's height less what is above and around them).
+/// - `row`: the height of one row in pixels.
+/// - `most`: how many rows the list shows in a tall window.
+///
+/// # Returns
+/// The number of rows, at least one and at most `most`.
+// TEST:goto::tests[a_short_window_shows_fewer_rows]
+pub fn rows_that_fit(room: f32, row: f32, most: usize) -> usize {
+    if row <= 0.0 || room.is_nan() {
+        return most.max(1);
+    }
+    ((room / row).floor().max(1.0) as usize).min(most.max(1))
+}
+
+/// What a jump chooses once the place has been looked at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// A pane (its address).
+    Pane(String),
+    /// A workspace (its id), with no pane of its own to go to.
+    Space(String),
+    /// The machine itself and its first pane.
+    Machine,
+}
+
+/// Looks at a place against what exists now and says what a jump can choose: the pane when it is still there, else (for
+/// a workspace, a worktree or a tab, which only preferred that pane) the workspace when it is still there. A pane or an
+/// agent row is that very pane, so it has no stand-in; a machine row needs nothing but the machine, which the caller
+/// has found already.
+///
+/// # Parameters
+/// - `kind`: what the row was.
+/// - `place`: where it pointed when the list was made.
+/// - `spaces`: the ids of the machine's workspaces now.
+/// - `panes`: the addresses of the machine's panes now.
+///
+/// # Returns
+/// What to choose, or `None` when the thing is gone.
+// TEST:goto::tests[a_place_is_found_while_its_parts_are_still_there]
+pub fn resolve(kind: Kind, place: &Place, spaces: &[&str], panes: &[&str]) -> Option<Target> {
+    if let Some(pane) = place.pane.as_deref()
+        && panes.contains(&pane)
+    {
+        return Some(Target::Pane(pane.to_owned()));
+    }
+    match kind {
+        Kind::Pane | Kind::Agent => None,
+        Kind::Machine => Some(Target::Machine),
+        _ => place
+            .space
+            .as_deref()
+            .filter(|space| spaces.contains(space))
+            .map(|space| Target::Space(space.to_owned())),
+    }
+}
+
 /// How well a typed word matches a text.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Match {
@@ -571,7 +635,7 @@ pub fn fuzzy(needle: &str, text: &str) -> Option<Match> {
     let spread = positions[positions.len() - 1] - positions[0] + 1 - wanted.len();
     score -= (spread as f32 * 0.5).min(20.0);
     Some(Match {
-        score: score.max(1.0),
+        score: score.clamp(1.0, SCATTERED_MAX),
         positions,
     })
 }
@@ -655,20 +719,23 @@ pub fn rank(entries: &[Entry], query: &str, kind_words: &[(Kind, String)]) -> Ve
         // A worktree is a workspace too: "space" brings both to the front.
         let named = kinds.contains(&entry.kind)
             || (entry.kind == Kind::Worktree && kinds.contains(&Kind::Space));
-        if named {
-            score += KIND_BONUS;
-        }
+        // The marks are drawn as runs from the left to the right: in text order, each place once (the words are matched
+        // one by one and may stand in another order than in the text, or twice in the same place).
+        marks.sort_unstable();
+        marks.dedup();
         hits.push(Hit {
             index,
             score,
+            named,
             tag,
             marks,
         });
     }
     hits.sort_by(|a, b| {
         let (ea, eb) = (&entries[a.index], &entries[b.index]);
-        b.score
-            .total_cmp(&a.score)
+        b.named
+            .cmp(&a.named)
+            .then(b.score.total_cmp(&a.score))
             .then(urgency(ea).cmp(&urgency(eb)))
             .then(ea.kind.order().cmp(&eb.kind.order()))
             .then(a.index.cmp(&b.index))
@@ -1083,5 +1150,123 @@ mod tests {
         // With nothing typed the quick commands come last, after what needs the person.
         let all = names(&list, "");
         assert_eq!(all[all.len() - 3..], ["lazygit", "yazi", "Disk usage"]);
+    }
+
+    /// A place is gone to while its parts exist; a workspace stands in for a pane that went, a pane row does not.
+    #[test]
+    fn a_place_is_found_while_its_parts_are_still_there() {
+        let place = |space: Option<&str>, pane: Option<&str>| Place {
+            machine: "local".to_owned(),
+            space: space.map(str::to_owned),
+            pane: pane.map(str::to_owned),
+        };
+        let at = place(Some("s1"), Some("t1"));
+        // Everything is there: the pane is chosen whatever the kind.
+        for kind in [Kind::Pane, Kind::Agent, Kind::Space, Kind::Tab] {
+            assert_eq!(
+                resolve(kind, &at, &["s1"], &["t1"]),
+                Some(Target::Pane("t1".to_owned()))
+            );
+        }
+        // The pane went, the workspace stayed: a workspace, a worktree or a tab falls back to it; a pane does not.
+        for kind in [Kind::Space, Kind::Worktree, Kind::Tab] {
+            assert_eq!(
+                resolve(kind, &at, &["s1"], &["t9"]),
+                Some(Target::Space("s1".to_owned()))
+            );
+        }
+        assert_eq!(resolve(Kind::Pane, &at, &["s1"], &["t9"]), None);
+        assert_eq!(resolve(Kind::Agent, &at, &["s1"], &[]), None);
+        // The workspace went too: nothing to go to.
+        assert_eq!(resolve(Kind::Space, &at, &[], &[]), None);
+        // A workspace that never had a pane (an empty one) is chosen by itself; a machine needs nothing else.
+        assert_eq!(
+            resolve(Kind::Space, &place(Some("s2"), None), &["s2"], &[]),
+            Some(Target::Space("s2".to_owned()))
+        );
+        assert_eq!(
+            resolve(Kind::Machine, &place(None, None), &[], &[]),
+            Some(Target::Machine)
+        );
+    }
+
+    /// The marks of a name are in text order and appear once, whatever order the words were typed in or how often.
+    #[test]
+    fn the_marks_of_a_name_are_in_text_order_without_repeats() {
+        let list = sample();
+        for query in ["invoice fix", "fix fix invoice"] {
+            let hits = rank(&list, query, &[]);
+            let hit = hits
+                .iter()
+                .find(|hit| list[hit.index].name == "fix invoice rounding")
+                .expect("the row is listed");
+            assert!(!hit.marks.is_empty());
+            assert!(
+                hit.marks.windows(2).all(|pair| pair[0] < pair[1]),
+                "{query}: {:?}",
+                hit.marks
+            );
+        }
+    }
+
+    /// Letters that are only in order never beat a piece of the text that is there whole, however long the word is.
+    #[test]
+    fn a_word_spread_over_a_text_does_not_beat_the_word_itself() {
+        let word = "abcdefghijklmnop";
+        let spread = fuzzy(word, "a-b-c-d-e-f-g-h-i-j-k-l-m-n-o-p").unwrap();
+        let whole = fuzzy(word, "abcdefghijklmnop-x").unwrap();
+        assert!(spread.score <= SCATTERED_MAX);
+        assert!(whole.score > spread.score);
+        // Even a piece in the middle of a long text scores above the best spread match.
+        let long = format!("{}{word}{}", "x".repeat(60), "y".repeat(60));
+        assert!(fuzzy(word, &long).unwrap().score > SCATTERED_MAX);
+    }
+
+    /// The kind that was named comes first however many words add to the score of the others.
+    #[test]
+    fn the_named_kind_comes_first_whatever_the_scores_add_up_to() {
+        let list = sample();
+        let query = format!("agent {}", "billing ".repeat(20));
+        let hits = rank(&list, &query, &[]);
+        assert!(!hits.is_empty());
+        let first = &list[hits[0].index];
+        assert_eq!(first.kind, Kind::Agent, "{}", first.name);
+        // Once the agents are over, the others follow (the named ones are a block at the front).
+        let named: Vec<bool> = hits.iter().map(|hit| hit.named).collect();
+        assert!(named.windows(2).all(|pair| pair[0] >= pair[1]));
+    }
+
+    /// A short window shows fewer rows (one at least), a tall one the most there are.
+    #[test]
+    fn a_short_window_shows_fewer_rows() {
+        assert_eq!(rows_that_fit(1000.0, 46.0, 8), 8);
+        assert_eq!(rows_that_fit(8.0 * 46.0, 46.0, 8), 8);
+        assert_eq!(rows_that_fit(8.0 * 46.0 - 1.0, 46.0, 8), 7);
+        assert_eq!(rows_that_fit(100.0, 46.0, 8), 2);
+        // Never none, even when nothing fits (the cursor row has to show) or the numbers are odd.
+        assert_eq!(rows_that_fit(10.0, 46.0, 8), 1);
+        assert_eq!(rows_that_fit(-50.0, 46.0, 8), 1);
+        assert_eq!(rows_that_fit(f32::NAN, 46.0, 8), 8);
+        assert_eq!(rows_that_fit(500.0, 0.0, 8), 8);
+    }
+
+    /// The names of the kinds and the reasons of a match are chosen in code, so the scan of the literal calls does not
+    /// see them: each has a text in every language.
+    #[test]
+    fn every_kind_and_reason_has_twelve_texts() {
+        for kind in Kind::ALL {
+            crate::i18n::twelve_texts(kind.label_key()).unwrap();
+        }
+        for field in [
+            Field::Name,
+            Field::Program,
+            Field::Branch,
+            Field::Path,
+            Field::Command,
+        ] {
+            if let Some(key) = field.tag_key() {
+                crate::i18n::twelve_texts(key).unwrap();
+            }
+        }
     }
 }

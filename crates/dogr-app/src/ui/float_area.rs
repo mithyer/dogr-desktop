@@ -260,6 +260,28 @@ impl DogrApp {
         true
     }
 
+    /// Shows a tab: chooses its first pane, unless that tab is the one that is shown already.
+    ///
+    /// # Parameters
+    /// - `machine`: the key of the tab's machine.
+    /// - `tab`: the tab's key (see [`store::splits_key`]).
+    ///
+    /// # Returns
+    /// `true` when the tab is shown now; `false` when it has no pane (it is gone), so nothing was chosen.
+    fn show_tab(&mut self, machine: &str, tab: &str) -> bool {
+        let here = self
+            .shown()
+            .is_some_and(|s| s.machine == machine && s.key == tab);
+        if here {
+            return true;
+        }
+        let Some(first) = self.panes_of(machine, tab).into_iter().next() else {
+            return false;
+        };
+        self.model.select_pane(&first);
+        true
+    }
+
     /// Shows a hidden window: it takes the place of the window that is on the screen (which is hidden in turn, or put back
     /// when it is a lifted pane). When the window was made over another tab, that tab is shown first (its first pane is
     /// chosen), because a window only ever floats over its own tab.
@@ -278,15 +300,9 @@ impl DogrApp {
         if self.float.as_ref().is_some_and(Float::in_the_way) {
             return;
         }
-        let here = self
-            .shown()
-            .is_some_and(|s| s.machine == machine && s.key == tab);
-        if !here {
-            // A tab that is gone has no first pane: the window stays hidden (the next world clears it, see `settle_float`).
-            let Some(first) = self.panes_of(&machine, &tab).into_iter().next() else {
-                return;
-            };
-            self.model.select_pane(&first);
+        // A tab that is gone has no first pane: the window stays hidden (the next world clears it, see `settle_float`).
+        if !self.show_tab(&machine, &tab) {
+            return;
         }
         if self.make_room() {
             self.float = Some(self.hidden.remove(at));
@@ -984,15 +1000,25 @@ impl DogrApp {
     }
 
     /// Opens a quick command from the search panel: the same as its button, except that a window that is already on the
-    /// screen is kept (the button hides it; a person who looked for the command wants to be in it). The keyboard goes to
-    /// the floating terminal once it is there.
+    /// screen is kept (the button hides it; a person who looked for the command wants to be in it), and its tab is shown
+    /// when it floats over another tab than the shown one. The keyboard goes to the floating terminal once it is there.
     ///
     /// # Parameters
     /// - `index`: which quick command (its place in the settings list).
     /// - `cx`: the view context.
     // TEST: none; checked in a real window (docs/design.md, "The search panel")
     pub(super) fn quick_open(&mut self, index: usize, cx: &mut Context<Self>) {
-        if !self.owns_shown_float(index) {
+        if self.owns_shown_float(index) {
+            // The window may float over another tab than the one that is shown (it is only drawn over its own tab),
+            // so that tab is shown first; otherwise the keyboard would go to an ordinary pane and nothing would show.
+            if let Some((machine, tab)) = self
+                .float
+                .as_ref()
+                .map(|f| (f.machine.clone(), f.tab.clone()))
+            {
+                self.show_tab(&machine, &tab);
+            }
+        } else {
             self.quick_clicked(index, cx);
         }
         self.focus_pending = true;

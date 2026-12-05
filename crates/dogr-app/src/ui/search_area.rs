@@ -52,6 +52,10 @@ pub(super) const PANEL_TOP: f32 = 52.0;
 /// How many rows of the list show at once.
 pub(super) const VISIBLE_ROWS: usize = 8;
 
+/// The height at a UI scale of 100 % of what the panel has besides the rows of the list (the row of pages, the field and
+/// a margin below), so that a short window shows only the rows that fit under it.
+const SEARCH_FRAME: f32 = 108.0;
+
 /// The height of one row of the list at a UI scale of 100 %.
 const ROW_HEIGHT: f32 = 46.0;
 
@@ -131,6 +135,9 @@ pub(super) struct SearchPanel {
     pub(super) command_titles: Vec<String>,
     /// The commands that match the words now, best first.
     pub(super) command_hits: Vec<commands::Hit>,
+    /// The pane that had the keyboard when the commands list was made: the pane commands act on it, and a row made for
+    /// another pane is not run (see [`commands::still_works`]).
+    pub(super) command_pane: Option<String>,
     /// The pane that the find page searches (set while it shows).
     pub(super) find_pane: Option<String>,
     /// The matches the find page lists now, newest first (see [`crate::find::window`]).
@@ -231,6 +238,7 @@ impl DogrApp {
             commands: Vec::new(),
             command_titles: Vec::new(),
             command_hits: Vec::new(),
+            command_pane: None,
             find_pane: None,
             find_lines: Vec::new(),
             entries,
@@ -381,6 +389,22 @@ impl DogrApp {
         cx.notify();
     }
 
+    /// How many rows of the list show now: the most that fit under the panel's top edge in this window, up to
+    /// [`VISIBLE_ROWS`]. The drawing, the cursor and the wheel all use this one number, so the row that the cursor is on
+    /// is always on show.
+    ///
+    /// # Returns
+    /// The number of rows (at least one).
+    // TEST:goto::tests[a_short_window_shows_fewer_rows]
+    pub(super) fn visible_rows(&self) -> usize {
+        let row = match self.search.as_ref().map(|panel| panel.page) {
+            Some(Page::Commands) => super::commands_area::COMMAND_ROW_HEIGHT,
+            _ => ROW_HEIGHT,
+        };
+        let room = f32::from(self.viewport.height) - f32::from(self.ui(PANEL_TOP + SEARCH_FRAME));
+        goto::rows_that_fit(room, f32::from(self.ui(row)), VISIBLE_ROWS)
+    }
+
     /// Moves the cursor, wrapping around at both ends, and scrolls the list so that the cursor shows. On the find page
     /// it goes to the next older match (up) or the next newer one (down) instead.
     ///
@@ -396,6 +420,7 @@ impl DogrApp {
             self.find_step(delta > 0, cx);
             return;
         }
+        let visible = self.visible_rows();
         let Some(panel) = self.search.as_mut() else {
             return;
         };
@@ -409,8 +434,8 @@ impl DogrApp {
         panel.cursor = (panel.cursor as isize + delta).rem_euclid(count as isize) as usize;
         if panel.cursor < panel.top {
             panel.top = panel.cursor;
-        } else if panel.cursor >= panel.top + VISIBLE_ROWS {
-            panel.top = panel.cursor + 1 - VISIBLE_ROWS;
+        } else if panel.cursor >= panel.top + visible {
+            panel.top = panel.cursor + 1 - visible;
         }
         cx.notify();
     }
@@ -421,6 +446,7 @@ impl DogrApp {
     /// - `rows`: how many rows to move the first visible row (negative: up).
     /// - `cx`: the view context.
     fn search_scroll(&mut self, rows: isize, cx: &mut Context<Self>) {
+        let visible = self.visible_rows();
         let Some(panel) = self.search.as_mut() else {
             return;
         };
@@ -428,7 +454,7 @@ impl DogrApp {
             Page::Commands => panel.command_hits.len(),
             _ => panel.hits.len(),
         };
-        let last = count.saturating_sub(VISIBLE_ROWS);
+        let last = count.saturating_sub(visible);
         panel.top = (panel.top as isize + rows).clamp(0, last as isize) as usize;
         cx.notify();
     }
@@ -452,44 +478,78 @@ impl DogrApp {
         }
     }
 
-    /// Goes to the thing on a row of the list and closes the panel.
+    /// Goes to the thing on a row of the list and closes the panel. A thing that is gone since the list was made (its
+    /// machine, workspace or pane closed) is not gone to: the panel stays open and lists what there is now.
     ///
     /// # Parameters
     /// - `at`: the row (an index into the hits).
     /// - `cx`: the view context.
+    // TEST:goto::tests[a_place_is_found_while_its_parts_are_still_there]
     fn search_choose(&mut self, at: usize, cx: &mut Context<Self>) {
         let chosen = self
             .search
             .as_ref()
             .and_then(|panel| panel.hits.get(at))
             .and_then(|hit| self.search.as_ref()?.entries.get(hit.index))
-            .map(|entry| (entry.place.clone(), entry.quick));
-        let Some((place, quick)) = chosen else {
+            .map(|entry| (entry.kind, entry.place.clone(), entry.quick));
+        let Some((kind, place, quick)) = chosen else {
             return;
         };
-        self.search = None;
         match quick {
             // A quick command starts as its button does, over the pane that is shown.
-            Some(index) => self.quick_open(index, cx),
-            None => self.go_to(&place, cx),
+            Some(index) => {
+                self.search = None;
+                self.quick_open(index, cx);
+            }
+            None => {
+                if self.go_to(kind, &place, cx) {
+                    self.search = None;
+                } else {
+                    // The thing went while the panel was open: list again what there is now.
+                    let entries = self.goto_entries();
+                    if let Some(panel) = self.search.as_mut() {
+                        panel.entries = entries;
+                    }
+                    self.goto_refresh(cx);
+                }
+            }
         }
     }
 
     /// Makes a place the chosen one: its machine, and its pane (or, without one, its workspace or the machine's first
-    /// pane), and gives the keyboard to the terminal there.
+    /// pane), and gives the keyboard to the terminal there. The place is looked at first, so nothing changes when it
+    /// is gone: a machine, a pane or a workspace that closed while the list was open.
     ///
     /// # Parameters
+    /// - `kind`: what the row was (a pane or an agent has to be that very pane; a workspace or a tab may fall back to
+    ///   its workspace when only the pane it preferred is gone).
     /// - `place`: where to go.
     /// - `cx`: the view context.
-    fn go_to(&mut self, place: &Place, cx: &mut Context<Self>) {
-        if self.model.machine(&place.machine).is_none() {
-            return;
-        }
+    ///
+    /// # Returns
+    /// `true` when the place was gone to; `false` when it is gone (nothing was changed).
+    fn go_to(&mut self, kind: Kind, place: &Place, cx: &mut Context<Self>) -> bool {
+        let Some(machine) = self.model.machine(&place.machine) else {
+            return false;
+        };
+        let panes: Vec<&str> = machine
+            .spaces
+            .iter()
+            .flat_map(|space| space.panes().map(|pane| pane.address.as_str()))
+            .collect();
+        let spaces: Vec<&str> = machine
+            .spaces
+            .iter()
+            .map(|space| space.id.as_str())
+            .collect();
+        let Some(target) = goto::resolve(kind, place, &spaces, &panes) else {
+            return false;
+        };
         self.model.reach_machine(&place.machine);
-        match (&place.pane, &place.space) {
-            (Some(pane), _) => self.model.select_pane(pane),
-            (None, Some(space)) => self.model.select_space_in(&place.machine, space),
-            (None, None) => {
+        match target {
+            goto::Target::Pane(pane) => self.model.select_pane(&pane),
+            goto::Target::Space(space) => self.model.select_space_in(&place.machine, &space),
+            goto::Target::Machine => {
                 self.model.select_machine(&place.machine);
                 self.model.select_first_pane();
             }
@@ -498,6 +558,7 @@ impl DogrApp {
         self.focus_pending = true;
         self.ensure_attached(cx);
         cx.notify();
+        true
     }
 
     /// The search panel with the backdrop that closes it when pressed; `None` while it is closed. The "Go to" page dims
@@ -510,6 +571,7 @@ impl DogrApp {
         let panel = self.search.as_ref()?;
         let p = self.palette.clone();
         let finding = panel.page == Page::Find;
+        let visible = self.visible_rows();
         // The names of the pages, the one that shows drawn as chosen; a click shows that page.
         let pages = h_flex()
             .gap_1()
@@ -584,7 +646,7 @@ impl DogrApp {
                     .iter()
                     .enumerate()
                     .skip(panel.top)
-                    .take(VISIBLE_ROWS)
+                    .take(visible)
                     .filter_map(|(at, hit)| {
                         let entry = panel.entries.get(hit.index)?;
                         Some(self.search_row(entry, hit, at, at == panel.cursor, cx))
@@ -766,5 +828,24 @@ impl DogrApp {
                     .child(t(entry.kind.label_key())),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Named, not `super::*`: the glob would bring in the toolkit's own `test` macro in place of the standard one.
+    use super::Page;
+
+    /// The name chip and the empty field of every page have a text in all twelve languages. The keys are chosen by a
+    /// `match`, so the scan of the literal calls in `i18n::tests` does not see them.
+    // TEST:i18n::tests[every_key_in_the_code_has_twelve_texts]
+    #[test]
+    fn every_page_has_twelve_texts() {
+        for page in [Page::Goto, Page::Commands, Page::Find] {
+            crate::i18n::twelve_texts(page.title_key()).unwrap();
+            crate::i18n::twelve_texts(page.placeholder_key()).unwrap();
+        }
+        // The line shown for a list with nothing in it.
+        crate::i18n::twelve_texts("desktop.search.none").unwrap();
     }
 }

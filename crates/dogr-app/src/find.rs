@@ -4,7 +4,7 @@
 //! libghostty's search); the find page shows one short line about it: nothing typed yet, still counting, no match,
 //! which match of how many. Under the field it lists a few matches with the line each is on. This module holds those
 //! decisions as plain data with no window, so the words and the choices can be tested.
-use dogr_term::vt::SearchProgress;
+use dogr_term::vt::{SearchLine, SearchProgress};
 use std::ops::Range;
 
 /// How many matches the list of the find page shows at once.
@@ -98,8 +98,16 @@ pub struct Snippet {
 /// The text and the marks.
 // TEST:find::tests[a_snippet_marks_every_match_and_keeps_the_first_in_sight]
 pub fn snippet(line: &str, needle: &str) -> Snippet {
-    let line = line.trim_start();
+    // The matches are looked for in the whole line first: leading spaces may belong to the words that were typed, so
+    // they are only dropped as far as no match starts in them.
     let found = occurrences(line, needle);
+    let lead = line.len() - line.trim_start().len();
+    let dropped = found.first().map_or(lead, |range| range.start.min(lead));
+    let line = &line[dropped..];
+    let found: Vec<Range<usize>> = found
+        .into_iter()
+        .map(|range| range.start - dropped..range.end - dropped)
+        .collect();
     let first = found.first().map_or(0, |range| range.start);
     // Characters in front of the first match; a long run is replaced by the cut mark.
     let before = line[..first].chars().count();
@@ -119,6 +127,20 @@ pub fn snippet(line: &str, needle: &str) -> Snippet {
         text: format!("{CUT}{}", &line[at..]),
         marks,
     }
+}
+
+/// Whether a row on show is still the match that is at its place in the terminal's list now. The list is read a moment
+/// before a click, and the terminal goes on printing, so a place can have come to hold another match.
+///
+/// # Parameters
+/// - `shown`: the row the person sees (`None` when it is not in the list on show).
+/// - `now`: what the terminal's list holds at that place now (`None` when the place is empty).
+///
+/// # Returns
+/// `true` when both exist and say the same (the same row of the history with the same text).
+// TEST:find::tests[a_stale_row_is_not_followed]
+pub fn same_row(shown: Option<&SearchLine>, now: Option<&SearchLine>) -> bool {
+    matches!((shown, now), (Some(a), Some(b)) if a == b)
 }
 
 /// Where `needle` occurs in `text`, ASCII letters compared without case and everything else byte for byte, left to
@@ -182,6 +204,39 @@ mod tests {
         assert_eq!(label(true, progress(5, Some(4), true)), FindLabel::Of(5, 5));
         assert_eq!(label(true, progress(3, None, true)), FindLabel::Matches(3));
     }
+    /// A click follows a row only when the terminal's list still holds the very same line at that place.
+    #[test]
+    fn a_stale_row_is_not_followed() {
+        let line = |index, row, text: &str| SearchLine {
+            index,
+            row,
+            text: text.to_owned(),
+        };
+        let shown = line(2, 40, "error: one");
+        assert!(same_row(Some(&shown), Some(&shown.clone())));
+        // The same place now holds another line (new output pushed the matches along).
+        assert!(!same_row(Some(&shown), Some(&line(2, 41, "error: one"))));
+        assert!(!same_row(Some(&shown), Some(&line(2, 40, "error: two"))));
+        // The place is empty now, or the row was not on show.
+        assert!(!same_row(Some(&shown), None));
+        assert!(!same_row(None, Some(&shown)));
+        assert!(!same_row(None, None));
+    }
+
+    /// Spaces that the typed words start with belong to the match, so they stay in the line and are marked.
+    #[test]
+    fn a_snippet_keeps_the_spaces_that_belong_to_the_match() {
+        let spaced = snippet("    needle here", "  needle");
+        assert_eq!(spaced.text, "  needle here");
+        assert_eq!(spaced.marks, vec![0..8]);
+        // Words that do not start with spaces still drop the indent.
+        let plain = snippet("    needle here", "needle");
+        assert_eq!(plain.text, "needle here");
+        assert_eq!(plain.marks, vec![0..6]);
+        // No match at all: the indent goes as before.
+        assert_eq!(snippet("   abc", "zzz").text, "abc");
+    }
+
     /// The list shows five matches around the selected one, moves back from the end, and starts at the newest when
     /// nothing is selected.
     #[test]

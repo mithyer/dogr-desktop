@@ -452,6 +452,9 @@ pub struct TerminalView {
     find_open: bool,
     /// A step to the next (`false`) or previous (`true`) match that waits for the search to finish indexing.
     find_queued: Option<bool>,
+    /// Whether output reached the screen while the search was open and the app has not been told yet: the lines the
+    /// app lists for the matches may have changed even when the count and the selected match did not.
+    find_dirty: bool,
     /// The window row (in pixels from the top of the window) down to which something of the app covers the top of the
     /// screen while a search is open (the find page's list); the selected match is kept below it. Zero: nothing.
     find_cover: Pixels,
@@ -535,6 +538,7 @@ impl TerminalView {
             painted: 0,
             find_open: false,
             find_queued: None,
+            find_dirty: false,
             find_task: None,
             find_cover: px(0.),
             pointer: None,
@@ -761,6 +765,8 @@ impl TerminalView {
         if fed == 0 {
             return;
         }
+        // The matches of an open search follow the output; the app is told at the next step of the search task.
+        self.find_dirty |= self.find_open;
         self.compress_wake(cx);
         self.io.credit(fed);
         let replies = self.vt.take_replies();
@@ -996,6 +1002,7 @@ impl TerminalView {
     pub fn find_set(&mut self, needle: &str, cx: &mut Context<Self>) {
         self.find_open = true;
         self.find_queued = None;
+        self.find_dirty = false;
         self.vt.start_search(needle);
         self.ensure_find_task(cx);
         cx.emit(FindChanged);
@@ -1036,6 +1043,7 @@ impl TerminalView {
     pub fn find_end(&mut self, cx: &mut Context<Self>) {
         self.find_open = false;
         self.find_queued = None;
+        self.find_dirty = false;
         self.find_task = None;
         self.vt.clear_search();
         cx.emit(FindChanged);
@@ -1145,9 +1153,14 @@ impl TerminalView {
             }
             changed |= moved;
         }
+        // Output printed since the last step: a line that holds a match can have changed without the count or the
+        // selected match changing, so the app has to read the lines it lists again.
+        let printed = std::mem::take(&mut self.find_dirty);
         if changed {
             self.bar_touch(cx);
-            if self.vt.search_progress() != before {
+        }
+        if changed || printed {
+            if printed || self.vt.search_progress() != before {
                 cx.emit(FindChanged);
             }
             cx.notify();

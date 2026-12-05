@@ -5,29 +5,30 @@ use super::*;
 use crate::commands::{self, Command, Facts, Group};
 
 /// The height of one row of the command list at a UI scale of 100 %.
-const COMMAND_ROW_HEIGHT: f32 = 36.0;
+pub(super) const COMMAND_ROW_HEIGHT: f32 = 36.0;
 
 impl DogrApp {
-    /// The machines a new workspace can be made on from the commands page: the chosen machine when it answers, else
-    /// every machine that does.
+    /// The machines a new workspace can be made on from the commands page: the same ones the plus of the workspaces
+    /// header offers (the machines of the chosen merged group that answer, else the chosen machine when it answers), so
+    /// the page never offers a machine picker that the header would not open.
     ///
     /// # Returns
-    /// The machines' keys; empty when none can be reached.
+    /// The machines' keys; empty when none can be reached (the command is then not offered).
     fn command_machines(&self) -> Vec<String> {
-        let chosen = self
-            .model
-            .selected_machine()
-            .filter(|machine| machine.connected())
-            .map(|machine| machine_key(machine).to_owned());
-        match chosen {
-            Some(key) => vec![key],
-            None => self
-                .model
-                .world
+        match self.merged_group() {
+            Some(group) => group
                 .machines
                 .iter()
+                .filter_map(|key| self.model.machine(key))
                 .filter(|machine| machine.connected())
                 .map(|machine| machine_key(machine).to_owned())
+                .collect(),
+            None => self
+                .model
+                .selected_machine()
+                .filter(|machine| machine.connected())
+                .map(|machine| machine_key(machine).to_owned())
+                .into_iter()
                 .collect(),
         }
     }
@@ -58,9 +59,12 @@ impl DogrApp {
             .iter()
             .map(|row| t(row.title_key).to_string())
             .collect();
+        // The pane the pane commands of this list are for.
+        let pane = self.find_target();
         if let Some(panel) = self.search.as_mut() {
             panel.commands = rows;
             panel.command_titles = titles;
+            panel.command_pane = pane;
         }
         self.commands_refresh(cx);
     }
@@ -110,6 +114,22 @@ impl DogrApp {
         let Some(command) = command else {
             return;
         };
+        // The list was made when the page showed; the window may have changed since (a pane closed, columns folded). A
+        // row that no longer fits is not run: the list is made again instead, so that the person sees what works now.
+        let listed_pane = self
+            .search
+            .as_ref()
+            .and_then(|panel| panel.command_pane.clone());
+        let now = commands::available(&self.command_facts());
+        if !commands::still_works(
+            command,
+            listed_pane.as_deref(),
+            self.find_target().as_deref(),
+            &now,
+        ) {
+            self.commands_enter(cx);
+            return;
+        }
         commands::remember(&mut self.recent_commands, command);
         if command == Command::Find {
             // The same panel, on the page that searches the terminal that has the keyboard.
@@ -184,7 +204,7 @@ impl DogrApp {
                     .iter()
                     .enumerate()
                     .skip(panel.top)
-                    .take(super::search_area::VISIBLE_ROWS)
+                    .take(self.visible_rows())
                     .filter_map(|(at, hit)| {
                         self.command_row(panel, hit, at, at == panel.cursor, cx)
                     }),

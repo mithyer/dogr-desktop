@@ -2104,7 +2104,7 @@ impl Vt {
     ///
     /// # Returns
     /// Whether that match is now the selected one.
-    // TEST:vt::tests[search_select_goes_to_any_match]
+    // TEST:vt::tests[search_select_goes_to_any_match, selecting_the_selected_match_again_brings_it_back_into_view]
     pub fn search_select(&mut self, index: usize) -> bool {
         let Some(search) = self.search.filter(|_| self.search_active && self.search_progress.complete) else { return false };
         let total = self.search_progress.total;
@@ -2142,6 +2142,17 @@ impl Vt {
             unsafe { ghostty_search_set(search, GHOSTTY_SEARCH_OPT_SELECT_SCROLL, std::ptr::null()) };
         }
         self.feed_search();
+        if steps == 0 && self.selected_match_row().is_none() {
+            // The match was selected already, so nothing moved the screen; it may have been scrolled out of sight since.
+            // Bring it back, a little below the top (not at the very edge).
+            if let Some(line) = self.search_lines(index, 1).first() {
+                let bar = self.scrollbar();
+                let row = u64::from(line.row);
+                if row < bar.offset || row >= bar.offset.saturating_add(bar.len) {
+                    self.scroll_to_row(row.saturating_sub(bar.len / 2) as usize);
+                }
+            }
+        }
         self.search_progress.selected == Some(index)
     }
 
@@ -2825,6 +2836,29 @@ mod tests {
         // Not yet complete or no search: nothing happens.
         vt.clear_search();
         assert!(!vt.search_select(0));
+    }
+
+    #[test]
+    fn selecting_the_selected_match_again_brings_it_back_into_view() {
+        let mut vt = Vt::new(30, 4);
+        for line in 0..40 {
+            vt.write(format!("row {line:02} needle\r\n").as_bytes());
+        }
+        vt.start_search("needle");
+        finish_search(&mut vt);
+        // Match 30 (the 31st from the newest) is selected and shown.
+        assert!(vt.search_select(30));
+        assert!(vt.selected_match_row().is_some());
+        // The person scrolls the screen away from it (to the very top of the history).
+        vt.scroll_to_row(0);
+        assert!(vt.selected_match_row().is_none(), "it is out of sight now");
+        // Choosing the same match again has no step to take, but it must show the match again.
+        assert!(vt.search_select(30));
+        assert!(vt.selected_match_row().is_some(), "it is back in sight");
+        // A match that is in sight is left where it is.
+        let offset = vt.scrollbar().offset;
+        assert!(vt.search_select(30));
+        assert_eq!(vt.scrollbar().offset, offset);
     }
 
     #[test]

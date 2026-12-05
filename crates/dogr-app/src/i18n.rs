@@ -245,6 +245,35 @@ pub fn tf(key: &str, args: &[&dyn Display]) -> SharedString {
     current().text_with(key, args).into()
 }
 
+/// Checks that a key has a text in every language of the table. For the tests of the modules whose keys are chosen in
+/// code (a table, a `match`) and so are not found by the scan of the literal calls below.
+///
+/// # Parameters
+/// - `key`: the key.
+///
+/// # Returns
+/// `Ok` when every language has a text for it (or the build had no table, where nothing can be said), else the first
+/// language that lacks it.
+// TEST:i18n::tests[every_key_in_the_code_has_twelve_texts]
+#[cfg(test)]
+pub(crate) fn twelve_texts(key: &str) -> Result<(), String> {
+    if EMBEDDED.is_empty() {
+        return Ok(());
+    }
+    for language in LANGUAGES {
+        let strings = Strings::parse(EMBEDDED, language);
+        let text = strings
+            .rows
+            .get(key)
+            .and_then(|row| row.get(strings.column))
+            .map(String::as_str);
+        if !text.is_some_and(|s| !s.is_empty()) {
+            return Err(format!("key {key:?} has no {language} text"));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -335,9 +364,21 @@ mod tests {
         // The calls of `t` and `tf` with a string literal, in every source file of this crate except this one.
         let call = regex::Regex::new(r#"\btf?\(\s*"([^"]+)""#).unwrap();
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        // Every `.rs` file under `src`, the ones in folders (`src/ui/...`) included.
+        let mut files = Vec::new();
+        let mut folders = vec![dir];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    files.push(path);
+                }
+            }
+        }
         let mut seen = 0;
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
+        for path in files {
             // This file only has made-up keys in its own tests.
             if path.extension().is_none_or(|e| e != "rs") || path.ends_with("i18n.rs") {
                 continue;
@@ -345,15 +386,8 @@ mod tests {
             let source = std::fs::read_to_string(&path).unwrap();
             for capture in call.captures_iter(&source) {
                 let key = &capture[1];
-                for language in LANGUAGES {
-                    let strings = Strings::parse(EMBEDDED, language);
-                    let row = strings.rows.get(key);
-                    let text = row.and_then(|r| r.get(strings.column)).map(String::as_str);
-                    assert!(
-                        text.is_some_and(|s| !s.is_empty()),
-                        "{}: key {key:?} has no {language} text",
-                        path.display()
-                    );
+                if let Err(why) = twelve_texts(key) {
+                    panic!("{}: {why}", path.display());
                 }
                 seen += 1;
             }
