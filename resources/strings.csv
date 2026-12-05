@@ -763,6 +763,7 @@ Localizable,desktop.search.kind.quick,Quick command,Schnellbefehl,Comando rápid
 Localizable,desktop.search.field.branch,branch,Branch,rama,브랜치,ブランチ,分支,分支,ветка,ramo,branche,ramo,dal
 Localizable,desktop.search.field.path,path,Pfad,ruta,경로,パス,路径,路徑,путь,percorso,chemin,caminho,yol
 Localizable,desktop.search.find.title,Find,Suchen,Buscar,찾기,検索,查找,尋找,Поиск,Cerca,Rechercher,Procurar,Ara
+Localizable,desktop.search.open,Search,Suchen,Buscar,검색,検索,搜索,搜尋,Поиск,Cerca,Rechercher,Pesquisar,Ara
 Localizable,desktop.search.commands.title,Commands,Befehle,Comandos,명령,コマンド,命令,指令,Команды,Comandi,Commandes,Comandos,Komutlar
 Localizable,desktop.search.commands.placeholder,Type a command…,Befehl eingeben…,Escribe un comando…,명령 입력…,コマンドを入力…,输入命令…,輸入指令…,Введите команду…,Digita un comando…,Saisir une commande…,Digite um comando…,Bir komut yazın…
 Localizable,desktop.command.group.view,View,Ansicht,Vista,보기,表示,视图,檢視,Вид,Vista,Affichage,Exibição,Görünüm

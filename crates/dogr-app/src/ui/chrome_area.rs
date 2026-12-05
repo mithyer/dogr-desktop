@@ -339,6 +339,42 @@ impl DogrApp {
             .child(self.track(GEAR_KEY))
     }
 
+    /// The magnifier at the right end of the terminal column's bar, which is the top right corner of the window: it
+    /// opens the search panel on its "Go to" page (also Cmd+P / Ctrl+Shift+O), the way into every workspace, pane,
+    /// agent and quick command.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context (the hover hint and the click handler).
+    pub(super) fn search_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let p = &self.palette;
+        div()
+            .id("open-search")
+            .size(self.ui(22.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_sm()
+            .text_color(p.muted)
+            .hover(|s| s.bg(p.hover).text_color(p.foreground))
+            .cursor_pointer()
+            .tip_keys(
+                self,
+                cx,
+                "open-search",
+                t("desktop.search.open"),
+                Some(
+                    search_area::Page::Goto
+                        .shortcut(cfg!(target_os = "macos"))
+                        .into(),
+                ),
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open_search(search_area::Page::Goto, window, cx);
+            }))
+            .child(Icon::new(IconName::Search).size_4())
+    }
+
     /// The strip above the header of the first column, when this column is the first one drawn.
     ///
     /// # Parameters

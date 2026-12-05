@@ -143,6 +143,8 @@ pub(super) const TERMINAL_BAR_GROUP: &str = "terminal-bar-group";
 /// What a button on a pane's line does to that pane.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum HeadAction {
+    /// Opens the find page of the search panel for the pane.
+    Find,
     /// Starts the wait of a swap: the next click on a pane changes places with it.
     Swap,
     /// Lifts the pane into the floating window.
@@ -167,6 +169,7 @@ impl HeadAction {
     /// The button's element id (without the pane): also the name of its hover hint.
     fn id(self) -> &'static str {
         match self {
+            Self::Find => "find",
             Self::Swap => "swap",
             Self::Float => "float",
             Self::SplitRight => "split-right",
@@ -183,7 +186,8 @@ impl HeadAction {
     ///
     /// # Returns
     /// The action, or `None` for the buttons of a quick terminal's window (add to right, add to left, hide), which the
-    /// page does not offer.
+    /// page does not offer, and for the find button (the page has its own "Find in terminal" command, see
+    /// [`crate::commands::Command::Find`]).
     fn pane_action(self) -> Option<crate::commands::PaneAction> {
         use crate::commands::PaneAction;
         match self {
@@ -193,7 +197,7 @@ impl HeadAction {
             Self::SplitDown => Some(PaneAction::SplitDown),
             Self::Close => Some(PaneAction::Close),
             Self::PutBack => Some(PaneAction::PutBack),
-            Self::Hide | Self::AddRight | Self::AddLeft => None,
+            Self::Find | Self::Hide | Self::AddRight | Self::AddLeft => None,
         }
     }
 
@@ -219,6 +223,7 @@ impl HeadAction {
     /// The button's picture.
     fn icon(self) -> Icon {
         match self {
+            Self::Find => Icon::new(IconName::Search),
             Self::Swap => swap_icon(),
             Self::Float => crate::icons::float_icon(),
             Self::SplitRight | Self::AddRight => Icon::new(IconName::PanelRight),
@@ -233,6 +238,8 @@ impl HeadAction {
     /// The localisation key of the button's name (its hover hint).
     fn text_key(self) -> &'static str {
         match self {
+            // The text of the commands page's "Find in terminal".
+            Self::Find => "desktop.find.placeholder",
             Self::Swap => "desktop.pane.swap",
             Self::Float => "desktop.float.float",
             Self::SplitRight => "desktop.split.right",
@@ -315,8 +322,9 @@ struct ToolFacts {
 
 /// The buttons of a pane's line, left to right, with their state.
 ///
-/// A pane in its place has swap, float, split right, split down and close. A lifted pane has put back and close. A quick
-/// terminal has add to right, add to left, hide and close (hide sits next to close). While a swap waits only the pane it started from has a button
+/// A pane in its place has find, swap, float, split right, split down and close. A lifted pane has find, put back and
+/// close. A quick terminal has find, add to right, add to left, hide and close (hide sits next to close). Find comes
+/// first: it opens the find page for that pane. While a swap waits only the pane it started from has a button
 /// (the lit swap one, which the hint of the wait points at); the others have none.
 ///
 /// # Parameters
@@ -324,24 +332,32 @@ struct ToolFacts {
 ///
 /// # Returns
 /// The buttons in drawing order.
-// TEST:terminal_area::tests[a_pane_in_its_place_has_five_buttons, a_swap_wait_leaves_one_lit_button, a_lifted_pane_and_a_quick_terminal_have_their_own]
+// TEST:terminal_area::tests[a_pane_in_its_place_has_six_buttons, a_swap_wait_leaves_one_lit_button, a_lifted_pane_and_a_quick_terminal_have_their_own]
 fn tools_for(f: &ToolFacts) -> Vec<(HeadAction, ToolState)> {
     use HeadAction::*;
     match (f.swap, f.role) {
         (SwapWait::Elsewhere, _) => Vec::new(),
         (SwapWait::Here, _) => vec![(Swap, ToolState::Lit)],
         (SwapWait::No, PaneRole::Quick) => vec![
+            (Find, ToolState::On),
             (AddRight, ToolState::from_enabled(!f.adopting)),
             (AddLeft, ToolState::from_enabled(!f.adopting)),
             (Hide, ToolState::On),
             (Close, ToolState::On),
         ],
         (SwapWait::No, PaneRole::Lifted) => {
-            vec![(PutBack, ToolState::On), (Close, ToolState::On)]
+            vec![
+                (Find, ToolState::On),
+                (PutBack, ToolState::On),
+                (Close, ToolState::On),
+            ]
         }
         (SwapWait::No, PaneRole::Placed) => {
             let free = !f.covered;
             vec![
+                // The find page searches the pane that has the keyboard, which a floating window on the screen takes
+                // for itself: a pane under a window cannot be searched from its line.
+                (Find, ToolState::from_enabled(free)),
                 (Swap, ToolState::from_enabled(free && f.tab_panes >= 2)),
                 // Lifting only needs no window in the way (hidden quick ones do not count); the others need a free screen.
                 (Float, ToolState::from_enabled(!f.float_blocks_lift)),
@@ -761,7 +777,7 @@ impl DogrApp {
     /// # Parameters
     /// - `pop`: the window (a [`InfoPop::PaneMenu`]).
     /// - `cx`: the view context.
-    // TEST:terminal_area::tests[a_pane_in_its_place_has_five_buttons, a_lifted_pane_and_a_quick_terminal_have_their_own]
+    // TEST:terminal_area::tests[a_pane_in_its_place_has_six_buttons, a_lifted_pane_and_a_quick_terminal_have_their_own]
     pub(super) fn pane_menu_pop(&self, pop: &InfoPop, cx: &mut Context<Self>) -> AnyElement {
         let InfoPop::PaneMenu { address } = pop else {
             return div().into_any_element();
@@ -800,6 +816,18 @@ impl DogrApp {
     // TEST:split::tests[two_panes_swap_places_and_nothing_else_moves]
     fn run_head_action(&mut self, action: HeadAction, address: &str, cx: &mut Context<Self>) {
         match action {
+            HeadAction::Find => {
+                // The find page searches the pane that has the keyboard, so the pane whose line was used is chosen first
+                // (a quick terminal is in no tab and is the target of the page by itself). A panel that is open on
+                // another pane closes first, so the new page starts for this pane.
+                if self.float_kind_of(address) != Some(FloatKind::Quick)
+                    && self.model.selection.pane.as_deref() != Some(address)
+                {
+                    self.model.select_pane(address);
+                }
+                self.close_search(cx);
+                self.ask_find(address, cx);
+            }
             HeadAction::Swap => self.start_swap(address, cx),
             HeadAction::Float => self.lift_pane(address, cx),
             HeadAction::SplitRight | HeadAction::SplitDown => {
@@ -882,6 +910,8 @@ impl DogrApp {
             .h_full()
             .flex_none()
             .gap_1()
+            // The magnifier stands first, so the gear and the caption buttons keep the corner as they had it.
+            .child(self.search_button(cx))
             .children(self.terminal_bar_gear(cx))
             .children(self.terminal_caption_buttons(window, cx))
             .into_any_element();
@@ -1771,26 +1801,32 @@ mod tests {
     }
 
     #[test]
-    fn a_pane_in_its_place_has_five_buttons() {
+    fn a_pane_in_its_place_has_six_buttons() {
         use HeadAction::*;
         let tools = tools_for(&placed());
-        assert_eq!(actions(&tools), [Swap, Float, SplitRight, SplitDown, Close]);
+        assert_eq!(
+            actions(&tools),
+            [Find, Swap, Float, SplitRight, SplitDown, Close]
+        );
         assert!(tools.iter().all(|(_, state)| *state == ToolState::On));
-        // A lone pane has nobody to swap with.
+        // A lone pane has nobody to swap with (finding still works).
         let lone = tools_for(&ToolFacts {
             tab_panes: 1,
             ..placed()
         });
-        assert_eq!(lone[0], (Swap, ToolState::Off));
+        assert_eq!(lone[0], (Find, ToolState::On));
+        assert_eq!(lone[1], (Swap, ToolState::Off));
         // A machine that does not answer cannot start a terminal; swapping and lifting still work.
         let offline = tools_for(&ToolFacts {
             connected: false,
             ..placed()
         });
-        assert_eq!(offline[1], (Float, ToolState::On));
-        assert_eq!(offline[2], (SplitRight, ToolState::Off));
-        assert_eq!(offline[3], (SplitDown, ToolState::Off));
-        // A floating terminal over the panes: only closing works.
+        assert_eq!(offline[0], (Find, ToolState::On));
+        assert_eq!(offline[2], (Float, ToolState::On));
+        assert_eq!(offline[3], (SplitRight, ToolState::Off));
+        assert_eq!(offline[4], (SplitDown, ToolState::Off));
+        // A floating terminal over the panes: only closing works (a pane under a window cannot be searched from its
+        // line either, the find page would search the window).
         let covered = tools_for(&ToolFacts {
             covered: true,
             float_blocks_lift: true,
@@ -1810,11 +1846,12 @@ mod tests {
         // A hidden quick window is not on the screen (`covered` is false) and does not refuse a lift either (see
         // `DogrApp::can_lift`): every button of a pane in its place works.
         let tools = tools_for(&placed());
-        assert_eq!(tools[0], (Swap, ToolState::On));
-        assert_eq!(tools[1], (Float, ToolState::On));
-        assert_eq!(tools[2], (SplitRight, ToolState::On));
-        assert_eq!(tools[3], (SplitDown, ToolState::On));
-        assert_eq!(tools[4], (Close, ToolState::On));
+        assert_eq!(tools[0], (Find, ToolState::On));
+        assert_eq!(tools[1], (Swap, ToolState::On));
+        assert_eq!(tools[2], (Float, ToolState::On));
+        assert_eq!(tools[3], (SplitRight, ToolState::On));
+        assert_eq!(tools[4], (SplitDown, ToolState::On));
+        assert_eq!(tools[5], (Close, ToolState::On));
     }
 
     #[test]
@@ -1825,9 +1862,9 @@ mod tests {
             float_blocks_lift: true,
             ..placed()
         });
-        assert_eq!(tools[0], (Swap, ToolState::On));
-        assert_eq!(tools[1], (Float, ToolState::Off));
-        assert_eq!(tools[2], (SplitRight, ToolState::On));
+        assert_eq!(tools[1], (Swap, ToolState::On));
+        assert_eq!(tools[2], (Float, ToolState::Off));
+        assert_eq!(tools[3], (SplitRight, ToolState::On));
     }
 
     #[test]
@@ -1854,13 +1891,20 @@ mod tests {
             covered: true,
             ..placed()
         });
-        assert_eq!(lifted, [(PutBack, ToolState::On), (Close, ToolState::On)]);
+        assert_eq!(
+            lifted,
+            [
+                (Find, ToolState::On),
+                (PutBack, ToolState::On),
+                (Close, ToolState::On)
+            ]
+        );
         let quick = tools_for(&ToolFacts {
             role: PaneRole::Quick,
             covered: true,
             ..placed()
         });
-        assert_eq!(actions(&quick), [AddRight, AddLeft, Hide, Close]);
+        assert_eq!(actions(&quick), [Find, AddRight, AddLeft, Hide, Close]);
         assert!(quick.iter().all(|(_, state)| *state == ToolState::On));
         // While another terminal is being added to the tab, adding this one waits.
         let busy = tools_for(&ToolFacts {
@@ -1868,16 +1912,17 @@ mod tests {
             adopting: true,
             ..placed()
         });
-        assert_eq!(busy[0], (AddRight, ToolState::Off));
-        assert_eq!(busy[1], (AddLeft, ToolState::Off));
-        assert_eq!(busy[2], (Hide, ToolState::On));
+        assert_eq!(busy[0], (Find, ToolState::On));
+        assert_eq!(busy[1], (AddRight, ToolState::Off));
+        assert_eq!(busy[2], (AddLeft, ToolState::Off));
+        assert_eq!(busy[3], (Hide, ToolState::On));
     }
 
     #[test]
     fn every_button_has_a_text_and_an_id_of_its_own() {
         use HeadAction::*;
         let all = [
-            Swap, Float, SplitRight, SplitDown, Close, PutBack, Hide, AddRight, AddLeft,
+            Find, Swap, Float, SplitRight, SplitDown, Close, PutBack, Hide, AddRight, AddLeft,
         ];
         for (i, a) in all.iter().enumerate() {
             assert!(!all[..i].iter().any(|b| b.id() == a.id()), "{a:?} id");

@@ -91,6 +91,26 @@ impl Page {
             Page::Find => "desktop.find.placeholder",
         }
     }
+
+    /// The keys that open the page, as a hover hint names them (the same keys [`bind_keys`] binds).
+    ///
+    /// # Parameters
+    /// - `mac`: whether the system is macOS (Cmd) or another one (Ctrl+Shift, because plain Ctrl+P and Ctrl+F belong to
+    ///   the programs in the terminals).
+    ///
+    /// # Returns
+    /// The keys, such as `Cmd+P`.
+    // TEST:search_area::tests[the_hints_name_the_keys_that_are_bound]
+    pub(super) fn shortcut(self, mac: bool) -> &'static str {
+        match (self, mac) {
+            (Page::Goto, true) => "Cmd+P",
+            (Page::Goto, false) => "Ctrl+Shift+O",
+            (Page::Commands, true) => "Cmd+Shift+P",
+            (Page::Commands, false) => "Ctrl+Shift+P",
+            (Page::Find, true) => "Cmd+F",
+            (Page::Find, false) => "Ctrl+Shift+F",
+        }
+    }
 }
 
 /// Binds the keys of the panel. Called once at start.
@@ -207,6 +227,8 @@ impl DogrApp {
         if page == Page::Find && self.find_target().is_none() {
             return;
         }
+        // A hover hint of the button that was clicked would stay over the panel (the pointer is still on the button).
+        self.clear_hover(cx);
         if self.search.is_some() {
             self.search_show(page, window, cx);
             return;
@@ -847,5 +869,22 @@ mod tests {
         }
         // The line shown for a list with nothing in it.
         crate::i18n::twelve_texts("desktop.search.none").unwrap();
+    }
+
+    /// The keys a hover hint names are the keys that are bound, and the find page's keys are the ones the commands
+    /// page shows for "Find in terminal".
+    // TEST:commands[shortcuts_follow_the_system]
+    #[test]
+    fn the_hints_name_the_keys_that_are_bound() {
+        assert_eq!(Page::Goto.shortcut(true), "Cmd+P");
+        assert_eq!(Page::Goto.shortcut(false), "Ctrl+Shift+O");
+        assert_eq!(Page::Commands.shortcut(true), "Cmd+Shift+P");
+        assert_eq!(Page::Commands.shortcut(false), "Ctrl+Shift+P");
+        for mac in [true, false] {
+            assert_eq!(
+                Some(Page::Find.shortcut(mac).to_owned()),
+                crate::commands::shortcut(crate::commands::Command::Find, mac)
+            );
+        }
     }
 }
