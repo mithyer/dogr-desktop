@@ -55,7 +55,10 @@ impl DogrApp {
     /// # Parameters
     /// - `machine`: the machine's key.
     /// - `space`: the workspace.
-    fn original_folder(&self, machine: &str, space: &Space) -> String {
+    ///
+    /// # Returns
+    /// The source folder, without the owner's private display override.
+    pub(super) fn original_folder(&self, machine: &str, space: &Space) -> String {
         let core = self
             .core_folders
             .get(&(machine.to_owned(), space.id.clone()))

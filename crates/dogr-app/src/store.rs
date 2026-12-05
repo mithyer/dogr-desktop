@@ -105,6 +105,9 @@ pub struct TabSplits {
     pub seen: u64,
 }
 
+/// Synchronization of the subset of workspace fields that belongs to the owning core.
+pub(crate) mod layout;
+
 /// What is kept about one space.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SpaceData {
@@ -212,6 +215,9 @@ pub struct Data {
     /// What was chosen when the window was last used (group, machine, space, pane); the next start opens on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<Remembered>,
+    /// Unsent workspace edits indexed by permanent core/session ID, not by the editable machine name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    layout_outbox: BTreeMap<String, layout::Outbox>,
 }
 
 /// Serde helper: a listing nobody changed is left out of the file.
@@ -228,6 +234,7 @@ impl Default for Data {
             groups: Vec::new(),
             all_listing: GroupListing::default(),
             last: None,
+            layout_outbox: BTreeMap::new(),
         }
     }
 }
@@ -250,6 +257,8 @@ pub struct Store {
     dir: Option<PathBuf>,
     /// Whether `data` has changes that are not written yet.
     dirty: bool,
+    /// Shared projections currently tracked under this window's machine keys.
+    layout_tracking: BTreeMap<String, layout::Tracking>,
 }
 
 /// Keeps an alias: trimmed, cut to [`ALIAS_LIMIT`] characters, and none when nothing is left.
@@ -327,9 +336,8 @@ impl Store {
     /// - `dir`: the settings folder, or `None` to keep everything in memory.
     pub fn empty(dir: Option<PathBuf>) -> Store {
         Store {
-            data: Data::default(),
             dir,
-            dirty: false,
+            ..Self::default()
         }
     }
 
@@ -371,7 +379,7 @@ impl Store {
                 let mut store = Store {
                     data,
                     dir: Some(dir.to_owned()),
-                    dirty: false,
+                    ..Self::default()
                 };
                 store.gc(now);
                 Loaded {
@@ -414,6 +422,7 @@ impl Store {
     /// written. The file is written whole under another name and then renamed, so a crash cannot leave half a file.
     // TEST:store::tests[save_then_load_gives_the_same_data, nothing_is_written_when_nothing_changed]
     pub fn flush(&mut self) -> std::io::Result<()> {
+        self.capture_layouts();
         if !self.dirty {
             return Ok(());
         }
@@ -1410,10 +1419,13 @@ impl Store {
     ///
     /// # Parameters
     /// - `machine`: its name (`""` is this computer, which cannot be removed; nothing happens then).
+    // TEST:store::layout::tests[forgetting_a_route_does_not_clear_the_remote_layout]
     pub fn forget_machine(&mut self, machine: &str) {
         if machine.is_empty() {
             return;
         }
+        // Forget only the local route and cache; other clients still own the shared document.
+        self.forget_layout_route(machine);
         let prefix = format!("{machine}/");
         let panes = self.data.panes.len();
         self.data

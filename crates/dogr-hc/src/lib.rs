@@ -14,6 +14,8 @@ pub mod exec;
 pub mod folder;
 pub mod git;
 pub mod install;
+/// Versioned transport for Dogr's own workspace layout.
+pub mod layout;
 pub mod scratch;
 pub mod update;
 

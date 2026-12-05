@@ -1515,7 +1515,7 @@ impl DogrApp {
             .as_ref()
             .map(|i| i.read(cx).value().to_string())
             .unwrap_or_default();
-        self.set_alias(pop, &text);
+        self.set_alias(pop, &text, cx);
         self.back_to_details(pop, window, cx);
     }
 
@@ -1524,16 +1524,20 @@ impl DogrApp {
     /// # Parameters
     /// - `pop`: the window of a workspace or pane.
     /// - `text`: the alias.
-    fn set_alias(&mut self, pop: &InfoPop, text: &str) {
+    /// - `cx`: the window context that schedules a shared workspace write.
+    fn set_alias(&mut self, pop: &InfoPop, text: &str, cx: &mut Context<Self>) {
         let now = store::now_secs();
         match pop {
             InfoPop::Space { machine, space, .. } => {
                 self.store.set_space_alias(machine, space, text, now);
+                self.flush_shared_layout(cx);
             }
-            InfoPop::Pane { address, .. } => self.store.set_pane_alias(address, text, now),
-            _ => return,
+            InfoPop::Pane { address, .. } => {
+                self.store.set_pane_alias(address, text, now);
+                self.flush_store();
+            }
+            _ => {}
         }
-        self.flush_store();
     }
 
     /// Leaves the rename or close page for the details of the same workspace or pane.
@@ -1602,7 +1606,7 @@ impl DogrApp {
                     .icon(IconName::Undo2)
                     .label(tf("names.rename.useOriginal %@", &[&original]))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.set_alias(&reset, "");
+                        this.set_alias(&reset, "", cx);
                         this.back_to_details(&reset, window, cx);
                     })),
             )

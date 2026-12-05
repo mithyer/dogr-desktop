@@ -387,6 +387,25 @@ fn hc_in_session(scratch: &IsolatedSession, session: &str, args: &[&str]) -> boo
         .is_ok_and(|s| s.success())
 }
 
+/// Stops the second scratch session even if a layout assertion fails before the normal teardown.
+struct ScratchPeer<'a> {
+    /// The isolated environment containing both sessions.
+    scratch: &'a IsolatedSession,
+    /// The separate session name, never a production one.
+    session: &'a str,
+    /// Whether the explicit stop still needs a fallback on drop.
+    armed: bool,
+}
+
+impl Drop for ScratchPeer<'_> {
+    /// Stops only the test's second session in the test's own environment.
+    fn drop(&mut self) {
+        if self.armed {
+            hc_in_session(self.scratch, self.session, &["server", "stop"]);
+        }
+    }
+}
+
 /// A machine is added through the core's own call, listed with its connection, gets a terminal that the watch shows
 /// under that machine, answers a wrong target with a word we can act on, and is forgotten again. The "other machine"
 /// is a second scratch session reached through `sh -c` (`--via`), so no network and no real computer are touched.
@@ -401,6 +420,11 @@ fn a_machine_is_added_listed_used_and_removed() {
     );
     let core = Core::connect(&scratch.launch()).expect("connect to the scratch core");
     let other = format!("other-{}", std::process::id());
+    let mut peer = ScratchPeer {
+        scratch: &scratch,
+        session: &other,
+        armed: true,
+    };
     let watch = watch(core.clone()).expect("start the watch");
 
     let request = AddRequest {
@@ -451,6 +475,67 @@ fn a_machine_is_added_listed_used_and_removed() {
         "it does not appear on this machine"
     );
     assert!(world.pane(&address).is_some());
+    let remote = &world.layouts["loop"];
+    let before = remote
+        .document
+        .as_ref()
+        .expect("read the remote Dogr document");
+    assert_eq!(before.version, 0);
+    assert!(before.value.is_null());
+    assert_ne!(
+        remote.id, world.layouts[""].id,
+        "separate core sessions have separate owners"
+    );
+
+    // A direct client on the owning core and one connected through another core see the same document.
+    let mut direct_launch = scratch.launch();
+    direct_launch.env.retain(|(key, _)| key != "HC_SESSION");
+    direct_launch
+        .env
+        .push(("HC_SESSION".into(), other.clone().into()));
+    let direct =
+        Core::connect(&direct_launch).expect("connect directly to the remote scratch core");
+    let direct_watch = dogr_hc::watch::watch(direct.clone()).expect("watch the owner directly");
+    assert_eq!(direct.hello["core"]["id"], remote.id);
+    let value = json!({"schema": 1, "layout": {"order": ["main"], "cards": {
+        "main": {"alias": "Main checkout", "hollow": "/scratch/main"},
+        "spr": {"parent": "main"}
+    }}});
+    let saved = remote
+        .write(&core, before.version, value)
+        .expect("write to owner by ID");
+    let local = world.layouts[""]
+        .read(&core)
+        .expect("read the local Dogr document");
+    assert_eq!(
+        local.version, 0,
+        "the connecting core's own document was not written"
+    );
+    for (watch, key) in [(&watch, "loop"), (&direct_watch, "")] {
+        world_until(
+            watch,
+            |w| {
+                w.layouts
+                    .get(key)
+                    .and_then(|source| source.document.as_ref())
+                    == Some(&saved)
+            },
+            "both watches to see the owning core's Dogr document",
+        );
+    }
+    let conflict = remote
+        .write(&core, before.version, json!({}))
+        .expect_err("reject a stale write");
+    assert_eq!(dogr_hc::error_kind(&conflict), Some("conflict"));
+    assert_eq!(remote.read(&core).expect("reread"), saved);
+    assert!(
+        direct
+            .call("doc.get", json!({"name": "herdr-app"}))
+            .expect("read herdr-app")["value"]
+            .is_null()
+    );
+    drop(direct_watch);
+    drop(direct);
 
     // The same name again, and a target that cannot be reached, answer with words the screen can act on.
     let again = add_machine(&core, &request).expect_err("the name is taken");
@@ -484,6 +569,7 @@ fn a_machine_is_added_listed_used_and_removed() {
         hc_in_session(&scratch, &other, &["server", "stop"]),
         "stop the other scratch session"
     );
+    peer.armed = false;
 }
 
 /// Runs `git` in a folder without any user or system configuration; panics when it fails.

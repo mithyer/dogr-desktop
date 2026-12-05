@@ -3,6 +3,7 @@
 //!
 //! The work runs on two plain threads, because the core connection is blocking; screens only read [`Watch::updates`].
 // TEST:live[the_watch_follows_terminals_and_documents] (crates/dogr-hc/tests/live.rs)
+use crate::layout::Source;
 use crate::world::{LAYOUT_DOC, World, build_world};
 use crate::{Core, EventLines, Stream};
 use anyhow::Result;
@@ -119,6 +120,8 @@ struct State {
     lines: EventLines,
     /// The layout documents read last time, by machine name (the empty name is this machine).
     docs: HashMap<String, Value>,
+    /// Dogr's independent document and stable core ID for each machine.
+    layouts: HashMap<String, Source>,
     /// The machine list read last time.
     machines: Value,
     /// The world sent last time; a step that changes nothing sends nothing.
@@ -132,6 +135,7 @@ impl State {
             core,
             lines: EventLines::new(snapshot),
             docs: HashMap::new(),
+            layouts: HashMap::new(),
             machines: json!({"machines": []}),
             last: None,
         }
@@ -144,25 +148,55 @@ impl State {
     /// - `out`: where the world goes.
     fn step(&mut self, read_docs: bool, out: &async_channel::Sender<World>) {
         // A failed `machine.list` keeps the old list: a slow core must not make every machine blink away.
+        let mut machines_changed = false;
         if let Ok(list) = self
             .core
             .call_timeout("machine.list", json!({}), DOC_TIMEOUT)
         {
+            machines_changed = self.machines != list;
             self.machines = list;
         }
-        if read_docs || self.last.is_none() {
+        if read_docs || machines_changed || self.last.is_none() {
+            self.layouts = self.read_layouts();
             self.docs = self.read_docs();
         }
         let live = self.lines.live_for(&self.core.hello, &self.machines);
         let terminals = live["terminals"].as_array().cloned().unwrap_or_default();
-        let world = build_world(&self.core.hello, &self.machines, &terminals, &self.docs);
+        let mut world = build_world(&self.core.hello, &self.machines, &terminals, &self.docs);
+        world.layouts.clone_from(&self.layouts);
         if self.last.as_ref() != Some(&world) {
             self.last = Some(world.clone());
             let _ = out.try_send(world);
         }
     }
 
-    /// The layout document of this machine (empty name) and of each connected one.
+    /// Returns the Dogr documents, keeping the identity of an offline machine but not treating failed reads as empty.
+    fn read_layouts(&self) -> HashMap<String, Source> {
+        let mut layouts = HashMap::new();
+        let mut read = |name: &str, id: &Value, remote: bool, connected: bool| {
+            let Some(id) = id.as_str().filter(|id| !id.is_empty()) else {
+                return;
+            };
+            let mut source = Source {
+                id: id.to_owned(),
+                remote,
+                document: None,
+            };
+            if connected {
+                source.document = source.read(&self.core).ok();
+            }
+            layouts.insert(name.to_owned(), source);
+        };
+        read("", &self.core.hello["core"]["id"], false, true);
+        for machine in self.machines["machines"].as_array().into_iter().flatten() {
+            if let Some(name) = machine["name"].as_str().filter(|name| !name.is_empty()) {
+                read(name, &machine["id"], true, machine["state"] == "connected");
+            }
+        }
+        layouts
+    }
+
+    /// The herdr-app layout document of this machine (empty name) and of each connected one.
     fn read_docs(&self) -> HashMap<String, Value> {
         let mut docs = HashMap::new();
         let mut ask = |name: &str, on: Option<&str>| {

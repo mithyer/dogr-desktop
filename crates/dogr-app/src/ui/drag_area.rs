@@ -181,7 +181,7 @@ impl DogrApp {
                 order,
                 store::now_secs(),
             );
-            self.flush_store();
+            self.flush_shared_layout(cx);
         }
         cx.notify();
     }

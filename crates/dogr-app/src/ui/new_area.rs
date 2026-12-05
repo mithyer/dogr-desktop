@@ -920,7 +920,7 @@ impl DogrApp {
             .store
             .set_parent(&machine, &new_space, &space, store::now_secs())
         {
-            self.flush_store();
+            self.flush_shared_layout(cx);
         }
         let launch = Launch {
             argv: self.shell_for(&machine),
@@ -1005,7 +1005,7 @@ impl DogrApp {
                 .store
                 .set_parent(machine, &id, space, store::now_secs())
             {
-                self.flush_store();
+                self.flush_shared_layout(cx);
             }
             self.model.reach_machine(machine);
             self.model.select_space(&id);
@@ -1024,7 +1024,7 @@ impl DogrApp {
             .store
             .set_parent(machine, &new_space, space, store::now_secs())
         {
-            self.flush_store();
+            self.flush_shared_layout(cx);
         }
         let launch = Launch {
             argv: self.shell_for(machine),

@@ -288,6 +288,8 @@ pub struct World {
     /// The live floating terminals ([`FLOAT_LABEL`]) of every machine, kept out of the spaces so that no list shows them; the
     /// window finds a floating terminal here to know that it is still alive.
     pub floats: Vec<Floating>,
+    /// The Dogr layout document and stable owning session for each machine key.
+    pub layouts: HashMap<String, crate::layout::Source>,
 }
 
 /// A floating terminal: a pane that is in no space.
@@ -650,6 +652,7 @@ pub fn build_world(
     World {
         machines: out,
         floats: build_floats(terminals),
+        layouts: HashMap::new(),
     }
 }
 

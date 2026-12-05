@@ -69,6 +69,7 @@ mod folder_area;
 mod groups_area;
 mod hollow_area;
 mod hover_area;
+mod layout_sync_area;
 mod new_area;
 mod notify_area;
 mod preview_area;
@@ -253,6 +254,10 @@ pub struct DogrApp {
     core: Option<Arc<Core>>,
     /// The watch of the core; dropping it stops the follow-up. [`Watch::refresh`] reads everything again.
     watch: Option<Watch>,
+    /// Owning cores with one layout write in progress, so edits for that session stay ordered.
+    layout_writes: HashSet<String>,
+    /// Retries durable layout edits after a transient write or connection failure.
+    _layout_retry: Option<Task<()>>,
     /// Whether the core is a scratch one (decides the shell a new space starts).
     scratch: bool,
     /// The core's version, the one this app recommends and what the start did about an older core (settings page).
@@ -578,6 +583,8 @@ impl DogrApp {
             corner_pointer: None,
             core: None,
             watch: None,
+            layout_writes: HashSet::new(),
+            _layout_retry: None,
             scratch: true,
             core_versions: session::CoreVersions::default(),
             core_update: session::CoreUpdate::default(),
@@ -665,7 +672,10 @@ impl DogrApp {
         match backend {
             Ok(backend) => {
                 // The folders the person gave to workspaces are laid over the first world, as over every later one.
-                let first = app.with_folders(backend.first);
+                // Shared names and retained empty parents belong to the owning core, even on the first frame.
+                app.store.receive_layouts(&backend.first, store::now_secs());
+                let first = app.with_hollow(backend.first);
+                let first = app.with_folders(first);
                 app.model = Model::new(first);
                 app.model.select_first_pane();
                 // The pane that was chosen when the window was closed comes back (when it is there already).
@@ -701,6 +711,8 @@ impl DogrApp {
                 app.ensure_attached(cx);
                 app.start_git_timer(cx);
                 app.start_notify_timer(cx);
+                app.flush_shared_layout(cx);
+                app.start_layout_retry(cx);
                 app.start_blink_timer(cx);
                 app.start_age_timer(cx);
                 // A scratch core starts empty: give the window a first shell so it never opens blank. The owner's own
@@ -735,6 +747,7 @@ impl DogrApp {
     /// - `world`: the newest world.
     /// - `cx`: the view context.
     fn apply_world(&mut self, world: World, cx: &mut Context<Self>) {
+        self.store.receive_layouts(&world, store::now_secs());
         // A main card that holds only worktrees has no terminal, so the core does not list it: it is put back first,
         // while the old world is still there to say what held worktrees (see `ui/hollow_area.rs`).
         let world = self.with_hollow(world);
@@ -793,7 +806,7 @@ impl DogrApp {
         }
         // The split layouts follow the panes (a closed pane leaves its tree, a pane made elsewhere joins it).
         self.settle_splits();
-        self.flush_store();
+        self.flush_shared_layout(cx);
         // Which agent panes finished while nobody looked (the chosen pane is looked at).
         self.unseen.update(
             &self.model.world.machines,
