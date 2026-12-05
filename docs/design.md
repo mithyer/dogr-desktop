@@ -56,7 +56,8 @@ PE fixture with real icon and build-stamp resources, without running it. The wor
 
 The owner's interactive check confirmed that `Ctrl+Shift+V` pastes into a remote shell on Windows, whereas bare
 `Ctrl+V` does not paste text there. [Windows terminal paste](windows-terminal-paste.md) records why the keys differ,
-the isolated SSH relay check, and the proposed explicit shortcuts. The current bindings are unchanged.
+the isolated SSH relay check, and the plan the owner chose on 2026-12-05: on Windows `Ctrl+V` pastes by default, with a
+setting to turn that off, and `Shift+Insert` pastes too. The plan is not implemented yet; the current bindings are unchanged.
 
 ## Goal
 
