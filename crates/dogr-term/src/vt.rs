@@ -186,6 +186,22 @@ pub struct SearchSpan {
     pub selected: bool,
 }
 
+/// One match of the search together with the line of the terminal it is on (what the find page of the app lists).
+///
+/// DOGR: new, not from herdr-app.
+// TEST:vt::tests[search_lines_give_the_text_around_each_match, search_select_goes_to_any_match]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchLine {
+    /// The match's place in Ghostty's newest-to-oldest list (0 is the newest): the same numbering as
+    /// [`SearchProgress::selected`], so it can be given to [`Vt::search_select`].
+    pub index: usize,
+    /// The row the match starts on, counted from the top of the history.
+    pub row: u32,
+    /// The text of that row with its trailing spaces cut off (a match that goes on to the next row shows only its
+    /// first row).
+    pub text: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SearchProgress {
     pub total: usize,
@@ -1980,6 +1996,155 @@ impl Vt {
         true
     }
 
+    /// The matches from `from` on (newest first), each with the text of the row it starts on. Only the rows asked for
+    /// are formatted, so a long list of matches costs little; the list of all matches is read once per call.
+    ///
+    /// DOGR: new, not from herdr-app.
+    ///
+    /// # Parameters
+    /// - `from`: the first wanted position in the newest-to-oldest list (0 is the newest).
+    /// - `count`: how many matches are wanted at most.
+    ///
+    /// # Returns
+    /// The matches found at those positions (fewer when the list is shorter, none when there is no search).
+    // TEST:vt::tests[search_lines_give_the_text_around_each_match]
+    pub fn search_lines(&self, from: usize, count: usize) -> Vec<SearchLine> {
+        let Some(search) = self.search.filter(|_| self.search_active) else { return Vec::new() };
+        // Ask how many entries the list needs, then read it (the second call fills the buffer).
+        let mut buffer = GhosttySelectionBuffer { ptr: std::ptr::null_mut(), cap: 0, len: 0 };
+        let result = unsafe { ghostty_search_get(search, GHOSTTY_SEARCH_DATA_MATCHES, &mut buffer as *mut _ as *mut c_void) };
+        if result != GHOSTTY_OUT_OF_SPACE || buffer.len == 0 {
+            return Vec::new();
+        }
+        let mut matches: Vec<GhosttySelection> = std::iter::repeat_with(GhosttySelection::default).take(buffer.len).collect();
+        buffer.ptr = matches.as_mut_ptr();
+        buffer.cap = matches.len();
+        buffer.len = 0;
+        if unsafe { ghostty_search_get(search, GHOSTTY_SEARCH_DATA_MATCHES, &mut buffer as *mut _ as *mut c_void) } != GHOSTTY_SUCCESS {
+            return Vec::new();
+        }
+        let mut lines = Vec::new();
+        for (index, matched) in matches.iter().enumerate().take(buffer.len).skip(from).take(count) {
+            // A match is a pair of cells; the earlier one (in reading order) tells the row it starts on.
+            let (mut first, mut second) = (GhosttyPointCoordinate::default(), GhosttyPointCoordinate::default());
+            let (a, b) = unsafe {
+                (
+                    ghostty_terminal_point_from_grid_ref(self.term, &matched.start, GHOSTTY_POINT_TAG_SCREEN, &mut first),
+                    ghostty_terminal_point_from_grid_ref(self.term, &matched.end, GHOSTTY_POINT_TAG_SCREEN, &mut second),
+                )
+            };
+            if a != GHOSTTY_SUCCESS || b != GHOSTTY_SUCCESS {
+                continue;
+            }
+            let row = first.y.min(second.y);
+            let text = self.row_text(row).unwrap_or_default();
+            lines.push(SearchLine { index, row, text });
+        }
+        lines
+    }
+
+    /// The screen row of the selected match, when one is selected and on the screen.
+    ///
+    /// DOGR: new, not from herdr-app.
+    ///
+    /// # Returns
+    /// The row counted from the top of the screen (the first row of the match when it goes over several).
+    // TEST:vt::tests[search_select_goes_to_any_match]
+    pub fn selected_match_row(&self) -> Option<u16> {
+        self.search_spans.iter().filter(|span| span.selected).map(|span| span.row).min()
+    }
+
+    /// The text of one row, counted from the top of the history, trailing spaces cut off.
+    ///
+    /// DOGR: new, not from herdr-app. The same formatter call as [`Vt::selection_text`], over a selection of the row
+    /// that is not set on the terminal, so the person's own selection stays as it is.
+    ///
+    /// # Parameters
+    /// - `row`: the row, counted from the top of the history (the `SCREEN` point tag of libghostty).
+    ///
+    /// # Returns
+    /// The text, or `None` when the row is not there or libghostty cannot format it.
+    fn row_text(&self, row: u32) -> Option<String> {
+        let selection = GhosttySelection {
+            start: self.grid_ref(GHOSTTY_POINT_TAG_SCREEN, 0, row)?,
+            end: self.grid_ref(GHOSTTY_POINT_TAG_SCREEN, self.cols.saturating_sub(1), row)?,
+            rectangle: false,
+        };
+        unsafe {
+            let mut formatter: GhosttyFormatter = std::ptr::null_mut();
+            if ghostty_formatter_terminal_new(std::ptr::null(), &mut formatter, self.term) != GHOSTTY_SUCCESS {
+                return None;
+            }
+            let emit: GhosttyFormatterFormat = GHOSTTY_FORMATTER_FORMAT_PLAIN;
+            let yes = true;
+            ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_EMIT, &emit as *const _ as *const c_void);
+            ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_TRIM, &yes as *const _ as *const c_void);
+            ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_SELECTION, &selection as *const _ as *const c_void);
+            let mut ptr: *mut u8 = std::ptr::null_mut();
+            let mut len = 0usize;
+            let result = ghostty_formatter_format_alloc(formatter, std::ptr::null(), &mut ptr, &mut len);
+            ghostty_formatter_free(formatter);
+            if result != GHOSTTY_SUCCESS || ptr.is_null() {
+                return None;
+            }
+            let text = String::from_utf8_lossy(std::slice::from_raw_parts(ptr, len)).into_owned();
+            ghostty_free(std::ptr::null(), ptr, len);
+            Some(text)
+        }
+    }
+
+    /// Selects the match at a place of the newest-to-oldest list and scrolls it into view, by stepping from the match
+    /// that is selected now the shorter way round (the list wraps). The steps before the last one do not scroll, so
+    /// a far jump moves the screen once.
+    ///
+    /// DOGR: new, not from herdr-app. Like [`Vt::search_navigate`] it waits for the index to be complete.
+    ///
+    /// # Parameters
+    /// - `index`: the wanted place (0 is the newest match).
+    ///
+    /// # Returns
+    /// Whether that match is now the selected one.
+    // TEST:vt::tests[search_select_goes_to_any_match]
+    pub fn search_select(&mut self, index: usize) -> bool {
+        let Some(search) = self.search.filter(|_| self.search_active && self.search_progress.complete) else { return false };
+        let total = self.search_progress.total;
+        if index >= total {
+            return false;
+        }
+        let call = |next: bool| unsafe { (if next { ghostty_search_select_next(search) } else { ghostty_search_select_prev(search) }) == GHOSTTY_SUCCESS };
+        // Nothing is selected yet: the first step selects the newest match (place 0).
+        let mut at = match self.search_progress.selected {
+            Some(at) => at,
+            None => {
+                if !call(true) {
+                    return false;
+                }
+                0
+            }
+        };
+        let forward = (index + total - at) % total;
+        let backward = (at + total - index) % total;
+        let (next, steps) = if forward <= backward { (true, forward) } else { (false, backward) };
+        if steps > 0 {
+            // Far steps do not scroll the screen; only the last one does (and only when the match is out of view).
+            let quiet = GHOSTTY_SEARCH_SCROLL_NONE;
+            unsafe { ghostty_search_set(search, GHOSTTY_SEARCH_OPT_SELECT_SCROLL, &quiet as *const _ as *const c_void) };
+            for step in 0..steps {
+                if step + 1 == steps {
+                    // A null value puts the policy back to "scroll if needed".
+                    unsafe { ghostty_search_set(search, GHOSTTY_SEARCH_OPT_SELECT_SCROLL, std::ptr::null()) };
+                }
+                if !call(next) {
+                    break;
+                }
+                at = if next { (at + 1) % total } else { (at + total - 1) % total };
+            }
+            unsafe { ghostty_search_set(search, GHOSTTY_SEARCH_OPT_SELECT_SCROLL, std::ptr::null()) };
+        }
+        self.feed_search();
+        self.search_progress.selected == Some(index)
+    }
+
     fn feed_search(&mut self) {
         let Some(search) = self.search.filter(|_| self.search_active) else { return };
         if unsafe { ghostty_search_feed(search) } != GHOSTTY_SUCCESS {
@@ -2602,6 +2767,64 @@ mod tests {
         assert!(!first.search_spans.is_empty(), "selecting a history result scrolls it into view");
         assert!(first.search_spans.iter().all(|span| span.selected));
         assert_eq!(second.search_spans, second_spans, "searching one terminal doesn't draw in another");
+    }
+
+    #[test]
+    fn search_lines_give_the_text_around_each_match() {
+        let mut vt = Vt::new(40, 3);
+        for line in 0..8 {
+            vt.write(format!("line {line}: alpha beta\r\n").as_bytes());
+        }
+        vt.write("last: Beta and beta  \r\n".as_bytes());
+        vt.start_search("beta");
+        finish_search(&mut vt);
+        assert_eq!(vt.search_progress().total, 10);
+        // Newest first: the two matches of the last line (the later one in the row comes first or second, both
+        // carry the same text), then the older lines.
+        let lines = vt.search_lines(0, 4);
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines[0].index, 0);
+        assert_eq!(lines[0].text, "last: Beta and beta");
+        assert_eq!(lines[1].text, "last: Beta and beta");
+        assert_eq!(lines[0].row, lines[1].row);
+        assert_eq!(lines[2].text, "line 7: alpha beta");
+        assert_eq!(lines[3].text, "line 6: alpha beta");
+        assert!(lines[2].row < lines[0].row && lines[3].row < lines[2].row, "older matches are higher up the history");
+        // A window further in; asking beyond the end gives what is left.
+        let tail = vt.search_lines(8, 5);
+        assert_eq!(tail.iter().map(|l| l.index).collect::<Vec<_>>(), vec![8, 9]);
+        assert_eq!(tail[1].text, "line 0: alpha beta");
+        // No search, no lines; and the person's selection is not touched.
+        vt.select_all();
+        let before = vt.selection_text();
+        let _ = vt.search_lines(0, 3);
+        assert_eq!(vt.selection_text(), before);
+        vt.clear_search();
+        assert!(vt.search_lines(0, 3).is_empty());
+    }
+
+    #[test]
+    fn search_select_goes_to_any_match() {
+        let mut vt = Vt::new(30, 4);
+        for line in 0..20 {
+            vt.write(format!("row {line:02} needle\r\n").as_bytes());
+        }
+        vt.start_search("needle");
+        finish_search(&mut vt);
+        assert_eq!(vt.search_progress().total, 20);
+        assert_eq!(vt.search_progress().selected, None);
+        // From nothing selected, to a far one, to a near one, back to the newest, around the end.
+        for index in [7, 8, 0, 19, 3, 3, 12] {
+            assert!(vt.search_select(index), "select {index}");
+            assert_eq!(vt.search_progress().selected, Some(index));
+            // The match is drawn: its row is on the screen and marked as the selected one.
+            assert!(vt.search_spans.iter().any(|span| span.selected), "select {index} shows");
+            assert!(vt.selected_match_row().is_some_and(|row| row < 4), "select {index} has a screen row");
+        }
+        assert!(!vt.search_select(20), "beyond the end");
+        // Not yet complete or no search: nothing happens.
+        vt.clear_search();
+        assert!(!vt.search_select(0));
     }
 
     #[test]

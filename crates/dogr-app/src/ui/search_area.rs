@@ -12,6 +12,7 @@
 //! keyboard back to the terminal. The mouse works too: a click on a row goes there, a click outside the panel closes it.
 use super::*;
 use crate::goto::{self, Entry, Hit, Kind, Place};
+use dogr_term::vt::SearchLine;
 
 actions!(
     search,
@@ -40,7 +41,7 @@ const CONTEXT: &str = "SearchPanel";
 const PANEL_WIDTH: f32 = 620.0;
 
 /// The gap between the top edge of the window and the panel at a UI scale of 100 %.
-const PANEL_TOP: f32 = 52.0;
+pub(super) const PANEL_TOP: f32 = 52.0;
 
 /// How many rows of the list show at once.
 const VISIBLE_ROWS: usize = 8;
@@ -112,6 +113,8 @@ pub(super) struct SearchPanel {
     goto_text: String,
     /// The pane that the find page searches (set while it shows).
     pub(super) find_pane: Option<String>,
+    /// The matches the find page lists now, newest first (see [`crate::find::window`]).
+    pub(super) find_lines: Vec<SearchLine>,
     /// Everything that can be gone to, as it was when the panel opened.
     entries: Vec<Entry>,
     /// The words that name each kind of thing in the person's language (typed in front, they put that kind first).
@@ -193,6 +196,7 @@ impl DogrApp {
             input,
             goto_text: String::new(),
             find_pane: None,
+            find_lines: Vec::new(),
             entries,
             kind_words,
             hits,
@@ -499,9 +503,12 @@ impl DogrApp {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(pages);
         if finding {
-            // The count of matches and the two buttons that step through them.
+            // The count of matches and the two buttons that step through them, and the lines of a few matches.
             field = field.child(self.find_tail(cx));
             card = card.child(field);
+            if !panel.find_lines.is_empty() {
+                card = card.child(self.find_list(cx));
+            }
         } else {
             let rows: Vec<AnyElement> = panel
                 .hits

@@ -9,11 +9,22 @@
 //! Behaviour, as in herdr-app: Enter (and the Up key) goes to the next match up (older), Shift+Enter (and the Down key)
 //! to the one down (newer), Esc closes the panel, ends the search and gives the keyboard back to the program. A pane
 //! remembers what was typed while the page is closed, and the text is searched again when the page is opened again.
+//!
+//! Under the field the page lists a few matches with the line of the terminal each is on, the selected one in the
+//! middle (older ones above, as in the terminal); a click on a line goes to that match.
 use super::*;
 use crate::find::{self, FindLabel};
+use dogr_term::vt::SearchLine;
 
 /// The side of a button of the page at a UI scale of 100 %.
 const BUTTON_SIDE: f32 = 22.0;
+
+/// The height of a row of the list of matches at a UI scale of 100 %.
+const LINE_HEIGHT: f32 = 28.0;
+
+/// The height of what the panel has besides the rows of the list at a UI scale of 100 %: the row of pages, the field,
+/// the list's padding and a margin (a little more than drawn, so the match is never close to the edge).
+const FIND_FRAME: f32 = 96.0;
 
 impl DogrApp {
     /// Notes that a terminal asked for the find page (the person pressed the shortcut in it). The page opens at the
@@ -87,6 +98,58 @@ impl DogrApp {
         {
             view.update(cx, |view, cx| view.find_set(&words, cx));
         }
+        self.find_refresh(cx);
+    }
+
+    /// Reads the matches the list shows now from the terminal's search. Called when the page opens, when the words
+    /// change and whenever the search reports news (a match counted, another one selected).
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    // TEST:find::tests[the_list_shows_a_few_matches_around_the_selected_one]
+    pub(super) fn find_refresh(&mut self, cx: &mut Context<Self>) {
+        self.find_cover(cx);
+        let lines = match (self.find_view(cx), self.search.as_ref()) {
+            (Some(view), Some(panel)) if !panel.input.read(cx).value().is_empty() => {
+                let view = view.read(cx);
+                let progress = view.find_progress();
+                let wanted = find::window(progress.total, progress.selected);
+                view.find_lines(wanted.start, wanted.len())
+            }
+            _ => Vec::new(),
+        };
+        if let Some(panel) = self.search.as_mut() {
+            panel.find_lines = lines;
+        }
+    }
+
+    /// Tells the searched terminal how far down the window the panel covers it, so that the match that is selected
+    /// is kept below the panel. The panel's lower edge is worked out from the sizes it is drawn with: the top gap, the
+    /// row of pages, the field and the room for a full list.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    fn find_cover(&self, cx: &mut Context<Self>) {
+        let bottom = self
+            .ui(search_area::PANEL_TOP + FIND_FRAME + LINE_HEIGHT * crate::find::LIST_ROWS as f32);
+        if let Some(view) = self.find_view(cx) {
+            view.update(cx, |view, _| view.find_cover(bottom));
+        }
+    }
+
+    /// The search of a pane reported news: when the find page shows that pane, its list and count are read again.
+    ///
+    /// # Parameters
+    /// - `address`: the pane whose search changed.
+    /// - `cx`: the view context.
+    pub(super) fn find_news(&mut self, address: &str, cx: &mut Context<Self>) {
+        let showing = self.search.as_ref().is_some_and(|panel| {
+            panel.page == search_area::Page::Find && panel.find_pane.as_deref() == Some(address)
+        });
+        if showing {
+            self.find_refresh(cx);
+        }
+        cx.notify();
     }
 
     /// Leaves the find page (another page shows, or the panel closes): remembers the words for the pane and ends its
@@ -108,7 +171,11 @@ impl DogrApp {
             self.find_words.insert(pane, words);
         }
         if let Some(view) = self.find_view(cx) {
-            view.update(cx, |view, cx| view.find_end(cx));
+            // The panel no longer covers the screen.
+            view.update(cx, |view, cx| {
+                view.find_cover(px(0.));
+                view.find_end(cx);
+            });
         }
     }
 
@@ -133,7 +200,19 @@ impl DogrApp {
                 }
             });
         }
+        self.find_refresh(cx);
         cx.notify();
+    }
+
+    /// Goes to the match at a place of the list (a click on its line).
+    ///
+    /// # Parameters
+    /// - `index`: the place in the newest-to-oldest list.
+    /// - `cx`: the view context.
+    fn find_pick(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(view) = self.find_view(cx) {
+            view.update(cx, |view, cx| view.find_select(index, cx));
+        }
     }
 
     /// Goes to another match.
@@ -237,6 +316,87 @@ impl DogrApp {
             )
             .child(up)
             .child(down)
+            .into_any_element()
+    }
+
+    /// The lines of a few matches, the older ones above the newer ones, the selected one coloured; the words that were
+    /// searched for stand out in each line. A click on a line goes to that match.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    ///
+    /// # Returns
+    /// The list.
+    // TEST:find::tests[a_snippet_marks_every_match_and_keeps_the_first_in_sight]
+    pub(super) fn find_list(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette.clone();
+        let panel = self.search.as_ref();
+        let needle = panel
+            .map(|panel| panel.input.read(cx).value().to_string())
+            .unwrap_or_default();
+        let selected = self
+            .find_view(cx)
+            .and_then(|view| view.read(cx).find_progress().selected);
+        let lines: Vec<SearchLine> = panel
+            .map(|panel| panel.find_lines.clone())
+            .unwrap_or_default();
+        // The list is newest first; the terminal reads the other way, so the rows are turned round.
+        let rows = lines.into_iter().rev().map(|line| {
+            let index = line.index;
+            let shown = find::snippet(&line.text, &needle);
+            let marks = shown
+                .marks
+                .iter()
+                .map(|range| {
+                    (
+                        range.clone(),
+                        HighlightStyle {
+                            color: Some(p.accent),
+                            font_weight: Some(FontWeight::BOLD),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .collect::<Vec<_>>();
+            let row = h_flex()
+                .id(SharedString::from(format!("find-line-{index}")))
+                .h(self.ui(LINE_HEIGHT))
+                .px_3()
+                .gap_2()
+                .items_center()
+                .cursor_pointer()
+                .hover(|s| s.bg(p.hover))
+                .on_click(cx.listener(move |this, _, _window, cx| {
+                    cx.stop_propagation();
+                    this.find_pick(index, cx);
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .text_color(p.foreground)
+                        .child(StyledText::new(shown.text).with_highlights(marks)),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(p.muted)
+                        .child(SharedString::from((index + 1).to_string())),
+                );
+            if selected == Some(index) {
+                row.bg(p.selected)
+            } else {
+                row
+            }
+        });
+        v_flex()
+            .border_t_1()
+            .border_color(p.border)
+            .py_1()
+            .children(rows)
             .into_any_element()
     }
 

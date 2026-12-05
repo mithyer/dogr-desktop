@@ -452,6 +452,9 @@ pub struct TerminalView {
     find_open: bool,
     /// A step to the next (`false`) or previous (`true`) match that waits for the search to finish indexing.
     find_queued: Option<bool>,
+    /// The window row (in pixels from the top of the window) down to which something of the app covers the top of the
+    /// screen while a search is open (the find page's list); the selected match is kept below it. Zero: nothing.
+    find_cover: Pixels,
     /// The task that gives the search bounded steps (see [`TerminalView::find_tick`]); dropped when the bar closes.
     find_task: Option<Task<()>>,
     /// Where the pointer rests over the view (window pixels), or `None` once it left: the link under it is looked for
@@ -533,6 +536,7 @@ impl TerminalView {
             find_open: false,
             find_queued: None,
             find_task: None,
+            find_cover: px(0.),
             pointer: None,
             link: None,
             link_spans: Vec::new(),
@@ -1014,6 +1018,7 @@ impl TerminalView {
         if progress.complete {
             self.find_queued = None;
             if self.vt.search_navigate(previous) {
+                self.find_reveal();
                 self.bar_touch(cx);
                 cx.emit(FindChanged);
                 cx.notify();
@@ -1040,6 +1045,62 @@ impl TerminalView {
     /// How far the search is: the matches counted so far, which one is selected, and whether it has finished.
     pub fn find_progress(&self) -> crate::vt::SearchProgress {
         self.vt.search_progress()
+    }
+
+    /// Tells the view how far down the window something covers the screen while the search is open, so that the
+    /// selected match is never left hidden under it (see [`TerminalView::find_select`]).
+    ///
+    /// # Parameters
+    /// - `bottom`: the covered part's lower edge in window pixels from the top of the window (zero: nothing covers it).
+    // TEST: none; checked in a real window (docs/design.md, "Find in the terminal")
+    pub fn find_cover(&mut self, bottom: Pixels) {
+        self.find_cover = bottom;
+    }
+
+    /// Scrolls the screen, if need be, so that the selected match is not under the covered part: a match in the
+    /// covered rows is moved to the first row below it (the history does not move the other way, so a match at the
+    /// very top of the history stays where it is).
+    fn find_reveal(&mut self) {
+        let Some(metrics) = self.metrics else { return };
+        let Some(row) = self.vt.selected_match_row() else {
+            return;
+        };
+        let cell = f32::from(metrics.size.height).max(1.0);
+        // The rows from the top of the grid down to the covered part's lower edge, rounded up.
+        let hidden = ((f32::from(self.find_cover - self.origin.y) / cell).ceil() as i64).max(0);
+        let row = i64::from(row);
+        if row < hidden {
+            self.vt.scroll_viewport(-((hidden + 1 - row) as isize));
+        }
+    }
+
+    /// A few matches of the search with the text of the line each is on, newest first (what the app's find page lists).
+    ///
+    /// # Parameters
+    /// - `from`: the first wanted place in the newest-to-oldest list.
+    /// - `count`: how many at most.
+    ///
+    /// # Returns
+    /// The matches at those places.
+    // TEST:vt::tests[search_lines_give_the_text_around_each_match]
+    pub fn find_lines(&self, from: usize, count: usize) -> Vec<crate::vt::SearchLine> {
+        self.vt.search_lines(from, count)
+    }
+
+    /// Goes to the match at a place of the newest-to-oldest list: selects it and scrolls it into view. Does nothing
+    /// until the search has finished indexing.
+    ///
+    /// # Parameters
+    /// - `index`: the place (0 is the newest match).
+    /// - `cx`: the view context.
+    // TEST:vt::tests[search_select_goes_to_any_match]
+    pub fn find_select(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.find_open && self.vt.search_select(index) {
+            self.find_reveal();
+            self.bar_touch(cx);
+            cx.emit(FindChanged);
+            cx.notify();
+        }
     }
 
     /// Whether a search is open on this terminal.
@@ -1078,7 +1139,11 @@ impl TerminalView {
         if self.vt.search_progress().complete
             && let Some(previous) = self.find_queued.take()
         {
-            changed |= self.vt.search_navigate(previous);
+            let moved = self.vt.search_navigate(previous);
+            if moved {
+                self.find_reveal();
+            }
+            changed |= moved;
         }
         if changed {
             self.bar_touch(cx);

@@ -2,8 +2,19 @@
 //!
 //! The search itself runs in the terminal view (`dogr_term::view::TerminalView::find_set` and the others, on
 //! libghostty's search); the find page shows one short line about it: nothing typed yet, still counting, no match,
-//! which match of how many. This module holds that decision as plain data with no window, so the words can be tested.
+//! which match of how many. Under the field it lists a few matches with the line each is on. This module holds those
+//! decisions as plain data with no window, so the words and the choices can be tested.
 use dogr_term::vt::SearchProgress;
+use std::ops::Range;
+
+/// How many matches the list of the find page shows at once.
+pub const LIST_ROWS: usize = 5;
+
+/// How many characters of a line stay in front of its first match when the line is cut at the front.
+const LEAD: usize = 24;
+
+/// The mark that stands for the part of a line that was cut off at the front.
+const CUT: &str = "\u{2026}";
 
 /// The line the find page shows at the right of its text field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,6 +54,104 @@ pub fn label(typed: bool, progress: SearchProgress) -> FindLabel {
     }
 }
 
+/// Which matches of the newest-to-oldest list the find page shows: a few around the selected one (the first few
+/// when none is selected), moved back from the end of the list so the rows stay full.
+///
+/// # Parameters
+/// - `total`: how many matches there are.
+/// - `selected`: the selected match's place in the list, if any.
+///
+/// # Returns
+/// The places to show, from the lowest (the newest match); empty when there is no match.
+// TEST:find::tests[the_list_shows_a_few_matches_around_the_selected_one]
+pub fn window(total: usize, selected: Option<usize>) -> Range<usize> {
+    if total == 0 {
+        return 0..0;
+    }
+    let first = selected
+        .unwrap_or(0)
+        .min(total - 1)
+        .saturating_sub(LIST_ROWS / 2);
+    let end = (first + LIST_ROWS).min(total);
+    end.saturating_sub(LIST_ROWS)..end
+}
+
+/// A line of the terminal made ready for a row of the list: cut at the front when its first match is far from the
+/// start, with the byte ranges of the matches to colour.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Snippet {
+    /// The text to show.
+    pub text: String,
+    /// The matches in `text`, as byte ranges that fall on character boundaries.
+    pub marks: Vec<Range<usize>>,
+}
+
+/// Prepares a line for the list: leading spaces dropped, every place where the words occur marked (the search ignores
+/// the case of ASCII letters and nothing else, so the marks do the same), and the front cut off when the first mark
+/// would sit too far to the right to be seen.
+///
+/// # Parameters
+/// - `line`: the text of the terminal row.
+/// - `needle`: the words that were searched for.
+///
+/// # Returns
+/// The text and the marks.
+// TEST:find::tests[a_snippet_marks_every_match_and_keeps_the_first_in_sight]
+pub fn snippet(line: &str, needle: &str) -> Snippet {
+    let line = line.trim_start();
+    let found = occurrences(line, needle);
+    let first = found.first().map_or(0, |range| range.start);
+    // Characters in front of the first match; a long run is replaced by the cut mark.
+    let before = line[..first].chars().count();
+    if before <= LEAD + CUT.chars().count() {
+        return Snippet {
+            text: line.to_owned(),
+            marks: found,
+        };
+    }
+    let skip = before - LEAD;
+    let at = line.char_indices().nth(skip).map_or(first, |(at, _)| at);
+    let marks = found
+        .into_iter()
+        .map(|range| range.start - at + CUT.len()..range.end - at + CUT.len())
+        .collect();
+    Snippet {
+        text: format!("{CUT}{}", &line[at..]),
+        marks,
+    }
+}
+
+/// Where `needle` occurs in `text`, ASCII letters compared without case and everything else byte for byte, left to
+/// right without overlaps.
+///
+/// # Parameters
+/// - `text`: where to look.
+/// - `needle`: what to look for (nothing is found for an empty one).
+///
+/// # Returns
+/// The byte ranges, each starting and ending on a character boundary.
+fn occurrences(text: &str, needle: &str) -> Vec<Range<usize>> {
+    let (hay, pin) = (text.as_bytes(), needle.as_bytes());
+    let mut found = Vec::new();
+    if pin.is_empty() || pin.len() > hay.len() {
+        return found;
+    }
+    let mut at = 0;
+    while at + pin.len() <= hay.len() {
+        let end = at + pin.len();
+        if text.is_char_boundary(at)
+            && text.is_char_boundary(end)
+            && hay[at..end].eq_ignore_ascii_case(pin)
+        {
+            found.push(at..end);
+            at = end;
+        } else {
+            at += 1;
+        }
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -72,5 +181,54 @@ mod tests {
         assert_eq!(label(true, progress(5, Some(0), true)), FindLabel::Of(1, 5));
         assert_eq!(label(true, progress(5, Some(4), true)), FindLabel::Of(5, 5));
         assert_eq!(label(true, progress(3, None, true)), FindLabel::Matches(3));
+    }
+    /// The list shows five matches around the selected one, moves back from the end, and starts at the newest when
+    /// nothing is selected.
+    #[test]
+    fn the_list_shows_a_few_matches_around_the_selected_one() {
+        assert_eq!(window(0, None), 0..0);
+        assert_eq!(window(3, None), 0..3);
+        assert_eq!(window(401, None), 0..5);
+        assert_eq!(window(401, Some(0)), 0..5);
+        assert_eq!(window(401, Some(1)), 0..5);
+        assert_eq!(window(401, Some(2)), 0..5);
+        assert_eq!(window(401, Some(3)), 1..6);
+        assert_eq!(window(401, Some(200)), 198..203);
+        assert_eq!(window(401, Some(399)), 396..401);
+        assert_eq!(window(401, Some(400)), 396..401);
+        assert_eq!(window(4, Some(3)), 0..4);
+        // A selection beyond the end (the matches changed under it) is held to the last one.
+        assert_eq!(window(10, Some(99)), 5..10);
+    }
+
+    /// Every place of the words is marked without regard to ASCII case, a front far from the first mark is cut with
+    /// the mark that says so, and the marks fall on character boundaries.
+    #[test]
+    fn a_snippet_marks_every_match_and_keeps_the_first_in_sight() {
+        let short = snippet("   Error: an error", "error");
+        assert_eq!(short.text, "Error: an error");
+        assert_eq!(short.marks, vec![0..5, 10..15]);
+        // Not an ASCII letter: no folding (the search does not fold it either).
+        assert_eq!(
+            snippet("\u{c4}rger \u{e4}rger", "\u{e4}rger").marks,
+            vec![7..13]
+        );
+        // Nothing typed, nothing marked.
+        assert!(snippet("abc", "").marks.is_empty());
+        // A far first match: the front is cut and the marks follow the text.
+        let line = format!("{}needle and needle", "x".repeat(60));
+        let cut = snippet(&line, "needle");
+        assert!(cut.text.starts_with('\u{2026}'));
+        assert_eq!(cut.marks.len(), 2);
+        for mark in &cut.marks {
+            assert_eq!(&cut.text[mark.clone()], "needle");
+        }
+        assert!(cut.text.chars().count() < line.chars().count());
+        // Wide characters in front are counted as characters, not bytes.
+        let wide = format!("{}needle", "\u{65e5}".repeat(40));
+        let cut = snippet(&wide, "needle");
+        assert_eq!(&cut.text[cut.marks[0].clone()], "needle");
+        // A match that goes on to the next row is not in this row: no mark, nothing breaks.
+        assert!(snippet("end of the ro", "row now").marks.is_empty());
     }
 }

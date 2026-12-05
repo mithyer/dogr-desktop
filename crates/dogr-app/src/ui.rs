@@ -1003,7 +1003,10 @@ impl DogrApp {
         let find_asked = cx.subscribe(&view, move |this, _, _: &FindRequested, cx| {
             this.ask_find(&pane, cx);
         });
-        let find_changed = cx.subscribe(&view, move |_, _, _: &FindChanged, cx| cx.notify());
+        let pane = address.clone();
+        let find_changed = cx.subscribe(&view, move |this, _, _: &FindChanged, cx| {
+            this.find_news(&pane, cx);
+        });
         let screen = view.downgrade();
         let key = address.clone();
         let reader = cx.spawn(async move |app, cx| {
