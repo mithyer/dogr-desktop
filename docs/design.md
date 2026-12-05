@@ -54,6 +54,10 @@ PE fixture with real icon and build-stamp resources, without running it. The wor
 (10 ignored). No aggregate GitHub build or public release was started. For commands and rollback, see
 `docs/direct-release.md`.
 
+The owner's interactive check confirmed that `Ctrl+Shift+V` pastes into a remote shell on Windows, whereas bare
+`Ctrl+V` does not paste text there. [Windows terminal paste](windows-terminal-paste.md) records why the keys differ,
+the isolated SSH relay check, and the proposed explicit shortcuts. The current bindings are unchanged.
+
 ## Goal
 
 Manage terminals and coding agents on a computer: see which one is busy and which one is waiting for you, enter any terminal at any time, and keep the programs running after you leave. The layout follows the iPad app, the terminal drawing and SSH follow herdr-app, and herdr-core is underneath.
