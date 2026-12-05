@@ -37,6 +37,13 @@ started in that isolated environment, not that its pixels, keyboard, terminals, 
 work correctly. Wayland and X11 on real systems, Intel macOS runtime, and Linux packaging remain to be checked.
 The test artifacts expire after seven days; the private probe branch may be removed when its owner no longer needs it.
 
+## Windows feasibility study (2026-12-05)
+
+[Windows feasibility without a local Windows machine](windows-port.md) records the source inspection and the proposed
+verification gates. Start with a private native Windows x64 build and an isolated herdr-core integration test;
+confirm the window and input separately on an interactive Windows x64 desktop before release. The dependency graph
+and the official Windows core archive were checked from macOS, but Dogr itself has not been built or run on Windows.
+
 ## Goal
 
 Manage terminals and coding agents on a computer: see which one is busy and which one is waiting for you, enter any terminal at any time, and keep the programs running after you leave. The layout follows the iPad app, the terminal drawing and SSH follow herdr-app, and herdr-core is underneath.
