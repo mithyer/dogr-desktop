@@ -61,6 +61,7 @@ mod app_update_area;
 mod choice_area;
 mod chrome_area;
 mod columns_area;
+mod commands_area;
 mod core_update_area;
 mod drag_area;
 mod find_area;
@@ -416,6 +417,8 @@ pub struct DogrApp {
     size_notes: SizeNotes,
     /// The words typed on the find page for each pane, kept while the page is closed, by pane address.
     find_words: HashMap<String, String>,
+    /// The commands used lately on the commands page of the search panel, newest first (kept until the app closes).
+    recent_commands: Vec<crate::commands::Command>,
     /// The search panel while it is open (see `ui/search_area.rs`).
     search: Option<search_area::SearchPanel>,
     /// The pane that asked for the find page and has not got it yet (opened at the next frame, which has a window).
@@ -660,6 +663,7 @@ impl DogrApp {
             note_task: None,
             size_notes: SizeNotes::default(),
             find_words: HashMap::new(),
+            recent_commands: Vec::new(),
             search: None,
             find_pending: None,
             size_wake: None,
@@ -2772,6 +2776,11 @@ impl Render for DogrApp {
             .on_action(cx.listener(|this, _: &search_area::OpenGoto, window, cx| {
                 this.open_search(search_area::Page::Goto, window, cx);
             }))
+            .on_action(
+                cx.listener(|this, _: &search_area::OpenCommands, window, cx| {
+                    this.open_search(search_area::Page::Commands, window, cx);
+                }),
+            )
             .on_action(cx.listener(|this, _: &search_area::OpenFind, window, cx| {
                 this.open_search(search_area::Page::Find, window, cx);
             }))

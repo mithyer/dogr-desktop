@@ -23,7 +23,7 @@ const GIT_TICK: Duration = Duration::from_secs(2);
 const AGE_TICK: Duration = Duration::from_secs(30);
 
 /// The anchor key of the plus in the column's header (the pop-up of a new workspace points at it).
-const NEW_SPACE_KEY: &str = "new-space";
+pub(super) const NEW_SPACE_KEY: &str = "new-space";
 
 /// The height of one line of a card's header: the mark and the plus are centred on it, and a name of two lines starts at
 /// its top.

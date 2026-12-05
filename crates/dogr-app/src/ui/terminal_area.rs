@@ -179,6 +179,43 @@ impl HeadAction {
         }
     }
 
+    /// The command of the commands page that does the same as this button.
+    ///
+    /// # Returns
+    /// The action, or `None` for the buttons of a quick terminal's window (add to right, add to left, hide), which the
+    /// page does not offer.
+    fn pane_action(self) -> Option<crate::commands::PaneAction> {
+        use crate::commands::PaneAction;
+        match self {
+            Self::Swap => Some(PaneAction::Swap),
+            Self::Float => Some(PaneAction::Float),
+            Self::SplitRight => Some(PaneAction::SplitRight),
+            Self::SplitDown => Some(PaneAction::SplitDown),
+            Self::Close => Some(PaneAction::Close),
+            Self::PutBack => Some(PaneAction::PutBack),
+            Self::Hide | Self::AddRight | Self::AddLeft => None,
+        }
+    }
+
+    /// The button that does the same as a command of the commands page.
+    ///
+    /// # Parameters
+    /// - `action`: the command's action.
+    ///
+    /// # Returns
+    /// The button's action.
+    fn of_pane_action(action: crate::commands::PaneAction) -> Self {
+        use crate::commands::PaneAction;
+        match action {
+            PaneAction::Swap => Self::Swap,
+            PaneAction::Float => Self::Float,
+            PaneAction::SplitRight => Self::SplitRight,
+            PaneAction::SplitDown => Self::SplitDown,
+            PaneAction::Close => Self::Close,
+            PaneAction::PutBack => Self::PutBack,
+        }
+    }
+
     /// The button's picture.
     fn icon(self) -> Icon {
         match self {
@@ -788,6 +825,38 @@ impl DogrApp {
             HeadAction::AddLeft => self.add_float_to_tab(true, cx),
         }
         cx.notify();
+    }
+
+    /// The buttons of the top line of the pane that has the keyboard that work now, as the commands page offers them.
+    ///
+    /// # Returns
+    /// The actions; empty when no pane has the keyboard. Buttons that are dimmed (a swap with one pane, a split while a
+    /// floating window covers the panes) are left out, so the page never offers what the buttons refuse.
+    // TEST:terminal_area::tests (which buttons and their state); commands[the_list_follows_the_state_of_the_window]
+    pub(super) fn pane_actions(&self) -> Vec<crate::commands::PaneAction> {
+        let Some(address) = self.find_target() else {
+            return Vec::new();
+        };
+        tools_for(&self.tool_facts(&address))
+            .into_iter()
+            .filter(|(_, state)| *state == ToolState::On)
+            .filter_map(|(action, _)| action.pane_action())
+            .collect()
+    }
+
+    /// Does what a command of the commands page says to the pane that has the keyboard.
+    ///
+    /// # Parameters
+    /// - `action`: what to do.
+    /// - `cx`: the view context.
+    pub(super) fn run_pane_action(
+        &mut self,
+        action: crate::commands::PaneAction,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(address) = self.find_target() {
+            self.run_head_action(HeadAction::of_pane_action(action), &address, cx);
+        }
     }
 
     /// The terminal column: a bar with the quick-command buttons (on the left) and the terminals of the chosen tab

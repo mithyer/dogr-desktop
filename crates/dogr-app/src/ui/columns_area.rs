@@ -275,6 +275,27 @@ impl DogrApp {
             .into_any_element()
     }
 
+    /// Folds the next side column away, or brings the last folded one back, and keeps the choice for the next start.
+    /// What the corner buttons and the commands page do.
+    ///
+    /// # Parameters
+    /// - `fold`: `true` to fold the next column away (machines first, then spaces), `false` to bring one back.
+    /// - `cx`: the view context.
+    // TEST:layout[folding_goes_machines_then_spaces_and_showing_goes_back]
+    pub(super) fn fold_columns(&mut self, fold: bool, cx: &mut Context<Self>) {
+        self.folded = if fold {
+            self.folded.fold()
+        } else {
+            self.folded.unfold()
+        };
+        // The next start opens the columns the way they were left.
+        self.settings.folded = self.folded;
+        self.save_settings();
+        // A pop window that belonged to a column that went has nothing to point at now.
+        self.close_pop(cx);
+        cx.notify();
+    }
+
     /// A square corner button with an arrow: it folds the next column away or shows the last folded one again.
     ///
     /// # Parameters
@@ -324,16 +345,7 @@ impl DogrApp {
             .occlude()
             .tip(self, cx, id, tip)
             .on_click(cx.listener(move |this, _, _window, cx| {
-                this.folded = match kind {
-                    Corner::Fold => this.folded.fold(),
-                    Corner::Show => this.folded.unfold(),
-                };
-                // The next start opens the columns the way they were left.
-                this.settings.folded = this.folded;
-                this.save_settings();
-                // A pop window that belonged to a column that went has nothing to point at now.
-                this.close_pop(cx);
-                cx.notify();
+                this.fold_columns(kind == Corner::Fold, cx);
             }))
             .child(Icon::new(icon).size_4())
             .into_any_element()

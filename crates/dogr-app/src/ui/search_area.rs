@@ -4,13 +4,17 @@
 //!
 //! - "Go to" lists the machines, workspaces, worktrees, named tabs, agents and panes together and puts the closest
 //!   match first ([`crate::goto`] decides what is listed and in which order; this module draws it and does the jump).
+//! - "Commands" lists what can be done from the keyboard: the buttons of the chosen pane, the text size, the side
+//!   columns, the settings (the table and the order are in [`crate::commands`]; `ui/commands_area.rs` draws the list and
+//!   runs the command).
 //! - "Find" searches the screen and the history of the terminal that has the keyboard (the search runs in the terminal
 //!   view; `ui/find_area.rs` owns what the page shows of it).
 //!
 //! Keys, while the panel is open: Up and Down move the cursor (on the find page: to the older or newer match), Enter
-//! goes to the thing under the cursor (on the find page: to the next older match), Esc closes the panel and gives the
-//! keyboard back to the terminal. The mouse works too: a click on a row goes there, a click outside the panel closes it.
+//! goes to the thing under the cursor or runs the command (on the find page: to the next older match), Esc closes the
+//! panel and gives the keyboard back to the terminal. The mouse works too: a click on a row goes there, a click outside the panel closes it.
 use super::*;
+use crate::commands;
 use crate::goto::{self, Entry, Hit, Kind, Place};
 use dogr_term::vt::SearchLine;
 
@@ -19,6 +23,8 @@ actions!(
     [
         /// Opens the "Go to" page of the search panel.
         OpenGoto,
+        /// Opens the "Commands" page of the search panel.
+        OpenCommands,
         /// Opens the "Find" page of the search panel, on the terminal that has the keyboard.
         OpenFind,
         /// Closes the search panel.
@@ -44,7 +50,7 @@ const PANEL_WIDTH: f32 = 620.0;
 pub(super) const PANEL_TOP: f32 = 52.0;
 
 /// How many rows of the list show at once.
-const VISIBLE_ROWS: usize = 8;
+pub(super) const VISIBLE_ROWS: usize = 8;
 
 /// The height of one row of the list at a UI scale of 100 %.
 const ROW_HEIGHT: f32 = 46.0;
@@ -57,6 +63,8 @@ const MARK_SIDE: f32 = 20.0;
 pub(super) enum Page {
     /// Goes to a machine, workspace, tab, agent or pane.
     Goto,
+    /// Runs a command: a button of the chosen pane, the text size, the side columns, the settings.
+    Commands,
     /// Finds text in the terminal that has the keyboard.
     Find,
 }
@@ -66,6 +74,7 @@ impl Page {
     fn title_key(self) -> &'static str {
         match self {
             Page::Goto => "desktop.search.goto.title",
+            Page::Commands => "desktop.search.commands.title",
             Page::Find => "desktop.search.find.title",
         }
     }
@@ -74,6 +83,7 @@ impl Page {
     fn placeholder_key(self) -> &'static str {
         match self {
             Page::Goto => "desktop.search.goto.placeholder",
+            Page::Commands => "desktop.search.commands.placeholder",
             Page::Find => "desktop.find.placeholder",
         }
     }
@@ -81,19 +91,21 @@ impl Page {
 
 /// Binds the keys of the panel. Called once at start.
 ///
-/// The shortcuts that open a page are Cmd+P ("Go to") and Cmd+F (find) on macOS. Elsewhere plain Ctrl+P and Ctrl+F
-/// belong to the programs in the terminals (the shell's history, vim), so Ctrl+Shift+O and Ctrl+Shift+F are used there.
+/// The shortcuts that open a page are Cmd+P ("Go to"), Cmd+Shift+P (commands) and Cmd+F (find) on macOS. Elsewhere plain
+/// Ctrl+P and Ctrl+F belong to the programs in the terminals (the shell's history, vim), so Ctrl+Shift+O, Ctrl+Shift+P
+/// and Ctrl+Shift+F are used there.
 ///
 /// # Parameters
 /// - `cx`: the application.
 pub(super) fn bind_keys(cx: &mut App) {
-    let (goto, find) = if cfg!(target_os = "macos") {
-        ("cmd-p", "cmd-f")
+    let (goto, commands, find) = if cfg!(target_os = "macos") {
+        ("cmd-p", "cmd-shift-p", "cmd-f")
     } else {
-        ("ctrl-shift-o", "ctrl-shift-f")
+        ("ctrl-shift-o", "ctrl-shift-p", "ctrl-shift-f")
     };
     cx.bind_keys([
         KeyBinding::new(goto, OpenGoto, None),
+        KeyBinding::new(commands, OpenCommands, None),
         KeyBinding::new(find, OpenFind, None),
         KeyBinding::new("escape", CloseSearch, Some(CONTEXT)),
         KeyBinding::new("up", SearchUp, Some(CONTEXT)),
@@ -111,6 +123,14 @@ pub(super) struct SearchPanel {
     pub(super) input: Entity<InputState>,
     /// The words typed on the "Go to" page, kept while another page shows.
     goto_text: String,
+    /// The words typed on the "Commands" page, kept while another page shows.
+    commands_text: String,
+    /// The commands the commands page lists, as they were when the page was shown.
+    pub(super) commands: Vec<commands::Row>,
+    /// The name of each command in the person's language, in the order of `commands`.
+    pub(super) command_titles: Vec<String>,
+    /// The commands that match the words now, best first.
+    pub(super) command_hits: Vec<commands::Hit>,
     /// The pane that the find page searches (set while it shows).
     pub(super) find_pane: Option<String>,
     /// The matches the find page lists now, newest first (see [`crate::find::window`]).
@@ -121,10 +141,10 @@ pub(super) struct SearchPanel {
     kind_words: Vec<(Kind, String)>,
     /// What matches the text now, best first.
     hits: Vec<Hit>,
-    /// The row the cursor is on (an index into `hits`).
-    cursor: usize,
-    /// The first row that shows (an index into `hits`).
-    top: usize,
+    /// The row the cursor is on (an index into the hits of the page that shows).
+    pub(super) cursor: usize,
+    /// The first row that shows (an index into the hits of the page that shows).
+    pub(super) top: usize,
     /// Listens to the text field (a change, Enter); ends with the panel.
     _events: Subscription,
 }
@@ -179,9 +199,9 @@ impl DogrApp {
             cx.subscribe_in(
                 &input,
                 window,
-                |this, _, event: &InputEvent, _, cx| match event {
+                |this, _, event: &InputEvent, window, cx| match event {
                     InputEvent::Change => this.search_changed(cx),
-                    InputEvent::PressEnter { shift, .. } => this.search_enter(*shift, cx),
+                    InputEvent::PressEnter { shift, .. } => this.search_enter(*shift, window, cx),
                     _ => {}
                 },
             );
@@ -195,6 +215,10 @@ impl DogrApp {
             page: Page::Goto,
             input,
             goto_text: String::new(),
+            commands_text: String::new(),
+            commands: Vec::new(),
+            command_titles: Vec::new(),
+            command_hits: Vec::new(),
             find_pane: None,
             find_lines: Vec::new(),
             entries,
@@ -216,18 +240,24 @@ impl DogrApp {
     /// - `page`: the page to show.
     /// - `window`: the window.
     /// - `cx`: the view context.
-    fn search_show(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn search_show(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         let Some(panel) = self.search.as_ref() else {
             return;
         };
         let input = panel.input.clone();
         if panel.page != page {
-            // The page that goes: the "Go to" words stay in the panel, the find words with their pane.
+            // The page that goes: the "Go to" and command words stay in the panel, the find words with their pane.
             match panel.page {
                 Page::Goto => {
                     let words = input.read(cx).value().to_string();
                     if let Some(panel) = self.search.as_mut() {
                         panel.goto_text = words;
+                    }
+                }
+                Page::Commands => {
+                    let words = input.read(cx).value().to_string();
+                    if let Some(panel) = self.search.as_mut() {
+                        panel.commands_text = words;
                     }
                 }
                 Page::Find => self.find_leave(cx),
@@ -248,6 +278,16 @@ impl DogrApp {
                     input.update(cx, |state, cx| state.set_value(words, window, cx));
                     self.goto_refresh(cx);
                 }
+                Page::Commands => {
+                    let words = self
+                        .search
+                        .as_ref()
+                        .map(|panel| panel.commands_text.clone())
+                        .unwrap_or_default();
+                    input.update(cx, |state, cx| state.set_value(words, window, cx));
+                    // The list is made again each time the page shows: the chosen pane may have changed.
+                    self.commands_enter(cx);
+                }
                 Page::Find => self.find_enter(window, cx),
             }
         }
@@ -260,9 +300,9 @@ impl DogrApp {
     /// The pages the panel offers now, in the order Tab goes through them.
     ///
     /// # Returns
-    /// "Go to" always; "Find" while a terminal has the keyboard.
+    /// "Go to" and "Commands" always; "Find" while a terminal has the keyboard.
     fn search_pages(&self) -> Vec<Page> {
-        let mut pages = vec![Page::Goto];
+        let mut pages = vec![Page::Goto, Page::Commands];
         if self.find_target().is_some() {
             pages.push(Page::Find);
         }
@@ -285,15 +325,17 @@ impl DogrApp {
         self.search_show(next, window, cx);
     }
 
-    /// Enter in the field: goes to the thing under the cursor ("Go to"), or to the next older match, with Shift to the
-    /// next newer one (find).
+    /// Enter in the field: goes to the thing under the cursor ("Go to"), runs the command under it, or goes to the next
+    /// older match, with Shift to the next newer one (find).
     ///
     /// # Parameters
     /// - `shift`: whether Shift was held.
+    /// - `window`: the window (some commands open a pop window).
     /// - `cx`: the view context.
-    fn search_enter(&mut self, shift: bool, cx: &mut Context<Self>) {
+    fn search_enter(&mut self, shift: bool, window: &mut Window, cx: &mut Context<Self>) {
         match self.search.as_ref().map(|panel| (panel.page, panel.cursor)) {
             Some((Page::Goto, cursor)) => self.search_choose(cursor, cx),
+            Some((Page::Commands, cursor)) => self.run_command(cursor, window, cx),
             Some((Page::Find, _)) => self.find_step(shift, cx),
             None => {}
         }
@@ -306,6 +348,7 @@ impl DogrApp {
     fn search_changed(&mut self, cx: &mut Context<Self>) {
         match self.search.as_ref().map(|panel| panel.page) {
             Some(Page::Goto) => self.goto_refresh(cx),
+            Some(Page::Commands) => self.commands_refresh(cx),
             Some(Page::Find) => self.find_changed(cx),
             None => {}
         }
@@ -344,7 +387,10 @@ impl DogrApp {
         let Some(panel) = self.search.as_mut() else {
             return;
         };
-        let count = panel.hits.len();
+        let count = match panel.page {
+            Page::Commands => panel.command_hits.len(),
+            _ => panel.hits.len(),
+        };
         if count == 0 {
             return;
         }
@@ -366,7 +412,11 @@ impl DogrApp {
         let Some(panel) = self.search.as_mut() else {
             return;
         };
-        let last = panel.hits.len().saturating_sub(VISIBLE_ROWS);
+        let count = match panel.page {
+            Page::Commands => panel.command_hits.len(),
+            _ => panel.hits.len(),
+        };
+        let last = count.saturating_sub(VISIBLE_ROWS);
         panel.top = (panel.top as isize + rows).clamp(0, last as isize) as usize;
         cx.notify();
     }
@@ -510,25 +560,29 @@ impl DogrApp {
                 card = card.child(self.find_list(cx));
             }
         } else {
-            let rows: Vec<AnyElement> = panel
-                .hits
-                .iter()
-                .enumerate()
-                .skip(panel.top)
-                .take(VISIBLE_ROWS)
-                .filter_map(|(at, hit)| {
-                    let entry = panel.entries.get(hit.index)?;
-                    Some(self.search_row(entry, hit, at, at == panel.cursor, cx))
-                })
-                .collect();
-            let list = if panel.hits.is_empty() {
-                div()
-                    .p_4()
-                    .text_color(p.muted)
-                    .child(t("desktop.search.none"))
-                    .into_any_element()
+            let list = if panel.page == Page::Commands {
+                self.commands_list(cx)
             } else {
-                v_flex().children(rows).into_any_element()
+                let rows: Vec<AnyElement> = panel
+                    .hits
+                    .iter()
+                    .enumerate()
+                    .skip(panel.top)
+                    .take(VISIBLE_ROWS)
+                    .filter_map(|(at, hit)| {
+                        let entry = panel.entries.get(hit.index)?;
+                        Some(self.search_row(entry, hit, at, at == panel.cursor, cx))
+                    })
+                    .collect();
+                if panel.hits.is_empty() {
+                    div()
+                        .p_4()
+                        .text_color(p.muted)
+                        .child(t("desktop.search.none"))
+                        .into_any_element()
+                } else {
+                    v_flex().children(rows).into_any_element()
+                }
             };
             card = card
                 .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
