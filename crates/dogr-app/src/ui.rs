@@ -1429,6 +1429,7 @@ impl DogrApp {
                 self.save_settings();
             }
             SettingsEvent::OpenRelease => self.open_release(),
+            SettingsEvent::OpenWhatsNew => self.open_whats_new(),
             SettingsEvent::InstallUpdate => self.install_update(cx),
             SettingsEvent::FinishUpdate => self.finish_update(cx),
         }

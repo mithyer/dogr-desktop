@@ -108,6 +108,14 @@ impl DogrApp {
         }
     }
 
+    /// Opens the "What's new" page of the desktop app on the web site, in the language of the app, in the browser.
+    // TEST:app_update::tests[the_whats_new_page_is_named_by_language]
+    pub(super) fn open_whats_new(&self) {
+        dogr_term::links::open(&dogr_term::links::Target::Url(app_update::whats_new_url(
+            crate::i18n::language(),
+        )));
+    }
+
     /// The update reminder in the bottom right corner of the window: the sentence of the settings page (a newer Dogr, the
     /// progress of the install, "ready", or why it failed) with the buttons that fit ("Update now", "Restart now", the
     /// release page) and a close button that silences it for that version until the next start.

@@ -63,6 +63,8 @@ pub enum SettingsEvent {
     UpdateCheck(bool),
     /// The person asked to open the release page of the newer Dogr that was found.
     OpenRelease,
+    /// The "What's new" button: open the page of the desktop app's release notes on the web site.
+    OpenWhatsNew,
     /// The person asked to install the newer Dogr that was found: download it, check it and keep it ready.
     InstallUpdate,
     /// The person asked to finish the install now: replace the app and start it again.
@@ -1145,7 +1147,23 @@ impl Render for SettingsPanel {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(t("settings.title")),
                     )
-                    .child(self.hint(SharedString::from(crate::about::current_line()))),
+                    .child(
+                        // The version, and next to it the release notes. They are on the web site, so the button does not
+                        // depend on the update look and is there on every system.
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(self.hint(SharedString::from(crate::about::current_line())))
+                            .child(
+                                Button::new("whats-new")
+                                    .outline()
+                                    .small()
+                                    .label(t("desktop.settings.whatsNew"))
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(SettingsEvent::OpenWhatsNew)
+                                    })),
+                            ),
+                    ),
             )
             .children(state.notice.as_ref().map(|notice| {
                 div()

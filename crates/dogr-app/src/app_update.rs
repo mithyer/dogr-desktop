@@ -171,6 +171,31 @@ pub fn feed_url(target: &str, override_with: Option<&str>) -> String {
     }
 }
 
+/// The web site that has the "What's new" page of the desktop app. Fixed, like the repository of the releases: nothing read
+/// from the network ever decides where the button leads.
+pub const SITE: &str = "https://dogr.dev";
+
+/// The address of the "What's new" page of Dogr Desktop in one language.
+///
+/// The address always names the language, English included: the short address without one (`/desktop/whatsnew`) is
+/// answered by the web site's Worker, which would pick a language from the browser and so could answer a person who
+/// chose English in the app with another language.
+///
+/// # Parameters
+/// - `language`: a column name of [`crate::i18n::LANGUAGES`] (`zh-TW` and so on); any other value gives English.
+///
+/// # Returns
+/// For example `https://dogr.dev/de/desktop/whatsnew/`, or `https://dogr.dev/zh-tw/desktop/whatsnew/` for `zh-TW`.
+// TEST:app_update::tests[the_whats_new_page_is_named_by_language]
+pub fn whats_new_url(language: &str) -> String {
+    // The site's folders are the table's codes in lower case (`zh-tw`).
+    let code = crate::i18n::LANGUAGES
+        .iter()
+        .find(|known| known.eq_ignore_ascii_case(language))
+        .map_or("en".to_owned(), |known| known.to_ascii_lowercase());
+    format!("{SITE}/{code}/desktop/whatsnew/")
+}
+
 /// Reads a version of exactly three plain numbers.
 ///
 /// # Parameters
@@ -690,6 +715,28 @@ mod tests {
             feed_url("macos-arm64", Some(" file:///tmp/f.json ")),
             "file:///tmp/f.json"
         );
+    }
+
+    #[test]
+    fn the_whats_new_page_is_named_by_language() {
+        assert_eq!(whats_new_url("de"), "https://dogr.dev/de/desktop/whatsnew/");
+        // English is named too, so a browser in another language cannot turn it into that language.
+        assert_eq!(whats_new_url("en"), "https://dogr.dev/en/desktop/whatsnew/");
+        // The site writes the folder of the traditional Chinese page in lower case.
+        assert_eq!(
+            whats_new_url("zh-TW"),
+            "https://dogr.dev/zh-tw/desktop/whatsnew/"
+        );
+        assert_eq!(whats_new_url("ZH"), "https://dogr.dev/zh/desktop/whatsnew/");
+        // Every language of the app has a page; anything else falls back to English.
+        for language in crate::i18n::LANGUAGES {
+            let url = whats_new_url(language);
+            assert!(url.starts_with("https://dogr.dev/") && url.ends_with("/desktop/whatsnew/"));
+            assert!(!url.contains(char::is_uppercase), "{language}");
+        }
+        assert_eq!(whats_new_url("xx"), whats_new_url("en"));
+        assert_eq!(whats_new_url(""), whats_new_url("en"));
+        assert_eq!(whats_new_url("../x"), whats_new_url("en"));
     }
 
     #[test]
