@@ -11,6 +11,7 @@ pub mod choice;
 pub mod core_io;
 pub mod find;
 pub mod folder;
+pub mod goto;
 pub mod groups;
 pub mod hollow;
 pub mod hover_tip;

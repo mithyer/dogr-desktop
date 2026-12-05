@@ -73,6 +73,7 @@ mod layout_sync_area;
 mod new_area;
 mod notify_area;
 mod preview_area;
+mod search_area;
 mod setup_area;
 mod spaces_area;
 mod terminal_area;
@@ -155,6 +156,7 @@ pub fn bind_keys(cx: &mut App) {
     pop_window::bind_keys(cx);
     preview_area::bind_keys(cx);
     find_area::bind_keys(cx);
+    search_area::bind_keys(cx);
     // Tab, Shift+Tab and Ctrl+C belong to the program in a terminal, not to the toolkit's focus movement.
     dogr_term::view::bind_keys(cx);
 }
@@ -415,6 +417,8 @@ pub struct DogrApp {
     size_notes: SizeNotes,
     /// The find bar of each pane that has had one (open or closed: a closed one keeps the words), by pane address.
     finds: HashMap<String, find_area::FindBar>,
+    /// The search panel while it is open (see `ui/search_area.rs`).
+    search: Option<search_area::SearchPanel>,
     /// The pane that asked for its find bar and has not got it yet (opened at the next frame, which has a window).
     find_pending: Option<String>,
     /// When the next look at `size_notes` is due and the wait that makes it: a difference shows its note only after
@@ -657,6 +661,7 @@ impl DogrApp {
             note_task: None,
             size_notes: SizeNotes::default(),
             finds: HashMap::new(),
+            search: None,
             find_pending: None,
             size_wake: None,
             window_seen: None,
@@ -2647,6 +2652,7 @@ impl Render for DogrApp {
         if self.focus_pending
             && self.preview.is_none()
             && !self.pop_open()
+            && self.search.is_none()
             && let Some(view) = self.chosen_view()
         {
             let focus = view.read(cx).focus_handle().clone();
@@ -2761,6 +2767,9 @@ impl Render for DogrApp {
                 let anchor = this.trigger(GEAR_KEY, window);
                 this.open_settings(anchor, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &search_area::OpenGoto, window, cx| {
+                this.open_goto(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &FontLarger, window, cx| {
                 this.set_font_size(this.settings.font_size + 1.0, cx);
                 this.refresh_settings(window, cx);
@@ -2780,6 +2789,7 @@ impl Render for DogrApp {
             .children(self.preview_view(window, cx))
             .children(self.swap_hint())
             .children(self.update_toast(cx))
+            .children(self.search_view(cx))
             .children(self.hover_hint())
             .children(self.pop_window(cx))
     }

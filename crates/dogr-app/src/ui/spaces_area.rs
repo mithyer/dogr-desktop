@@ -645,7 +645,7 @@ impl DogrApp {
     /// - `slot`: the colour slot (0 to 5), see [`Palette::space`].
     /// - `initial`: the letter.
     /// - `size`: the side of the square in pixels.
-    fn avatar(&self, slot: usize, initial: &str, size: f32) -> Div {
+    pub(super) fn avatar(&self, slot: usize, initial: &str, size: f32) -> Div {
         let p = &self.palette;
         div()
             .size(px(size))
