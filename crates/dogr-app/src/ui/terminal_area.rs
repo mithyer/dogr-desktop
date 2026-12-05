@@ -798,8 +798,11 @@ impl DogrApp {
     /// chat view exists (the desktop has only the screen in this version).
     ///
     /// # Parameters
+    /// - `window`: the current window, for the native Windows caption controls.
     /// - `cx`: the view context.
-    pub(super) fn terminal_column(&self, cx: &mut Context<Self>) -> AnyElement {
+    ///
+    /// Returns the terminal column including its toolbar.
+    pub(super) fn terminal_column(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = &self.palette;
         let pane = self.model.selected_pane();
         let shown = self.shown();
@@ -809,12 +812,13 @@ impl DogrApp {
                 .model
                 .selected_machine()
                 .is_some_and(MachineWorld::connected);
-        // The settings gear, when the terminal column is the first one drawn (see `ui/chrome_area.rs`), is all the bar has
-        // on the right.
+        // Windows owns the caption buttons on this row; the existing gear placement stays the same elsewhere.
         let buttons = h_flex()
+            .h_full()
             .flex_none()
             .gap_1()
             .children(self.terminal_bar_gear(cx))
+            .children(self.terminal_caption_buttons(window, cx))
             .into_any_element();
         let content: AnyElement = match &shown {
             Some(shown) => self.tab_content(shown, cx),
@@ -866,7 +870,7 @@ impl DogrApp {
     }
 
     /// The left part of the bar: room for the window buttons (when this column is the first), then the quick-command
-    /// buttons and the edit button, left-aligned; the rest of it drags the window on macOS.
+    /// buttons and the edit button, left-aligned; its empty area drags the window on macOS and Windows.
     ///
     /// # Parameters
     /// - `can_start`: whether a quick command can start now.
@@ -880,7 +884,7 @@ impl DogrApp {
             .gap_2()
             .child(self.terminal_bar_start(cx))
             .child(self.quick_bar(can_start, cx))
-            .child(self.drag_handle(div().flex_1().h_full(), cx))
+            .child(self.terminal_caption_drag(div().flex_1().h_full(), cx))
     }
 
     /// The terminals of a tab group: one pane alone, or the split layout.

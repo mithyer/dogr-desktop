@@ -477,17 +477,20 @@ impl DogrApp {
         let machine_key = shown.machine.clone();
         let on = (!machine_key.is_empty()).then(|| machine_key.clone());
         let argv = session::shell_argv(self.scratch, !machine_key.is_empty());
+        // Only the local core has a known OS; an SSH target need not run the same OS as the UI.
+        let local_windows = cfg!(windows) && machine_key.is_empty();
         // The label's value is this app's process number: a terminal left behind by an app that is gone is told by it.
         let labels = json!({ FLOAT_LABEL: std::process::id().to_string() });
         // What is typed, and what is asked of the machine first: a known program is checked unless it is being installed.
         let (line, probe) = match (mode, tools::tool_of(&entry)) {
-            (QuickRun::Install, Some(tool)) => {
+            (QuickRun::Install, Some(tool)) if !local_windows => {
                 (quick::typed(&tool.install_line(&entry.command)), None)
             }
-            (QuickRun::Check, Some(tool)) => {
-                (quick::typed(&entry.command), Some(tool.probe_argv()))
-            }
-            (_, None) => (quick::typed(&entry.command), None),
+            (QuickRun::Check, Some(tool)) => (
+                quick::typed(&entry.command),
+                Some(tool.probe_argv(local_windows)),
+            ),
+            _ => (quick::typed(&entry.command), None),
         };
         // A window on the screen gives way (a quick terminal is hidden, a lifted pane goes back); one that is still starting
         // cannot, and then nothing is started.
@@ -600,6 +603,14 @@ impl DogrApp {
             return div().into_any_element();
         };
         let where_ = self.machine_title(machine);
+        // On Windows, show a command for Windows Terminal rather than running a package manager from Dogr.
+        let windows = cfg!(windows) && machine.name.is_none();
+        let manual = windows.then_some(tool.windows_install).flatten();
+        let body = if windows {
+            "desktop.quick.install.windows"
+        } else {
+            "desktop.quick.install.body"
+        };
         v_flex()
             .gap_3()
             .p_4()
@@ -611,14 +622,15 @@ impl DogrApp {
             .child(
                 div()
                     .text_color(p.muted)
-                    .child(tf("desktop.quick.install.body", &[&tool.program, &where_])),
+                    .child(tf(body, &[&tool.program, &where_])),
             )
+            .children(manual.map(|(_, command)| div().text_sm().child(SharedString::from(command))))
             // The page that tells how to install by hand, as text (the app opens no web pages itself).
             .child(
                 div()
                     .text_xs()
                     .text_color(p.muted)
-                    .child(SharedString::from(tool.url)),
+                    .child(SharedString::from(manual.map_or(tool.url, |(url, _)| url))),
             )
             .child(
                 h_flex()
@@ -629,15 +641,23 @@ impl DogrApp {
                             .label(t("common.cancel"))
                             .on_click(cx.listener(|this, _, _, cx| this.close_pop(cx))),
                     )
-                    .child(
+                    .children(manual.map(|(_, command)| {
+                        Button::new("quick-install-copy")
+                            .primary()
+                            .label(t("common.copy"))
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(command.to_owned()))
+                            })
+                    }))
+                    .children((!windows).then(|| {
                         Button::new("quick-install-go")
                             .primary()
                             .label(t("desktop.quick.install.button"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.close_pop(cx);
                                 this.install_quick(index, cx);
-                            })),
-                    ),
+                            }))
+                    })),
             )
             .into_any_element()
     }

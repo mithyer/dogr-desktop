@@ -629,7 +629,17 @@ mod tests {
         }
     }
 
-    /// Writes a fake app: a real signed-able executable (a copy of `true`), a plist and a marker file.
+    /// Writes a bundle-shaped directory for filesystem tests that never run or sign an executable.
+    // TEST:app_install[the_swap_keeps_the_old_app_aside,the_swap_puts_the_old_app_back_when_it_fails,leftovers_are_removed_and_the_previous_app_stays]
+    fn marker_bundle(dir: &Path, name: &str, marker: &str) -> PathBuf {
+        let app = dir.join(name);
+        std::fs::create_dir_all(app.join("Contents/Resources")).unwrap();
+        std::fs::write(app.join("Contents/Resources/marker"), marker).unwrap();
+        app
+    }
+
+    /// Writes a fake app with a signable macOS executable, a plist and a marker file.
+    // TEST:app_install[a_package_is_checked_before_it_is_staged]
     ///
     /// # Parameters
     /// - `dir`: the folder that gets `<name>.app`.
@@ -638,11 +648,9 @@ mod tests {
     /// - `short`: the short version string.
     /// - `marker`: the content of `Contents/Resources/marker`, to tell two apps apart.
     fn fake_app(dir: &Path, name: &str, id: &str, short: &str, marker: &str) -> PathBuf {
-        let app = dir.join(name);
+        let app = marker_bundle(dir, name, marker);
         std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
-        std::fs::create_dir_all(app.join("Contents/Resources")).unwrap();
         std::fs::copy("/usr/bin/true", app.join("Contents/MacOS/dogr-app")).unwrap();
-        std::fs::write(app.join("Contents/Resources/marker"), marker).unwrap();
         std::fs::write(
             app.join("Contents/Info.plist"),
             format!(
@@ -802,12 +810,13 @@ mod tests {
         assert!(!Options::strict().unsigned);
     }
 
+    /// A successful directory swap keeps the previous bundle without inspecting any executable.
     #[test]
     fn the_swap_keeps_the_old_app_aside() {
         let place = Scratch::new("swap");
-        let bundle = fake_app(&place.0, "Dogr.app", "dev.dogr.desktop", "0.2", "old");
+        let bundle = marker_bundle(&place.0, "Dogr.app", "old");
         let staging = staging_dir(&bundle, "0.3.0");
-        let app = fake_app(&staging, "Dogr.app", "dev.dogr.desktop", "0.3", "new");
+        let app = marker_bundle(&staging, "Dogr.app", "new");
         let staged = Staged {
             bundle: bundle.clone(),
             staging: staging.clone(),
@@ -822,7 +831,7 @@ mod tests {
         assert!(!staging.exists(), "the unpacking folder is removed");
         // The next update replaces the copy aside: one old app only.
         let staging = staging_dir(&bundle, "0.4.0");
-        let app = fake_app(&staging, "Dogr.app", "dev.dogr.desktop", "0.4", "newer");
+        let app = marker_bundle(&staging, "Dogr.app", "newer");
         finish(&Staged {
             bundle: bundle.clone(),
             staging,
@@ -834,10 +843,11 @@ mod tests {
         assert_eq!(read(&previous_dir(&bundle)), "new");
     }
 
+    /// A failed directory swap restores the previous bundle on the same filesystem.
     #[test]
     fn the_swap_puts_the_old_app_back_when_it_fails() {
         let place = Scratch::new("rollback");
-        let bundle = fake_app(&place.0, "Dogr.app", "dev.dogr.desktop", "0.2", "old");
+        let bundle = marker_bundle(&place.0, "Dogr.app", "old");
         // The checked app is missing, so the second rename fails.
         let staged = Staged {
             bundle: bundle.clone(),
@@ -851,11 +861,12 @@ mod tests {
         assert!(!previous_dir(&bundle).exists());
     }
 
+    /// Cleanup removes temporary directories without touching either retained bundle.
     #[test]
     fn leftovers_are_removed_and_the_previous_app_stays() {
         let place = Scratch::new("clean");
-        let bundle = fake_app(&place.0, "Dogr.app", "dev.dogr.desktop", "0.2", "old");
-        let _ = fake_app(&place.0, PREVIOUS_NAME, "dev.dogr.desktop", "0.1", "older");
+        let bundle = marker_bundle(&place.0, "Dogr.app", "old");
+        let _ = marker_bundle(&place.0, PREVIOUS_NAME, "older");
         std::fs::create_dir_all(place.0.join(".Dogr-update-0.3.0/Dogr.app")).unwrap();
         std::fs::create_dir_all(place.0.join(".Dogr-update-0.4.0")).unwrap();
         std::fs::write(place.0.join("other.txt"), "keep").unwrap();

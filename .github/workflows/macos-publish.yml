@@ -1,6 +1,6 @@
-# Explicitly dispatched builds keep every selected macOS architecture separate.
-# TEST:tools/test-publish-macos.py[PublishTests.test_github_workflow_waits_for_all_builds_before_publication]
-name: macOS packages
+# Keep the registered workflow filename; every selected desktop platform builds a separate package.
+# TEST:tools/test-desktop-publish.py[PublishTests.test_github_workflow_waits_for_all_builds_before_publication]
+name: Desktop packages
 
 on:
   workflow_dispatch:
@@ -88,14 +88,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 tools/test-publish-macos.py
+          python3 tools/test-desktop-publish.py
+          python3 tools/test-windows-package.py
           python3 tools/test-macos-notarized.py
           python3 tools/test-macos-preview.py
           python3 tools/test-third-party-credits.py
           python3 - <<'PY'
           import importlib.util, json, os, pathlib, sys, tomllib
           sys.path.insert(0, 'tools')
-          spec = importlib.util.spec_from_file_location('publisher', 'tools/publish-macos.py')
+          spec = importlib.util.spec_from_file_location('publisher', 'tools/desktop-publish.py')
           assert spec and spec.loader
           publisher = importlib.util.module_from_spec(spec)
           spec.loader.exec_module(publisher)
@@ -113,14 +114,16 @@ jobs:
                     'latest': os.environ['DOGR_LATEST'] == 'true'}
           config_path = pathlib.Path(os.environ['RUNNER_TEMP']) / 'dogr-publish.json'
           config_path.write_text(json.dumps({'publish': config}))
-          publisher.load_config(config_path)
+          config = publisher.load_config(config_path)
+          if os.environ['DOGR_DIRECT_PUBLISH'] == 'true':
+              publisher.check_publish_selection(config, targets)
           base = os.environ['DOGR_TAG'] or f"v{version}-{commit[:12]}-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
           if os.environ['DOGR_DIRECT_PUBLISH'] != 'true' and os.environ['DOGR_TAG']:
               raise ValueError('a release tag requires publication')
           for target in targets:
               publisher.release_tag(base, target, len(targets) > 1)
-          matrix = {'include': [{'target': target, 'architecture': publisher.TARGETS[target][0],
-                                 'triple': publisher.TARGETS[target][1]} for target in targets]}
+          matrix = {'include': [{'target': target, 'triple': publisher.TARGETS[target][1],
+                                 'runner': publisher.RUNNERS[target]} for target in targets]}
           with pathlib.Path(os.environ['GITHUB_OUTPUT']).open('a') as output:
               output.write('matrix=' + json.dumps(matrix, separators=(',', ':')) + '\n')
               output.write('targets=' + ','.join(targets) + '\n')
@@ -129,7 +132,7 @@ jobs:
 
   build:
     needs: prepare
-    runs-on: macos-26
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -138,9 +141,16 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: '12.0'
       CARGO_BUILD_JOBS: '2'
       DOGR_TARGET: ${{ matrix.target }}
-      DOGR_ARCH: ${{ matrix.architecture }}
       DOGR_TRIPLE: ${{ matrix.triple }}
     steps:
+      # The offline notice checks hash exact Git bytes on both platforms.
+      - name: Keep LF bytes in the Windows checkout
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+
       - name: Check out exact source and build submodules
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -153,7 +163,8 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install pinned tools
+      - name: Install pinned macOS tools
+        if: runner.os == 'macOS'
         shell: bash
         run: |
           set -euo pipefail
@@ -162,7 +173,8 @@ jobs:
           if ! command -v rsvg-convert >/dev/null; then brew install librsvg; fi
 
       # Cargo outputs and app bundles stay separate even when the jobs use the same runner type.
-      - name: Build one thin architecture
+      - name: Build one thin macOS architecture
+        if: runner.os == 'macOS'
         shell: bash
         run: |
           set -euo pipefail
@@ -172,19 +184,17 @@ jobs:
           ./tools/package-macos.sh --no-build --target "$DOGR_TRIPLE" --commit "$DOGR_COMMIT"
 
       - name: Create non-secret release configuration
-        shell: bash
+        shell: python
         run: |
-          set -euo pipefail
-          python3 - <<'PY'
           import json, os, pathlib
           config = {'repository': os.environ['DOGR_REPOSITORY'], 'target_branch': os.environ['DOGR_RELEASE_BRANCH'],
                     'team_id': os.environ['DOGR_TEAM_ID'], 'prerelease': os.environ['DOGR_PRERELEASE'] == 'true',
                     'latest': os.environ['DOGR_LATEST'] == 'true'}
           (pathlib.Path(os.environ['RUNNER_TEMP']) / 'dogr-publish.json').write_text(json.dumps({'publish': config}))
-          PY
 
       # Signing material is exposed only to this step and removed with its disposable keychain.
       - name: Sign and notarize one architecture
+        if: runner.os == 'macOS'
         shell: bash
         env:
           DOGR_SIGN_P12_BASE64: ${{ secrets.DOGR_SIGN_P12_BASE64 }}
@@ -217,16 +227,46 @@ jobs:
           security import "$work/sign.p12" -k "$DOGR_SIGN_KEYCHAIN" -P "$DOGR_SIGN_P12_PASSWORD" -T /usr/bin/codesign >/dev/null
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$DOGR_SIGN_KEYCHAIN" >/dev/null
           python3 -c 'import os,pathlib,shlex,subprocess; k=os.environ["DOGR_SIGN_KEYCHAIN"]; p=shlex.split(pathlib.Path(k).parent.joinpath("search-list.txt").read_text()); subprocess.run(["security", "list-keychains", "-d", "user", "-s", k, *p], check=True)'
-          python3 tools/publish-macos.py package --config "$RUNNER_TEMP/dogr-publish.json" \
+          python3 tools/desktop-publish.py package --config "$RUNNER_TEMP/dogr-publish.json" \
             --architecture "$DOGR_TARGET" --app "target/package/$DOGR_TRIPLE/Dogr.app" \
             --output target/release-packages --version "$DOGR_VERSION" --commit "$DOGR_COMMIT"
 
-      - name: Verify the signed architecture before saving
-        shell: bash
+      - name: Prepare MSVC, SDK, LLVM and pinned Zig
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tools/setup-windows-build.ps1
+
+      - name: Test and build the exact Windows source
+        if: runner.os == 'Windows'
+        # Bound test output on the hosted runner; the same job then builds the release profile.
+        env:
+          CARGO_INCREMENTAL: '0'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_PROFILE_TEST_DEBUG: '0'
+        shell: pwsh
         run: |
-          set -euo pipefail
-          python3 tools/publish-macos.py verify --config "$RUNNER_TEMP/dogr-publish.json" \
-            --architecture "$DOGR_TARGET" --output target/release-packages --version "$DOGR_VERSION" --commit "$DOGR_COMMIT"
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD) -ne $env:DOGR_COMMIT) { throw 'Unexpected source commit' }
+          # Do not attach to a real session; the live tests are ignored on CI.
+          $env:DOGR_CONFIG_DIR = Join-Path $env:RUNNER_TEMP 'dogr-test-config'
+          $env:DOGR_SESSION = 'scratch'
+          cargo test --locked --workspace --no-fail-fast --target $env:DOGR_TRIPLE
+          # GPUI compiles the Windows shaders in the release profile.
+          cargo build --release --locked --target $env:DOGR_TRIPLE -p dogr-app
+          $exe = "target/$env:DOGR_TRIPLE/release/dogr-app.exe"
+          ./tools/check-windows-icon.ps1 -Executable $exe
+          python tools/desktop-publish.py package --config "$env:RUNNER_TEMP/dogr-publish.json" `
+            --architecture $env:DOGR_TARGET --app $exe --output target/release-packages `
+            --version $env:DOGR_VERSION --commit $env:DOGR_COMMIT
+
+      - name: Verify the package before saving
+        shell: python
+        run: |
+          import os, pathlib, subprocess, sys
+          config = pathlib.Path(os.environ['RUNNER_TEMP']) / 'dogr-publish.json'
+          subprocess.run([sys.executable, 'tools/desktop-publish.py', 'verify', '--config', str(config),
+                          '--architecture', os.environ['DOGR_TARGET'], '--output', 'target/release-packages',
+                          '--version', os.environ['DOGR_VERSION'], '--commit', os.environ['DOGR_COMMIT']], check=True)
 
       - name: Save private package artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -262,8 +302,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Both supported target graphs are safe to fetch; this does not compile or install the app.
-          cargo fetch --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
+          # Fetch metadata for all supported graphs without compiling or installing any app.
+          cargo fetch --locked --target aarch64-apple-darwin --target x86_64-apple-darwin --target x86_64-pc-windows-msvc
 
       - name: Download all selected private package artifacts
         uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
@@ -282,7 +322,7 @@ jobs:
                     'latest': os.environ['DOGR_LATEST'] == 'true'}
           (pathlib.Path(os.environ['RUNNER_TEMP']) / 'dogr-publish.json').write_text(json.dumps({'publish': config}))
           PY
-          python3 tools/publish-macos.py verify --config "$RUNNER_TEMP/dogr-publish.json" \
+          python3 tools/desktop-publish.py verify --config "$RUNNER_TEMP/dogr-publish.json" \
             --architecture "$DOGR_NORMALIZED_TARGETS" --output "$RUNNER_TEMP/dogr-packages" --version "$DOGR_VERSION" --commit "$DOGR_COMMIT"
 
       # Each release is draft-first and its uploaded bytes are downloaded and checked before making it public.
@@ -294,6 +334,6 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$GH_TOKEN"
-          python3 tools/publish-macos.py publish --config "$RUNNER_TEMP/dogr-publish.json" \
+          python3 tools/desktop-publish.py publish --config "$RUNNER_TEMP/dogr-publish.json" \
             --architecture "$DOGR_NORMALIZED_TARGETS" --output "$RUNNER_TEMP/dogr-packages" --version "$DOGR_VERSION" \
             --commit "$DOGR_COMMIT" --tag "$DOGR_RELEASE_TAG" | tee -a "$GITHUB_STEP_SUMMARY"

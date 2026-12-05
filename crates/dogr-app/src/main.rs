@@ -14,6 +14,11 @@
 //! "Temporary session" and `DOGR_SESSION=scratch` run against an isolated scratch herdr-core session
 //! (`IsolatedSession`: its own session name, `XDG_*` and `HOME` folders under /tmp) that is stopped and removed when the
 //! app ends. Every test and every agent run must use the scratch session.
+
+// Explorer starts the app without allocating a console; the test harness retains its console.
+// TEST:windows-x64-probe.yml[Verify the executable and record imported DLLs]
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 use dogr_app::i18n;
 use dogr_app::session;
 use dogr_app::settings::{SessionKind, Settings};

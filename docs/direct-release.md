@@ -74,7 +74,7 @@ These scratch paths can be removed when no longer needed.
 
 ## Configurable signed package and publication
 
-`tools/publish-macos.py` packages existing local release apps or asks GitHub Actions to build them; neither path launches
+`tools/desktop-publish.py` packages existing local release apps or asks GitHub Actions to build them; neither path launches
 or installs an app. Add the `publish` section shown in `.dogr-local.example.json` to the shared ignored
 `.dogr-local.json` (or supply a separate JSON file with `--config`). Set `repository` to the public release repository, `target_branch`
 to a branch in that repository, and `team_id` to the expected Apple Developer team. `prerelease` and `latest` are
@@ -86,7 +86,7 @@ points to a protected temporary `.p8` file, not the file contents. Do not place 
 Git, terminal history or logs. Set `FULL_COMMIT` and supply the actual app path, version and an empty destination:
 
 ```sh
-python3 tools/publish-macos.py package --app /path/to/Dogr.app --output /path/to/output \
+python3 tools/desktop-publish.py package --app /path/to/Dogr.app --output /path/to/output \
   --version 0.1.0 --commit "$FULL_COMMIT"
 ```
 
@@ -104,9 +104,9 @@ app's full commit, version, single architecture and minimum macOS version before
 the Intel-specific credits. No binaries are merged:
 
 ```sh
-python3 tools/publish-macos.py package --app /path/to/arm64/Dogr.app \
+python3 tools/desktop-publish.py package --app /path/to/arm64/Dogr.app \
   --architecture arm64 --output /path/to/arm64-output --version 0.1.0 --commit "$FULL_COMMIT"
-python3 tools/publish-macos.py package --app /path/to/x86_64/Dogr.app \
+python3 tools/desktop-publish.py package --app /path/to/x86_64/Dogr.app \
   --architecture x86_64 --output /path/to/intel-output --version 0.1.0 --commit "$FULL_COMMIT"
 ```
 
@@ -115,7 +115,7 @@ checksums and release notes. For an explicitly authorized release, provide a nar
 `GH_TOKEN` through the environment, set `FULL_COMMIT` and `RELEASE_TAG`, and run:
 
 ```sh
-python3 tools/publish-macos.py publish --output /path/to/output \
+python3 tools/desktop-publish.py publish --output /path/to/output \
   --version 0.1.0 --commit "$FULL_COMMIT" --tag "$RELEASE_TAG"
 ```
 
@@ -127,7 +127,7 @@ To package both existing local apps in one request, give each a platform-qualifi
 `macos-arm64/` and `macos-x86_64/` directories under the output root:
 
 ```sh
-python3 tools/publish-macos.py package --architecture macos-arm64,macos-x86_64 \
+python3 tools/desktop-publish.py package --architecture macos-arm64,macos-x86_64 \
   --app macos-arm64=/path/to/arm64/Dogr.app --app macos-x86_64=/path/to/x86_64/Dogr.app \
   --output /path/to/output --version 0.1.0 --commit "$FULL_COMMIT"
 ```
@@ -137,6 +137,25 @@ requested targets, then creates an independent release for each. Supply `--tag "
 otherwise a unique base is generated. Multi-target releases append `-macos-arm64` and `-macos-x86_64` respectively.
 The local publication step also needs the narrowly scoped `GH_TOKEN` in its environment. The existing `publish`
 operation accepts the same comma-separated targets and output root, with an explicit tag base.
+
+### Windows x64 previews (2026-12-05)
+
+`tools/desktop-publish.py` is the shared entry point for macOS and Windows. For a private Windows build:
+
+```sh
+python3 tools/desktop-publish.py package --github --architecture windows-x86_64
+```
+
+Use `--architecture macos-arm64,macos-x86_64,windows-x86_64` to request all three in one run. Each target has its
+own artifact. The Windows job runs on `windows-2022`; it does not receive Apple signing credentials. Its unsigned
+portable ZIP contains `Dogr.exe`, `build-info.json` and `Third-Party-Notices.html`. The executable requires the
+Microsoft Visual C++ x64 Redistributable. For a local build, use the same target with `--app path/to/dogr-app.exe`,
+`--output`, `--version` and `--commit`. The executable must already contain the matching release identity.
+
+Without `--publish`, no GitHub Release is created; private artifacts expire in seven days. A selection including
+Windows may be published only as a preview (`prerelease: true`, `latest: false`), with no Windows update file.
+Stable macOS releases remain independent: select just the macOS targets. To discard a local preview, remove its
+output directory; the packager does not install or run the executable.
 
 ### Build on GitHub Actions
 
@@ -149,15 +168,15 @@ an already-pushed snapshot. A branch that advances before the workflow starts fa
 
 ```sh
 # Build, sign and notarize both packages; keep the seven-day Actions artifacts private.
-python3 tools/publish-macos.py package --github --architecture macos-arm64,macos-x86_64
+python3 tools/desktop-publish.py package --github --architecture macos-arm64,macos-x86_64
 
 # This explicitly publishes separate public releases after every requested package verifies.
-python3 tools/publish-macos.py package --github --architecture macos-arm64,macos-x86_64 --publish
+python3 tools/desktop-publish.py package --github --architecture macos-arm64,macos-x86_64 --publish
 ```
 
-The build matrix runs on Apple Silicon macOS runners, cross-compiling the Intel target; it does not test on an Intel
+The macOS matrix entries run on Apple Silicon runners, cross-compiling the Intel target; this does not test on an Intel
 Mac. GitHub repository secrets `DOGR_SIGN_P12_BASE64`, `DOGR_SIGN_P12_PASSWORD`, `ASC_NOTARY_P8_BASE64`,
-`ASC_NOTARY_KEY_ID` and `ASC_NOTARY_ISSUER_ID` are needed even for a private build because it signs and notarizes the
+`ASC_NOTARY_KEY_ID` and `ASC_NOTARY_ISSUER_ID` are needed even for a private macOS build because it signs and notarizes the
 packages. `DOGR_PUBLISH_TOKEN`, scoped to the public release repository, is exposed only to the final publication step.
 The public certificate fingerprint defaults to the tested identity and can be changed through the non-secret GitHub
 Actions variable `DOGR_SIGN_IDENTITY`. No private key or password belongs in the config, command line or Git.
@@ -270,7 +289,7 @@ The Apple Silicon preview above is the first approved trial. The remaining work 
 6. Reuse public `mithyer/dogr-desktop-publish` for a signed release only after the private hosted test passes, then test Gatekeeper on `mb17` with a quarantined `.dmg`. Extend or replace the public preview workflow for separate signed releases after evaluating the Actions minute budget and caching.
 
 ### Phase 3: Desktop auto-update
-0. **Step 1 built (2026-12-04): the update file and the check.** `tools/publish-macos.py` writes `update/<target>.json` on the `main` branch of the public repository after a stable release is public (never for a prerelease, never with a version that is not higher); the app reads it 30 s after the start and every 6 h and says in the settings (and with a dot on the gear) that a newer version exists, with a button that opens the release page. Details, privacy note and rollback: `docs/design.md`, "Looking for a newer Dogr". The first stable release must be published before any app can see an update.
+0. **Step 1 built (2026-12-04): the update file and the check.** `tools/desktop-publish.py` writes `update/<target>.json` on the `main` branch of the public repository after a stable release is public (never for a prerelease, never with a version that is not higher); the app reads it 30 s after the start and every 6 h and says in the settings (and with a dot on the gear) that a newer version exists, with a button that opens the release page. Details, privacy note and rollback: `docs/design.md`, "Looking for a newer Dogr". The first stable release must be published before any app can see an update.
 0b. **Steps 2 and 3 built (2026-12-04): the install.** A self-built updater, no Sparkle. "Update now" (settings or the reminder in the window's bottom right corner) downloads the ZIP the file names, compares its size and SHA-256, unpacks it next to the installed app and accepts it only when its identifier and version match, its code signature is whole, its Developer ID team is `7X9CQ3AD4W` and Gatekeeper says "Notarized Developer ID"; "Restart now" swaps the app (the old one stays as `.Dogr-previous.app`) and starts it again. Details, rollback and what is not yet verified: `docs/design.md`, "Installing a newer Dogr". A real upgrade between two signed, notarized releases (item 2 below) is still to be run.
 1. ~~Finalize Sparkle 2 vs self-built Rust updater~~ Decided and built: self-built (item 0b).
 2. Test an end-to-end upgrade from an older signed version to a newer signed version via `dogr-desktop-publish` Releases.

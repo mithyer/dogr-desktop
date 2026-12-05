@@ -155,12 +155,16 @@ The reserved Collie JS core and pane page are not built or committed here.
     page shows it with the commit. Never install over `/Applications/Dogr.app` by another way. Tests:
     `python3 tools/test-release-macos.py`; `shellcheck -s sh tools/*.sh tools/hooks/*` covers the bundle script.
     Public releases on GitHub are rule 13; neither path replaces the installed application by itself.
-13. **Public macOS releases are built by GitHub and published with `tools/publish-macos.py --github`, never by hand.**
+13. **Public desktop releases are built by GitHub and published with `tools/desktop-publish.py --github`, never by hand.**
+    The Windows x64 preview target is `windows-x86_64`. It may be selected alone or alongside the macOS targets.
+    Windows builds natively on `windows-2022`; its unsigned portable ZIP has no installer or automatic update feed.
+    A selection containing Windows can only publish with `prerelease: true` and `latest: false`. Omit `--publish`
+    to build private test artifacts only. Keep the registered workflow filename `.github/workflows/macos-publish.yml`.
     When the owner asks to publish the macOS app ("publish", "release to GitHub"), run this from the worktree whose branch is to be
     published:
 
     ```text
-    python3 tools/publish-macos.py package --github --publish --architecture macos-arm64,macos-x86_64
+    python3 tools/desktop-publish.py package --github --publish --architecture macos-arm64,macos-x86_64
     ```
 
     - **What it does.** It builds nothing locally and sends no credentials. It dispatches
@@ -192,7 +196,7 @@ The reserved Collie JS core and pane page are not built or committed here.
       `DOGR_SIGN_P12_PASSWORD`, `ASC_NOTARY_P8_BASE64`, `ASC_NOTARY_KEY_ID`, `ASC_NOTARY_ISSUER_ID`,
       `DOGR_PUBLISH_TOKEN`); never print, commit or paste their values (rule 4).
     - **When part of it fails.** A failed build or check for any architecture stops all publication. A release that is
-      public but whose update file failed is completed with `python3 tools/publish-macos.py feed --tag <tag> ...` (same
+      public but whose update file failed is completed with `python3 tools/desktop-publish.py feed --tag <tag> ...` (same
       arguments as the publish step; it writes only that file).
     - **Other paths.** The local operations `package` (with `--app`), `verify` and `publish` work on apps built by hand and
       are for troubleshooting. An explicitly authorized ad-hoc Apple Silicon preview follows
@@ -203,8 +207,8 @@ The reserved Collie JS core and pane page are not built or committed here.
       dependencies, native build inputs and bundled licenses. Do not bypass `check-credits`: review and update the
       notices when those inputs change. The owner accepted the unresolved Apple SDK-derived binding question for the
       first preview; this is not legal clearance (see `docs/direct-release.md`).
-    - Tests: `python3 tools/test-publish-macos.py`, `python3 tools/test-macos-notarized.py`,
-      `python3 tools/test-macos-preview.py`, `python3 tools/test-third-party-credits.py`.
+    - Tests: `python3 tools/test-desktop-publish.py`, `python3 tools/test-macos-notarized.py`,
+      `python3 tools/test-macos-preview.py`, `python3 tools/test-third-party-credits.py`, `python3 tools/test-windows-package.py`.
 
 ## Safety when testing
 

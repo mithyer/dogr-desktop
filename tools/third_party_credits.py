@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify and render the offline third-party notices for macOS previews.
+"""Verify and render the offline third-party notices for desktop releases.
 
 The tracked inventory contains public license texts and source locations, not private
 application source. It is tied to the exact Cargo lockfile and terminal-library snapshot.
@@ -19,9 +19,10 @@ from typing import Any
 from urllib.parse import quote, urlsplit
 
 
-# The baseline is Apple Silicon; Intel adds its separately checked dependency graph.
+# Each release checks the dependency graph for its supported Cargo target.
 TARGET = "aarch64-apple-darwin"
 INTEL_TARGET = "x86_64-apple-darwin"
+WINDOWS_TARGET = "x86_64-pc-windows-msvc"
 # The preview bundle and its two download formats use the same visible page name.
 CREDITS_NAME = "Third-Party-Notices.html"
 # Restrict dependency identifiers before turning them into source URLs or HTML anchors.
@@ -79,7 +80,8 @@ def workspace_manifests_sha256(root: Path) -> str:
         The lowercase SHA-256 digest of the root and immediate crate manifests.
     """
     digest = hashlib.sha256()
-    for path in sorted([root / "Cargo.toml", *(root / "crates").glob("*/Cargo.toml")]):
+    # Sort by the portable name, not WindowsPath's case-insensitive ordering.
+    for path in sorted([root / "Cargo.toml", *(root / "crates").glob("*/Cargo.toml")], key=Path.as_posix):
         digest.update(path.relative_to(root).as_posix().encode("utf-8") + b"\0" + path.read_bytes() + b"\0")
     return digest.hexdigest()
 
@@ -105,7 +107,8 @@ def bundled_assets_sha256(root: Path) -> str:
             raise ValueError(f"the reviewed asset directory is missing or linked: {relative}")
         paths.extend(directory.rglob("*"))
     digest = hashlib.sha256()
-    for path in sorted(paths):
+    # Exact relative names must hash in the same order on Windows and macOS.
+    for path in sorted(paths, key=Path.as_posix):
         if path.is_symlink():
             raise ValueError(f"a reviewed asset must not be a symbolic link: {path.relative_to(root)}")
         if path.is_file():
@@ -137,20 +140,22 @@ def ghostty_gitlink(root: Path) -> str:
 # Cargo's normal dependency tree excludes unrelated workspace packages while retaining target-specific dependencies.
 # TEST:tools/test-third-party-credits.py[CreditsTests.test_rejects_missing_runtime_dependency]
 def runtime_dependencies(root: Path, target: str = TARGET) -> set[tuple[str, str]]:
-    """List the package names and versions in a macOS app's normal dependency graph.
+    """List the package names and versions used by a supported release build.
 
     Args:
         root: Root of the source checkout, after its locked Cargo dependencies have been fetched.
-        target: The Apple Silicon or Intel Cargo target to inspect.
+        target: The macOS or Windows Cargo target to inspect.
 
     Returns:
         The unique ``(name, version)`` pairs printed by Cargo, including workspace crates.
     """
-    if target not in (TARGET, INTEL_TARGET):
-        raise ValueError("unsupported macOS dependency target")
+    if target not in (TARGET, INTEL_TARGET, WINDOWS_TARGET):
+        raise ValueError("unsupported release dependency target")
+    # Include the Windows build dependencies as well, since the SDK and native tool paths differ there.
+    edges = "normal,build" if target == WINDOWS_TARGET else "normal"
     result = subprocess.run(
         ["cargo", "tree", "--locked", "--offline", "--target", target, "-p", "dogr-app",
-         "-e", "normal", "--prefix", "none", "--format", "{p}"],
+         "-e", edges, "--prefix", "none", "--format", "{p}"],
         cwd=root, capture_output=True, text=True, check=True,
     )
     found: set[tuple[str, str]] = set()
@@ -166,13 +171,15 @@ def runtime_dependencies(root: Path, target: str = TARGET) -> set[tuple[str, str
 
 # Fail closed when a source, attribution, packaged notice, or required source link changes.
 # TEST:tools/test-third-party-credits.py[CreditsTests]
-def verify_inventory(data: dict[str, Any], root: Path, include_intel: bool = False) -> None:
+def verify_inventory(data: dict[str, Any], root: Path, include_intel: bool = False,
+                     *, windows: bool = False) -> None:
     """Verify the notice inventory against the exact dependency and asset inputs.
 
     Args:
         data: The decoded, offline notice inventory to validate.
         root: Root of the source checkout whose release is being prepared.
         include_intel: Also require every Intel runtime dependency to have reviewed notices.
+        windows: Check the Windows release graph instead of requiring macOS dependencies on that runner.
 
     Returns:
         None. An incomplete or stale inventory raises ValueError.
@@ -259,12 +266,18 @@ def verify_inventory(data: dict[str, Any], root: Path, include_intel: bool = Fal
             mpl_packages.add(key)
     if not REQUIRED_COMPONENTS.issubset({component["name"] for component in components}):
         raise ValueError("a required native component or bundled asset notice is missing")
-    dependencies = runtime_dependencies(root)
-    if include_intel:
-        # The additional slice can pull in crates absent from the Apple Silicon graph.
-        if INTEL_TARGET not in data.get("additional_targets", []):
-            raise ValueError("the third-party inventory has not been reviewed for Intel")
-        dependencies |= runtime_dependencies(root, INTEL_TARGET)
+    additional = data.get("additional_targets", [])
+    if windows:
+        if WINDOWS_TARGET not in additional:
+            raise ValueError("the third-party inventory has not been reviewed for Windows")
+        dependencies = runtime_dependencies(root, WINDOWS_TARGET)
+    else:
+        dependencies = runtime_dependencies(root)
+        if include_intel:
+            # The Intel build can pull in crates absent from the Apple Silicon graph.
+            if INTEL_TARGET not in additional:
+                raise ValueError("the third-party inventory has not been reviewed for Intel")
+            dependencies |= runtime_dependencies(root, INTEL_TARGET)
     missing = dependencies - workspace_packages - indexed
     if missing:
         raise ValueError(f"runtime dependencies are absent from the notices: {sorted(missing)}")
@@ -311,8 +324,8 @@ def render_page(data: dict[str, Any]) -> str:
         "pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px ui-monospace,monospace}",
         "details{margin:1em 0}li{overflow-wrap:anywhere}</style></head><body>",
         "<h1>Dogr Desktop third-party notices</h1>",
-        "<p>This Apple Silicon preview includes the software and assets listed below. "
-        "The index also includes some build-time and upstream-reference notices; "
+        "<p>This index covers the software and assets reviewed for Dogr Desktop across supported targets. "
+        "It also includes platform-specific, build-time and upstream-reference notices; "
         "their presence does not mean every referenced component is shipped in Dogr. "
         "Upstream author metadata is attribution, not an independent copyright determination. "
         "Generic SPDX templates are labelled and do not replace package-specific notices.</p>",

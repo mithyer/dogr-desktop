@@ -1006,14 +1006,16 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A Windows absolute path needs a drive; use a host-native path for both home and absolute cases.
     #[test]
     fn the_folder_of_a_pane_expands_home() {
-        let home = Path::new("/Users/me");
-        assert_eq!(folder_of("~", Some(home)), Some(PathBuf::from("/Users/me")));
-        assert_eq!(folder_of("~/work/a", Some(home)), Some(PathBuf::from("/Users/me/work/a")));
-        assert_eq!(folder_of("/srv/app", Some(home)), Some(PathBuf::from("/srv/app")));
+        let home = std::env::temp_dir().join("dogr-home");
+        let absolute = std::env::temp_dir().join("dogr-workspace");
+        assert_eq!(folder_of("~", Some(&home)), Some(home.clone()));
+        assert_eq!(folder_of("~/work/a", Some(&home)), Some(home.join("work/a")));
+        assert_eq!(folder_of(absolute.to_str().unwrap(), Some(&home)), Some(absolute));
         assert_eq!(folder_of("~", None), None);
-        assert_eq!(folder_of("", Some(home)), None);
-        assert_eq!(folder_of("work", Some(home)), None);
+        assert_eq!(folder_of("", Some(&home)), None);
+        assert_eq!(folder_of("work", Some(&home)), None);
     }
 }

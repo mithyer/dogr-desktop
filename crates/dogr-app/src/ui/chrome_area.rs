@@ -12,7 +12,7 @@
 //!   buttons at the left of its bar and puts the gear at the right end of the bar, beside the split buttons, so the
 //!   settings are always one click away. Other systems have no strip: the gear stays in the machines header there.
 //! - Every other column's header is at the very top.
-//! - Other systems keep their own title bar: nothing here draws anything for them.
+//! - Windows puts native caption hit targets at the right end of the quick-terminal row. Linux keeps its title bar.
 //!
 //! The empty parts of a header (the gap between its title and its buttons) are what drags the window; the buttons and
 //! the texts keep their clicks.
@@ -53,6 +53,9 @@ const NAME: &str = "Dogr";
 /// Whether the window buttons are on our own top edge (macOS with the system title bar made see-through).
 pub(super) const OWN_EDGE: bool = cfg!(target_os = "macos");
 
+/// Whether native Windows caption buttons belong in the terminal toolbar instead of a separate title bar.
+const WINDOWS_CAPTION: bool = cfg!(target_os = "windows");
+
 /// How long the window's size must stay unchanged before it is written to the settings file: a drag of the window's
 /// edge makes a new size every frame, and only where it stops is worth keeping.
 const SIZE_SAVE_AFTER: std::time::Duration = std::time::Duration::from_millis(600);
@@ -60,7 +63,7 @@ const SIZE_SAVE_AFTER: std::time::Duration = std::time::Duration::from_millis(60
 /// The options of the app's window.
 ///
 /// On macOS the system title bar is see-through and the window buttons are put over the first column (see the module
-/// description); the app drags the window itself. Other systems keep their own title bar.
+/// description); the app drags the window itself. Windows also hides the stock bar but uses native hit testing.
 ///
 /// # Parameters
 /// - `size`: the size the window had when it was last resized (`Settings::window_size`), or `None` for the default size.
@@ -77,7 +80,7 @@ pub fn window_options(size: Option<WindowSize>, cx: &App) -> WindowOptions {
         }),
         titlebar: Some(TitlebarOptions {
             title: Some(NAME.into()),
-            appears_transparent: OWN_EDGE,
+            appears_transparent: OWN_EDGE || WINDOWS_CAPTION,
             traffic_light_position: OWN_EDGE.then(|| point(px(LIGHTS_AT.0), px(LIGHTS_AT.1))),
         }),
         app_owns_titlebar_drag: OWN_EDGE,
@@ -97,6 +100,82 @@ pub(super) fn moved_far(from: Point<Pixels>, to: Point<Pixels>) -> bool {
 }
 
 impl DogrApp {
+    /// Marks the unused part of the terminal toolbar as a native Windows caption, or retains the macOS drag handler.
+    ///
+    /// - `el`: the empty area after the quick commands.
+    /// - `cx`: the view context for manual macOS dragging.
+    ///
+    /// Returns the same area with its platform-specific drag behavior.
+    pub(super) fn terminal_caption_drag(&self, el: Div, cx: &mut Context<Self>) -> Div {
+        if WINDOWS_CAPTION {
+            el.window_control_area(WindowControlArea::Drag)
+        } else {
+            self.drag_handle(el, cx)
+        }
+    }
+
+    /// Draws the native Windows caption hit targets in the terminal toolbar.
+    ///
+    /// - `window`: supplies fullscreen and maximized state.
+    /// - `cx`: supplies localized hover hints.
+    ///
+    /// Returns no controls outside Windows or in fullscreen.
+    pub(super) fn terminal_caption_buttons(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if !WINDOWS_CAPTION || window.is_fullscreen() {
+            return None;
+        }
+        let (max_icon, max_tip) = if window.is_maximized() {
+            (IconName::Copy, "desktop.window.restore")
+        } else {
+            (IconName::Square, "desktop.window.maximize")
+        };
+        let p = &self.palette;
+        let controls = [
+            (
+                "window-min",
+                IconName::Minus,
+                "desktop.window.minimize",
+                WindowControlArea::Min,
+                p.hover,
+            ),
+            (
+                "window-max",
+                max_icon,
+                max_tip,
+                WindowControlArea::Max,
+                p.hover,
+            ),
+            (
+                "window-close",
+                IconName::Close,
+                "common.close",
+                WindowControlArea::Close,
+                p.blocked,
+            ),
+        ];
+        // Do not add click handlers: GPUI hands these areas to Windows for snap, restore and normal close handling.
+        Some(h_flex().h_full().flex_none().children(controls.map(
+            |(id, icon, tip, area, hover)| {
+                div()
+                    .id(id)
+                    .w(self.ui(40.0))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(p.foreground)
+                    .hover(|s| s.bg(hover))
+                    .window_control_area(area)
+                    .tip(self, cx, id, t(tip))
+                    .child(Icon::new(icon).size_3())
+            },
+        )))
+    }
+
     /// Takes note of what the window's top edge needs for this frame (called at the start of every render).
     ///
     /// # Parameters

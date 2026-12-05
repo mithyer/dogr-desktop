@@ -1346,6 +1346,7 @@ dependencies = [
  "dogr-platform",
  "dogr-term",
  "dogr-theme",
+ "find-msvc-tools",
  "gpui-kit",
  "regex",
  "serde",
@@ -1400,6 +1401,7 @@ dependencies = [
  "sha2 0.10.9",
  "tracing",
  "ttf-parser",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

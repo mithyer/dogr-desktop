@@ -40,9 +40,17 @@ The test artifacts expire after seven days; the private probe branch may be remo
 ## Windows feasibility study (2026-12-05)
 
 [Windows feasibility without a local Windows machine](windows-port.md) records the source inspection and the proposed
-verification gates. Start with a private native Windows x64 build and an isolated herdr-core integration test;
-confirm the window and input separately on an interactive Windows x64 desktop before release. The dependency graph
-and the official Windows core archive were checked from macOS, but Dogr itself has not been built or run on Windows.
+verification gates. The [private Windows probe](https://github.com/mithyer/dogr-desktop/actions/runs/47484040788)
+built the x64 GUI executable natively and checked its embedded icon. The port now lives in the desktop sources.
+The aggregate publisher, `tools/desktop-publish.py`, adds `windows-x86_64` as an unsigned portable preview only.
+The Windows job checks the icon, tests and builds with MSVC, then packages the executable with the locked notices and
+build information. Both verification passes check the executable format and embedded version, full commit and release
+profile without launching it. The reviewed Windows graph adds 40 crate versions. No stable Windows release,
+installer or update feed is provided. The earlier native probe does not validate this new aggregate workflow;
+interactive window and input checks remain separate. On macOS, the aggregate CLI packaged and verified a small x64 GUI
+PE fixture with real icon and build-stamp resources, without running it. The workspace passed Clippy and 723 tests
+(10 ignored). No aggregate GitHub build or public release was started. For commands and rollback, see
+`docs/direct-release.md`.
 
 ## Goal
 
@@ -995,14 +1003,14 @@ The owner asked for three changes in the Machines and Spaces columns, then refin
 | What the owner asked | The first version of the update feature is a small file at a fixed address. The app reads it and says in the settings that a newer Dogr exists. Download, check and replace came in the next step ("Installing a newer Dogr"). |
 | Why a file | The public repository publishes one release per architecture (`-macos-arm64`, `-macos-x86_64` tags), so GitHub's "latest release" cannot answer "which version is newest for this Mac". A file named after the target can. |
 | The file | `update/<target>.json` on the `main` branch of `mithyer/dogr-desktop-publish`, for example `https://raw.githubusercontent.com/mithyer/dogr-desktop-publish/main/update/macos-arm64.json`. Schema 1: `schema`, `target`, `version`, `tag`, `commit` (40 hex digits), `published`, and `zip` / `dmg` with `name`, `size`, `sha256`. It holds **no address**: the app builds the release page `https://github.com/mithyer/dogr-desktop-publish/releases/tag/<tag>` from its own fixed repository and the tag, so a damaged file cannot send anyone to another site. |
-| Who writes it | `tools/publish-macos.py`, after a release is public and its assets are verified, and only when the configuration says `prerelease: false` (the owner's preview configuration is `true`, so nothing is written until the first stable release). Before any release is created, a version that is not strictly higher than the one in the file stops the run. If the release is public but the file could not be written, the error says so; `publish-macos.py feed --tag <tag> ...` (same arguments) writes only the file. |
+| Who writes it | `tools/desktop-publish.py`, after a release is public and its assets are verified, and only when the configuration says `prerelease: false` (the owner's preview configuration is `true`, so nothing is written until the first stable release). Before any release is created, a version that is not strictly higher than the one in the file stops the run. If the release is public but the file could not be written, the error says so; `desktop-publish.py feed --tag <tag> ...` (same arguments) writes only the file. |
 | What the app does | `crates/dogr-app/src/app_update.rs` (plain data and the check): 30 s after the start, then every 6 h, one GET through the system `curl` (15 s limit, 16 KB limit, `User-Agent: Dogr/<version>`), off the interface thread. A file of another schema is "needs a newer Dogr", a damaged file is "unreadable"; an automatic check that fails after a good answer keeps that answer, any other failure is written in the settings line (never as a pop-up). Only macOS builds have a target name (`macos-arm64`, `macos-x86_64`); elsewhere the section is hidden. |
 | Where it shows | The settings page has an "Updates" section before the herdr-core section: the state line, "Check now", "Update now" and "Release page" (the page opens in the browser; both only when a newer version exists, see "Installing a newer Dogr") and the switch "Check for updates automatically" (`settings.json` key `updateCheck`, default on, an old file without it checks). The gear in the top strip carries a small accent dot while a newer version is known (`ui/chrome_area.rs`). |
 | Privacy | One request to `raw.githubusercontent.com` every 6 h while the switch is on; it sends no identifier except `Dogr/<version>` in the user agent. Turn the switch off to stop it. |
 | Testing without a release | `DOGR_UPDATE_FEED` replaces the address (for example `file:///tmp/feed.json`). Use it only with `DOGR_SESSION=scratch` and a scratch `DOGR_CONFIG_DIR`. |
 | Not built | An off switch for builds from the Mac App Store; a preview channel. (Download, check, replacement and relaunch are built: "Installing a newer Dogr".) |
 | Rollback | Turn the switch off, or delete `update/<target>.json` in the public repository (the app then reports "could not look"). The look itself changes nothing on the owner's machine. |
-| Tests | `cargo test -p dogr-app app_update` (feed parse, version order, decisions, the `curl` fetch from a `file://` address); `settings::tests[an_old_file_checks_for_updates_until_the_person_says_no]`; `settings_panel::tests[the_update_section_says_what_the_look_found]`; `python3 tools/test-publish-macos.py` (feed document, order check, stable-only rule, recovery operation). |
+| Tests | `cargo test -p dogr-app app_update` (feed parse, version order, decisions, the `curl` fetch from a `file://` address); `settings::tests[an_old_file_checks_for_updates_until_the_person_says_no]`; `settings_panel::tests[the_update_section_says_what_the_look_found]`; `python3 tools/test-desktop-publish.py` (feed document, order check, stable-only rule, recovery operation). |
 | Checked in a real window | 2026-12-04, scratch run with `DOGR_UPDATE_FEED` pointing at files: the gear dot, the section with a newer version, with the same version ("up to date"), with a damaged file and with a missing file. The browser opening was not tried. |
 
 ### Installing a newer Dogr: download, check, swap (2026-12-04)
@@ -1715,7 +1723,7 @@ cleanup, hosted verification and certificate rotation are in `docs/direct-releas
 
 ## Configurable signed macOS publication (2026-12-03)
 
-`tools/publish-macos.py` separates packaging from the explicit act of publication. Its `package` operation accepts an
+`tools/desktop-publish.py` separates packaging from the explicit act of publication. Its `package` operation accepts an
 existing queued release app, checks its version and full commit, and uses `tools/macos-notarized.py` to sign, notarize
 and staple the app and DMG. Its `publish` operation requires a new tag and verifies checksums, the configured team,
 both Apple tickets, app metadata, matching binaries and offline notices in a private snapshot before creating a GitHub

@@ -1,7 +1,7 @@
 //! Looking for a newer Dogr: the small update file at a fixed address, and what the app makes of it.
 //!
 //! The first step of the in-app update (docs/design.md, "Looking for a newer Dogr"). The publisher
-//! (`tools/publish-macos.py`) writes `update/<target>.json` to the public release repository after a stable release is
+//! (`tools/desktop-publish.py`) writes `update/<target>.json` to the public release repository after a stable release is
 //! public (the file says which version is the newest one for one kind of Mac). The app reads that one file with the
 //! system `curl`, compares the version with its own and tells the person; the person then opens the release page or
 //! lets the app install it (`crate::app_install` downloads, checks and swaps the app).
@@ -12,7 +12,7 @@
 //! The checksum only tells a damaged download from a whole one: what makes a package trusted is its Developer ID
 //! signature, which `crate::app_install` checks after the download. This module is plain data and text plus one `curl`
 //! call (no GPUI).
-// TEST:app_update::tests (this file); the file the publisher writes: tools/test-publish-macos.py[PublishTests]
+// TEST:app_update::tests (this file); the file the publisher writes: tools/test-desktop-publish.py[PublishTests]
 
 use serde::Deserialize;
 use std::process::Stdio;

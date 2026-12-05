@@ -18,5 +18,9 @@ sys-locale.workspace = true
 # Sends a pasted file to the machine a terminal runs on (the core takes it as base64 text).
 base64.workspace = true
 
+# Use the installed Windows SDK resource compiler without adding a new crate to the lockfile.
+[target.'cfg(windows)'.build-dependencies]
+find-msvc-tools = "0.1.16"
+
 [dev-dependencies]
 regex.workspace = true

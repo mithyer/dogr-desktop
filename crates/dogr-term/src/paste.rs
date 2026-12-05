@@ -451,15 +451,15 @@ mod tests {
         assert_eq!(upload_refusal(&big), None);
     }
 
+    /// The folder pattern is macOS-style, but absolute paths in the fixture must follow the host rules.
     #[test]
     fn a_screenshot_thumbnail_is_known_by_its_folder() {
-        let thumb = Path::new(
-            "/var/folders/ab/cd/T/TemporaryItems/NSIRD_screencaptureui_x1/Screenshot 2026-12-01.png",
-        );
-        assert!(is_temporary_screenshot(thumb));
-        assert!(!is_temporary_screenshot(Path::new(
-            "/Users/me/Desktop/Screenshot.png"
-        )));
+        let base = std::env::temp_dir();
+        let thumb = base.join("TemporaryItems/NSIRD_screencaptureui_x1/Screenshot 2026-12-01.png");
+        assert!(is_temporary_screenshot(&thumb));
+        assert!(!is_temporary_screenshot(
+            &base.join("Desktop/Screenshot.png")
+        ));
         assert!(!is_temporary_screenshot(Path::new(
             "TemporaryItems/NSIRD_x/a.png"
         )));

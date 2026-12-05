@@ -82,7 +82,7 @@ impl DogrApp {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(self.terminal_column(cx)),
+                    .child(self.terminal_column(window, cx)),
             );
         // The boundaries, measured from the window's left edge: `first` is the right edge of machines (or 0 when it is
         // not drawn) and `second` the right edge of spaces.

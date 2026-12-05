@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Package or publish separate macOS targets locally or through GitHub Actions.
+"""Package or publish separate macOS and Windows targets through GitHub Actions or from local builds.
 
 Only non-secret settings come from machine configuration; credentials stay in the
 local environment or the private source repository's GitHub Actions secrets.
 
-TEST:tools/test-publish-macos.py[PublishTests]
+TEST:tools/test-desktop-publish.py[PublishTests]
 """
 
 import argparse
@@ -26,6 +26,7 @@ import uuid
 import zipfile
 
 import dogr_config
+import windows_package
 
 
 # Import the private signing implementation without changing its existing CLI.
@@ -35,12 +36,15 @@ signed = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(signed)
 REPO = Path(__file__).resolve().parent.parent
 
-# Each supported target maps to one thin macOS architecture and Cargo target.
-# TEST:tools/test-publish-macos.py[PublishTests.test_targets_accept_platform_combinations_and_reject_duplicates]
+# Each target maps to a package format selector and the exact Cargo target.
+# TEST:tools/test-desktop-publish.py[PublishTests.test_targets_accept_platform_combinations_and_reject_duplicates]
 TARGETS = {
     "macos-arm64": ("arm64", "aarch64-apple-darwin"),
     "macos-x86_64": ("x86_64", "x86_64-apple-darwin"),
+    windows_package.TARGET: (windows_package.TARGET, "x86_64-pc-windows-msvc"),
 }
+# Pin the runner family per platform; Windows needs native MSVC and SDK tools.
+RUNNERS = {target: "windows-2022" if target == windows_package.TARGET else "macos-26" for target in TARGETS}
 # The shape of the update file the app reads (crates/dogr-app/src/app_update.rs, FEED_SCHEMA); change both together.
 FEED_SCHEMA = 1
 # Historical spellings remain available for the existing single-target CLI.
@@ -50,7 +54,7 @@ GITHUB_WORKFLOW = "macos-publish.yml"
 
 
 # Reject unexpected configuration fields so private keys cannot accidentally be placed here.
-# TEST:tools/test-publish-macos.py[PublishTests.test_config_rejects_secret_fields]
+# TEST:tools/test-desktop-publish.py[PublishTests.test_config_rejects_secret_fields]
 def load_config(path: Path) -> dict:
     """Read the non-secret release settings from a machine configuration file.
 
@@ -86,7 +90,7 @@ def load_config(path: Path) -> dict:
 
 
 # Validate the whole selection before starting any build or publishing any release.
-# TEST:tools/test-publish-macos.py[PublishTests.test_targets_accept_platform_combinations_and_reject_duplicates]
+# TEST:tools/test-desktop-publish.py[PublishTests.test_targets_accept_platform_combinations_and_reject_duplicates]
 def parse_targets(value: str) -> list[str]:
     """Normalize a comma-separated list of supported operating-system and CPU targets.
 
@@ -105,8 +109,23 @@ def parse_targets(value: str) -> list[str]:
     return targets
 
 
+# TEST:tools/test-desktop-publish.py[PublishTests.test_windows_stable_release_is_rejected_before_publication]
+def check_publish_selection(config: dict, targets: list[str]) -> None:
+    """Require preview settings for any selection containing unsigned Windows packages.
+
+    Args:
+        config: Validated release settings.
+        targets: Canonical targets selected for publication.
+
+    Returns:
+        None; raises ValueError before any public operation on an unsupported selection.
+    """
+    if windows_package.TARGET in targets and (not config["prerelease"] or config["latest"]):
+        raise ValueError("unsigned Windows packages can only be published as previews (prerelease=true, latest=false)")
+
+
 # Group platform-qualified outputs while preserving existing single-target paths.
-# TEST:tools/test-publish-macos.py[PublishTests.test_legacy_single_target_and_multi_target_outputs]
+# TEST:tools/test-desktop-publish.py[PublishTests.test_legacy_single_target_and_multi_target_outputs]
 def output_directory(root: Path, target: str, grouped: bool) -> Path:
     """Choose a target's separate output directory.
 
@@ -122,7 +141,7 @@ def output_directory(root: Path, target: str, grouped: bool) -> Path:
 
 
 # Explicit mappings prevent a multi-target local request from reusing the wrong app.
-# TEST:tools/test-publish-macos.py[PublishTests.test_multiple_targets_require_a_matching_app_for_each]
+# TEST:tools/test-desktop-publish.py[PublishTests.test_multiple_targets_require_a_matching_app_for_each]
 def app_inputs(values: list[str], targets: list[str]) -> dict[str, Path]:
     """Match each selected local target to its already-built app.
 
@@ -150,7 +169,7 @@ def app_inputs(values: list[str], targets: list[str]) -> dict[str, Path]:
 
 
 # Pin API requests to GitHub.com and keep credential-bearing output out of errors.
-# TEST:tools/test-publish-macos.py[PublishTests.test_github_dispatch_carries_only_nonsecret_inputs_and_returns_run]
+# TEST:tools/test-desktop-publish.py[PublishTests.test_github_dispatch_carries_only_nonsecret_inputs_and_returns_run]
 def github_api(method: str, endpoint: str, payload: dict | None = None) -> str:
     """Call the GitHub API using the caller's authenticated GitHub CLI.
 
@@ -174,7 +193,7 @@ def github_api(method: str, endpoint: str, payload: dict | None = None) -> str:
 
 
 # Accept only a GitHub.com source remote; never redirect the caller's credential to another host.
-# TEST:tools/test-publish-macos.py[PublishTests.test_source_remote_rejects_non_github_hosts]
+# TEST:tools/test-desktop-publish.py[PublishTests.test_source_remote_rejects_non_github_hosts]
 def source_repository(remote: str) -> str:
     """Extract a GitHub.com owner/repository from a supported Git remote URL.
 
@@ -192,7 +211,7 @@ def source_repository(remote: str) -> str:
 
 
 # Use an already-pushed ref and immutable commit; never push or dispatch a stale local tree.
-# TEST:tools/test-publish-macos.py[PublishTests.test_github_source_requires_clean_checkout]
+# TEST:tools/test-desktop-publish.py[PublishTests.test_github_source_requires_clean_checkout]
 def github_source(requested_ref: str | None, requested_commit: str | None,
                   requested_version: str | None) -> tuple[str, str, str, str]:
     """Read a clean source snapshot and its GitHub branch or tag.
@@ -231,7 +250,7 @@ def github_source(requested_ref: str | None, requested_commit: str | None,
 
 
 # Dispatch only after checking both the remote ref and default-branch workflow registration.
-# TEST:tools/test-publish-macos.py[PublishTests.test_github_dispatch_carries_only_nonsecret_inputs_and_returns_run,PublishTests.test_github_dispatch_rejects_advanced_branch_before_start]
+# TEST:tools/test-desktop-publish.py[PublishTests.test_github_dispatch_carries_only_nonsecret_inputs_and_returns_run,PublishTests.test_github_dispatch_rejects_advanced_branch_before_start]
 def dispatch_github(repository: str, ref: str, config: dict, targets: list[str], version: str,
                     commit: str, publish_directly: bool, tag: str) -> str:
     """Start one GitHub Actions run without transferring local credentials.
@@ -279,7 +298,7 @@ def dispatch_github(repository: str, ref: str, config: dict, targets: list[str],
 
 
 # Resolve private credentials only from the current environment, never from JSON or CLI options.
-# TEST:tools/test-publish-macos.py[PublishTests.test_package_reads_credentials_from_environment]
+# TEST:tools/test-desktop-publish.py[PublishTests.test_package_reads_credentials_from_environment]
 def package(config: dict, app: Path, output: Path, version: str, commit: str,
             architecture: str = "arm64") -> None:
     """Sign and notarize an existing release app into a fresh DMG and ZIP.
@@ -305,7 +324,7 @@ def package(config: dict, app: Path, output: Path, version: str, commit: str,
 
 
 # Archive paths must be safe before ditto reads a package that may have been replaced.
-# TEST:tools/test-publish-macos.py[PublishTests.test_rejects_unsafe_archive]
+# TEST:tools/test-desktop-publish.py[PublishTests.test_rejects_unsafe_archive]
 def verify_zip_paths(archive: Path) -> None:
     """Reject ZIP entries that can escape extraction or hide ambiguous files.
 
@@ -331,21 +350,23 @@ def verify_zip_paths(archive: Path) -> None:
 
 
 # Verify both notarized containers and matching apps before creating any public draft.
-# TEST:tools/test-publish-macos.py[PublishTests.test_publication_checks_assets_before_network]
+# TEST:tools/test-desktop-publish.py[PublishTests.test_publication_checks_assets_before_network]
 def verify_assets(config: dict, output: Path, version: str, commit: str,
                   architecture: str = "arm64") -> list[Path]:
-    """Check checksums, signed app metadata, tickets and offline notices in both archives.
+    """Check the package's checksums, platform metadata and offline notices.
 
     Args:
         config: Validated non-secret publication configuration.
         output: Directory containing the notarized package output.
         version: Expected app version.
         commit: Expected complete source commit.
-        architecture: Expected `arm64` or `x86_64` package architecture.
+        architecture: `arm64` or `x86_64` for macOS, or the Windows package target.
 
     Returns:
-        The verified DMG, ZIP and checksum paths, in upload order.
+        Verified platform-specific assets and the checksum file, in upload order.
     """
+    if architecture == windows_package.TARGET:
+        return windows_package.verify_assets(REPO, output, version, commit)
     signed.preview.check_metadata(version, commit)
     dmg_name, zip_name = signed.preview.asset_names(version, commit, architecture)
     dmg, archive, sums = output / dmg_name, output / zip_name, output / "SHA256SUMS"
@@ -397,10 +418,10 @@ def verify_assets(config: dict, output: Path, version: str, commit: str,
 
 
 # A draft stays private until GitHub serves byte-identical copies of every asset.
-# TEST:tools/test-publish-macos.py[PublishTests.test_draft_is_verified_before_publication]
+# TEST:tools/test-desktop-publish.py[PublishTests.test_draft_is_verified_before_publication]
 def publish(config: dict, output: Path, version: str, commit: str, tag: str,
             architecture: str = "arm64") -> str:
-    """Publish verified notarized packages to the configured GitHub repository.
+    """Publish verified macOS packages or a Windows preview to the configured GitHub repository.
 
     Args:
         config: Validated non-secret release settings.
@@ -418,9 +439,14 @@ def publish(config: dict, output: Path, version: str, commit: str, tag: str,
     if not os.environ.get("GH_TOKEN"):
         raise ValueError("GH_TOKEN must contain a narrowly scoped publication credential")
     signed.preview.check_metadata(version, commit)
-    names = (*signed.preview.asset_names(version, commit, architecture), "SHA256SUMS", "release-notes.md")
+    if architecture == windows_package.TARGET:
+        check_publish_selection(config, [architecture])
+        archives = (windows_package.asset_name(version, commit),)
+    else:
+        archives = signed.preview.asset_names(version, commit, architecture)
+    names = (*archives, "SHA256SUMS", "release-notes.md")
     # A private snapshot prevents another build from replacing verified files before upload.
-    with tempfile.TemporaryDirectory(prefix="dogr-publish-stage-", dir="/tmp") as temp:
+    with tempfile.TemporaryDirectory(prefix="dogr-publish-stage-") as temp:
         stage = Path(temp)
         for name in names:
             source = output / name
@@ -430,10 +456,10 @@ def publish(config: dict, output: Path, version: str, commit: str, tag: str,
         return publish_staged(config, stage, version, commit, tag, architecture)
 
 
-# TEST:tools/test-publish-macos.py[PublishTests.test_draft_is_verified_before_publication]
+# TEST:tools/test-desktop-publish.py[PublishTests.test_draft_is_verified_before_publication]
 def publish_staged(config: dict, output: Path, version: str, commit: str, tag: str,
                    architecture: str = "arm64") -> str:
-    """Verify and publish an isolated snapshot of a signed package.
+    """Verify and publish an isolated snapshot of a platform package.
 
     Args:
         config: Validated non-secret release settings.
@@ -446,6 +472,10 @@ def publish_staged(config: dict, output: Path, version: str, commit: str, tag: s
     Returns:
         The published release tag; failures leave a draft for manual inspection.
     """
+    platform = f"macOS {architecture}"
+    if architecture == windows_package.TARGET:
+        check_publish_selection(config, [architecture])
+        platform = "Windows x64"
     files = verify_assets(config, output, version, commit, architecture)
     notes = output / "release-notes.md"
     if not notes.is_file() or notes.is_symlink():
@@ -454,7 +484,7 @@ def publish_staged(config: dict, output: Path, version: str, commit: str, tag: s
     repository = f"github.com/{config['repository']}"
     args = ["gh", "release", "create", tag, *(str(p) for p in files), "--repo", repository,
             "--target", config["target_branch"], "--draft", "--latest=false",
-            "--title", f"Dogr {version} macOS {architecture}", "--notes-file", str(notes)]
+            "--title", f"Dogr {version} {platform}", "--notes-file", str(notes)]
     if config["prerelease"]:
         args.append("--prerelease")
     signed.run(*args)
@@ -464,7 +494,7 @@ def publish_staged(config: dict, output: Path, version: str, commit: str, tag: s
             or data.get("isPrerelease") is not config["prerelease"]
             or {item.get("name") for item in data.get("assets", [])} != {p.name for p in files}):
         raise ValueError("GitHub draft metadata does not match the requested release")
-    with tempfile.TemporaryDirectory(prefix="dogr-publish-download-", dir="/tmp") as temp:
+    with tempfile.TemporaryDirectory(prefix="dogr-publish-download-") as temp:
         signed.run("gh", "release", "download", tag, "--repo", repository, "--dir", temp)
         for path in files:
             downloaded = Path(temp) / path.name
@@ -482,7 +512,7 @@ def publish_staged(config: dict, output: Path, version: str, commit: str, tag: s
 
 
 # The app compares versions the same way (crates/dogr-app/src/app_update.rs, parse_version).
-# TEST:tools/test-publish-macos.py[PublishTests.test_feed_versions_are_three_plain_numbers]
+# TEST:tools/test-desktop-publish.py[PublishTests.test_feed_versions_are_three_plain_numbers]
 def parse_version(text: str) -> tuple[int, int, int]:
     """Read a version of exactly three plain numbers, the form Cargo uses.
 
@@ -499,7 +529,7 @@ def parse_version(text: str) -> tuple[int, int, int]:
 
 
 # The update file of one target lives at a fixed path of the public repository's target branch.
-# TEST:tools/test-publish-macos.py[PublishTests.test_feed_document_describes_the_release_without_addresses]
+# TEST:tools/test-desktop-publish.py[PublishTests.test_feed_document_describes_the_release_without_addresses]
 def feed_document(target: str, version: str, commit: str, tag: str, directory: Path,
                   published: str) -> dict:
     """Describe a published release for the app's update check.
@@ -527,7 +557,7 @@ def feed_document(target: str, version: str, commit: str, tag: str, directory: P
 
 
 # A missing file is normal for the first stable release; any other failure stops publication.
-# TEST:tools/test-publish-macos.py[PublishTests.test_feed_is_read_with_its_revision_and_a_missing_file_is_none]
+# TEST:tools/test-desktop-publish.py[PublishTests.test_feed_is_read_with_its_revision_and_a_missing_file_is_none]
 def read_feed(config: dict, target: str) -> tuple[dict | None, str | None]:
     """Read the current update file of a target from the public repository.
 
@@ -558,7 +588,7 @@ def read_feed(config: dict, target: str) -> tuple[dict | None, str | None]:
 
 
 # A release must be newer than what the feed already offers, or the app would never see it.
-# TEST:tools/test-publish-macos.py[PublishTests.test_feed_must_not_go_back_to_an_older_version]
+# TEST:tools/test-desktop-publish.py[PublishTests.test_feed_must_not_go_back_to_an_older_version]
 def check_feed_order(version: str, target: str, existing: dict | None) -> None:
     """Refuse a version that is not higher than the one the update file offers.
 
@@ -574,7 +604,11 @@ def check_feed_order(version: str, target: str, existing: dict | None) -> None:
     if existing is None:
         return
     try:
-        current = parse_version(existing.get("version"))
+        # A malformed feed must never be mistaken for an older release.
+        current_text = existing.get("version")
+        if not isinstance(current_text, str):
+            raise ValueError("missing version string")
+        current = parse_version(current_text)
     except (ValueError, AttributeError) as error:
         raise ValueError(f"the update file of {target} has an unreadable version; fix or delete it first") from error
     if wanted <= current:
@@ -583,7 +617,7 @@ def check_feed_order(version: str, target: str, existing: dict | None) -> None:
 
 
 # Stable releases only: a preview must never reach the update check of people who run a real version.
-# TEST:tools/test-publish-macos.py[PublishTests.test_feed_is_written_only_for_a_public_stable_release]
+# TEST:tools/test-desktop-publish.py[PublishTests.test_feed_is_written_only_for_a_public_stable_release]
 def publish_feed(config: dict, target: str, version: str, commit: str, tag: str, directory: Path,
                  published: str | None = None) -> None:
     """Write the update file of a target after its release is public and stable.
@@ -622,7 +656,7 @@ def publish_feed(config: dict, target: str, version: str, commit: str, tag: str,
 
 
 # Validate every derived tag before any target is made public.
-# TEST:tools/test-publish-macos.py[PublishTests.test_legacy_single_target_and_multi_target_outputs]
+# TEST:tools/test-desktop-publish.py[PublishTests.test_legacy_single_target_and_multi_target_outputs]
 def release_tag(base: str, target: str, multiple: bool) -> str:
     """Select one safe release tag for a separate architecture package.
 
@@ -641,7 +675,7 @@ def release_tag(base: str, target: str, multiple: bool) -> str:
 
 
 # Verify all target outputs before allowing any release operation.
-# TEST:tools/test-publish-macos.py[PublishTests.test_multi_target_verification_failure_never_publishes]
+# TEST:tools/test-desktop-publish.py[PublishTests.test_multi_target_verification_failure_never_publishes]
 def verify_targets(config: dict, output: Path, version: str, commit: str,
                    targets: list[str], grouped: bool) -> None:
     """Verify every independently packaged target without contacting GitHub.
@@ -662,7 +696,7 @@ def verify_targets(config: dict, output: Path, version: str, commit: str,
 
 
 # Complete the entire validation pass before creating the first release draft.
-# TEST:tools/test-publish-macos.py[PublishTests.test_multi_target_package_verifies_every_target_before_publication,PublishTests.test_multi_target_verification_failure_never_publishes]
+# TEST:tools/test-desktop-publish.py[PublishTests.test_multi_target_package_verifies_every_target_before_publication,PublishTests.test_multi_target_verification_failure_never_publishes]
 def publish_targets(config: dict, output: Path, version: str, commit: str, targets: list[str],
                     tag: str, grouped: bool) -> None:
     """Publish separately packaged targets only after every package verifies.
@@ -679,6 +713,7 @@ def publish_targets(config: dict, output: Path, version: str, commit: str, targe
     Returns:
         None; a later failure may leave earlier releases public or a draft for inspection.
     """
+    check_publish_selection(config, targets)
     tags = {target: release_tag(tag, target, len(targets) > 1) for target in targets}
     verify_targets(config, output, version, commit, targets, grouped)
     # Only a stable release moves the update file; a preview never does. A version that would not move it forward is
@@ -702,7 +737,7 @@ def publish_targets(config: dict, output: Path, version: str, commit: str, targe
 
 
 # The recovery path when a release is public but its update file could not be written.
-# TEST:tools/test-publish-macos.py[PublishTests.test_feed_operation_writes_only_for_stable_releases]
+# TEST:tools/test-desktop-publish.py[PublishTests.test_feed_operation_writes_only_for_stable_releases]
 def publish_feeds(config: dict, output: Path, version: str, commit: str, targets: list[str],
                   tag: str, grouped: bool) -> None:
     """Write the update files of already public stable releases.
@@ -719,6 +754,8 @@ def publish_feeds(config: dict, output: Path, version: str, commit: str, targets
     Returns:
         None; raises when the settings are for previews or a release is not public and stable.
     """
+    if windows_package.TARGET in targets:
+        raise ValueError("Windows packages have no update file")
     if config["prerelease"]:
         raise ValueError("preview releases have no update file; set prerelease to false for a stable release")
     tags = {target: release_tag(tag, target, len(targets) > 1) for target in targets}
@@ -729,14 +766,14 @@ def publish_feeds(config: dict, output: Path, version: str, commit: str, targets
 
 
 # A failed build or signature check for any target prevents all publication.
-# TEST:tools/test-publish-macos.py[PublishTests.test_multi_target_package_verifies_every_target_before_publication]
+# TEST:tools/test-desktop-publish.py[PublishTests.test_multi_target_package_verifies_every_target_before_publication]
 def package_targets(config: dict, apps: dict[str, Path], output: Path, version: str, commit: str,
                     targets: list[str], publish_directly: bool, tag: str, grouped: bool) -> None:
     """Package independent local apps and optionally publish them after verification.
 
     Args:
         config: Validated non-secret release settings.
-        apps: One existing ad-hoc signed app per target.
+        apps: One existing ad-hoc signed app or unsigned Windows executable per target.
         output: Output root, or the single legacy output directory.
         version: Expected application version.
         commit: Expected full source commit.
@@ -749,16 +786,21 @@ def package_targets(config: dict, apps: dict[str, Path], output: Path, version: 
         None; failures leave completed private outputs for inspection.
     """
     if publish_directly:
+        check_publish_selection(config, targets)
         for target in targets:
             release_tag(tag, target, len(targets) > 1)
     for target in targets:
-        package(config, apps[target], output_directory(output, target, grouped), version, commit, TARGETS[target][0])
+        directory = output_directory(output, target, grouped)
+        if target == windows_package.TARGET:
+            windows_package.package(REPO, apps[target], directory, version, commit)
+        else:
+            package(config, apps[target], directory, version, commit, TARGETS[target][0])
     if publish_directly:
         publish_targets(config, output, version, commit, targets, tag, grouped)
 
 
 # Keep private credentials out of command-line arguments and error output.
-# TEST:tools/test-publish-macos.py[PublishTests]
+# TEST:tools/test-desktop-publish.py[PublishTests]
 def main() -> int:
     """Run local packaging, verification, publication, or a GitHub build request.
 
@@ -768,7 +810,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=("package", "verify", "publish", "feed"))
     parser.add_argument("--config", type=Path, help="non-secret JSON configuration (default: shared .dogr-local.json)")
-    parser.add_argument("--app", action="append", default=[], help="local app path, or target=path for each target")
+    parser.add_argument("--app", action="append", default=[], help="local app or executable path, or target=path for each target")
     parser.add_argument("--architecture", default="arm64", help="comma-separated platform/CPU targets (default: arm64)")
     parser.add_argument("--github", action="store_true", help="ask GitHub Actions to build instead of using local apps")
     parser.add_argument("--publish", action="store_true", help="publish after all requested packages verify")
@@ -782,12 +824,14 @@ def main() -> int:
         config = load_config(args.config or dogr_config.find_config(REPO))
         targets = parse_targets(args.architecture)
         # New platform-qualified targets use independent directories; old aliases keep the original layout.
-        grouped = len(targets) > 1 or args.architecture.startswith("macos-")
+        grouped = len(targets) > 1 or args.architecture in TARGETS
         if args.github:
             if args.operation != "package" or args.app or args.output:
                 raise ValueError("--github packages remotely and does not accept --app or --output")
             if args.tag and not args.publish:
                 raise ValueError("--tag requires --publish for a GitHub build")
+            if args.publish:
+                check_publish_selection(config, targets)
             repository, ref, commit, version = github_source(args.ref, args.commit, args.version)
             if args.tag:
                 for target in targets:
@@ -822,7 +866,7 @@ def main() -> int:
             publish_targets(config, args.output, args.version, args.commit, targets, args.tag, grouped)
         return 0
     except (OSError, ValueError, RuntimeError, dogr_config.ConfigError, subprocess.SubprocessError) as error:
-        print(f"publish-macos: {error}", file=sys.stderr)
+        print(f"desktop-publish: {error}", file=sys.stderr)
         return 1
 
 

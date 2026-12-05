@@ -42,12 +42,63 @@ fn commit_label(manifest: &std::path::Path) -> Option<String> {
     Some(if dirty { format!("{commit}+") } else { commit })
 }
 
+/// Compile Windows resources: the Explorer/GPUI icon and the build identity used by the desktop packager.
+///
+/// `manifest` is the crate directory. This fails the build if the SDK cannot compile the icon.
+// TEST:tools/test-windows-package.py[WindowsPackageTests]; .github/workflows/macos-publish.yml
+#[cfg(windows)]
+fn embed_windows_icon(manifest: &std::path::Path) {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    let arch = std::env::var("CARGO_CFG_TARGET_ARCH").expect("CARGO_CFG_TARGET_ARCH");
+    let sdk =
+        find_msvc_tools::find_windows_sdk(&arch).expect("find the Windows SDK for the target");
+    let rc = sdk
+        .path()
+        .map(|path| path.join("rc.exe"))
+        .find(|path| path.is_file())
+        .expect("find rc.exe in the Windows SDK");
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
+    let icon = manifest.join("assets/windows/dogr.ico");
+    println!("cargo:rerun-if-changed={}", icon.display());
+    // Use relative filenames inside OUT_DIR so RC does not need escaped paths with spaces or non-ASCII letters.
+    std::fs::copy(icon, out.join("dogr.ico")).expect("copy Dogr icon");
+    // A stale executable must not acquire a new commit or version simply by being renamed or zipped.
+    let commit = git(manifest, &["rev-parse", "HEAD"]).unwrap_or_default();
+    let version = std::env::var("CARGO_PKG_VERSION").expect("package version");
+    let profile = std::env::var("PROFILE").expect("Cargo profile");
+    let stamp = format!("DOGR-BUILD:{version}:{commit}:{profile}\0");
+    std::fs::write(out.join("dogr-build.bin"), stamp).expect("write Windows package identity");
+    std::fs::write(
+        out.join("dogr.rc"),
+        "1 ICON \"dogr.ico\"\n2 RCDATA \"dogr-build.bin\"\n",
+    )
+    .expect("write Windows resource script");
+    let status = Command::new(rc)
+        .current_dir(&out)
+        .args(["/nologo", "/fo", "dogr.res", "dogr.rc"])
+        .status()
+        .expect("run Windows resource compiler");
+    assert!(
+        status.success(),
+        "could not compile the Dogr icon: {status}"
+    );
+    println!(
+        "cargo:rustc-link-arg-bin=dogr-app={}",
+        out.join("dogr.res").display()
+    );
+}
+
 /// Embed the selected text table and record the source commit for the app.
 /// TEST:i18n::tests[switching_the_language_changes_the_texts]
 fn main() {
     println!("cargo:rerun-if-env-changed=DOGR_GIT_COMMIT");
     println!("cargo:rerun-if-env-changed=DOGR_STRINGS_CSV");
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    // Only a native Windows build needs an executable icon; other platforms bundle their icons separately.
+    #[cfg(windows)]
+    embed_windows_icon(&manifest);
     // The label changes when a commit is made (the reflog grows) and when a file of the project changes (the `+`).
     if let Some(log) = git(&manifest, &["rev-parse", "--git-path", "logs/HEAD"]) {
         let log = PathBuf::from(log);

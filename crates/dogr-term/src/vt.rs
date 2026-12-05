@@ -321,9 +321,12 @@ fn kitty_virtual_cell(x: u16, y: u16, grid_ref: &GhosttyGridRef) -> Option<Kitty
     })
 }
 
+/// Decodes the palette index or RGB value that carries a Kitty placeholder ID.
+// TEST:vt[kitty_placeholders_decode_ids_before_theme_and_contrast]
 fn kitty_placeholder_color_to_id(color: GhosttyStyleColor) -> u32 {
     unsafe {
-        match u32::from(color.tag) {
+        // DOGR: Bindgen generates signed enum constants on MSVC and unsigned ones on macOS.
+        match GhosttyStyleColorTag::from(color.tag) {
             GHOSTTY_STYLE_COLOR_PALETTE => u32::from(color.value.palette),
             GHOSTTY_STYLE_COLOR_RGB => {
                 let rgb = color.value.rgb;
@@ -2282,7 +2285,9 @@ impl Vt {
             };
             // Reverse video swaps the text's colors, not the underline's own.
             // Lazy, so cells without an underline skip the decode.
-            let underline_color = underline.and_then(|_| match u32::from(style.underline_color.tag) {
+            // DOGR: Match the generated enum type on every target rather than assuming an unsigned tag.
+            // TEST:vt[cells_carry_the_underline_style_and_its_color]
+            let underline_color = underline.and_then(|_| match GhosttyStyleColorTag::from(style.underline_color.tag) {
                 GHOSTTY_STYLE_COLOR_PALETTE => Some(Rgb::from(palette[style.underline_color.value.palette as usize])),
                 GHOSTTY_STYLE_COLOR_RGB => Some(Rgb::from(style.underline_color.value.rgb)),
                 _ => None,

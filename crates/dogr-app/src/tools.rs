@@ -28,6 +28,8 @@ pub struct Tool {
     /// The package managers to try, in order: the manager's program and the command that installs with it. A command that
     /// needs administrator rights starts with `sudo`, which asks for the password in the floating terminal.
     managers: &'static [(&'static str, &'static str)],
+    /// The official Windows instructions and the manual WinGet command, if available.
+    pub windows_install: Option<(&'static str, &'static str)>,
 }
 
 /// The known programs.
@@ -35,6 +37,10 @@ static TOOLS: [Tool; 2] = [
     Tool {
         program: "lazygit",
         url: "https://github.com/jesseduffield/lazygit#installation",
+        windows_install: Some((
+            "https://github.com/jesseduffield/lazygit#winget-windows-10-1709-or-later",
+            "winget install -e --id=JesseDuffield.lazygit",
+        )),
         managers: &[
             ("brew", "brew install lazygit"),
             ("pacman", "sudo pacman -S --noconfirm lazygit"),
@@ -45,6 +51,10 @@ static TOOLS: [Tool; 2] = [
     Tool {
         program: "yazi",
         url: "https://yazi-rs.github.io/docs/installation/",
+        windows_install: Some((
+            "https://yazi-rs.github.io/docs/installation/#windows",
+            "winget install sxyazi.yazi",
+        )),
         managers: &[
             ("brew", "brew install yazi"),
             ("pacman", "sudo pacman -S --noconfirm yazi"),
@@ -62,6 +72,8 @@ static TOOLS: [Tool; 2] = [
 pub fn builtins() -> Vec<QuickCommand> {
     TOOLS
         .iter()
+        // A new Windows profile should not offer a default with no native install route.
+        .filter(|tool| !cfg!(windows) || tool.windows_install.is_some())
         .map(|tool| QuickCommand {
             name: tool.program.to_owned(),
             command: tool.program.to_owned(),
@@ -119,14 +131,30 @@ impl Tool {
     /// The program and arguments that ask a machine whether the program is installed (run without a terminal).
     ///
     /// The person's own login shell is asked first, because that is where the shell that will run the program gets its
-    /// `PATH`; the places where such programs usually go are looked at next, because the core's own environment (and a
-    /// shell that fails to start) may not have them.
+    /// `PATH`; common install paths are checked next on POSIX machines.
+    ///
+    /// # Parameters
+    /// - `local_windows`: the execution host is this Windows machine, not a machine reached by SSH.
     ///
     /// # Returns
     /// The `argv` for `machine.exec`.
-    // TEST:tools::tests[the_probe_is_valid_shell_and_finds_a_program_in_the_home_folder]
-    pub fn probe_argv(&self) -> Vec<String> {
-        vec!["sh".to_owned(), "-c".to_owned(), self.probe_script()]
+    // TEST:tools::tests[the_probe_is_valid_shell_and_finds_a_program_in_the_home_folder,windows_tools_use_native_commands]
+    pub fn probe_argv(&self, local_windows: bool) -> Vec<String> {
+        if local_windows {
+            // Look for the native executable on the core's PATH without running it or loading a user profile.
+            vec![
+                "powershell.exe".into(),
+                "-NoProfile".into(),
+                "-NonInteractive".into(),
+                "-Command".into(),
+                format!(
+                    "if (Get-Command {}.exe -CommandType Application -ErrorAction SilentlyContinue) {{ exit 0 }}; exit {MISSING_CODE}",
+                    self.program
+                ),
+            ]
+        } else {
+            vec!["sh".to_owned(), "-c".to_owned(), self.probe_script()]
+        }
     }
 
     /// The text of the probe script.
@@ -214,6 +242,37 @@ mod tests {
         assert!(tool_of(&command("")).is_none());
     }
 
+    /// Windows defaults use native executables and the exact official package IDs; SSH keeps the POSIX probe.
+    #[test]
+    fn windows_tools_use_native_commands() {
+        let commands = [
+            "winget install -e --id=JesseDuffield.lazygit",
+            "winget install sxyazi.yazi",
+        ];
+        for (tool, command) in all().iter().zip(commands) {
+            assert_eq!(
+                tool.windows_install.map(|(_, command)| command),
+                Some(command)
+            );
+            let argv = tool.probe_argv(true);
+            assert_eq!(
+                argv[..4],
+                [
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command"
+                ]
+            );
+            assert!(argv[4].contains(&format!(
+                "Get-Command {}.exe -CommandType Application",
+                tool.program
+            )));
+            assert!(argv[4].ends_with(&format!("exit {MISSING_CODE}")));
+            assert_eq!(tool.probe_argv(false)[0], "sh");
+        }
+    }
+
     // TEST:tools[the_exit_code_gives_the_verdict]
     #[test]
     fn the_exit_code_gives_the_verdict() {
@@ -287,7 +346,7 @@ mod tests {
             let file = bin.join(tool.program);
             std::fs::write(&file, "#!/bin/sh\n").unwrap();
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let argv = tool.probe_argv();
+            let argv = tool.probe_argv(false);
             let found = sh(
                 &[&argv[1], &argv[2]],
                 &[("HOME", home.to_str().unwrap()), ("SHELL", "/bin/sh")],

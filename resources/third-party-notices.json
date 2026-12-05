@@ -2,9 +2,9 @@
   "schema": 1,
   "target": "aarch64-apple-darwin",
   "inputs": {
-    "cargo_lock_sha256": "191173b371e3d1a1260d7d9ec869a05ea1665e9dea3085088c396877a06051b1",
-    "workspace_manifests_sha256": "f827793b91faffb7678afd48bab82dea5fbfcc3d428303bd2fb26e5f0b76aa4e",
-    "bundled_assets_sha256": "07b1088e9d04ba727163a675bdb8caf61f4bd6999305da86f4a2eb02137c078a",
+    "cargo_lock_sha256": "ee0717b462eb687338efb89105c7870cbd64075696c0fe13b5effda78d315ea7",
+    "workspace_manifests_sha256": "003314ad92fd4e0237341c8b1c01664b79f5eb000b08982c44bec97a6ac0918b",
+    "bundled_assets_sha256": "4d811981250b21ccc8b17276c12a776c30663242ebcc7ec3f37425295a15062f",
     "cargo_config_sha256": "dbba5bceaa22a73faba2e3ddf8cd1fbc3d6c698ec0531ec63671892ed50c666b",
     "rust_toolchain_sha256": "b2cd93722fb1f41159641648ccdbbdd3d319e44520575cd3ecd7ccbebb88dd63",
     "ghostty_build_sha256": "8252943c46df3e48156511a117aaa4206b08039113bdc2f6272b3c047fa8f08a",
@@ -69,6 +69,25 @@
         {
           "sha256": "b05785f9f18e6716bab63424b11454513b9943a222595b70411009202fc592b5",
           "origin": "Generic SPDX template; not a copyright attribution: MIT"
+        }
+      ]
+    },
+    {
+      "name": "accesskit_windows",
+      "version": "0.34.0",
+      "license": "MIT OR Apache-2.0",
+      "authors": [
+        "The AccessKit contributors"
+      ],
+      "crate_sha256": "106c2b961215864d1c2e703ee63269c25c4e80a577ffb2c1017b9c17dcdf83a1",
+      "notices": [
+        {
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+          "origin": "Exact upstream revision: https://raw.githubusercontent.com/AccessKit/accesskit/c88605b96d04431f9c3c792464a0f2f253480e94/LICENSE-MIT"
+        },
+        {
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+          "origin": "Exact upstream revision: https://raw.githubusercontent.com/AccessKit/accesskit/c88605b96d04431f9c3c792464a0f2f253480e94/LICENSE-APACHE"
         }
       ]
     },
@@ -1826,6 +1845,21 @@
       ]
     },
     {
+      "name": "dunce",
+      "version": "1.0.5",
+      "license": "CC0-1.0 OR MIT-0 OR Apache-2.0",
+      "authors": [
+        "Kornel <kornel@geekhood.net>"
+      ],
+      "crate_sha256": "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813",
+      "notices": [
+        {
+          "sha256": "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499",
+          "origin": "Published crate dunce-1.0.5: LICENSE"
+        }
+      ]
+    },
+    {
       "name": "dyn-clone",
       "version": "1.0.20",
       "license": "MIT OR Apache-2.0",
@@ -2867,6 +2901,25 @@
     },
     {
       "name": "gif",
+      "version": "0.13.3",
+      "license": "MIT OR Apache-2.0",
+      "authors": [
+        "The image-rs Developers"
+      ],
+      "crate_sha256": "4ae047235e33e2829703574b54fdec96bfbad892062d97fed2f76022287de61b",
+      "notices": [
+        {
+          "sha256": "769f80b5bcb42ed0af4e4d2fd74e1ac9bf843cb80c5a29219d1ef3544428a6bb",
+          "origin": "Published crate gif-0.13.3: LICENSE-APACHE"
+        },
+        {
+          "sha256": "77257f3d2181236b1aee78920238062ae64efe13c5d858b2db126e79c9e1b14f",
+          "origin": "Published crate gif-0.13.3: LICENSE-MIT"
+        }
+      ]
+    },
+    {
+      "name": "gif",
       "version": "0.14.2",
       "license": "MIT OR Apache-2.0",
       "authors": [
@@ -3145,6 +3198,21 @@
       ]
     },
     {
+      "name": "gpui-fast-windows",
+      "version": "0.1.19",
+      "license": "Apache-2.0",
+      "authors": [
+        "Longbridge"
+      ],
+      "crate_sha256": "8051f3079f399692b4cddbcd413f08610a0bd30732e051ce5f9d0de331e3a9a5",
+      "notices": [
+        {
+          "sha256": "5f78a733701db49b73da93addad8cb74f816f3789ef30c3c0e959e943ecd99b4",
+          "origin": "Published crate gpui-fast-windows-0.1.19: LICENSE"
+        }
+      ]
+    },
+    {
       "name": "gpui-kit",
       "version": "0.11.0",
       "license": "Apache-2.0",
@@ -3406,6 +3474,19 @@
         {
           "sha256": "752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a",
           "origin": "Crate archive: LICENSE-APACHE"
+        }
+      ]
+    },
+    {
+      "name": "gpui-pre-windows",
+      "version": "0.3.14",
+      "license": "Apache-2.0",
+      "authors": [],
+      "crate_sha256": "8badbaa4129a88e4d2fdaa1615fc61b2a59d4ebb2ac36e5de51f75598f0dd992",
+      "notices": [
+        {
+          "sha256": "752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a",
+          "origin": "Published crate gpui-pre-windows-0.3.14: LICENSE-APACHE"
         }
       ]
     },
@@ -4065,6 +4146,21 @@
     },
     {
       "name": "imagesize",
+      "version": "0.13.0",
+      "license": "MIT",
+      "authors": [
+        "Maid Dog <maiddogsrl@gmail.com>"
+      ],
+      "crate_sha256": "edcd27d72f2f071c64249075f42e205ff93c9a4c5f6c6da53e79ed9f9832c285",
+      "notices": [
+        {
+          "sha256": "436637bd4909fde7e14c899e9ff2cdd440b5968df12d431f1651f11db19bc2ef",
+          "origin": "Published crate imagesize-0.13.0: LICENSE"
+        }
+      ]
+    },
+    {
+      "name": "imagesize",
       "version": "0.14.0",
       "license": "MIT",
       "authors": [
@@ -4280,6 +4376,63 @@
         {
           "sha256": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f",
           "origin": "Crate archive: LICENSE-MIT"
+        }
+      ]
+    },
+    {
+      "name": "jiff-tzdb",
+      "version": "1.0.0",
+      "license": "Unlicense OR MIT",
+      "authors": [
+        "Andrew Gallant <jamslam@gmail.com>"
+      ],
+      "crate_sha256": "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc",
+      "notices": [
+        {
+          "sha256": "01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f",
+          "origin": "Published crate jiff-tzdb-1.0.0: COPYING"
+        },
+        {
+          "sha256": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f",
+          "origin": "Published crate jiff-tzdb-1.0.0: LICENSE-MIT"
+        }
+      ]
+    },
+    {
+      "name": "jiff-tzdb-platform",
+      "version": "1.0.0",
+      "license": "Unlicense OR MIT",
+      "authors": [
+        "Andrew Gallant <jamslam@gmail.com>"
+      ],
+      "crate_sha256": "dc65b284afcfa8f6cf189c7274c805505314a7ab975c60e1f548bff56525420e",
+      "notices": [
+        {
+          "sha256": "01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f",
+          "origin": "Published crate jiff-tzdb-platform-1.0.0: COPYING"
+        },
+        {
+          "sha256": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f",
+          "origin": "Published crate jiff-tzdb-platform-1.0.0: LICENSE-MIT"
+        }
+      ]
+    },
+    {
+      "name": "kurbo",
+      "version": "0.11.3",
+      "license": "Apache-2.0 OR MIT",
+      "authors": [
+        "Raph Levien <raph.levien@gmail.com>"
+      ],
+      "crate_sha256": "c62026ae44756f8a599ba21140f350303d4f08dcdcc71b5ad9c9bb8128c13c62",
+      "notices": [
+        {
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+          "origin": "Published crate kurbo-0.11.3: LICENSE-APACHE"
+        },
+        {
+          "sha256": "23c23145f6eac25c28cdcc03d38506a5712a9a8cffb5bd5301457f6173ea696e",
+          "origin": "Published crate kurbo-0.11.3: LICENSE-MIT"
         }
       ]
     },
@@ -6656,6 +6809,23 @@
     },
     {
       "name": "resvg",
+      "version": "0.45.1",
+      "license": "Apache-2.0 OR MIT",
+      "authors": [],
+      "crate_sha256": "a8928798c0a55e03c9ca6c4c6846f76377427d2c1e1f7e6de3c06ae57942df43",
+      "notices": [
+        {
+          "sha256": "a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9",
+          "origin": "Published crate resvg-0.45.1: LICENSE-APACHE"
+        },
+        {
+          "sha256": "f5d934dc281b44e0003ee461ac740b18b6629a454decd872c774d34e4ee0b21d",
+          "origin": "Published crate resvg-0.45.1: LICENSE-MIT"
+        }
+      ]
+    },
+    {
+      "name": "resvg",
       "version": "0.46.0",
       "license": "Apache-2.0 OR MIT",
       "authors": [],
@@ -6715,6 +6885,25 @@
         {
           "sha256": "c27cb4df201e3f85a6bef8fedb5b2357acfd9bed19b271c5f6fdfcf774d62cd0",
           "origin": "Crate archive: LICENSE-MIT"
+        }
+      ]
+    },
+    {
+      "name": "roxmltree",
+      "version": "0.20.0",
+      "license": "MIT OR Apache-2.0",
+      "authors": [
+        "Yevhenii Reizner <razrfalcon@gmail.com>"
+      ],
+      "crate_sha256": "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97",
+      "notices": [
+        {
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "origin": "Published crate roxmltree-0.20.0: LICENSE-APACHE"
+        },
+        {
+          "sha256": "fffe218c1e349e1d482a05677f2ce850502f88298174d77f6ac7c04821db7899",
+          "origin": "Published crate roxmltree-0.20.0: LICENSE-MIT"
         }
       ]
     },
@@ -7388,6 +7577,21 @@
       ]
     },
     {
+      "name": "sha1_smol",
+      "version": "1.0.1",
+      "license": "BSD-3-Clause",
+      "authors": [
+        "Armin Ronacher <armin.ronacher@active-4.com>"
+      ],
+      "crate_sha256": "bbfa15b3dddfee50a0fff136974b3e1bde555604ba463834a7eb7deb6417705d",
+      "notices": [
+        {
+          "sha256": "282a21b0710441c364025461a447362daf18f5798a7b72ae2f801a2aa536da51",
+          "origin": "Published crate sha1_smol-1.0.1: LICENSE"
+        }
+      ]
+    },
+    {
       "name": "sha2",
       "version": "0.10.9",
       "license": "MIT OR Apache-2.0",
@@ -7822,6 +8026,25 @@
       ]
     },
     {
+      "name": "static_assertions",
+      "version": "1.1.0",
+      "license": "MIT OR Apache-2.0",
+      "authors": [
+        "Nikolai Vazquez"
+      ],
+      "crate_sha256": "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f",
+      "notices": [
+        {
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+          "origin": "Published crate static_assertions-1.1.0: LICENSE-APACHE"
+        },
+        {
+          "sha256": "ea084a2373ebc1f0902c09266e7bf25a05ab3814c1805bb017ffa7308f90c061",
+          "origin": "Published crate static_assertions-1.1.0: LICENSE-MIT"
+        }
+      ]
+    },
+    {
       "name": "str_indices",
       "version": "0.4.4",
       "license": "MIT OR Apache-2.0",
@@ -7963,6 +8186,23 @@
         {
           "sha256": "b05785f9f18e6716bab63424b11454513b9943a222595b70411009202fc592b5",
           "origin": "Generic SPDX template; not a copyright attribution: MIT"
+        }
+      ]
+    },
+    {
+      "name": "svgtypes",
+      "version": "0.15.3",
+      "license": "Apache-2.0 OR MIT",
+      "authors": [],
+      "crate_sha256": "68c7541fff44b35860c1a7a47a7cadf3e4a304c457b58f9870d9706ece028afc",
+      "notices": [
+        {
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "origin": "Published crate svgtypes-0.15.3: LICENSE-APACHE"
+        },
+        {
+          "sha256": "f3c9fe731c701ed77fd5fbaac573872af04dc5869385eb9bd5e3c73c42713814",
+          "origin": "Published crate svgtypes-0.15.3: LICENSE-MIT"
         }
       ]
     },
@@ -8990,6 +9230,23 @@
     },
     {
       "name": "usvg",
+      "version": "0.45.1",
+      "license": "Apache-2.0 OR MIT",
+      "authors": [],
+      "crate_sha256": "80be9b06fbae3b8b303400ab20778c80bbaf338f563afe567cf3c9eea17b47ef",
+      "notices": [
+        {
+          "sha256": "a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9",
+          "origin": "Published crate usvg-0.45.1: LICENSE-APACHE"
+        },
+        {
+          "sha256": "f5d934dc281b44e0003ee461ac740b18b6629a454decd872c774d34e4ee0b21d",
+          "origin": "Published crate usvg-0.45.1: LICENSE-MIT"
+        }
+      ]
+    },
+    {
+      "name": "usvg",
       "version": "0.46.0",
       "license": "Apache-2.0 OR MIT",
       "authors": [],
@@ -9217,6 +9474,413 @@
         {
           "sha256": "573f5227db835cd30bbdd3aed3f82615f80119a4d5c82b4daf642dbfe2b6afde",
           "origin": "Crate archive: LICENSE-MIT"
+        }
+      ]
+    },
+    {
+      "name": "which",
+      "version": "8.0.6",
+      "license": "MIT",
+      "authors": [
+        "Harry Fei <tiziyuanfang@gmail.com>, Jacob Kiesel <jake@bitcrafters.co>"
+      ],
+      "crate_sha256": "bae2f2b2b816647a1cab1acc91f5bd20812d53cb344382635ec2181940c8034f",
+      "notices": [
+        {
+          "sha256": "0041560f5d419c30e1594567f3b7ac2bc078ff6a68f437e0348ba85d9cf99112",
+          "origin": "Published crate which-8.0.6: LICENSE.txt"
+        }
+      ]
+    },
+    {
+      "name": "winapi-util",
+      "version": "0.1.11",
+      "license": "Unlicense OR MIT",
+      "authors": [
+        "Andrew Gallant <jamslam@gmail.com>"
+      ],
+      "crate_sha256": "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22",
+      "notices": [
+        {
+          "sha256": "01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f",
+          "origin": "Published crate winapi-util-0.1.11: COPYING"
+        },
+        {
+          "sha256": "cb3c929a05e6cbc9de9ab06a4c57eeb60ca8c724bef6c138c87d3a577e27aa14",
+          "origin": "Published crate winapi-util-0.1.11: LICENSE-MIT"
+        }
+      ]
+    },
+    {
+      "name": "windows",
+      "version": "0.58.0",
+      "license": "MIT OR Apache-2.0",
+      "authors": [
+        "Microsoft"
+      ],
+      "crate_sha256": "dd04d41d93c4992d421894c18c8b43496aa748dd4c081bac0dc93eb0489272b6",
+      "notices": [
+        {
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b",
+          "origin": "Published crate windows-0.58.0: license-apache-2.0"
+        },
+        {
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+          "origin": "Published crate windows-0.58.0: license-mit"
+        }
+      ]
+    },
+    {
+      "name": "windows",
+      "version": "0.62.2",
+      "license": "MIT OR Apache-2.0",
+      "authors": [],
+      "crate_sha256": "527fadee13e0c05939a6a05d5bd6eec6cd2e3dbd648b9f8e447c6518133d8580",
+      "notices": [
+        {
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b",
+          "origin": "Published crate windows-0.62.2: license-apache-2.0"
+        },
+        {
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+          "origin": "Published crate windows-0.62.2: license-mit"
+        }
+      ]
+    },
+    {
+      "name": "windows-collections",
+      "version": "0.3.2",
+      "license": "MIT OR Apache-2.0",
+      "authors": [],
+      "crate_sha256": "23b2d95af1a8a14a3c7367e1ed4fc9c20e0a26e79551b1454d72583c97cc6610",
+      "notices": [
+        {
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b",
+          "origin": "Published crate windows-collections-0.3.2: license-apache-2.0"
+        },
+        {
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+          "origin": "Published crate windows-collections-0.3.2: license-mit"
+        }
+      ]
+    },
+    {
+      "name": "windows-core",
+      "version": "0.58.0",
+      "license": "MIT OR Apache-2.0",
+      "authors": [
+        "Microsoft"
+      ],
+      "crate_sha256": "6ba6d44ec8c2591c134257ce647b7ea6b20335bf6379a27dac5f1641fcf59f99",
+      "notices": [
+        {
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b",
+          "origin": "Published crate windows-core-0.58.0: license-apache-2.0"
+        },
+        {
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+          "origin": "Published crate windows-core-0.58.0: license-mit"
+        }
+      ]
+    },
+    {
+      "name": "windows-core",
+      "version": "0.62.2",
+      "license": "MIT OR Apache-2.0",
+      "authors": [],
+      "crate_sha256": "b8e83a14d34d0623b51dce9581199302a221863196a1dde71a7663a4c2be9deb",
+      "notices": [
+        {
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b",
+          "origin": "Published crate windows-core-0.62.2: license-apache-2.0"
+        },
+        {
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+          "origin": "Published crate windows-core-0.62.2: license-mit"
+        }
+      ]
+    },
+    {
+      "name": "windows-future",
+      "version": "0.3.2",
+      "license": "MIT OR Apache-2.0",
+      "authors": [],
+      "crate_sha256": "e1d6f90251fe18a279739e78025bd6ddc52a7e22f921070ccdc67dde84c605cb",
+      "notices": [
+        {
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b",
+          "origin": "Published crate windows-future-0.3.2: license-apache-2.0"
+        },
+        {
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+          "origin": "Published crate windows-future-0.3.2: license-mit"
+        }
+      ]
+    },
+    {
+      "name": "windows-implement",
+      "version": "0.58.0",
+      "license": "MIT OR Apache-2.0",
+      "authors": [
+        "Microsoft"
+      ],
+      "crate_sha256": "2bbd5b46c938e506ecbce286b6628a02171d56153ba733b6c741fc627ec9579b",
+      "notices": [
+        {
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b",
+          "origin": "Published crate windows-implement-0.58.0: license-apache-2.0"
+        },
+        {
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+          "origin": "Published crate windows-implement-0.58.0: license-mit"
+        }
+      ]
+    },
+    {
+      "name": "windows-implement",
+      "version": "0.60.2",
+      "license": "MIT OR Apache-2.0",
+      "authors": [],
+      "crate_sha256": "053e2e040ab57b9dc951b72c264860db7eb3b0200ba345b4e4c3b14f67855ddf",
+      "notices": [
+        {
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b",
+          "origin": "Published crate windows-implement-0.60.2: license-apache-2.0"
+        },
+        {
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+          "origin": "Published crate windows-implement-0.60.2: license-mit"
+        }
+      ]
+    },
+    {
+      "name": "windows-interface",
+      "version": "0.58.0",
+      "license": "MIT OR Apache-2.0",
+      "authors": [
+        "Microsoft"
+      ],
+      "crate_sha256": "053c4c462dc91d3b1504c6fe5a726dd15e216ba718e84a0e46a88fbe5ded3515",
+      "notices": [
+        {
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b",
+          "origin": "Published crate windows-interface-0.58.0: license-apache-2.0"
+        },
+        {
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+          "origin": "Published crate windows-interface-0.58.0: license-mit"
+        }
+      ]
+    },
+    {
+      "name": "windows-interface",
+      "version": "0.59.3",
+      "license": "MIT OR Apache-2.0",
+      "authors": [],
+      "crate_sha256": "3f316c4a2570ba26bbec722032c4099d8c8bc095efccdc15688708623367e358",
+      "notices": [
+        {
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b",
+          "origin": "Published crate windows-interface-0.59.3: license-apache-2.0"
+        },
+        {
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+          "origin": "Published crate windows-interface-0.59.3: license-mit"
+        }
+      ]
+    },
+    {
+      "name": "windows-link",
+      "version": "0.2.1",
+      "license": "MIT OR Apache-2.0",
+      "authors": [],
+      "crate_sha256": "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5",
+      "notices": [
+        {
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b",
+          "origin": "Published crate windows-link-0.2.1: license-apache-2.0"
+        },
+        {
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+          "origin": "Published crate windows-link-0.2.1: license-mit"
+        }
+      ]
+    },
+    {
+      "name": "windows-numerics",
+      "version": "0.3.1",
+      "license": "MIT OR Apache-2.0",
+      "authors": [],
+      "crate_sha256": "6e2e40844ac143cdb44aead537bbf727de9b044e107a0f1220392177d15b0f26",
+      "notices": [
+        {
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b",
+          "origin": "Published crate windows-numerics-0.3.1: license-apache-2.0"
+        },
+        {
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+          "origin": "Published crate windows-numerics-0.3.1: license-mit"
+        }
+      ]
+    },
+    {
+      "name": "windows-registry",
+      "version": "0.6.1",
+      "license": "MIT OR Apache-2.0",
+      "authors": [],
+      "crate_sha256": "02752bf7fbdcce7f2a27a742f798510f3e5ad88dbe84871e5168e2120c3d5720",
+      "notices": [
+        {
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b",
+          "origin": "Published crate windows-registry-0.6.1: license-apache-2.0"
+        },
+        {
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+          "origin": "Published crate windows-registry-0.6.1: license-mit"
+        }
+      ]
+    },
+    {
+      "name": "windows-result",
+      "version": "0.2.0",
+      "license": "MIT OR Apache-2.0",
+      "authors": [
+        "Microsoft"
+      ],
+      "crate_sha256": "1d1043d8214f791817bab27572aaa8af63732e11bf84aa21a45a78d6c317ae0e",
+      "notices": [
+        {
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b",
+          "origin": "Published crate windows-result-0.2.0: license-apache-2.0"
+        },
+        {
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+          "origin": "Published crate windows-result-0.2.0: license-mit"
+        }
+      ]
+    },
+    {
+      "name": "windows-result",
+      "version": "0.4.1",
+      "license": "MIT OR Apache-2.0",
+      "authors": [],
+      "crate_sha256": "7781fa89eaf60850ac3d2da7af8e5242a5ea78d1a11c49bf2910bb5a73853eb5",
+      "notices": [
+        {
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b",
+          "origin": "Published crate windows-result-0.4.1: license-apache-2.0"
+        },
+        {
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+          "origin": "Published crate windows-result-0.4.1: license-mit"
+        }
+      ]
+    },
+    {
+      "name": "windows-strings",
+      "version": "0.1.0",
+      "license": "MIT OR Apache-2.0",
+      "authors": [
+        "Microsoft"
+      ],
+      "crate_sha256": "4cd9b125c486025df0eabcb585e62173c6c9eddcec5d117d3b6e8c30e2ee4d10",
+      "notices": [
+        {
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b",
+          "origin": "Published crate windows-strings-0.1.0: license-apache-2.0"
+        },
+        {
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+          "origin": "Published crate windows-strings-0.1.0: license-mit"
+        }
+      ]
+    },
+    {
+      "name": "windows-strings",
+      "version": "0.5.1",
+      "license": "MIT OR Apache-2.0",
+      "authors": [],
+      "crate_sha256": "7837d08f69c77cf6b07689544538e017c1bfcf57e34b4c0ff58e6c2cd3b37091",
+      "notices": [
+        {
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b",
+          "origin": "Published crate windows-strings-0.5.1: license-apache-2.0"
+        },
+        {
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+          "origin": "Published crate windows-strings-0.5.1: license-mit"
+        }
+      ]
+    },
+    {
+      "name": "windows-sys",
+      "version": "0.61.2",
+      "license": "MIT OR Apache-2.0",
+      "authors": [],
+      "crate_sha256": "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc",
+      "notices": [
+        {
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b",
+          "origin": "Published crate windows-sys-0.61.2: license-apache-2.0"
+        },
+        {
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+          "origin": "Published crate windows-sys-0.61.2: license-mit"
+        }
+      ]
+    },
+    {
+      "name": "windows-targets",
+      "version": "0.52.6",
+      "license": "MIT OR Apache-2.0",
+      "authors": [
+        "Microsoft"
+      ],
+      "crate_sha256": "9b724f72796e036ab90c1021d4780d4d3d648aca59e491e6b98e725b84e99973",
+      "notices": [
+        {
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b",
+          "origin": "Published crate windows-targets-0.52.6: license-apache-2.0"
+        },
+        {
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+          "origin": "Published crate windows-targets-0.52.6: license-mit"
+        }
+      ]
+    },
+    {
+      "name": "windows-threading",
+      "version": "0.2.1",
+      "license": "MIT OR Apache-2.0",
+      "authors": [],
+      "crate_sha256": "3949bd5b99cafdf1c7ca86b43ca564028dfe27d66958f2470940f73d86d75b37",
+      "notices": [
+        {
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b",
+          "origin": "Published crate windows-threading-0.2.1: license-apache-2.0"
+        },
+        {
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+          "origin": "Published crate windows-threading-0.2.1: license-mit"
+        }
+      ]
+    },
+    {
+      "name": "windows_x86_64_msvc",
+      "version": "0.52.6",
+      "license": "MIT OR Apache-2.0",
+      "authors": [
+        "Microsoft"
+      ],
+      "crate_sha256": "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec",
+      "notices": [
+        {
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b",
+          "origin": "Published crate windows_x86_64_msvc-0.52.6: license-apache-2.0"
+        },
+        {
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+          "origin": "Published crate windows_x86_64_msvc-0.52.6: license-mit"
         }
       ]
     },
@@ -9542,6 +10206,23 @@
     },
     {
       "name": "zune-core",
+      "version": "0.4.12",
+      "license": "MIT OR Apache-2.0 OR Zlib",
+      "authors": [],
+      "crate_sha256": "3f423a2c17029964870cfaabb1f13dfab7d092a62a29a89264f4d36990ca414a",
+      "notices": [
+        {
+          "sha256": "7fa429541e55b1509909e058f2d21a37467e4958ec713b357f6e0cf9dc4ee352",
+          "origin": "Exact upstream revision: https://raw.githubusercontent.com/etemesi254/zune-image/f8fbb123d5ed04441e8324a555bfcda0cb1bd28f/LICENSE-ZLIB"
+        },
+        {
+          "sha256": "c6dff146a9f31848ac296faa5a08a4253caf2c384c86f906dc99e7fc0a39cc8c",
+          "origin": "Exact upstream revision: https://raw.githubusercontent.com/etemesi254/zune-image/f8fbb123d5ed04441e8324a555bfcda0cb1bd28f/LICENSE.md"
+        }
+      ]
+    },
+    {
+      "name": "zune-core",
       "version": "0.5.3",
       "license": "MIT OR Apache-2.0 OR Zlib",
       "authors": [],
@@ -9579,6 +10260,25 @@
         {
           "sha256": "b05785f9f18e6716bab63424b11454513b9943a222595b70411009202fc592b5",
           "origin": "Generic SPDX template; not a copyright attribution: MIT"
+        }
+      ]
+    },
+    {
+      "name": "zune-jpeg",
+      "version": "0.4.21",
+      "license": "MIT OR Apache-2.0 OR Zlib",
+      "authors": [
+        "caleb <etemesicaleb@gmail.com>"
+      ],
+      "crate_sha256": "29ce2c8a9384ad323cf564b67da86e21d3cfdff87908bc1223ed5c99bc792713",
+      "notices": [
+        {
+          "sha256": "7fa429541e55b1509909e058f2d21a37467e4958ec713b357f6e0cf9dc4ee352",
+          "origin": "Exact upstream revision: https://raw.githubusercontent.com/etemesi254/zune-image/fa2c767a01d7d9373911d0bf63e0588553d67e0e/LICENSE-ZLIB"
+        },
+        {
+          "sha256": "c6dff146a9f31848ac296faa5a08a4253caf2c384c86f906dc99e7fc0a39cc8c",
+          "origin": "Exact upstream revision: https://raw.githubusercontent.com/etemesi254/zune-image/fa2c767a01d7d9373911d0bf63e0588553d67e0e/LICENSE.md"
         }
       ]
     },
@@ -47360,9 +48060,470 @@
       "LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\n",
       "OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\n",
       "SOFTWARE.\n"
+    ],
+    "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499": [
+      "Creative Commons Legal Code\n",
+      "\n",
+      "CC0 1.0 Universal\n",
+      "\n",
+      "    CREATIVE COMMONS CORPORATION IS NOT A LAW FIRM AND DOES NOT PROVIDE\n",
+      "    LEGAL SERVICES. DISTRIBUTION OF THIS DOCUMENT DOES NOT CREATE AN\n",
+      "    ATTORNEY-CLIENT RELATIONSHIP. CREATIVE COMMONS PROVIDES THIS\n",
+      "    INFORMATION ON AN \"AS-IS\" BASIS. CREATIVE COMMONS MAKES NO WARRANTIES\n",
+      "    REGARDING THE USE OF THIS DOCUMENT OR THE INFORMATION OR WORKS\n",
+      "    PROVIDED HEREUNDER, AND DISCLAIMS LIABILITY FOR DAMAGES RESULTING FROM\n",
+      "    THE USE OF THIS DOCUMENT OR THE INFORMATION OR WORKS PROVIDED\n",
+      "    HEREUNDER.\n",
+      "\n",
+      "Statement of Purpose\n",
+      "\n",
+      "The laws of most jurisdictions throughout the world automatically confer\n",
+      "exclusive Copyright and Related Rights (defined below) upon the creator\n",
+      "and subsequent owner(s) (each and all, an \"owner\") of an original work of\n",
+      "authorship and/or a database (each, a \"Work\").\n",
+      "\n",
+      "Certain owners wish to permanently relinquish those rights to a Work for\n",
+      "the purpose of contributing to a commons of creative, cultural and\n",
+      "scientific works (\"Commons\") that the public can reliably and without fear\n",
+      "of later claims of infringement build upon, modify, incorporate in other\n",
+      "works, reuse and redistribute as freely as possible in any form whatsoever\n",
+      "and for any purposes, including without limitation commercial purposes.\n",
+      "These owners may contribute to the Commons to promote the ideal of a free\n",
+      "culture and the further production of creative, cultural and scientific\n",
+      "works, or to gain reputation or greater distribution for their Work in\n",
+      "part through the use and efforts of others.\n",
+      "\n",
+      "For these and/or other purposes and motivations, and without any\n",
+      "expectation of additional consideration or compensation, the person\n",
+      "associating CC0 with a Work (the \"Affirmer\"), to the extent that he or she\n",
+      "is an owner of Copyright and Related Rights in the Work, voluntarily\n",
+      "elects to apply CC0 to the Work and publicly distribute the Work under its\n",
+      "terms, with knowledge of his or her Copyright and Related Rights in the\n",
+      "Work and the meaning and intended legal effect of CC0 on those rights.\n",
+      "\n",
+      "1. Copyright and Related Rights. A Work made available under CC0 may be\n",
+      "protected by copyright and related or neighboring rights (\"Copyright and\n",
+      "Related Rights\"). Copyright and Related Rights include, but are not\n",
+      "limited to, the following:\n",
+      "\n",
+      "  i. the right to reproduce, adapt, distribute, perform, display,\n",
+      "     communicate, and translate a Work;\n",
+      " ii. moral rights retained by the original author(s) and/or performer(s);\n",
+      "iii. publicity and privacy rights pertaining to a person's image or\n",
+      "     likeness depicted in a Work;\n",
+      " iv. rights protecting against unfair competition in regards to a Work,\n",
+      "     subject to the limitations in paragraph 4(a), below;\n",
+      "  v. rights protecting the extraction, dissemination, use and reuse of data\n",
+      "     in a Work;\n",
+      " vi. database rights (such as those arising under Directive 96/9/EC of the\n",
+      "     European Parliament and of the Council of 11 March 1996 on the legal\n",
+      "     protection of databases, and under any national implementation\n",
+      "     thereof, including any amended or successor version of such\n",
+      "     directive); and\n",
+      "vii. other similar, equivalent or corresponding rights throughout the\n",
+      "     world based on applicable law or treaty, and any national\n",
+      "     implementations thereof.\n",
+      "\n",
+      "2. Waiver. To the greatest extent permitted by, but not in contravention\n",
+      "of, applicable law, Affirmer hereby overtly, fully, permanently,\n",
+      "irrevocably and unconditionally waives, abandons, and surrenders all of\n",
+      "Affirmer's Copyright and Related Rights and associated claims and causes\n",
+      "of action, whether now known or unknown (including existing as well as\n",
+      "future claims and causes of action), in the Work (i) in all territories\n",
+      "worldwide, (ii) for the maximum duration provided by applicable law or\n",
+      "treaty (including future time extensions), (iii) in any current or future\n",
+      "medium and for any number of copies, and (iv) for any purpose whatsoever,\n",
+      "including without limitation commercial, advertising or promotional\n",
+      "purposes (the \"Waiver\"). Affirmer makes the Waiver for the benefit of each\n",
+      "member of the public at large and to the detriment of Affirmer's heirs and\n",
+      "successors, fully intending that such Waiver shall not be subject to\n",
+      "revocation, rescission, cancellation, termination, or any other legal or\n",
+      "equitable action to disrupt the quiet enjoyment of the Work by the public\n",
+      "as contemplated by Affirmer's express Statement of Purpose.\n",
+      "\n",
+      "3. Public License Fallback. Should any part of the Waiver for any reason\n",
+      "be judged legally invalid or ineffective under applicable law, then the\n",
+      "Waiver shall be preserved to the maximum extent permitted taking into\n",
+      "account Affirmer's express Statement of Purpose. In addition, to the\n",
+      "extent the Waiver is so judged Affirmer hereby grants to each affected\n",
+      "person a royalty-free, non transferable, non sublicensable, non exclusive,\n",
+      "irrevocable and unconditional license to exercise Affirmer's Copyright and\n",
+      "Related Rights in the Work (i) in all territories worldwide, (ii) for the\n",
+      "maximum duration provided by applicable law or treaty (including future\n",
+      "time extensions), (iii) in any current or future medium and for any number\n",
+      "of copies, and (iv) for any purpose whatsoever, including without\n",
+      "limitation commercial, advertising or promotional purposes (the\n",
+      "\"License\"). The License shall be deemed effective as of the date CC0 was\n",
+      "applied by Affirmer to the Work. Should any part of the License for any\n",
+      "reason be judged legally invalid or ineffective under applicable law, such\n",
+      "partial invalidity or ineffectiveness shall not invalidate the remainder\n",
+      "of the License, and in such case Affirmer hereby affirms that he or she\n",
+      "will not (i) exercise any of his or her remaining Copyright and Related\n",
+      "Rights in the Work or (ii) assert any associated claims and causes of\n",
+      "action with respect to the Work, in either case contrary to Affirmer's\n",
+      "express Statement of Purpose.\n",
+      "\n",
+      "4. Limitations and Disclaimers.\n",
+      "\n",
+      " a. No trademark or patent rights held by Affirmer are waived, abandoned,\n",
+      "    surrendered, licensed or otherwise affected by this document.\n",
+      " b. Affirmer offers the Work as-is and makes no representations or\n",
+      "    warranties of any kind concerning the Work, express, implied,\n",
+      "    statutory or otherwise, including without limitation warranties of\n",
+      "    title, merchantability, fitness for a particular purpose, non\n",
+      "    infringement, or the absence of latent or other defects, accuracy, or\n",
+      "    the present or absence of errors, whether or not discoverable, all to\n",
+      "    the greatest extent permissible under applicable law.\n",
+      " c. Affirmer disclaims responsibility for clearing rights of other persons\n",
+      "    that may apply to the Work or any use thereof, including without\n",
+      "    limitation any person's Copyright and Related Rights in the Work.\n",
+      "    Further, Affirmer disclaims responsibility for obtaining any necessary\n",
+      "    consents, permissions or other rights required for any use of the\n",
+      "    Work.\n",
+      " d. Affirmer understands and acknowledges that Creative Commons is not a\n",
+      "    party to this document and has no duty or obligation with respect to\n",
+      "    this CC0 or use of the Work.\n"
+    ],
+    "282a21b0710441c364025461a447362daf18f5798a7b72ae2f801a2aa536da51": [
+      "BSD 3-Clause License\n",
+      "\n",
+      "Copyright (c) 2018, the respective contributors, as shown by the AUTHORS file.\n",
+      "All rights reserved.\n",
+      "\n",
+      "Redistribution and use in source and binary forms, with or without\n",
+      "modification, are permitted provided that the following conditions are met:\n",
+      "\n",
+      "* Redistributions of source code must retain the above copyright notice, this\n",
+      "  list of conditions and the following disclaimer.\n",
+      "\n",
+      "* Redistributions in binary form must reproduce the above copyright notice,\n",
+      "  this list of conditions and the following disclaimer in the documentation\n",
+      "  and/or other materials provided with the distribution.\n",
+      "\n",
+      "* Neither the name of the copyright holder nor the names of its\n",
+      "  contributors may be used to endorse or promote products derived from\n",
+      "  this software without specific prior written permission.\n",
+      "\n",
+      "THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS \"AS IS\"\n",
+      "AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE\n",
+      "IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE\n",
+      "DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE\n",
+      "FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL\n",
+      "DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR\n",
+      "SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER\n",
+      "CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,\n",
+      "OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE\n",
+      "OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.\n",
+      "\n",
+      "-----\n",
+      "\n",
+      "src/simd.rs is licensed under the MIT license:\n",
+      "\n",
+      "Copyright (c) 2006-2009 Graydon Hoare\n",
+      "Copyright (c) 2009-2013 Mozilla Foundation\n",
+      "\n",
+      "Permission is hereby granted, free of charge, to any\n",
+      "person obtaining a copy of this software and associated\n",
+      "documentation files (the \"Software\"), to deal in the\n",
+      "Software without restriction, including without\n",
+      "limitation the rights to use, copy, modify, merge,\n",
+      "publish, distribute, sublicense, and/or sell copies of\n",
+      "the Software, and to permit persons to whom the Software\n",
+      "is furnished to do so, subject to the following\n",
+      "conditions:\n",
+      "\n",
+      "The above copyright notice and this permission notice\n",
+      "shall be included in all copies or substantial portions\n",
+      "of the Software.\n",
+      "\n",
+      "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF\n",
+      "ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED\n",
+      "TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A\n",
+      "PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT\n",
+      "SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY\n",
+      "CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\n",
+      "OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR\n",
+      "IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER\n",
+      "DEALINGS IN THE SOFTWARE.\n"
+    ],
+    "ea084a2373ebc1f0902c09266e7bf25a05ab3814c1805bb017ffa7308f90c061": [
+      "MIT License\n",
+      "\n",
+      "Copyright (c) 2017 Nikolai Vazquez\n",
+      "\n",
+      "Permission is hereby granted, free of charge, to any person obtaining a copy\n",
+      "of this software and associated documentation files (the \"Software\"), to deal\n",
+      "in the Software without restriction, including without limitation the rights\n",
+      "to use, copy, modify, merge, publish, distribute, sublicense, and/or sell\n",
+      "copies of the Software, and to permit persons to whom the Software is\n",
+      "furnished to do so, subject to the following conditions:\n",
+      "\n",
+      "The above copyright notice and this permission notice shall be included in all\n",
+      "copies or substantial portions of the Software.\n",
+      "\n",
+      "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\n",
+      "IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\n",
+      "FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\n",
+      "AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\n",
+      "LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\n",
+      "OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\n",
+      "SOFTWARE.\n"
+    ],
+    "0041560f5d419c30e1594567f3b7ac2bc078ff6a68f437e0348ba85d9cf99112": [
+      "Copyright (c) 2015 fangyuanziti\n",
+      "\n",
+      "Permission is hereby granted, free of charge, to any person obtaining a copy\n",
+      "of this software and associated documentation files (the \"Software\"), to deal\n",
+      "in the Software without restriction, including without limitation the rights\n",
+      "to use, copy, modify, merge, publish, distribute, sublicense, and/or sell\n",
+      "copies of the Software, and to permit persons to whom the Software is\n",
+      "furnished to do so, subject to the following conditions:\n",
+      "\n",
+      "The above copyright notice and this permission notice shall be included in\n",
+      "all copies or substantial portions of the Software.\n",
+      "\n",
+      "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\n",
+      "IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\n",
+      "FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\n",
+      "AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\n",
+      "LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\n",
+      "OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN\n",
+      "THE SOFTWARE.\n"
+    ],
+    "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b": [
+      "                                 Apache License\n",
+      "                           Version 2.0, January 2004\n",
+      "                        http://www.apache.org/licenses/\n",
+      "\n",
+      "   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION\n",
+      "\n",
+      "   1. Definitions.\n",
+      "\n",
+      "      \"License\" shall mean the terms and conditions for use, reproduction,\n",
+      "      and distribution as defined by Sections 1 through 9 of this document.\n",
+      "\n",
+      "      \"Licensor\" shall mean the copyright owner or entity authorized by\n",
+      "      the copyright owner that is granting the License.\n",
+      "\n",
+      "      \"Legal Entity\" shall mean the union of the acting entity and all\n",
+      "      other entities that control, are controlled by, or are under common\n",
+      "      control with that entity. For the purposes of this definition,\n",
+      "      \"control\" means (i) the power, direct or indirect, to cause the\n",
+      "      direction or management of such entity, whether by contract or\n",
+      "      otherwise, or (ii) ownership of fifty percent (50%) or more of the\n",
+      "      outstanding shares, or (iii) beneficial ownership of such entity.\n",
+      "\n",
+      "      \"You\" (or \"Your\") shall mean an individual or Legal Entity\n",
+      "      exercising permissions granted by this License.\n",
+      "\n",
+      "      \"Source\" form shall mean the preferred form for making modifications,\n",
+      "      including but not limited to software source code, documentation\n",
+      "      source, and configuration files.\n",
+      "\n",
+      "      \"Object\" form shall mean any form resulting from mechanical\n",
+      "      transformation or translation of a Source form, including but\n",
+      "      not limited to compiled object code, generated documentation,\n",
+      "      and conversions to other media types.\n",
+      "\n",
+      "      \"Work\" shall mean the work of authorship, whether in Source or\n",
+      "      Object form, made available under the License, as indicated by a\n",
+      "      copyright notice that is included in or attached to the work\n",
+      "      (an example is provided in the Appendix below).\n",
+      "\n",
+      "      \"Derivative Works\" shall mean any work, whether in Source or Object\n",
+      "      form, that is based on (or derived from) the Work and for which the\n",
+      "      editorial revisions, annotations, elaborations, or other modifications\n",
+      "      represent, as a whole, an original work of authorship. For the purposes\n",
+      "      of this License, Derivative Works shall not include works that remain\n",
+      "      separable from, or merely link (or bind by name) to the interfaces of,\n",
+      "      the Work and Derivative Works thereof.\n",
+      "\n",
+      "      \"Contribution\" shall mean any work of authorship, including\n",
+      "      the original version of the Work and any modifications or additions\n",
+      "      to that Work or Derivative Works thereof, that is intentionally\n",
+      "      submitted to Licensor for inclusion in the Work by the copyright owner\n",
+      "      or by an individual or Legal Entity authorized to submit on behalf of\n",
+      "      the copyright owner. For the purposes of this definition, \"submitted\"\n",
+      "      means any form of electronic, verbal, or written communication sent\n",
+      "      to the Licensor or its representatives, including but not limited to\n",
+      "      communication on electronic mailing lists, source code control systems,\n",
+      "      and issue tracking systems that are managed by, or on behalf of, the\n",
+      "      Licensor for the purpose of discussing and improving the Work, but\n",
+      "      excluding communication that is conspicuously marked or otherwise\n",
+      "      designated in writing by the copyright owner as \"Not a Contribution.\"\n",
+      "\n",
+      "      \"Contributor\" shall mean Licensor and any individual or Legal Entity\n",
+      "      on behalf of whom a Contribution has been received by Licensor and\n",
+      "      subsequently incorporated within the Work.\n",
+      "\n",
+      "   2. Grant of Copyright License. Subject to the terms and conditions of\n",
+      "      this License, each Contributor hereby grants to You a perpetual,\n",
+      "      worldwide, non-exclusive, no-charge, royalty-free, irrevocable\n",
+      "      copyright license to reproduce, prepare Derivative Works of,\n",
+      "      publicly display, publicly perform, sublicense, and distribute the\n",
+      "      Work and such Derivative Works in Source or Object form.\n",
+      "\n",
+      "   3. Grant of Patent License. Subject to the terms and conditions of\n",
+      "      this License, each Contributor hereby grants to You a perpetual,\n",
+      "      worldwide, non-exclusive, no-charge, royalty-free, irrevocable\n",
+      "      (except as stated in this section) patent license to make, have made,\n",
+      "      use, offer to sell, sell, import, and otherwise transfer the Work,\n",
+      "      where such license applies only to those patent claims licensable\n",
+      "      by such Contributor that are necessarily infringed by their\n",
+      "      Contribution(s) alone or by combination of their Contribution(s)\n",
+      "      with the Work to which such Contribution(s) was submitted. If You\n",
+      "      institute patent litigation against any entity (including a\n",
+      "      cross-claim or counterclaim in a lawsuit) alleging that the Work\n",
+      "      or a Contribution incorporated within the Work constitutes direct\n",
+      "      or contributory patent infringement, then any patent licenses\n",
+      "      granted to You under this License for that Work shall terminate\n",
+      "      as of the date such litigation is filed.\n",
+      "\n",
+      "   4. Redistribution. You may reproduce and distribute copies of the\n",
+      "      Work or Derivative Works thereof in any medium, with or without\n",
+      "      modifications, and in Source or Object form, provided that You\n",
+      "      meet the following conditions:\n",
+      "\n",
+      "      (a) You must give any other recipients of the Work or\n",
+      "          Derivative Works a copy of this License; and\n",
+      "\n",
+      "      (b) You must cause any modified files to carry prominent notices\n",
+      "          stating that You changed the files; and\n",
+      "\n",
+      "      (c) You must retain, in the Source form of any Derivative Works\n",
+      "          that You distribute, all copyright, patent, trademark, and\n",
+      "          attribution notices from the Source form of the Work,\n",
+      "          excluding those notices that do not pertain to any part of\n",
+      "          the Derivative Works; and\n",
+      "\n",
+      "      (d) If the Work includes a \"NOTICE\" text file as part of its\n",
+      "          distribution, then any Derivative Works that You distribute must\n",
+      "          include a readable copy of the attribution notices contained\n",
+      "          within such NOTICE file, excluding those notices that do not\n",
+      "          pertain to any part of the Derivative Works, in at least one\n",
+      "          of the following places: within a NOTICE text file distributed\n",
+      "          as part of the Derivative Works; within the Source form or\n",
+      "          documentation, if provided along with the Derivative Works; or,\n",
+      "          within a display generated by the Derivative Works, if and\n",
+      "          wherever such third-party notices normally appear. The contents\n",
+      "          of the NOTICE file are for informational purposes only and\n",
+      "          do not modify the License. You may add Your own attribution\n",
+      "          notices within Derivative Works that You distribute, alongside\n",
+      "          or as an addendum to the NOTICE text from the Work, provided\n",
+      "          that such additional attribution notices cannot be construed\n",
+      "          as modifying the License.\n",
+      "\n",
+      "      You may add Your own copyright statement to Your modifications and\n",
+      "      may provide additional or different license terms and conditions\n",
+      "      for use, reproduction, or distribution of Your modifications, or\n",
+      "      for any such Derivative Works as a whole, provided Your use,\n",
+      "      reproduction, and distribution of the Work otherwise complies with\n",
+      "      the conditions stated in this License.\n",
+      "\n",
+      "   5. Submission of Contributions. Unless You explicitly state otherwise,\n",
+      "      any Contribution intentionally submitted for inclusion in the Work\n",
+      "      by You to the Licensor shall be under the terms and conditions of\n",
+      "      this License, without any additional terms or conditions.\n",
+      "      Notwithstanding the above, nothing herein shall supersede or modify\n",
+      "      the terms of any separate license agreement you may have executed\n",
+      "      with Licensor regarding such Contributions.\n",
+      "\n",
+      "   6. Trademarks. This License does not grant permission to use the trade\n",
+      "      names, trademarks, service marks, or product names of the Licensor,\n",
+      "      except as required for reasonable and customary use in describing the\n",
+      "      origin of the Work and reproducing the content of the NOTICE file.\n",
+      "\n",
+      "   7. Disclaimer of Warranty. Unless required by applicable law or\n",
+      "      agreed to in writing, Licensor provides the Work (and each\n",
+      "      Contributor provides its Contributions) on an \"AS IS\" BASIS,\n",
+      "      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or\n",
+      "      implied, including, without limitation, any warranties or conditions\n",
+      "      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A\n",
+      "      PARTICULAR PURPOSE. You are solely responsible for determining the\n",
+      "      appropriateness of using or redistributing the Work and assume any\n",
+      "      risks associated with Your exercise of permissions under this License.\n",
+      "\n",
+      "   8. Limitation of Liability. In no event and under no legal theory,\n",
+      "      whether in tort (including negligence), contract, or otherwise,\n",
+      "      unless required by applicable law (such as deliberate and grossly\n",
+      "      negligent acts) or agreed to in writing, shall any Contributor be\n",
+      "      liable to You for damages, including any direct, indirect, special,\n",
+      "      incidental, or consequential damages of any character arising as a\n",
+      "      result of this License or out of the use or inability to use the\n",
+      "      Work (including but not limited to damages for loss of goodwill,\n",
+      "      work stoppage, computer failure or malfunction, or any and all\n",
+      "      other commercial damages or losses), even if such Contributor\n",
+      "      has been advised of the possibility of such damages.\n",
+      "\n",
+      "   9. Accepting Warranty or Additional Liability. While redistributing\n",
+      "      the Work or Derivative Works thereof, You may choose to offer,\n",
+      "      and charge a fee for, acceptance of support, warranty, indemnity,\n",
+      "      or other liability obligations and/or rights consistent with this\n",
+      "      License. However, in accepting such obligations, You may act only\n",
+      "      on Your own behalf and on Your sole responsibility, not on behalf\n",
+      "      of any other Contributor, and only if You agree to indemnify,\n",
+      "      defend, and hold each Contributor harmless for any liability\n",
+      "      incurred by, or claims asserted against, such Contributor by reason\n",
+      "      of your accepting any such warranty or additional liability.\n",
+      "\n",
+      "   END OF TERMS AND CONDITIONS\n",
+      "\n",
+      "   APPENDIX: How to apply the Apache License to your work.\n",
+      "\n",
+      "      To apply the Apache License to your work, attach the following\n",
+      "      boilerplate notice, with the fields enclosed by brackets \"[]\"\n",
+      "      replaced with your own identifying information. (Don't include\n",
+      "      the brackets!)  The text should be enclosed in the appropriate\n",
+      "      comment syntax for the file format. We also recommend that a\n",
+      "      file or class name and description of purpose be included on the\n",
+      "      same \"printed page\" as the copyright notice for easier\n",
+      "      identification within third-party archives.\n",
+      "\n",
+      "   Copyright (c) Microsoft Corporation.\n",
+      "\n",
+      "   Licensed under the Apache License, Version 2.0 (the \"License\");\n",
+      "   you may not use this file except in compliance with the License.\n",
+      "   You may obtain a copy of the License at\n",
+      "\n",
+      "       http://www.apache.org/licenses/LICENSE-2.0\n",
+      "\n",
+      "   Unless required by applicable law or agreed to in writing, software\n",
+      "   distributed under the License is distributed on an \"AS IS\" BASIS,\n",
+      "   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\n",
+      "   See the License for the specific language governing permissions and\n",
+      "   limitations under the License.\n"
+    ],
+    "7fa429541e55b1509909e058f2d21a37467e4958ec713b357f6e0cf9dc4ee352": [
+      "This software is provided 'as-is', without any express or implied\n",
+      "warranty. In no event will the authors be held liable for any damages\n",
+      "arising from the use of this software.\n",
+      "\n",
+      "Permission is granted to anyone to use this software for any purpose,\n",
+      "including commercial applications, and to alter it and redistribute it\n",
+      "freely, subject to the following restrictions:\n",
+      "\n",
+      "1. The origin of this software must not be misrepresented; you must not\n",
+      "   claim that you wrote the original software. If you use this software\n",
+      "   in a product, an acknowledgment in the product documentation would be\n",
+      "   appreciated but is not required.\n",
+      "2. Altered source versions must be plainly marked as such, and must not be\n",
+      "   misrepresented as being the original software.\n",
+      "3. This notice may not be removed or altered from any source distribution.\n"
+    ],
+    "c6dff146a9f31848ac296faa5a08a4253caf2c384c86f906dc99e7fc0a39cc8c": [
+      "Copyright (c) zune-image developers \n",
+      "\n",
+      "Licensed under the Apache License, Version 2.0\n",
+      "<LICENSE-APACHE or\n",
+      "http://www.apache.org/licenses/LICENSE-2.0> or the MIT\n",
+      "license <LICENSE-MIT or http://opensource.org/licenses/MIT>,\n",
+      "at your option. All files in the project carrying such\n",
+      "notice may not be copied, modified, or distributed except\n",
+      "according to those terms"
     ]
   },
   "additional_targets": [
-    "x86_64-apple-darwin"
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc"
   ]
 }
