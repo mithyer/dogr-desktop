@@ -45,19 +45,28 @@ pub fn link_key(m: &Modifiers, mac: bool) -> bool {
 }
 /// Which command a key press is, if any.
 ///
-/// On macOS the commands are Cmd+C, Cmd+V, Cmd+A and Cmd+F. On the other systems Ctrl+C and Ctrl+V already mean
-/// something to a program (interrupt, quote), so they are Ctrl+Shift+C, Ctrl+Shift+V, Ctrl+Shift+A and Ctrl+Shift+F,
-/// as in most terminals.
+/// On macOS the commands are Cmd+C, Cmd+V, Cmd+A and Cmd+F. Elsewhere they use Ctrl+Shift instead,
+/// leaving Ctrl+C as the program's interrupt. Shift+Insert also pastes there, and the caller can opt in
+/// to treating plain Ctrl+V as paste instead of passing it to the program.
 ///
 /// # Parameters
 /// - `k`: the key press.
-/// - `mac`: whether the macOS rule applies (a parameter, not a `cfg!`, so that both rules are testable here).
+/// - `mac`: whether the macOS rule applies (a parameter so both rules can be tested).
+/// - `plain_ctrl_v`: whether to treat plain Ctrl+V as paste on a non-macOS system.
 ///
 /// # Returns
 /// The command, or `None` when the key is for the program (or for the app's own menu).
-// TEST:input::tests[shortcuts_follow_the_system]
-pub fn shortcut(k: &Keystroke, mac: bool) -> Option<Shortcut> {
+// TEST:input::tests[shortcuts_follow_the_system, paste_shortcuts_keep_program_keys_separate]
+pub fn shortcut(k: &Keystroke, mac: bool, plain_ctrl_v: bool) -> Option<Shortcut> {
     let m = k.modifiers;
+    // Match only the two exact chords; in particular, Ctrl+Alt can be AltGr on Windows.
+    if !mac && !m.alt && !m.platform && !m.function {
+        match k.key.as_str() {
+            "v" if plain_ctrl_v && m.control && !m.shift => return Some(Shortcut::Paste),
+            "insert" if m.shift && !m.control => return Some(Shortcut::Paste),
+            _ => {}
+        }
+    }
     let chord = if mac {
         m.platform && !m.control && !m.alt && !m.shift
     } else {
@@ -399,33 +408,97 @@ mod tests {
             control: true,
             ..Default::default()
         };
-        assert_eq!(shortcut(&key("c", cmd), true), Some(Shortcut::Copy));
-        assert_eq!(shortcut(&key("v", cmd), true), Some(Shortcut::Paste));
-        assert_eq!(shortcut(&key("a", cmd), true), Some(Shortcut::SelectAll));
-        assert_eq!(shortcut(&key("f", cmd), true), Some(Shortcut::Find));
-        assert_eq!(shortcut(&key("f", ctrl_shift), false), Some(Shortcut::Find));
-        // Ctrl+F alone is a program's own key (a shell moves the cursor forward).
-        assert_eq!(shortcut(&key("f", ctrl), false), None);
-        // Ctrl+C is the program's interrupt on every system; it is never a copy.
-        assert_eq!(shortcut(&key("c", ctrl), true), None);
-        assert_eq!(shortcut(&key("c", ctrl), false), None);
-        assert_eq!(shortcut(&key("c", ctrl_shift), false), Some(Shortcut::Copy));
+        assert_eq!(shortcut(&key("c", cmd), true, false), Some(Shortcut::Copy));
+        assert_eq!(shortcut(&key("v", cmd), true, false), Some(Shortcut::Paste));
         assert_eq!(
-            shortcut(&key("v", ctrl_shift), false),
-            Some(Shortcut::Paste)
+            shortcut(&key("a", cmd), true, false),
+            Some(Shortcut::SelectAll)
+        );
+        assert_eq!(shortcut(&key("f", cmd), true, false), Some(Shortcut::Find));
+        assert_eq!(
+            shortcut(&key("f", ctrl_shift), false, false),
+            Some(Shortcut::Find)
+        );
+        // Ctrl+F alone is a program's own key (a shell moves the cursor forward).
+        assert_eq!(shortcut(&key("f", ctrl), false, false), None);
+        // Ctrl+C is the program's interrupt on every system; it is never a copy.
+        assert_eq!(shortcut(&key("c", ctrl), true, false), None);
+        assert_eq!(shortcut(&key("c", ctrl), false, true), None);
+        assert_eq!(
+            shortcut(&key("c", ctrl_shift), false, false),
+            Some(Shortcut::Copy)
         );
         // The other system's chord does nothing.
-        assert_eq!(shortcut(&key("c", cmd), false), None);
-        assert_eq!(shortcut(&key("c", ctrl_shift), true), None);
+        assert_eq!(shortcut(&key("c", cmd), false, false), None);
+        assert_eq!(shortcut(&key("c", ctrl_shift), true, false), None);
         // Cmd+Shift+C is not copy; other letters are not commands.
         let cmd_shift = Modifiers {
             platform: true,
             shift: true,
             ..Default::default()
         };
-        assert_eq!(shortcut(&key("c", cmd_shift), true), None);
-        assert_eq!(shortcut(&key("x", cmd), true), None);
+        assert_eq!(shortcut(&key("c", cmd_shift), true, false), None);
+        assert_eq!(shortcut(&key("x", cmd), true, false), None);
     }
+
+    /// Only bare Ctrl+V depends on the switch; extra modifiers and macOS retain their own meaning.
+    #[test]
+    fn paste_shortcuts_keep_program_keys_separate() {
+        let ctrl = Modifiers {
+            control: true,
+            ..Default::default()
+        };
+        let shift = Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        let alt = Modifiers {
+            alt: true,
+            ..Default::default()
+        };
+        let ctrl_shift = Modifiers {
+            shift: true,
+            ..ctrl
+        };
+        assert_eq!(
+            shortcut(&key("v", ctrl), false, true),
+            Some(Shortcut::Paste)
+        );
+        for enabled in [false, true] {
+            assert_eq!(shortcut(&key("v", ctrl), true, enabled), None);
+            assert_eq!(
+                shortcut(&key("v", ctrl_shift), false, enabled),
+                Some(Shortcut::Paste)
+            );
+            assert_eq!(
+                shortcut(&key("insert", shift), false, enabled),
+                Some(Shortcut::Paste)
+            );
+            assert_eq!(shortcut(&key("insert", shift), true, enabled), None);
+            for modifiers in [ctrl, alt, ctrl_shift, Modifiers { alt: true, ..shift }] {
+                assert_eq!(shortcut(&key("insert", modifiers), false, enabled), None);
+            }
+            for modifiers in [
+                Modifiers { alt: true, ..ctrl },
+                Modifiers {
+                    alt: true,
+                    ..ctrl_shift
+                },
+                Modifiers {
+                    platform: true,
+                    ..ctrl
+                },
+                Modifiers {
+                    function: true,
+                    ..ctrl
+                },
+            ] {
+                assert_eq!(shortcut(&key("v", modifiers), false, enabled), None);
+            }
+        }
+        assert_eq!(shortcut(&key("v", ctrl), false, false), None);
+    }
+
     #[test]
     fn mouse_mods_carry_shift_alt_ctrl_only() {
         let all = Modifiers {

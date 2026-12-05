@@ -975,6 +975,7 @@ impl DogrApp {
         let theme = self.terminal_theme.clone();
         let view = cx.new(|cx| {
             let mut view = TerminalView::new(vt, io, font, PADDING, cx);
+            view.ctrl_v_pastes = settings::HAS_CTRL_V_PASTE_SWITCH && self.settings.ctrl_v_pastes;
             view.set_theme(theme, cx);
             view
         });
@@ -1388,6 +1389,7 @@ impl DogrApp {
                 self.save_settings();
             }
             SettingsEvent::FontSize(size) => self.set_font_size(*size, cx),
+            SettingsEvent::CtrlVPastes(on) => self.set_ctrl_v_pastes(*on, cx),
             SettingsEvent::UiScale(percent) => self.set_ui_scale(*percent, cx),
             SettingsEvent::Notify(rules) => {
                 // The panel only offers steps in range, but a stored value is cleaned the same way on load.
@@ -1463,6 +1465,22 @@ impl DogrApp {
         }
         self.save_settings();
         cx.notify();
+    }
+
+    /// Saves the Windows paste setting and applies it to open panes without reattaching their terminals.
+    ///
+    /// # Parameters
+    /// - `on`: whether plain Ctrl+V should paste.
+    /// - `cx`: the view context for updating the panes.
+    fn set_ctrl_v_pastes(&mut self, on: bool, cx: &mut Context<Self>) {
+        if !settings::HAS_CTRL_V_PASTE_SWITCH || on == self.settings.ctrl_v_pastes {
+            return;
+        }
+        self.settings.ctrl_v_pastes = on;
+        for pane in self.panes.values() {
+            pane.view.update(cx, |view, _| view.ctrl_v_pastes = on);
+        }
+        self.save_settings();
     }
 
     /// Sets the scale of the interface text, keeps it and applies it at the next paint (see [`DogrApp::render`]).
