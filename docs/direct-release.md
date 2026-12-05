@@ -161,6 +161,29 @@ and SHA-256) in the public repository. Only the web site reads it, to send the W
 the app does not. The version in it must be higher than the one already there, like an update file. To discard a local
 preview, remove its output directory; the packager does not install or run the executable.
 
+### Local macOS release when Actions cannot run (2026-12-05)
+
+The source repository is private, so its Actions minutes are limited (the free plan gives 2000 a month, counted ten
+times for macOS and twice for Windows). On 2026-12-05 a run stopped at once with "recent account payments have failed
+or your spending limit needs to be increased". Version 0.2.2 was therefore built, signed, notarized and published from
+the owner's Mac, with the same tools and the same checks as the GitHub run. Windows cannot be built this way.
+
+| Step | What was done | Notes |
+|---|---|---|
+| 1. Build | In the external build worktree, under the queue's `.build.lock`: `git switch --detach <full commit>`, then `cargo build --release --locked -p dogr-app` and the same with `--target x86_64-apple-darwin`, with `MACOSX_DEPLOYMENT_TARGET=12.0` and `DOGR_GIT_COMMIT=<first 6 characters>`. The `target/release` folders were removed first, because Cargo does not track the deployment target | The queue itself does not set the deployment target, so a queued build is not enough for a public package (the check wants `minos 12.0`). About 10 minutes with a warm Zig cache |
+| 2. Bundles | `tools/package-macos.sh --no-build --commit <full commit>` for each architecture (the Intel one with `--target x86_64-apple-darwin`); each bundle was copied out with `ditto` before the next was made | Both report `minos 12.0`, one architecture each |
+| 3. Sign and notarize | `tools/desktop-publish.py package --architecture macos-arm64,macos-x86_64 --app macos-arm64=... --app macos-x86_64=... --output ... --version ... --commit ...` with `DOGR_SIGN_IDENTITY`, `DOGR_SIGN_KEYCHAIN` (the login keychain), `ASC_KEY_PATH` (a 0600 temporary copy of the `.p8`, removed afterwards), `ASC_KEY_ID`, `ASC_ISSUER_ID` | The first signing with the login keychain shows a dialog ("codesign wants to sign using key ..."); the owner enters the keychain password and chooses **Always Allow**, and later runs do not ask. Without it `codesign` waits forever. About 8 minutes for both |
+| 4. Check | `desktop-publish.py verify`, and by hand on the unpacked ZIP: `codesign --verify --deep --strict`, `spctl --assess --type execute --verbose=4` (must say `source=Notarized Developer ID`), `stapler validate` | The same checks the app makes before it swaps itself |
+| 5. Publish | `GH_TOKEN=$(gh auth token) python3 tools/desktop-publish.py publish --architecture macos-arm64,macos-x86_64 --output ... --version ... --commit ... --tag v<version> --config <one-off file with prerelease false>` | The script wants a `GH_TOKEN`; this uses the owner's own login, which is wider than the narrow token the Actions run uses. Run it with a long timeout (or in the background): a 290-second limit cut it off while it compared the second draft |
+
+If a publication stops after the first architecture, the second release stays a draft with its files uploaded. Compare
+the draft's files with the local ones (`gh release download`, then `shasum -a 256`), make it public with `gh release
+edit <tag> --draft=false --latest=false`, and write its update file with `desktop-publish.py feed --architecture
+macos-x86_64 --tag <tag> ...`. The publisher cannot resume a half-finished release by itself. Windows 0.2.2 is still
+unpublished; it needs a Windows build (Actions, or a Windows computer) and the notices problem of the 0.2.1 run (the
+Windows dependency graph lists `core_detect`, `vswhom`, `vswhom-sys` and a newer `winreg` that the reviewed inventory
+does not) must be fixed first.
+
 ### Build on GitHub Actions
 
 The source repository's **default branch** must already contain `.github/workflows/macos-publish.yml`; GitHub does not
