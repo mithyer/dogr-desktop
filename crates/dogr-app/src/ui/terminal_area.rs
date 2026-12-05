@@ -876,11 +876,7 @@ impl DogrApp {
         let pane = self.model.selected_pane();
         let shown = self.shown();
         // A quick command needs a chosen pane and a machine that answers.
-        let can_start = shown.is_some()
-            && self
-                .model
-                .selected_machine()
-                .is_some_and(MachineWorld::connected);
+        let can_start = self.quick_can_start();
         // Windows owns the caption buttons on this row; the existing gear placement stays the same elsewhere.
         let buttons = h_flex()
             .h_full()

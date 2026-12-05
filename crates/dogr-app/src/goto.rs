@@ -1,8 +1,8 @@
 //! The "go to" page of the search panel as plain data: which things a person can jump to, and in which order a typed
 //! text puts them.
 //!
-//! The things are the machines, the workspaces (worktrees too), the named tabs, and every pane (an agent when a coding
-//! agent runs in it). They are read from the cards that the workspace column already builds
+//! The things are the machines, the workspaces (worktrees too), the named tabs, every pane (an agent when a coding
+//! agent runs in it), and the quick commands of the terminal bar (`lazygit`, `yazi`, the ones a person added). They are read from the cards that the workspace column already builds
 //! ([`crate::workspaces::Card`]), so a jump goes where the card's own row would go. Nothing here knows about a window,
 //! so every rule can be tested.
 //!
@@ -12,8 +12,9 @@
 //! kind in front instead, so `agent fix` lists the agents that match `fix` first and the other things after them.
 
 use crate::agent_dots::Level;
+use crate::quick::QuickCommand;
 use crate::workspaces::{Card, Child, NO_BRANCH, PaneRow, TabGroup};
-use dogr_hc::programs::Program;
+use dogr_hc::programs::{self, Program};
 use dogr_hc::world::AgentStatus;
 
 /// How many hits the list keeps; more would only be scrolled past.
@@ -41,17 +42,20 @@ pub enum Kind {
     Agent,
     /// A pane in which no coding agent runs (a shell, a program).
     Pane,
+    /// A quick command of the terminal bar: choosing it starts it in a floating terminal, as its button does.
+    Quick,
 }
 
 impl Kind {
     /// Every kind, in the order ties are settled.
-    pub const ALL: [Kind; 6] = [
+    pub const ALL: [Kind; 7] = [
         Kind::Space,
         Kind::Worktree,
         Kind::Agent,
         Kind::Tab,
         Kind::Pane,
         Kind::Machine,
+        Kind::Quick,
     ];
 
     /// The English words that name this kind in the typed text (the words of the person's language come from the
@@ -67,6 +71,7 @@ impl Kind {
             Kind::Tab => &["tab"],
             Kind::Agent => &["agent"],
             Kind::Pane => &["pane", "terminal"],
+            Kind::Quick => &["quick", "command"],
         }
     }
 
@@ -82,6 +87,7 @@ impl Kind {
             Kind::Tab => "desktop.search.kind.tab",
             Kind::Agent => "desktop.search.kind.agent",
             Kind::Pane => "desktop.search.kind.pane",
+            Kind::Quick => "desktop.search.kind.quick",
         }
     }
 
@@ -105,6 +111,8 @@ pub enum Field {
     Branch,
     /// The folder.
     Path,
+    /// The command line of a quick command (its name may say something else).
+    Command,
 }
 
 impl Field {
@@ -115,6 +123,7 @@ impl Field {
             Field::Program => 0.9,
             Field::Branch => 0.8,
             Field::Path => 0.5,
+            Field::Command => 0.7,
         }
     }
 
@@ -126,7 +135,7 @@ impl Field {
         match self {
             Field::Branch => Some("desktop.search.field.branch"),
             Field::Path => Some("desktop.search.field.path"),
-            Field::Name | Field::Program => None,
+            Field::Name | Field::Program | Field::Command => None,
         }
     }
 }
@@ -169,6 +178,9 @@ pub struct Entry {
     pub slot: usize,
     /// The letter in that colour square.
     pub initial: String,
+    /// For a quick command: its place in the list of the settings (what the terminal bar's button of the same number
+    /// starts); `None` for everything else.
+    pub quick: Option<usize>,
 }
 
 /// A machine and its cards: what the list is made from.
@@ -226,6 +238,7 @@ pub fn entries(machines: &[Machine]) -> Vec<Entry> {
                 age: None,
                 slot: 0,
                 initial: String::new(),
+                quick: None,
             });
         }
         for card in &machine.cards {
@@ -280,6 +293,7 @@ fn add_card(out: &mut Vec<Entry>, machine: &Machine, card: &Card, several: bool)
         age: None,
         slot: card.slot,
         initial: card.initial.clone(),
+        quick: None,
     });
     for child in &card.children {
         match child {
@@ -328,11 +342,55 @@ fn add_tab(
             age: None,
             slot: card.slot,
             initial: card.initial.clone(),
+            quick: None,
         });
     }
     for row in &tab.rows {
         out.push(pane_entry(machine, card, tab, row, where_));
     }
+}
+
+/// The quick commands a person can start from the list: one entry each, in the order of the settings.
+///
+/// # Parameters
+/// - `commands`: the quick commands that can be started now, each with its place in the list of the settings (a button
+///   that cannot work, for want of a pane to start in, is left out).
+///
+/// # Returns
+/// The entries: the name (or the program's name when there is none) on the first line, the command line on the second.
+// TEST:goto[a_quick_command_is_listed_by_its_name_and_its_command_line]
+pub fn quick_entries(commands: &[(usize, &QuickCommand)]) -> Vec<Entry> {
+    commands
+        .iter()
+        .map(|(index, command)| {
+            let name = command.label();
+            let mut texts = vec![(Field::Name, name.clone())];
+            if !command.program().is_empty() {
+                texts.push((Field::Program, command.program().to_owned()));
+            }
+            texts.push((Field::Command, command.command.clone()));
+            Entry {
+                kind: Kind::Quick,
+                // A quick command starts over the shown pane: no place of its own to go to.
+                place: Place {
+                    machine: String::new(),
+                    space: None,
+                    pane: None,
+                },
+                key: format!("quick:{index}"),
+                name,
+                context: command.command.clone(),
+                texts,
+                level: None,
+                status: None,
+                program: programs::program_for(command.program()),
+                age: None,
+                slot: 0,
+                initial: String::new(),
+                quick: Some(*index),
+            }
+        })
+        .collect()
 }
 
 /// The entry of one pane.
@@ -385,6 +443,7 @@ fn pane_entry(
         age: row.age.clone(),
         slot: card.slot,
         initial: card.initial.clone(),
+        quick: None,
     }
 }
 
@@ -555,9 +614,10 @@ pub fn rank(entries: &[Entry], query: &str, kind_words: &[(Kind, String)]) -> Ve
     {
         let named = Kind::ALL.iter().copied().find(|kind| {
             kind.words().iter().any(|alias| names_kind(&word, alias))
-                || kind_words
-                    .iter()
-                    .any(|(k, alias)| k == kind && names_kind(&word, alias))
+                || kind_words.iter().any(|(k, alias)| {
+                    // A label of several words ("quick command", "comando rápido") is named by each of its words.
+                    k == kind && alias.split_whitespace().any(|part| names_kind(&word, part))
+                })
         });
         match named {
             Some(kind) => kinds.push(kind),
@@ -588,7 +648,8 @@ pub fn rank(entries: &[Entry], query: &str, kind_words: &[(Kind, String)]) -> Ve
             match field {
                 Field::Name => marks.extend(found.positions),
                 Field::Branch | Field::Path => tag = tag.or(Some(field)),
-                Field::Program => {}
+                // The row already shows the command line, and the program's name is no reason to tag.
+                Field::Program | Field::Command => {}
             }
         }
         // A worktree is a workspace too: "space" brings both to the front.
@@ -931,5 +992,96 @@ mod tests {
             vec![card("s1", "big", "", None, false, rows)],
         )]);
         assert_eq!(rank(&list, "", &[]).len(), HIT_LIMIT);
+    }
+
+    /// The quick commands of the terminal bar: the two built-in tools and one the person named.
+    fn quick_list() -> Vec<QuickCommand> {
+        vec![
+            QuickCommand {
+                name: String::new(),
+                command: "lazygit".to_owned(),
+            },
+            QuickCommand {
+                name: String::new(),
+                command: "yazi".to_owned(),
+            },
+            QuickCommand {
+                name: "Disk usage".to_owned(),
+                command: "ncdu -x /".to_owned(),
+            },
+        ]
+    }
+
+    /// The sample world with the quick commands after it, as the panel builds the list.
+    fn with_quick() -> Vec<Entry> {
+        let mut list = sample();
+        let commands = quick_list();
+        let usable: Vec<(usize, &QuickCommand)> = commands.iter().enumerate().collect();
+        list.extend(quick_entries(&usable));
+        list
+    }
+
+    #[test]
+    fn a_quick_command_is_listed_by_its_name_and_its_command_line() {
+        let commands = quick_list();
+        // Only the second and third can start now: the places in the settings list are kept.
+        let usable = [(1, &commands[1]), (2, &commands[2])];
+        let list = quick_entries(&usable);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].kind, Kind::Quick);
+        assert_eq!(list[0].quick, Some(1));
+        assert_eq!(list[0].name, "yazi");
+        assert_eq!(list[0].context, "yazi");
+        assert_eq!(list[1].quick, Some(2));
+        assert_eq!(list[1].name, "Disk usage");
+        assert_eq!(list[1].context, "ncdu -x /");
+        // The program's own name and the whole command line can be typed too.
+        assert!(list[1].texts.contains(&(Field::Program, "ncdu".to_owned())));
+        assert!(
+            list[1]
+                .texts
+                .contains(&(Field::Command, "ncdu -x /".to_owned()))
+        );
+        // Nothing but quick commands has a number.
+        assert!(sample().iter().all(|e| e.quick.is_none()));
+    }
+
+    #[test]
+    fn typing_the_name_of_a_quick_command_lists_it_first() {
+        let list = with_quick();
+        assert_eq!(names(&list, "lazygit")[0], "lazygit");
+        assert_eq!(names(&list, "yazi")[0], "yazi");
+        // Letters in order are enough, as for everything else.
+        assert_eq!(names(&list, "lzg")[0], "lazygit");
+        // A command that was given another name is found by the program and by the line.
+        assert_eq!(names(&list, "ncdu")[0], "Disk usage");
+        assert_eq!(names(&list, "ncdu -x")[0], "Disk usage");
+        // A folder that holds the word does not beat the command's own name.
+        let mut list = list;
+        let mut pane = list[0].clone();
+        pane.texts = vec![(Field::Path, "/Users/x/lazygit-notes".to_owned())];
+        pane.name = "notes".to_owned();
+        list.push(pane);
+        assert_eq!(names(&list, "lazygit")[0], "lazygit");
+    }
+
+    #[test]
+    fn the_kind_word_quick_puts_the_quick_commands_first() {
+        let list = with_quick();
+        let first: Vec<Kind> = rank(&list, "quick", &[])
+            .iter()
+            .take(3)
+            .map(|hit| list[hit.index].kind)
+            .collect();
+        assert_eq!(first, [Kind::Quick; 3]);
+        // The word of the person's language, in several words, is named by each of them.
+        let words = [(Kind::Quick, "comando rápido".to_owned())];
+        let hits = rank(&list, "comando", &words);
+        assert_eq!(list[hits[0].index].kind, Kind::Quick);
+        let hits = rank(&list, "rápido yazi", &words);
+        assert_eq!(list[hits[0].index].name, "yazi");
+        // With nothing typed the quick commands come last, after what needs the person.
+        let all = names(&list, "");
+        assert_eq!(all[all.len() - 3..], ["lazygit", "yazi", "Disk usage"]);
     }
 }

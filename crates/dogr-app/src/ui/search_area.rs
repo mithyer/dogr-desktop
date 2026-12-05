@@ -150,11 +150,12 @@ pub(super) struct SearchPanel {
 }
 
 impl DogrApp {
-    /// What the "Go to" page lists: every connected machine with the cards of its workspace column.
+    /// What the "Go to" page lists: every connected machine with the cards of its workspace column, then the quick
+    /// commands of the terminal bar that can start now.
     ///
     /// # Returns
-    /// The things, in the order of [`goto::entries`].
-    // TEST:goto::tests[the_list_holds_every_thing_with_its_place]
+    /// The things, in the order of [`goto::entries`] and then [`goto::quick_entries`].
+    // TEST:goto::tests[the_list_holds_every_thing_with_its_place, a_quick_command_is_listed_by_its_name_and_its_command_line]
     fn goto_entries(&self) -> Vec<Entry> {
         let machines: Vec<goto::Machine> = self
             .model
@@ -168,7 +169,18 @@ impl DogrApp {
                 cards: self.machine_cards(machine, false),
             })
             .collect();
-        goto::entries(&machines)
+        let mut list = goto::entries(&machines);
+        // A quick command whose button would do nothing (no pane to start over) is not offered.
+        let can_run = self.quick_can_start();
+        let usable: Vec<(usize, &crate::quick::QuickCommand)> = self
+            .settings
+            .quick
+            .iter()
+            .enumerate()
+            .filter(|(index, command)| self.quick_usable(*index, command, can_run))
+            .collect();
+        list.extend(goto::quick_entries(&usable));
+        list
     }
 
     /// Opens the panel on a page: lists everything for "Go to" or starts the search for the find page, puts the keyboard
@@ -446,17 +458,21 @@ impl DogrApp {
     /// - `at`: the row (an index into the hits).
     /// - `cx`: the view context.
     fn search_choose(&mut self, at: usize, cx: &mut Context<Self>) {
-        let place = self
+        let chosen = self
             .search
             .as_ref()
             .and_then(|panel| panel.hits.get(at))
             .and_then(|hit| self.search.as_ref()?.entries.get(hit.index))
-            .map(|entry| entry.place.clone());
-        let Some(place) = place else {
+            .map(|entry| (entry.place.clone(), entry.quick));
+        let Some((place, quick)) = chosen else {
             return;
         };
         self.search = None;
-        self.go_to(&place, cx);
+        match quick {
+            // A quick command starts as its button does, over the pane that is shown.
+            Some(index) => self.quick_open(index, cx),
+            None => self.go_to(&place, cx),
+        }
     }
 
     /// Makes a place the chosen one: its machine, and its pane (or, without one, its workspace or the machine's first
@@ -643,6 +659,12 @@ impl DogrApp {
             (Kind::Agent | Kind::Pane, Some(program)) => {
                 program_icon(program, self.ui(f32::from(ROW_SIDE)), p.foreground)
             }
+            (Kind::Quick, _) => match entry.quick.and_then(|i| self.settings.quick.get(i)) {
+                Some(command) => {
+                    self.quick_picture(command, self.ui(f32::from(ROW_SIDE)), p.foreground)
+                }
+                None => div().size(px(side)).into_any_element(),
+            },
             (Kind::Machine, _) => match self.model.machine(&entry.place.machine) {
                 Some(machine) => self.machine_badge(machine, side).into_any_element(),
                 None => div().size(px(side)).into_any_element(),

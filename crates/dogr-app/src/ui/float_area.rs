@@ -953,6 +953,81 @@ impl DogrApp {
         )
     }
 
+    /// Whether a new quick command can start now: a pane is shown on a machine that answers.
+    ///
+    /// # Returns
+    /// `true` when there is a pane to start over and its machine is connected.
+    pub(super) fn quick_can_start(&self) -> bool {
+        self.shown().is_some()
+            && self
+                .model
+                .selected_machine()
+                .is_some_and(MachineWorld::connected)
+    }
+
+    /// Whether a click on the quick command's button (or its row in the search panel) does something: the window of a
+    /// command that exists (hidden, or on the screen) can always be used; a new one needs a pane on a machine that
+    /// answers; and nothing works while a window is starting or being made a pane, as it cannot be replaced yet.
+    ///
+    /// # Parameters
+    /// - `index`: which quick command (its place in the settings list).
+    /// - `entry`: the command.
+    /// - `can_run`: whether a new command can start now ([`DogrApp::quick_can_start`]).
+    ///
+    /// # Returns
+    /// `true` when the button works.
+    pub(super) fn quick_usable(&self, index: usize, entry: &QuickCommand, can_run: bool) -> bool {
+        let waiting = self.float.as_ref().is_some_and(Float::in_the_way);
+        let mark = quick_mark(self.float_here(), &self.hidden, entry);
+        let exists = mark != QuickMark::Idle || self.owns_shown_float(index);
+        !waiting && (exists || can_run)
+    }
+
+    /// Opens a quick command from the search panel: the same as its button, except that a window that is already on the
+    /// screen is kept (the button hides it; a person who looked for the command wants to be in it). The keyboard goes to
+    /// the floating terminal once it is there.
+    ///
+    /// # Parameters
+    /// - `index`: which quick command (its place in the settings list).
+    /// - `cx`: the view context.
+    // TEST: none; checked in a real window (docs/design.md, "The search panel")
+    pub(super) fn quick_open(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.owns_shown_float(index) {
+            self.quick_clicked(index, cx);
+        }
+        self.focus_pending = true;
+        cx.notify();
+    }
+
+    /// The small picture of a quick command: the program's own picture, a branch for git tools, a folder for file
+    /// managers, a terminal for the rest. Used by the bar's buttons and by the rows of the search panel.
+    ///
+    /// # Parameters
+    /// - `entry`: the command.
+    /// - `side`: the picture's side.
+    /// - `ink`: the colour of the picture.
+    ///
+    /// # Returns
+    /// The picture.
+    pub(super) fn quick_picture(
+        &self,
+        entry: &QuickCommand,
+        side: Pixels,
+        ink: Hsla,
+    ) -> AnyElement {
+        match programs::program_for(entry.program()) {
+            Some(program) => crate::icons::program_icon(program, side, ink),
+            // The two built-in tools have no program picture of their own: the branch (git) and a folder (files).
+            None => match entry.program() {
+                "lazygit" => crate::icons::branch_icon(side, ink),
+                "yazi" => Icon::new(IconName::Folder).size(side).into_any_element(),
+                _ => Icon::new(IconName::SquareTerminal)
+                    .size(side)
+                    .into_any_element(),
+            },
+        }
+    }
+
     /// The left of the terminal bar: one button per quick command, then the edit button. The edit button is only
     /// drawn while the pointer is on the bar (the bar carries the group [`super::terminal_area::TERMINAL_BAR_GROUP`]) or the edit dialog is
     /// open; its place stays reserved, so the bar does not shift when it appears.
@@ -962,8 +1037,6 @@ impl DogrApp {
     /// - `cx`: the view context.
     pub(super) fn quick_bar(&self, can_run: bool, cx: &mut Context<Self>) -> AnyElement {
         let p = &self.palette;
-        // A window that is starting or being made a pane cannot be replaced yet, so no button works meanwhile.
-        let waiting = self.float.as_ref().is_some_and(Float::in_the_way);
         // Built before the edit button: each one borrows the view context for its handlers.
         let buttons: Vec<_> = self
             .settings
@@ -971,11 +1044,14 @@ impl DogrApp {
             .iter()
             .enumerate()
             .map(|(index, entry)| {
-                // The button of a window that exists (hidden, or on the screen) can always be pressed; a new command needs
-                // a pane on a machine that answers.
                 let mark = quick_mark(self.float_here(), &self.hidden, entry);
-                let exists = mark != QuickMark::Idle || self.owns_shown_float(index);
-                self.quick_button(index, entry, !waiting && (exists || can_run), mark, cx)
+                self.quick_button(
+                    index,
+                    entry,
+                    self.quick_usable(index, entry, can_run),
+                    mark,
+                    cx,
+                )
             })
             .collect();
         let edit = div()
@@ -1044,17 +1120,7 @@ impl DogrApp {
             p.dim
         };
         let side = self.ui(QUICK_ICON);
-        let picture = match programs::program_for(entry.program()) {
-            Some(program) => crate::icons::program_icon(program, side, ink),
-            // The two built-in tools have no program picture of their own: the branch (git) and a folder (files).
-            None => match entry.program() {
-                "lazygit" => crate::icons::branch_icon(side, ink),
-                "yazi" => Icon::new(IconName::Folder).size(side).into_any_element(),
-                _ => Icon::new(IconName::SquareTerminal)
-                    .size(side)
-                    .into_any_element(),
-            },
-        };
+        let picture = self.quick_picture(entry, side, ink);
         let name = div()
             .max_w(self.ui(QUICK_NAME_MAX))
             .truncate()
