@@ -1,65 +1,26 @@
-//! The find bar of a pane: Cmd+F (Ctrl+Shift+F elsewhere) in a terminal opens a small bar at its top right corner.
+//! Find in a terminal: the "Find" page of the search panel (Cmd+F, or Ctrl+Shift+F off macOS).
 //!
 //! The search itself runs in the terminal view (`dogr_term::view::TerminalView::find_set` and the others, on
-//! libghostty's search, which also paints the matches); this module owns the bar: the text field, the line that
-//! counts the matches, the buttons, and the keys. What a state of the search says is decided by [`crate::find`].
+//! libghostty's search, which also paints the matches); the page owns what the person sees of it: the text that was
+//! typed (kept per pane), the line that counts the matches, the buttons that step through them and the keys. What a state
+//! of the search says is decided by [`crate::find`]. The panel itself (the field, the pages, the backdrop) is in
+//! `ui/search_area.rs`.
 //!
-//! Behaviour, as in herdr-app: Enter goes to the next match up (older), Shift+Enter to the one down (newer), Esc or the
-//! cross closes the bar and gives the keyboard back to the program. A pane remembers what was typed while its bar is
-//! closed, and the text is searched again when the bar is opened again.
+//! Behaviour, as in herdr-app: Enter (and the Up key) goes to the next match up (older), Shift+Enter (and the Down key)
+//! to the one down (newer), Esc closes the panel, ends the search and gives the keyboard back to the program. A pane
+//! remembers what was typed while the page is closed, and the text is searched again when the page is opened again.
 use super::*;
 use crate::find::{self, FindLabel};
 
-actions!(
-    find,
-    [
-        /// Closes the find bar of the pane that has the keyboard.
-        CloseFind
-    ]
-);
-
-/// Key context of the bar: the Esc binding only works while the bar (its text field) has the keyboard.
-const CONTEXT: &str = "FindBar";
-
-/// The width of the bar at a UI scale of 100 %.
-const BAR_WIDTH: f32 = 300.0;
-
-/// The height of the bar at a UI scale of 100 %.
-const BAR_HEIGHT: f32 = 30.0;
-
-/// The gap between the bar and the top edge of the screen it covers, at a UI scale of 100 %.
-const BAR_TOP: f32 = 6.0;
-
-/// The gap between the bar and the right edge of the screen (room for the scroll bar), at a UI scale of 100 %.
-const BAR_RIGHT: f32 = 18.0;
-
-/// The side of a button of the bar at a UI scale of 100 %.
+/// The side of a button of the page at a UI scale of 100 %.
 const BUTTON_SIDE: f32 = 22.0;
 
-/// Binds Esc for the find bar. Called once at start.
-///
-/// # Parameters
-/// - `cx`: the application.
-pub(super) fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", CloseFind, Some(CONTEXT))]);
-}
-
-/// The find bar of one pane. It stays after it is closed, so that the pane remembers what was typed.
-pub(super) struct FindBar {
-    /// The text field with the words to look for.
-    input: Entity<InputState>,
-    /// Whether the bar is shown (and the search runs).
-    open: bool,
-    /// Listens to the text field (a change, Enter); ends with the bar.
-    _events: Subscription,
-}
-
 impl DogrApp {
-    /// Notes that the pane asked for its find bar (the person pressed the shortcut in its terminal). The bar opens at
-    /// the next frame, when a window is at hand to give the keyboard to its field.
+    /// Notes that a terminal asked for the find page (the person pressed the shortcut in it). The page opens at the
+    /// next frame, when a window is at hand to give the keyboard to the field.
     ///
     /// # Parameters
-    /// - `address`: the pane that asked.
+    /// - `address`: the pane that asked (only used to ask for a frame).
     /// - `cx`: the view context.
     // TEST: none; checked in a real window (docs/design.md, "Find in the terminal")
     pub(super) fn ask_find(&mut self, address: &str, cx: &mut Context<Self>) {
@@ -67,131 +28,139 @@ impl DogrApp {
         cx.notify();
     }
 
-    /// Opens the bar that was asked for, if any. Called at the start of a frame.
+    /// Opens the find page that was asked for, if any. Called at the start of a frame.
     ///
     /// # Parameters
     /// - `window`: the window (the field takes the keyboard).
     /// - `cx`: the view context.
     pub(super) fn open_pending_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(address) = self.find_pending.take() {
-            self.open_find(&address, window, cx);
+        if self.find_pending.take().is_some() {
+            self.open_search(search_area::Page::Find, window, cx);
         }
     }
 
-    /// Opens the find bar of a pane: makes its text field the first time, gives it the keyboard with the old words
-    /// selected (typing replaces them), and searches for them.
+    /// The pane that the find page would search: the one that has the keyboard (a floating window over the shown tab
+    /// first, as for [`DogrApp::chosen_view`]), once its terminal is attached.
+    ///
+    /// # Returns
+    /// The pane's address, or `None` when no terminal is chosen.
+    pub(super) fn find_target(&self) -> Option<String> {
+        let address = match self.float_here() {
+            Some(float) if !float.address.is_empty() => float.address.clone(),
+            _ => self.model.selection.pane.clone()?,
+        };
+        self.panes.contains_key(&address).then_some(address)
+    }
+
+    /// The terminal view of the pane that the find page searches.
     ///
     /// # Parameters
-    /// - `address`: the pane.
+    /// - `cx`: the view context (to read the panel).
+    ///
+    /// # Returns
+    /// The view, or `None` when the panel is not on the find page or the pane is gone.
+    fn find_view(&self, cx: &App) -> Option<Entity<TerminalView>> {
+        let _ = cx;
+        let pane = self.search.as_ref()?.find_pane.as_ref()?;
+        self.panes.get(pane).map(|pane| pane.view.clone())
+    }
+
+    /// Shows the find page: remembers the pane to search, puts the words that were typed for it into the field and
+    /// searches for them. Called with the panel already on the find page.
+    ///
+    /// # Parameters
     /// - `window`: the window.
     /// - `cx`: the view context.
-    // TEST:find::tests[the_label_follows_the_search]; the bar is checked in a real window
-    fn open_find(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(view) = self.panes.get(address).map(|pane| pane.view.clone()) else {
+    pub(super) fn find_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = self.find_target() else {
             return;
         };
-        if !self.finds.contains_key(address) {
-            let input =
-                cx.new(|cx| InputState::new(window, cx).placeholder(t("desktop.find.placeholder")));
-            let pane = address.to_owned();
-            let events =
-                cx.subscribe_in(&input, window, move |this, _, event: &InputEvent, _, cx| {
-                    match event {
-                        InputEvent::Change => this.find_changed(&pane, cx),
-                        // Enter goes on to the next match, Shift+Enter back to the one before.
-                        InputEvent::PressEnter { shift, .. } => this.find_step(&pane, *shift, cx),
-                        _ => {}
-                    }
-                });
-            self.finds.insert(
-                address.to_owned(),
-                FindBar {
-                    input,
-                    open: false,
-                    _events: events,
-                },
-            );
-        }
-        let Some(bar) = self.finds.get_mut(address) else {
+        let words = self.find_words.get(&pane).cloned().unwrap_or_default();
+        let Some(panel) = self.search.as_mut() else {
             return;
         };
-        bar.open = true;
-        let input = bar.input.clone();
-        let words = input.read(cx).value();
-        if !words.is_empty() {
+        panel.find_pane = Some(pane.clone());
+        let input = panel.input.clone();
+        input.update(cx, |state, cx| state.set_value(words.clone(), window, cx));
+        if !words.is_empty()
+            && let Some(view) = self.find_view(cx)
+        {
             view.update(cx, |view, cx| view.find_set(&words, cx));
         }
-        let focus = input.read(cx).focus_handle(cx);
-        window.focus(&focus, cx);
-        input.update(cx, |state, cx| state.select_all(window, cx));
-        // The terminal must not take the keyboard back in this frame.
-        self.focus_pending = false;
-        cx.notify();
+    }
+
+    /// Leaves the find page (another page shows, or the panel closes): remembers the words for the pane and ends its
+    /// search, so that no matches stay painted on the screen.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    pub(super) fn find_leave(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = self.search.as_ref() else {
+            return;
+        };
+        let Some(pane) = panel.find_pane.clone() else {
+            return;
+        };
+        let words = panel.input.read(cx).value().to_string();
+        if words.is_empty() {
+            self.find_words.remove(&pane);
+        } else {
+            self.find_words.insert(pane, words);
+        }
+        if let Some(view) = self.find_view(cx) {
+            view.update(cx, |view, cx| view.find_end(cx));
+        }
     }
 
     /// Searches again after the words in the field changed (the empty field ends the search).
     ///
     /// # Parameters
-    /// - `address`: the pane whose field changed.
     /// - `cx`: the view context.
-    fn find_changed(&mut self, address: &str, cx: &mut Context<Self>) {
-        let Some(bar) = self.finds.get(address).filter(|bar| bar.open) else {
+    pub(super) fn find_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = self.search.as_ref() else {
             return;
         };
-        let words = bar.input.read(cx).value();
-        let Some(view) = self.panes.get(address).map(|pane| pane.view.clone()) else {
-            return;
-        };
-        view.update(cx, |view, cx| {
-            if words.is_empty() {
-                view.find_end(cx);
-            } else {
-                view.find_set(&words, cx);
-            }
-        });
+        let words = panel.input.read(cx).value();
+        if let Some(pane) = panel.find_pane.clone() {
+            self.find_words.insert(pane, words.to_string());
+        }
+        if let Some(view) = self.find_view(cx) {
+            view.update(cx, |view, cx| {
+                if words.is_empty() {
+                    view.find_end(cx);
+                } else {
+                    view.find_set(&words, cx);
+                }
+            });
+        }
         cx.notify();
     }
 
     /// Goes to another match.
     ///
     /// # Parameters
-    /// - `address`: the pane.
     /// - `previous`: `false` for the next match up (older), `true` for the one down (newer).
     /// - `cx`: the view context.
-    fn find_step(&mut self, address: &str, previous: bool, cx: &mut Context<Self>) {
-        if let Some(view) = self.panes.get(address).map(|pane| pane.view.clone()) {
+    pub(super) fn find_step(&mut self, previous: bool, cx: &mut Context<Self>) {
+        if let Some(view) = self.find_view(cx) {
             view.update(cx, |view, cx| view.find_step(previous, cx));
         }
     }
 
-    /// Closes the find bar of a pane: the matches go, the words stay in the field for the next time, and the
-    /// terminal takes the keyboard back.
-    ///
-    /// # Parameters
-    /// - `address`: the pane.
-    /// - `cx`: the view context.
-    fn close_find(&mut self, address: &str, cx: &mut Context<Self>) {
-        if let Some(bar) = self.finds.get_mut(address) {
-            bar.open = false;
-        }
-        if let Some(view) = self.panes.get(address).map(|pane| pane.view.clone()) {
-            view.update(cx, |view, cx| view.find_end(cx));
-        }
-        self.focus_pending = true;
-        cx.notify();
-    }
-
     /// Starts the search again in a terminal that was attached anew (the old view and its search went with the old
-    /// connection), when its bar is open.
+    /// connection), when the find page shows its pane.
     ///
     /// # Parameters
     /// - `address`: the pane that was attached.
     /// - `cx`: the view context.
     pub(super) fn find_again(&mut self, address: &str, cx: &mut Context<Self>) {
-        let Some(bar) = self.finds.get(address).filter(|bar| bar.open) else {
+        let Some(panel) = self.search.as_ref() else {
             return;
         };
-        let words = bar.input.read(cx).value();
+        if panel.page != search_area::Page::Find || panel.find_pane.as_deref() != Some(address) {
+            return;
+        }
+        let words = panel.input.read(cx).value();
         if words.is_empty() {
             return;
         }
@@ -200,9 +169,9 @@ impl DogrApp {
         }
     }
 
-    /// Forgets the find bars of panes that are gone. Called every frame, and does nothing when no bar was ever made.
+    /// Forgets the words of panes that are gone. Called every frame, and does nothing when none was ever kept.
     pub(super) fn prune_finds(&mut self) {
-        if self.finds.is_empty() {
+        if self.find_words.is_empty() {
             return;
         }
         let alive: HashSet<String> = self
@@ -212,21 +181,29 @@ impl DogrApp {
             .map(str::to_owned)
             .chain(self.panes.keys().cloned())
             .collect();
-        self.finds.retain(|address, _| alive.contains(address));
+        self.find_words.retain(|address, _| alive.contains(address));
     }
 
-    /// The find bar of a pane, drawn at the top right corner of its screen; `None` while it is closed.
+    /// What the field row of the find page shows at the right of the text: the count of matches and the two buttons
+    /// that step through them.
     ///
     /// # Parameters
-    /// - `address`: the pane.
     /// - `cx`: the view context.
+    ///
+    /// # Returns
+    /// The row's end.
     // TEST:find::tests[the_label_follows_the_search]
-    pub(super) fn find_bar(&self, address: &str, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let bar = self.finds.get(address).filter(|bar| bar.open)?;
-        let view = self.panes.get(address)?.view.clone();
+    pub(super) fn find_tail(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette.clone();
-        let typed = !bar.input.read(cx).value().is_empty();
-        let label = find::label(typed, view.read(cx).find_progress());
+        let view = self.find_view(cx);
+        let typed = self
+            .search
+            .as_ref()
+            .is_some_and(|panel| !panel.input.read(cx).value().is_empty());
+        let label = match &view {
+            Some(view) => find::label(typed, view.read(cx).find_progress()),
+            None => FindLabel::Empty,
+        };
         let words: SharedString = match label {
             FindLabel::Empty => SharedString::default(),
             FindLabel::Searching(0) => t("desktop.find.searching"),
@@ -236,96 +213,49 @@ impl DogrApp {
             FindLabel::Matches(total) => tf("desktop.find.matches", &[&total]),
         };
         let none = label == FindLabel::NoMatch;
-        let up = self.find_button(address, "up", IconName::ChevronUp, "desktop.find.up", cx);
-        let up = up.on_click({
-            let pane = address.to_owned();
-            cx.listener(move |this, _, _window, cx| {
+        let up = self
+            .find_button("up", IconName::ChevronUp, "desktop.find.up", cx)
+            .on_click(cx.listener(|this, _, _window, cx| {
                 cx.stop_propagation();
-                this.find_step(&pane, false, cx);
-            })
-        });
-        let down = self.find_button(
-            address,
-            "down",
-            IconName::ChevronDown,
-            "desktop.find.down",
-            cx,
-        );
-        let down = down.on_click({
-            let pane = address.to_owned();
-            cx.listener(move |this, _, _window, cx| {
+                this.find_step(false, cx);
+            }));
+        let down = self
+            .find_button("down", IconName::ChevronDown, "desktop.find.down", cx)
+            .on_click(cx.listener(|this, _, _window, cx| {
                 cx.stop_propagation();
-                this.find_step(&pane, true, cx);
-            })
-        });
-        let close = self.find_button(address, "close", IconName::Close, "common.close", cx);
-        let close = close.on_click({
-            let pane = address.to_owned();
-            cx.listener(move |this, _, _window, cx| {
-                cx.stop_propagation();
-                this.close_find(&pane, cx);
-            })
-        });
-        let escape = address.to_owned();
-        Some(
-            h_flex()
-                .id(SharedString::from(format!("find-bar-{address}")))
-                .key_context(CONTEXT)
-                .on_action(cx.listener(move |this, _: &CloseFind, _window, cx| {
-                    this.close_find(&escape, cx);
-                }))
-                .absolute()
-                .top(self.ui(BAR_TOP))
-                .right(self.ui(BAR_RIGHT))
-                .w(self.ui(BAR_WIDTH))
-                .h(self.ui(BAR_HEIGHT))
-                .px_1()
-                .gap_1()
-                .items_center()
-                .rounded_md()
-                .border_1()
-                .border_color(p.border)
-                .bg(p.chrome)
-                // The bar is in front of the screen: a press on it must not select text or reach the program.
-                .occlude()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(Input::new(&bar.input).appearance(false).bordered(false)),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_xs()
-                        .text_color(if none { p.blocked } else { p.muted })
-                        .child(words),
-                )
-                .child(up)
-                .child(down)
-                .child(close),
-        )
+                this.find_step(true, cx);
+            }));
+        h_flex()
+            .gap_1()
+            .items_center()
+            .child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(if none { p.blocked } else { p.muted })
+                    .child(words),
+            )
+            .child(up)
+            .child(down)
+            .into_any_element()
     }
 
-    /// One small button of the find bar, without its click action.
+    /// One small button of the find page, without its click action.
     ///
     /// # Parameters
-    /// - `address`: the pane (part of the button's id).
     /// - `name`: the button's own name (part of its id).
     /// - `icon`: its picture.
     /// - `tip`: the key of the text of its hover hint.
     /// - `cx`: the view context.
     fn find_button(
         &self,
-        address: &str,
         name: &str,
         icon: IconName,
         tip: &str,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = &self.palette;
-        let id = format!("find-{name}-{address}");
+        let id = format!("find-{name}");
         div()
             .id(SharedString::from(id.clone()))
             .size(self.ui(BUTTON_SIDE))

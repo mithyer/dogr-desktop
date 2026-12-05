@@ -553,7 +553,7 @@ fn install_png_decoder() {
 
 pub struct Vt {
     term: GhosttyTerminal,
-    /// Created lazily when a find bar opens; each terminal owns its own search.
+    /// Created lazily when a find page opens; each terminal owns its own search.
     search: Option<GhosttySearch>,
     search_active: bool,
     search_progress: SearchProgress,

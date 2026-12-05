@@ -147,12 +147,12 @@ pub enum PasteNote {
 impl EventEmitter<PasteNote> for TerminalView {}
 
 /// Sent when the person presses the find key (Cmd+F, or Ctrl+Shift+F off macOS) while the terminal has the keyboard:
-/// the app shows its find bar for this terminal and calls [`TerminalView::find_set`].
+/// the app shows its find page for this terminal and calls [`TerminalView::find_set`].
 // TEST:input::tests[shortcuts_follow_the_system]
 pub struct FindRequested;
 impl EventEmitter<FindRequested> for TerminalView {}
 
-/// Sent when what the find bar shows changed: the count of matches grew, the selected match moved or the search
+/// Sent when what the find page shows changed: the count of matches grew, the selected match moved or the search
 /// finished. The app draws the bar's count again.
 pub struct FindChanged;
 impl EventEmitter<FindChanged> for TerminalView {}
@@ -447,7 +447,7 @@ pub struct TerminalView {
     cursor_at: Option<Bounds<Pixels>>,
     /// Frames painted so far.
     painted: u64,
-    /// Whether the app's find bar is open for this terminal (the screen then draws the matches and the search task
+    /// Whether the app's find page is open for this terminal (the screen then draws the matches and the search task
     /// goes on).
     find_open: bool,
     /// A step to the next (`false`) or previous (`true`) match that waits for the search to finish indexing.
@@ -1002,7 +1002,7 @@ impl TerminalView {
     /// search that has not finished indexing keeps the step and takes it as soon as it has.
     ///
     /// # Parameters
-    /// - `previous`: the direction (false = toward older text, as the up arrow of the find bar).
+    /// - `previous`: the direction (false = toward older text, as the up arrow of the find page).
     /// - `cx`: the view context.
     // TEST:vt::tests[terminal_search_matches_case_insensitively_and_wraps_navigation, terminal_search_covers_scrollback_and_its_state_is_per_terminal]; the task and the app's bar are checked in a real window
     pub fn find_step(&mut self, previous: bool, cx: &mut Context<Self>) {

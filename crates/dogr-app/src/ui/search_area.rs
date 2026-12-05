@@ -1,12 +1,15 @@
-//! The search panel: one box at the top middle of the window with a text field and a list under it.
+//! The search panel: one box at the top middle of the window with a text field, a list or a count under it, and pages.
 //!
-//! The first page, "Go to", lists the machines, workspaces, worktrees, named tabs, agents and panes together and puts
-//! the closest match first ([`crate::goto`] decides what is listed and in which order; this module draws it and does
-//! the jump). More pages (commands, find in the terminal) go next to it and are switched with Tab and Shift+Tab.
+//! The pages are switched with Tab and Shift+Tab (or a click on their name):
 //!
-//! Keys, while the panel is open: Up and Down move the cursor, Enter goes to the thing under it, Esc closes the panel
-//! and gives the keyboard back to the terminal. The mouse works too: a click on a row goes there, a click outside the
-//! panel closes it.
+//! - "Go to" lists the machines, workspaces, worktrees, named tabs, agents and panes together and puts the closest
+//!   match first ([`crate::goto`] decides what is listed and in which order; this module draws it and does the jump).
+//! - "Find" searches the screen and the history of the terminal that has the keyboard (the search runs in the terminal
+//!   view; `ui/find_area.rs` owns what the page shows of it).
+//!
+//! Keys, while the panel is open: Up and Down move the cursor (on the find page: to the older or newer match), Enter
+//! goes to the thing under the cursor (on the find page: to the next older match), Esc closes the panel and gives the
+//! keyboard back to the terminal. The mouse works too: a click on a row goes there, a click outside the panel closes it.
 use super::*;
 use crate::goto::{self, Entry, Hit, Kind, Place};
 
@@ -15,6 +18,8 @@ actions!(
     [
         /// Opens the "Go to" page of the search panel.
         OpenGoto,
+        /// Opens the "Find" page of the search panel, on the terminal that has the keyboard.
+        OpenFind,
         /// Closes the search panel.
         CloseSearch,
         /// Moves the cursor of the list one row up.
@@ -46,21 +51,49 @@ const ROW_HEIGHT: f32 = 46.0;
 /// The side of the mark at the left of a row at a UI scale of 100 %.
 const MARK_SIDE: f32 = 20.0;
 
+/// A page of the search panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Page {
+    /// Goes to a machine, workspace, tab, agent or pane.
+    Goto,
+    /// Finds text in the terminal that has the keyboard.
+    Find,
+}
+
+impl Page {
+    /// The key of the text on the page's name chip.
+    fn title_key(self) -> &'static str {
+        match self {
+            Page::Goto => "desktop.search.goto.title",
+            Page::Find => "desktop.search.find.title",
+        }
+    }
+
+    /// The key of the text the empty field shows.
+    fn placeholder_key(self) -> &'static str {
+        match self {
+            Page::Goto => "desktop.search.goto.placeholder",
+            Page::Find => "desktop.find.placeholder",
+        }
+    }
+}
+
 /// Binds the keys of the panel. Called once at start.
 ///
-/// The shortcut that opens "Go to" is Cmd+P on macOS. Elsewhere plain Ctrl+P belongs to the programs in the terminals
-/// (the shell's history, vim), so Ctrl+Shift+O is used there.
+/// The shortcuts that open a page are Cmd+P ("Go to") and Cmd+F (find) on macOS. Elsewhere plain Ctrl+P and Ctrl+F
+/// belong to the programs in the terminals (the shell's history, vim), so Ctrl+Shift+O and Ctrl+Shift+F are used there.
 ///
 /// # Parameters
 /// - `cx`: the application.
 pub(super) fn bind_keys(cx: &mut App) {
-    let open = if cfg!(target_os = "macos") {
-        "cmd-p"
+    let (goto, find) = if cfg!(target_os = "macos") {
+        ("cmd-p", "cmd-f")
     } else {
-        "ctrl-shift-o"
+        ("ctrl-shift-o", "ctrl-shift-f")
     };
     cx.bind_keys([
-        KeyBinding::new(open, OpenGoto, None),
+        KeyBinding::new(goto, OpenGoto, None),
+        KeyBinding::new(find, OpenFind, None),
         KeyBinding::new("escape", CloseSearch, Some(CONTEXT)),
         KeyBinding::new("up", SearchUp, Some(CONTEXT)),
         KeyBinding::new("down", SearchDown, Some(CONTEXT)),
@@ -71,8 +104,14 @@ pub(super) fn bind_keys(cx: &mut App) {
 
 /// The open search panel.
 pub(super) struct SearchPanel {
-    /// The text field the person types in.
-    input: Entity<InputState>,
+    /// The page that shows.
+    pub(super) page: Page,
+    /// The text field the person types in (one field for every page; each page puts its own words into it).
+    pub(super) input: Entity<InputState>,
+    /// The words typed on the "Go to" page, kept while another page shows.
+    goto_text: String,
+    /// The pane that the find page searches (set while it shows).
+    pub(super) find_pane: Option<String>,
     /// Everything that can be gone to, as it was when the panel opened.
     entries: Vec<Entry>,
     /// The words that name each kind of thing in the person's language (typed in front, they put that kind first).
@@ -109,41 +148,37 @@ impl DogrApp {
         goto::entries(&machines)
     }
 
-    /// Opens the "Go to" page: lists everything, puts the keyboard in the text field, and closes any other pop window.
+    /// Opens the panel on a page: lists everything for "Go to" or starts the search for the find page, puts the keyboard
+    /// in the text field, and closes any other pop window. With the panel already open it shows that page instead.
     ///
     /// # Parameters
+    /// - `page`: the page to show.
     /// - `window`: the window (the field takes the keyboard).
     /// - `cx`: the view context.
     // TEST: none; checked in a real window (docs/design.md, "The search panel")
-    pub(super) fn open_goto(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_search(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         // A big picture on show keeps the keyboard.
         if self.preview.is_some() {
             return;
         }
+        // The find page needs a terminal to search.
+        if page == Page::Find && self.find_target().is_none() {
+            return;
+        }
         if self.search.is_some() {
-            // The shortcut again with the panel open: the field takes the keyboard back and its text is selected.
-            if let Some(panel) = &self.search {
-                let input = panel.input.clone();
-                let focus = input.read(cx).focus_handle(cx);
-                window.focus(&focus, cx);
-                input.update(cx, |state, cx| state.select_all(window, cx));
-            }
+            self.search_show(page, window, cx);
             return;
         }
         self.close_pop(cx);
-        let input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(t("desktop.search.goto.placeholder"))
-        });
+        let input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t(Page::Goto.placeholder_key())));
         let events =
             cx.subscribe_in(
                 &input,
                 window,
                 |this, _, event: &InputEvent, _, cx| match event {
                     InputEvent::Change => this.search_changed(cx),
-                    InputEvent::PressEnter { .. } => {
-                        let at = this.search.as_ref().map_or(0, |panel| panel.cursor);
-                        this.search_choose(at, cx);
-                    }
+                    InputEvent::PressEnter { shift, .. } => this.search_enter(*shift, cx),
                     _ => {}
                 },
             );
@@ -153,10 +188,11 @@ impl DogrApp {
             .map(|kind| (*kind, t(kind.label_key()).to_lowercase()))
             .collect();
         let hits = goto::rank(&entries, "", &kind_words);
-        let focus = input.read(cx).focus_handle(cx);
-        window.focus(&focus, cx);
         self.search = Some(SearchPanel {
+            page: Page::Goto,
             input,
+            goto_text: String::new(),
+            find_pane: None,
             entries,
             kind_words,
             hits,
@@ -166,14 +202,116 @@ impl DogrApp {
         });
         // The terminal must not take the keyboard back in this frame.
         self.focus_pending = false;
+        self.search_show(page, window, cx);
+    }
+
+    /// Shows a page of the open panel: remembers the words of the page that goes, changes the hint and the words of
+    /// the field, gives the field the keyboard with its words selected (typing replaces them).
+    ///
+    /// # Parameters
+    /// - `page`: the page to show.
+    /// - `window`: the window.
+    /// - `cx`: the view context.
+    fn search_show(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = self.search.as_ref() else {
+            return;
+        };
+        let input = panel.input.clone();
+        if panel.page != page {
+            // The page that goes: the "Go to" words stay in the panel, the find words with their pane.
+            match panel.page {
+                Page::Goto => {
+                    let words = input.read(cx).value().to_string();
+                    if let Some(panel) = self.search.as_mut() {
+                        panel.goto_text = words;
+                    }
+                }
+                Page::Find => self.find_leave(cx),
+            }
+            if let Some(panel) = self.search.as_mut() {
+                panel.page = page;
+            }
+            input.update(cx, |state, cx| {
+                state.set_placeholder(t(page.placeholder_key()), window, cx)
+            });
+            match page {
+                Page::Goto => {
+                    let words = self
+                        .search
+                        .as_ref()
+                        .map(|panel| panel.goto_text.clone())
+                        .unwrap_or_default();
+                    input.update(cx, |state, cx| state.set_value(words, window, cx));
+                    self.goto_refresh(cx);
+                }
+                Page::Find => self.find_enter(window, cx),
+            }
+        }
+        let focus = input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        input.update(cx, |state, cx| state.select_all(window, cx));
         cx.notify();
     }
 
-    /// The text of the field changed: ranks the things again and puts the cursor on the best one.
+    /// The pages the panel offers now, in the order Tab goes through them.
+    ///
+    /// # Returns
+    /// "Go to" always; "Find" while a terminal has the keyboard.
+    fn search_pages(&self) -> Vec<Page> {
+        let mut pages = vec![Page::Goto];
+        if self.find_target().is_some() {
+            pages.push(Page::Find);
+        }
+        pages
+    }
+
+    /// Shows the next or the previous page (Tab, Shift+Tab), wrapping around.
+    ///
+    /// # Parameters
+    /// - `delta`: `1` for the next page, `-1` for the one before.
+    /// - `window`: the window.
+    /// - `cx`: the view context.
+    fn search_cycle(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(page) = self.search.as_ref().map(|panel| panel.page) else {
+            return;
+        };
+        let pages = self.search_pages();
+        let at = pages.iter().position(|p| *p == page).unwrap_or(0) as isize;
+        let next = pages[(at + delta).rem_euclid(pages.len() as isize) as usize];
+        self.search_show(next, window, cx);
+    }
+
+    /// Enter in the field: goes to the thing under the cursor ("Go to"), or to the next older match, with Shift to the
+    /// next newer one (find).
+    ///
+    /// # Parameters
+    /// - `shift`: whether Shift was held.
+    /// - `cx`: the view context.
+    fn search_enter(&mut self, shift: bool, cx: &mut Context<Self>) {
+        match self.search.as_ref().map(|panel| (panel.page, panel.cursor)) {
+            Some((Page::Goto, cursor)) => self.search_choose(cursor, cx),
+            Some((Page::Find, _)) => self.find_step(shift, cx),
+            None => {}
+        }
+    }
+
+    /// The text of the field changed: the page does its part ("Go to" ranks the things again, find searches again).
     ///
     /// # Parameters
     /// - `cx`: the view context.
     fn search_changed(&mut self, cx: &mut Context<Self>) {
+        match self.search.as_ref().map(|panel| panel.page) {
+            Some(Page::Goto) => self.goto_refresh(cx),
+            Some(Page::Find) => self.find_changed(cx),
+            None => {}
+        }
+    }
+
+    /// Ranks the things of the "Go to" page again for the words in the field and puts the cursor on the best one.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    fn goto_refresh(&mut self, cx: &mut Context<Self>) {
         let Some(panel) = self.search.as_mut() else {
             return;
         };
@@ -184,12 +322,21 @@ impl DogrApp {
         cx.notify();
     }
 
-    /// Moves the cursor, wrapping around at both ends, and scrolls the list so that the cursor shows.
+    /// Moves the cursor, wrapping around at both ends, and scrolls the list so that the cursor shows. On the find page
+    /// it goes to the next older match (up) or the next newer one (down) instead.
     ///
     /// # Parameters
     /// - `delta`: `-1` for one row up, `1` for one row down.
     /// - `cx`: the view context.
     fn search_move(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self
+            .search
+            .as_ref()
+            .is_some_and(|panel| panel.page == Page::Find)
+        {
+            self.find_step(delta > 0, cx);
+            return;
+        }
         let Some(panel) = self.search.as_mut() else {
             return;
         };
@@ -225,6 +372,14 @@ impl DogrApp {
     /// # Parameters
     /// - `cx`: the view context.
     pub(super) fn close_search(&mut self, cx: &mut Context<Self>) {
+        // The find page ends its search and keeps its words for the pane.
+        if self
+            .search
+            .as_ref()
+            .is_some_and(|panel| panel.page == Page::Find)
+        {
+            self.find_leave(cx);
+        }
         if self.search.take().is_some() {
             self.focus_pending = true;
             cx.notify();
@@ -275,52 +430,43 @@ impl DogrApp {
         cx.notify();
     }
 
-    /// The search panel with the dimmed backdrop that closes it when pressed; `None` while it is closed.
+    /// The search panel with the backdrop that closes it when pressed; `None` while it is closed. The "Go to" page dims
+    /// the window behind it and keeps the mouse; the find page leaves the terminal as it is (the matches show through
+    /// and a press or the wheel goes on to the terminal).
     ///
     /// # Parameters
     /// - `cx`: the view context.
     pub(super) fn search_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let panel = self.search.as_ref()?;
         let p = self.palette.clone();
-        let rows: Vec<AnyElement> = panel
-            .hits
-            .iter()
-            .enumerate()
-            .skip(panel.top)
-            .take(VISIBLE_ROWS)
-            .filter_map(|(at, hit)| {
-                let entry = panel.entries.get(hit.index)?;
-                Some(self.search_row(entry, hit, at, at == panel.cursor, cx))
-            })
-            .collect();
-        let empty = panel.hits.is_empty();
-        let list = if empty {
-            div()
-                .p_4()
-                .text_color(p.muted)
-                .child(t("desktop.search.none"))
-                .into_any_element()
-        } else {
-            v_flex().children(rows).into_any_element()
-        };
-        // The one page there is for now, drawn as the selected page of a row of pages.
-        let pages = h_flex().gap_1().px_2().pt_2().child(
-            div()
-                .px_2()
-                .py_0p5()
-                .rounded_md()
-                .text_xs()
-                .bg(p.selected)
-                .text_color(p.foreground)
-                .child(t("desktop.search.goto.title")),
-        );
-        let field = h_flex()
+        let finding = panel.page == Page::Find;
+        // The names of the pages, the one that shows drawn as chosen; a click shows that page.
+        let pages = h_flex()
+            .gap_1()
+            .px_2()
+            .pt_2()
+            .children(self.search_pages().into_iter().map(|page| {
+                let chosen = page == panel.page;
+                let chip = div()
+                    .id(SharedString::from(format!("search-page-{page:?}")))
+                    .px_2()
+                    .py_0p5()
+                    .rounded_md()
+                    .text_xs()
+                    .cursor_pointer()
+                    .text_color(if chosen { p.foreground } else { p.muted })
+                    .hover(|s| s.bg(p.hover))
+                    .child(t(page.title_key()));
+                let chip = if chosen { chip.bg(p.selected) } else { chip };
+                chip.on_click(cx.listener(move |this, _, window, cx| {
+                    this.search_show(page, window, cx);
+                }))
+            }));
+        let mut field = h_flex()
             .gap_2()
             .items_center()
             .px_3()
             .py_1p5()
-            .border_b_1()
-            .border_color(p.border)
             .child(Icon::new(IconName::Search).size_4().text_color(p.muted))
             .child(
                 div()
@@ -328,56 +474,88 @@ impl DogrApp {
                     .min_w_0()
                     .child(Input::new(&panel.input).appearance(false).bordered(false)),
             );
-        let card = v_flex()
-            .id("search-panel")
-            .key_context(CONTEXT)
-            .on_action(cx.listener(|this, _: &CloseSearch, _, cx| this.close_search(cx)))
-            .on_action(cx.listener(|this, _: &SearchUp, _, cx| this.search_move(-1, cx)))
-            .on_action(cx.listener(|this, _: &SearchDown, _, cx| this.search_move(1, cx)))
-            // One page for now: Tab keeps the keyboard in the field instead of moving it away.
-            .on_action(cx.listener(|_, _: &SearchNextPage, _, _| {}))
-            .on_action(cx.listener(|_, _: &SearchPreviousPage, _, _| {}))
-            .w(self.ui(PANEL_WIDTH))
-            .max_w(relative(0.92))
-            .rounded_lg()
-            .border_1()
-            .border_color(p.border)
-            .bg(p.popover)
-            .shadow_lg()
-            .overflow_hidden()
-            // A press inside the panel must not reach the backdrop (which closes it).
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
-                let dy = f32::from(event.delta.pixel_delta(px(16.0)).y);
-                if dy > 0.0 {
-                    this.search_scroll(-1, cx);
-                } else if dy < 0.0 {
-                    this.search_scroll(1, cx);
-                }
-            }))
-            .child(pages)
-            .child(field)
-            .child(list);
-        Some(
-            div()
-                .id("search-backdrop")
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .flex()
-                .justify_center()
-                .items_start()
-                .pt(self.ui(PANEL_TOP))
-                .bg(p.canvas.opacity(0.45))
-                .occlude()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _: &MouseDownEvent, _, cx| this.close_search(cx)),
-                )
-                .child(card)
-                .into_any_element(),
-        )
+        let mut card =
+            v_flex()
+                .id("search-panel")
+                .key_context(CONTEXT)
+                .on_action(cx.listener(|this, _: &CloseSearch, _, cx| this.close_search(cx)))
+                .on_action(cx.listener(|this, _: &SearchUp, _, cx| this.search_move(-1, cx)))
+                .on_action(cx.listener(|this, _: &SearchDown, _, cx| this.search_move(1, cx)))
+                .on_action(cx.listener(|this, _: &SearchNextPage, window, cx| {
+                    this.search_cycle(1, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &SearchPreviousPage, window, cx| {
+                    this.search_cycle(-1, window, cx)
+                }))
+                .w(self.ui(PANEL_WIDTH))
+                .max_w(relative(0.92))
+                .rounded_lg()
+                .border_1()
+                .border_color(p.border)
+                .bg(p.popover)
+                .shadow_lg()
+                .overflow_hidden()
+                // A press inside the panel must not reach the backdrop (which closes it).
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(pages);
+        if finding {
+            // The count of matches and the two buttons that step through them.
+            field = field.child(self.find_tail(cx));
+            card = card.child(field);
+        } else {
+            let rows: Vec<AnyElement> = panel
+                .hits
+                .iter()
+                .enumerate()
+                .skip(panel.top)
+                .take(VISIBLE_ROWS)
+                .filter_map(|(at, hit)| {
+                    let entry = panel.entries.get(hit.index)?;
+                    Some(self.search_row(entry, hit, at, at == panel.cursor, cx))
+                })
+                .collect();
+            let list = if panel.hits.is_empty() {
+                div()
+                    .p_4()
+                    .text_color(p.muted)
+                    .child(t("desktop.search.none"))
+                    .into_any_element()
+            } else {
+                v_flex().children(rows).into_any_element()
+            };
+            card = card
+                .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                    let dy = f32::from(event.delta.pixel_delta(px(16.0)).y);
+                    if dy > 0.0 {
+                        this.search_scroll(-1, cx);
+                    } else if dy < 0.0 {
+                        this.search_scroll(1, cx);
+                    }
+                }))
+                .child(field.border_b_1().border_color(p.border))
+                .child(list);
+        }
+        let backdrop = div()
+            .id("search-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .justify_center()
+            .items_start()
+            .pt(self.ui(PANEL_TOP))
+            // A press outside closes the panel (on the find page it also goes on to the terminal below).
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _, cx| this.close_search(cx)),
+            );
+        let backdrop = if finding {
+            backdrop
+        } else {
+            backdrop.bg(p.canvas.opacity(0.45)).occlude()
+        };
+        Some(backdrop.child(card).into_any_element())
     }
 
     /// One row of the list: the mark, the name (with the letters that matched in the accent colour), the line that says

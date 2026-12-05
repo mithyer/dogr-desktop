@@ -22,7 +22,7 @@ pub enum Shortcut {
     Paste,
     /// Select the whole screen and its history.
     SelectAll,
-    /// Open the find bar of the terminal (the view only says so, the app draws the bar).
+    /// Open the find page for the terminal (the view only says so, the app shows the page).
     Find,
 }
 /// Whether the modifiers are the key that shows links and opens them with a click: Cmd on macOS, Ctrl on the other

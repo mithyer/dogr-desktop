@@ -155,7 +155,6 @@ pub fn bind_keys(cx: &mut App) {
     ]);
     pop_window::bind_keys(cx);
     preview_area::bind_keys(cx);
-    find_area::bind_keys(cx);
     search_area::bind_keys(cx);
     // Tab, Shift+Tab and Ctrl+C belong to the program in a terminal, not to the toolkit's focus movement.
     dogr_term::view::bind_keys(cx);
@@ -221,7 +220,7 @@ struct PaneTerminal {
     _paste: Subscription,
     /// Listens for the find shortcut pressed in the terminal (ends with the pane).
     _find_asked: Subscription,
-    /// Listens for a change of the terminal's search (a match found, one chosen), to draw the bar's count again.
+    /// Listens for a change of the terminal's search (a match found, one chosen), to draw the find page's count again.
     _find_changed: Subscription,
 }
 
@@ -415,11 +414,11 @@ pub struct DogrApp {
     /// The panes whose terminal the core keeps at another size than this window's grid, and for how long
     /// (see `size_note.rs`): another window was active last and set the size. Filled once per frame.
     size_notes: SizeNotes,
-    /// The find bar of each pane that has had one (open or closed: a closed one keeps the words), by pane address.
-    finds: HashMap<String, find_area::FindBar>,
+    /// The words typed on the find page for each pane, kept while the page is closed, by pane address.
+    find_words: HashMap<String, String>,
     /// The search panel while it is open (see `ui/search_area.rs`).
     search: Option<search_area::SearchPanel>,
-    /// The pane that asked for its find bar and has not got it yet (opened at the next frame, which has a window).
+    /// The pane that asked for the find page and has not got it yet (opened at the next frame, which has a window).
     find_pending: Option<String>,
     /// When the next look at `size_notes` is due and the wait that makes it: a difference shows its note only after
     /// it has lasted a while, and nothing else would draw the window then. Dropping it cancels the wait.
@@ -660,7 +659,7 @@ impl DogrApp {
             note: None,
             note_task: None,
             size_notes: SizeNotes::default(),
-            finds: HashMap::new(),
+            find_words: HashMap::new(),
             search: None,
             find_pending: None,
             size_wake: None,
@@ -999,7 +998,7 @@ impl DogrApp {
         let pasted = cx.subscribe(&view, move |this, _, note: &PasteNote, cx| {
             this.show_paste_note(&pane, *note, cx);
         });
-        // The find shortcut: the pane's bar opens at the next frame (it needs a window to take the keyboard).
+        // The find shortcut: the find page opens at the next frame (it needs a window to take the keyboard).
         let pane = address.clone();
         let find_asked = cx.subscribe(&view, move |this, _, _: &FindRequested, cx| {
             this.ask_find(&pane, cx);
@@ -1044,7 +1043,7 @@ impl DogrApp {
                 _find_changed: find_changed,
             },
         );
-        // A terminal attached anew (a lost connection came back) has no search yet: an open bar starts it again.
+        // A terminal attached anew (a lost connection came back) has no search yet: an open find page starts it again.
         self.find_again(&address, cx);
         self.focus_pending = true;
         cx.notify();
@@ -2646,7 +2645,7 @@ impl Render for DogrApp {
             window.focus(&self.pop_focus, cx);
             self.pop_focus_pending = false;
         }
-        // A find bar that was asked for opens now, and its field takes the keyboard (so the terminal must not).
+        // A find page that was asked for opens now, and its field takes the keyboard (so the terminal must not).
         self.open_pending_find(window, cx);
         self.prune_finds();
         if self.focus_pending
@@ -2768,7 +2767,10 @@ impl Render for DogrApp {
                 this.open_settings(anchor, window, cx);
             }))
             .on_action(cx.listener(|this, _: &search_area::OpenGoto, window, cx| {
-                this.open_goto(window, cx);
+                this.open_search(search_area::Page::Goto, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &search_area::OpenFind, window, cx| {
+                this.open_search(search_area::Page::Find, window, cx);
             }))
             .on_action(cx.listener(|this, _: &FontLarger, window, cx| {
                 this.set_font_size(this.settings.font_size + 1.0, cx);

@@ -1,11 +1,11 @@
-//! What the find bar of a terminal says about its search.
+//! What the find page of the search panel says about a terminal's search.
 //!
 //! The search itself runs in the terminal view (`dogr_term::view::TerminalView::find_set` and the others, on
-//! libghostty's search); the bar of a pane shows one short line about it: nothing typed yet, still counting, no match,
+//! libghostty's search); the find page shows one short line about it: nothing typed yet, still counting, no match,
 //! which match of how many. This module holds that decision as plain data with no window, so the words can be tested.
 use dogr_term::vt::SearchProgress;
 
-/// The line the find bar shows at the right of its text field.
+/// The line the find page shows at the right of its text field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FindLabel {
     /// Nothing is typed, so there is nothing to say.

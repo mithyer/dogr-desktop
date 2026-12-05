@@ -1533,7 +1533,6 @@ impl DogrApp {
                         .relative()
                         .child(screen)
                         .children(copied)
-                        .children(self.find_bar(address, cx))
                         .children(size_note)
                         .children(terminal.and_then(|terminal| terminal.problem.clone()).map(
                             |problem| {
