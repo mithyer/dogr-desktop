@@ -158,14 +158,18 @@ The reserved Collie JS core and pane page are not built or committed here.
 13. **Public desktop releases are built by GitHub and published with `tools/desktop-publish.py --github`, never by hand.**
     The Windows x64 preview target is `windows-x86_64`. It may be selected alone or alongside the macOS targets.
     Windows builds natively on `windows-2022`; its unsigned portable ZIP has no installer or automatic update feed.
-    A selection containing Windows can only publish with `prerelease: true` and `latest: false`. Omit `--publish`
-    to build private test artifacts only. Keep the registered workflow filename `.github/workflows/macos-publish.yml`.
+    The Windows release is always a GitHub pre-release and never "latest", whatever `publish.prerelease` says (that
+    setting decides only about the macOS targets), so one run can publish macOS stable and Windows as a preview. Windows
+    has no update file; its release instead writes `download/windows-x86_64.json` in the public repository, which only
+    the web site reads. Omit `--publish` to build private test artifacts only. Keep the registered workflow filename `.github/workflows/macos-publish.yml`.
     When the owner asks to publish the macOS app ("publish", "release to GitHub"), run this from the worktree whose branch is to be
     published:
 
     ```text
     python3 tools/desktop-publish.py package --github --publish --architecture macos-arm64,macos-x86_64
     ```
+
+    Add `windows-x86_64` to `--architecture` when the owner wants Windows in the same run (tags `<base>-windows-x86_64`).
 
     - **What it does.** It builds nothing locally and sends no credentials. It dispatches
       `.github/workflows/macos-publish.yml` in the private source repository: one `macos-26` job per architecture builds a
@@ -187,7 +191,8 @@ The reserved Collie JS core and pane page are not built or committed here.
       file. A stable release (`false`) also writes `update/<target>.json` in the public repository, which is what makes
       the apps' update check offer it (`docs/design.md`, "Looking for a newer Dogr"); its version must be higher than
       the one already in that file. When the request does not say which one is wanted, ask; never edit the
-      configuration unasked. `latest` stays `false`, because the two architectures are separate releases.
+      configuration unasked (a one-off settings file given with `--config` is fine when the owner asks for a stable release
+      while the shared one says `true`). `latest` stays `false`, because the architectures are separate releases.
     - **After it starts** it prints `GitHub build started: <run URL>`. Tell the owner and give the URL, then return: do
       not wait for or poll the run (the same as rule 12). For an explicit status request use
       `gh run view <id> -R mithyer/dogr-desktop`. If the script says "dispatch was not confirmed", look at the Actions

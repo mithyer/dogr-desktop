@@ -42,7 +42,9 @@ The test artifacts expire after seven days; the private probe branch may be remo
 [Windows feasibility without a local Windows machine](windows-port.md) records the source inspection and the proposed
 verification gates. The [private Windows probe](https://github.com/mithyer/dogr-desktop/actions/runs/47484040788)
 built the x64 GUI executable natively and checked its embedded icon. The port now lives in the desktop sources.
-The aggregate publisher, `tools/desktop-publish.py`, adds `windows-x86_64` as an unsigned portable preview only.
+The aggregate publisher, `tools/desktop-publish.py`, adds `windows-x86_64` as an unsigned portable package that is
+always published as a GitHub pre-release (never latest); one run may publish macOS stable and Windows as a preview, and
+the Windows release writes a `download/windows-x86_64.json` pointer for the web site (not an update feed; 2026-12-05).
 The Windows job checks the icon, tests and builds with MSVC, then packages the executable with the locked notices and
 build information. Both verification passes check the executable format and embedded version, full commit and release
 profile without launching it. The reviewed Windows graph adds 40 crate versions. No stable Windows release,

@@ -46,17 +46,133 @@ class PublishTests(unittest.TestCase):
         mac.assert_not_called()
         release.assert_not_called()
 
-    # TEST:tools/desktop-publish.py[check_publish_selection,publish_targets,publish_feeds]
-    def test_windows_stable_release_is_rejected_before_publication(self):
-        """A stable mixed selection must not publish its macOS part or write a Windows feed."""
+    # TEST:tools/desktop-publish.py[check_publish_selection,publish_targets]
+    def test_windows_is_never_the_latest_release(self):
+        """The unsigned Windows package may not be marked latest, whatever else is selected."""
         targets = ["macos-arm64", "windows-x86_64"]
-        stable = {"prerelease": False, "latest": False}
+        asked_latest = {"prerelease": False, "latest": True}
         with mock.patch.object(publish, "publish") as release:
-            with self.assertRaisesRegex(ValueError, "only be published as previews"):
-                publish.publish_targets(stable, Path("out"), "0.2.0", "a" * 40, targets, "test", True)
-            with self.assertRaisesRegex(ValueError, "no update file"):
-                publish.publish_feeds(stable, Path("out"), "0.2.0", "a" * 40, targets, "test", True)
+            with self.assertRaisesRegex(ValueError, "cannot be marked latest"):
+                publish.publish_targets(asked_latest, Path("out"), "0.2.0", "a" * 40, targets, "test", True)
             release.assert_not_called()
+        # Stable settings are fine with Windows: only the macOS targets are stable then (next test).
+        publish.check_publish_selection({"prerelease": False, "latest": False}, targets)
+        publish.check_publish_selection({"prerelease": True, "latest": False}, targets)
+
+    # TEST:tools/desktop-publish.py[release_is_preview,writes_small_file,publish_targets,publish_feed,publish_staged,feed_document]
+    def test_windows_is_always_a_pre_release_and_gets_a_download_file(self):
+        """One run can make macOS stable and Windows a preview; Windows gets a download file, not an update file."""
+        windows = "windows-x86_64"
+        base = {"repository": "owner/releases", "target_branch": "main", "team_id": "ABCDEFGHIJ", "latest": False}
+        stable, preview = {**base, "prerelease": False}, {**base, "prerelease": True}
+        self.assertEqual([publish.release_is_preview(stable, t) for t in ("macos-arm64", windows)], [False, True])
+        self.assertTrue(publish.release_is_preview(preview, "macos-arm64"))
+        self.assertEqual([publish.writes_small_file(stable, t) for t in ("macos-x86_64", windows)], [True, True])
+        self.assertEqual([publish.writes_small_file(preview, t) for t in ("macos-x86_64", windows)], [False, True])
+        self.assertEqual((publish.small_file_folder(windows), publish.small_file_folder("macos-arm64")),
+                         ("download", "update"))
+
+        # A mixed run: the stable macOS releases write update files, Windows writes its download file, and every
+        # file's version is checked before the first release is public.
+        targets = ["macos-arm64", "macos-x86_64", windows]
+        events = []
+
+        def run(config, existing=None):
+            """Publish the three targets with every outside step replaced by a recorder.
+
+            `existing` maps a target to the small file already in the public repository.
+            """
+            events.clear()
+
+            def fake_read(_config, target):
+                """Record a read of a small file and answer with the given current document."""
+                events.append(("read", target))
+                return (existing or {}).get(target), "s"
+
+            with (mock.patch.object(publish, "verify_targets"),
+                  mock.patch.object(publish, "read_feed", side_effect=fake_read),
+                  mock.patch.object(publish, "publish", side_effect=lambda _c, _p, _v, _s, tag, _a: tag),
+                  mock.patch.object(publish, "publish_feed", side_effect=lambda _c, t, *_a: events.append(("file", t)))):
+                publish.publish_targets(config, Path("/tmp/out"), "1.0.0", "a" * 40, targets, "v1", True)
+
+        run(stable)
+        self.assertEqual(events, [("read", "macos-arm64"), ("read", "macos-x86_64"), ("read", windows),
+                                  ("file", "macos-arm64"), ("file", "macos-x86_64"), ("file", windows)])
+        # With preview settings only Windows keeps a file.
+        run(preview)
+        self.assertEqual(events, [("read", windows), ("file", windows)])
+        # An old Windows download file that is not older stops everything before any release is public.
+        with self.assertRaisesRegex(ValueError, "download file of windows-x86_64 already offers"):
+            run(stable, existing={windows: {"version": "1.0.0"}})
+        self.assertNotIn(("file", "macos-arm64"), events)
+
+        # The Windows release is a GitHub pre-release even with stable settings, and never the latest.
+        with tempfile.TemporaryDirectory(prefix="dogr-publish-test-") as temp:
+            root = Path(temp)
+            name = publish.windows_package.asset_name("1.0.0", "a" * 40)
+            files = [root / name, root / "SHA256SUMS"]
+            for item in files:
+                item.write_text(item.name, encoding="utf-8")
+            (root / "release-notes.md").write_text("test notes", encoding="utf-8")
+            calls, created, uploaded = [], [], {}
+
+            def fake_gh(*args):
+                """Record a fake GitHub operation; the release is shown as a draft until the edit."""
+                calls.append(args[2])
+                if args[2] == "create":
+                    created.extend(args)
+                    for path in args[4:6]:
+                        uploaded[Path(path).name] = Path(path).read_bytes()
+                if args[2] == "view":
+                    return json.dumps({"tagName": "v1", "isDraft": "edit" not in calls, "isPrerelease": True,
+                                       "assets": [{"name": item.name} for item in files]})
+                if args[2] == "download":
+                    for file_name, content in uploaded.items():
+                        (Path(args[args.index("--dir") + 1]) / file_name).write_bytes(content)
+                return ""
+
+            with (mock.patch.dict(os.environ, {"GH_TOKEN": "not-a-real-token"}, clear=True),
+                  mock.patch.object(publish, "verify_assets", side_effect=lambda _c, path, _v, _s, _a: [path / f.name for f in files]),
+                  mock.patch.object(publish.signed, "run", side_effect=fake_gh)):
+                self.assertEqual(publish.publish_staged(stable, root, "1.0.0", "a" * 40, "v1", windows), "v1")
+            self.assertIn("--prerelease", created)
+            self.assertIn("--latest=false", created)
+            self.assertEqual(calls, ["create", "view", "download", "edit", "view"])
+
+            # Its download file names only the ZIP, lives in `download/`, and needs a public pre-release.
+            (root / name).write_bytes(b"zip")
+
+            def view(**changes):
+                """The answer of `gh release view` for the good Windows release, with some fields changed."""
+                data = {"tagName": "v1", "isDraft": False, "isPrerelease": True, "assets": [{"name": name}]}
+                return json.dumps({**data, **changes})
+
+            def write(config, answer, target=windows):
+                """Run publish_feed against a pretend GitHub and return the mocked write."""
+                with (mock.patch.object(publish.signed, "run", return_value=answer),
+                      mock.patch.object(publish, "read_feed", return_value=(None, None)),
+                      mock.patch.object(publish, "github_api") as api):
+                    try:
+                        publish.publish_feed(config, target, "1.0.0", "a" * 40, "v1", root, "2026-12-05T10:00:00Z")
+                    finally:
+                        self.last_api = api
+                return self.last_api
+
+            method, endpoint, payload = write(stable, view()).call_args.args
+            self.assertEqual((method, endpoint), ("PUT", "repos/owner/releases/contents/download/windows-x86_64.json"))
+            document = json.loads(base64.b64decode(payload["content"]))
+            self.assertEqual((document["target"], document["version"], document["tag"]), (windows, "1.0.0", "v1"))
+            self.assertEqual(document["zip"]["name"], name)
+            self.assertNotIn("dmg", document)
+            # Preview settings write the same file; a draft, a stable-marked release or a missing ZIP writes nothing.
+            write(preview, view())
+            for answer in (view(isDraft=True), view(isPrerelease=False), view(assets=[]), view(tagName="other")):
+                with self.subTest(answer=answer), self.assertRaises(ValueError):
+                    write(stable, answer)
+                self.last_api.assert_not_called()
+            # A macOS preview still never writes an update file.
+            with self.assertRaisesRegex(ValueError, "only for a stable release"):
+                write(preview, view(), "macos-arm64")
 
     # TEST:tools/desktop-publish.py[load_config]
     def test_config_rejects_secret_fields(self):
@@ -573,6 +689,14 @@ class PublishTests(unittest.TestCase):
               mock.patch.object(publish, "publish_feeds") as feeds):
             self.assertEqual(publish.main(), 0)
         feeds.assert_called_once_with({}, Path("/tmp/out"), "1.0.0", "a" * 40, ["macos-arm64"], "v1-macos-arm64", True)
+        # Windows takes part in the recovery too: its download file is written whatever the macOS settings are.
+        with (mock.patch.object(publish, "verify_targets"), mock.patch.object(publish, "publish_feed") as write):
+            publish.publish_feeds({"prerelease": True}, Path("/tmp/out"), "1.0.0", "a" * 40,
+                                  ["windows-x86_64"], "v1", False)
+            self.assertEqual(write.call_args.args[1:5], ("windows-x86_64", "1.0.0", "a" * 40, "v1"))
+            with self.assertRaises(ValueError):
+                publish.publish_feeds({"prerelease": True}, Path("/tmp/out"), "1.0.0", "a" * 40,
+                                      ["macos-arm64", "windows-x86_64"], "v1", True)
         # The tag is required: without it nothing is written.
         with (mock.patch.object(sys, "argv", command[:-2]), mock.patch.object(publish, "load_config", return_value={}),
               mock.patch.object(publish, "publish_feeds") as feeds):

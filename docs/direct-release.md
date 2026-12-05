@@ -152,10 +152,14 @@ portable ZIP contains `Dogr.exe`, `build-info.json` and `Third-Party-Notices.htm
 Microsoft Visual C++ x64 Redistributable. For a local build, use the same target with `--app path/to/dogr-app.exe`,
 `--output`, `--version` and `--commit`. The executable must already contain the matching release identity.
 
-Without `--publish`, no GitHub Release is created; private artifacts expire in seven days. A selection including
-Windows may be published only as a preview (`prerelease: true`, `latest: false`), with no Windows update file.
-Stable macOS releases remain independent: select just the macOS targets. To discard a local preview, remove its
-output directory; the packager does not install or run the executable.
+Without `--publish`, no GitHub Release is created; private artifacts expire in seven days. The Windows release is
+always a GitHub pre-release and is never marked latest (the ZIP is unsigned, with no installer or updater), whatever
+`prerelease` says; that setting then decides only about the macOS targets. One run can therefore publish the macOS
+releases as stable and Windows as a preview (decision of 2026-12-05). Windows has no update feed. After its release is
+public, the publisher writes `download/windows-x86_64.json` (schema 1: version, tag, commit, and the ZIP's name, size
+and SHA-256) in the public repository. Only the web site reads it, to send the Windows download button to the newest ZIP;
+the app does not. The version in it must be higher than the one already there, like an update file. To discard a local
+preview, remove its output directory; the packager does not install or run the executable.
 
 ### Build on GitHub Actions
 
