@@ -429,6 +429,8 @@ pub struct TerminalView {
     /// Copy a mouse selection to the clipboard as soon as the button is released (on by default, as in herdr-app; the
     /// app shows a short "Copied" note when it happens).
     pub copy_on_select: bool,
+    /// Treat plain Ctrl+V as a paste rather than a program key; off unless the app opts in on a non-Mac platform.
+    pub ctrl_v_pastes: bool,
     /// The part of a scroll step left over between wheel and touchpad events.
     scrolled: Point<f32>,
     /// Mouse buttons that went down in this view and are still down.
@@ -519,6 +521,7 @@ impl TerminalView {
             compress_supported: true,
             scroll_speed: 1.0,
             copy_on_select: true,
+            ctrl_v_pastes: false,
             scrolled: Point::default(),
             buttons_down: Vec::new(),
             selecting: false,
@@ -1156,7 +1159,7 @@ impl TerminalView {
     /// A key press: a command (copy, paste, select all), or the bytes the program should get.
     fn key_down(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
-        if let Some(command) = shortcut(k, cfg!(target_os = "macos")) {
+        if let Some(command) = shortcut(k, cfg!(target_os = "macos"), self.ctrl_v_pastes) {
             match command {
                 Shortcut::Copy => {
                     self.copy(cx);
@@ -1172,8 +1175,8 @@ impl TerminalView {
         if k.modifiers.platform {
             return;
         }
-        // Ctrl+V asks a program to read the clipboard itself. A program on another machine reads that machine's
-        // clipboard, not this one, so a picture on this one goes there as a file and its path is pasted instead.
+        // If Ctrl+V is not a paste shortcut, an app may use the key to read its own machine's clipboard. Preserve
+        // the remote picture exception: send a local clipboard picture as a file and paste its path instead.
         if k.key == "v"
             && k.modifiers.control
             && !k.modifiers.shift

@@ -15,8 +15,8 @@ use crate::notify::{self, Field, Rules};
 use crate::palette::Palette;
 use crate::session::{CoreUpdate, CoreVersions, Upgrade, can_update};
 use crate::settings::{
-    DEFAULT_SESSION, MAX_FONT_SIZE, MAX_UI_SCALE, MIN_FONT_SIZE, MIN_UI_SCALE, SYSTEM_LANGUAGE,
-    SessionKind, Settings, UI_SCALE_STEP, clean_session_name,
+    DEFAULT_SESSION, HAS_CTRL_V_PASTE_SWITCH, MAX_FONT_SIZE, MAX_UI_SCALE, MIN_FONT_SIZE,
+    MIN_UI_SCALE, SYSTEM_LANGUAGE, SessionKind, Settings, UI_SCALE_STEP, clean_session_name,
 };
 use crate::theme_picker::{ThemePicker, ThemePickerEvent};
 use dogr_theme::catalog::Problem;
@@ -40,6 +40,8 @@ pub enum SettingsEvent {
     Language(String),
     /// The person asked for another terminal text size, in points.
     FontSize(f32),
+    /// The person changed whether plain Ctrl+V pastes in Windows terminals.
+    CtrlVPastes(bool),
     /// The person asked for another interface scale, in percent.
     UiScale(u32),
     /// The person changed the notification rules (the whole new set; the window keeps it tidy and saves it).
@@ -1155,6 +1157,20 @@ impl Render for SettingsPanel {
             .child(language)
             .child(ui_scale)
             .child(text_size)
+            // The saved choice follows the person across platforms, but only Windows offers the switch.
+            .children(HAS_CTRL_V_PASTE_SWITCH.then(|| {
+                v_flex()
+                    .gap_2()
+                    .child(
+                        Switch::new("ctrl-v-pastes")
+                            .checked(state.settings.ctrl_v_pastes)
+                            .label(t("desktop.settings.ctrlV.label"))
+                            .on_click(cx.listener(|_, checked: &bool, _, cx| {
+                                cx.emit(SettingsEvent::CtrlVPastes(*checked));
+                            })),
+                    )
+                    .child(self.hint(t("desktop.settings.ctrlV.hint")))
+            }))
             .child(notifications)
             .child(session)
             .children(updates)

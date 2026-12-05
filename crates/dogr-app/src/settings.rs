@@ -21,6 +21,9 @@ pub const MAX_FONT_SIZE: f32 = 32.0;
 /// The terminal text size when the person has not chosen one (the same as herdr-app's default).
 pub const DEFAULT_FONT_SIZE: f32 = 14.0;
 
+/// Offer plain Ctrl+V as a paste shortcut on Windows, where users expect it. The other app bindings stay unchanged.
+pub(crate) const HAS_CTRL_V_PASTE_SWITCH: bool = cfg!(target_os = "windows");
+
 /// The smallest interface scale, in percent (the same range as the iOS app's text size setting).
 pub const MIN_UI_SCALE: u32 = 80;
 
@@ -118,6 +121,11 @@ pub struct Settings {
     /// The terminal text size in points, between [`MIN_FONT_SIZE`] and [`MAX_FONT_SIZE`].
     #[serde(rename = "fontSize")]
     pub font_size: f32,
+    /// Whether plain Ctrl+V pastes in Windows terminals. Kept on other platforms so the choice travels with the file.
+    /// A file from before the switch has no key and gets the struct's default (`true`).
+    // TEST:settings::tests[an_old_file_pastes_on_ctrl_v_by_default, save_then_load_gives_the_same_settings]
+    #[serde(rename = "ctrlVPastes")]
+    pub ctrl_v_pastes: bool,
     /// The scale of the interface text (and of the boxes that hold it) around the terminal, in percent: a multiple of
     /// [`UI_SCALE_STEP`] from [`MIN_UI_SCALE`] to [`MAX_UI_SCALE`]. The terminal text has its own size above.
     #[serde(rename = "uiScale")]
@@ -169,6 +177,7 @@ impl Default for Settings {
             theme: dogr_theme::DEFAULT_NAME.to_owned(),
             language: SYSTEM_LANGUAGE.to_owned(),
             font_size: DEFAULT_FONT_SIZE,
+            ctrl_v_pastes: true,
             ui_scale: DEFAULT_UI_SCALE,
             session: SessionKind::Own,
             session_name: DEFAULT_SESSION.to_owned(),
@@ -415,6 +424,16 @@ mod tests {
         assert_eq!(d.session_name, DEFAULT_SESSION);
     }
 
+    /// Old settings files enable the new shortcut, while an explicit opt-out is honored.
+    #[test]
+    fn an_old_file_pastes_on_ctrl_v_by_default() {
+        let scratch = Scratch::new("ctrl-v-paste");
+        std::fs::write(scratch.0.join(FILE), r#"{ "fontSize": 14 }"#).unwrap();
+        assert!(Settings::load(&scratch.0).settings.ctrl_v_pastes);
+        std::fs::write(scratch.0.join(FILE), r#"{ "ctrlVPastes": false }"#).unwrap();
+        assert!(!Settings::load(&scratch.0).settings.ctrl_v_pastes);
+    }
+
     // TEST:settings[an_old_file_checks_for_updates_until_the_person_says_no]
     #[test]
     fn an_old_file_checks_for_updates_until_the_person_says_no() {
@@ -487,6 +506,7 @@ mod tests {
             theme: "Dracula".to_owned(),
             language: "zh-TW".to_owned(),
             font_size: 17.0,
+            ctrl_v_pastes: false,
             ui_scale: 120,
             session: SessionKind::Temporary,
             session_name: "work".to_owned(),
