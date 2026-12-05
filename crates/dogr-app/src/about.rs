@@ -1,12 +1,12 @@
 //! The version of the app and the commit it was built from, for the line at the bottom of the settings page.
 //!
-//! The version comes from `crates/dogr-app/Cargo.toml` (Cargo needs three numbers, `0.2.0` or `0.2.1`; a zero patch number is left out, so people see `0.2` or
-//! `0.2.1`, like the iOS app's `0.2`). The commit is written by `build.rs` as the first six characters of the git commit, with a `+` when
+//! The version comes from `crates/dogr-app/Cargo.toml` (Cargo needs three numbers, `0.2.0` or `0.2.2`; a zero patch number is left out, so people see `0.2` or
+//! `0.2.2`, like the iOS app's `0.2`). The commit is written by `build.rs` as the first six characters of the git commit, with a `+` when
 //! the working tree had uncommitted changes, the same label the iOS app shows (`Dogr 0.2 (6d13a0)`). This module is plain
 //! data and text (no GPUI): it is tested on its own.
 // TEST:about::tests (this file)
 
-/// The version of this build as Cargo knows it, for example `0.2.1`.
+/// The version of this build as Cargo knows it, for example `0.2.2`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The commit label `build.rs` found (`DOGR_GIT_COMMIT`), exactly as written; `None` when the build was made without git.
