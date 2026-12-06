@@ -161,6 +161,9 @@ and SHA-256) in the public repository. Only the web site reads it, to send the W
 the app does not. The version in it must be higher than the one already there, like an update file. To discard a local
 preview, remove its output directory; the packager does not install or run the executable.
 
+For the mb17 Windows VM build and release procedure, see the [parent wiki runbook](https://github.com/mithyer/herdogr/blob/feature/ios-v0.8/dogr-desktop-windows-release.md)
+(`dogr-desktop-windows-release.md` in a local checkout of the parent repository).
+
 ### Local macOS release when Actions cannot run (2026-12-05)
 
 The source repository is private, so its Actions minutes are limited (the free plan gives 2000 a month, counted ten
@@ -179,10 +182,7 @@ the owner's Mac, with the same tools and the same checks as the GitHub run. Wind
 If a publication stops after the first architecture, the second release stays a draft with its files uploaded. Compare
 the draft's files with the local ones (`gh release download`, then `shasum -a 256`), make it public with `gh release
 edit <tag> --draft=false --latest=false`, and write its update file with `desktop-publish.py feed --architecture
-macos-x86_64 --tag <tag> ...`. The publisher cannot resume a half-finished release by itself. Windows 0.2.2 is still
-unpublished; it needs a Windows build (Actions, or a Windows computer) and the notices problem of the 0.2.1 run (the
-Windows dependency graph lists `core_detect`, `vswhom`, `vswhom-sys` and a newer `winreg` that the reviewed inventory
-does not) must be fixed first.
+macos-x86_64 --tag <tag> ...`. The publisher cannot resume a half-finished release by itself.
 
 ### Build on GitHub Actions
 
