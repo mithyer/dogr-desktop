@@ -172,8 +172,14 @@ repository is private, so its Actions minutes are limited (the free plan gives 2
 times for macOS and twice for Windows). On 2026-12-05 a run stopped at once with "recent account payments have failed
 or your spending limit needs to be increased". Version 0.2.2 was therefore built, signed, notarized and published from
 the owner's Mac, with the same tools and the same checks as the GitHub run. The 0.2.3 release followed this path
-from `7f7b988c100a`: both macOS packages and their stable update files were verified after publication. Windows cannot
-be built this way.
+from `7f7b988c100a`: both macOS packages and their stable update files were verified after publication. Both 0.2.4
+stable feeds were later verified at `33ce90c72d4889e246b5f3703e6313525c7eea17`. Windows cannot be built on this Mac:
+its local route uses the existing mb17 Windows x64 VM, the pinned SSH host key and the native offline tools on
+`E:\DogrBuild`. The operational recipe is the parent wiki's `dogr-desktop-windows-release` page; keep new source
+bundles and outputs separate from 0.2.2, check the exact commit and Ghostty revision, and hold the existing native
+build lock before reusing its clean workspace. The 0.2.5 lockfile changes only Dogr's own version from the verified
+Windows 0.2.2 dependency set, so the offline dependency snapshot does not need to change. All three 0.2.5 targets
+must pass package verification before any is published; macOS is stable and Windows remains a preview.
 
 Write optional short update text in `distribution/update-summaries/<version>.json`, separately from the full GitHub
 release notes. Use the app's language codes (English `en` is required) and no more than 120 Unicode characters on

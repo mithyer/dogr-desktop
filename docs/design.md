@@ -1044,6 +1044,13 @@ The owner asked for three changes in the Machines and Spaces columns, then refin
 | Tests | `cargo test -p dogr-app app_update` (feed parse, version order, decisions, the `curl` fetch from a `file://` address); `settings::tests[an_old_file_checks_for_updates_until_the_person_says_no]`; `settings_panel::tests[the_update_section_says_what_the_look_found]`; `app_update::tests[the_whats_new_page_is_named_by_language]`; `python3 tools/test-desktop-publish.py` (feed document, order check, stable-only rule, recovery operation). |
 | Checked in a real window | 2026-12-04, scratch run with `DOGR_UPDATE_FEED` pointing at files: the gear dot, the section with a newer version, with the same version ("up to date"), with a damaged file and with a missing file. The browser opening was not tried. |
 
+The 0.2.5 release uses `distribution/update-summaries/0.2.5.json` in all twelve languages, describing the stacked
+idle dots, reduced repeated details and branch information shown on hover. Before packaging, the merged source
+passed Cargo format and Clippy checks and the workspace tests (771 passed, 10 ignored), plus the publisher,
+notarization, Windows packaging and third-party notice tests. Local packaging uses the same clean commit for both
+macOS architectures and the native Windows VM; all packages must verify before publication. This is preparation,
+not a claim that publication or an Intel or Windows runtime check has finished.
+
 ### Installing a newer Dogr: download, check, swap (2026-12-07)
 
 | Item | Decision |
