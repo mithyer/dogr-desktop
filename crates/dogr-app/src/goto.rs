@@ -789,6 +789,7 @@ mod tests {
             initial: title.chars().next().unwrap_or('?').to_string(),
             slot: 0,
             git_line: None,
+            repo_line: None,
             git_branch: branch.map(str::to_owned),
             folder: folder.to_owned(),
             nested: false,

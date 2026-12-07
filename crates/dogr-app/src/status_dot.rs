@@ -38,9 +38,9 @@ pub const BLINK_DIM: f32 = 0.25;
 /// 8 px and costs a twelfth of what an animation frame loop would.
 pub const BLINK_STEP: Duration = Duration::from_millis(80);
 
-/// How strong the dot of an idle agent is drawn (60 %; it was 80 % for a few minutes on 2026-12-02, then the owner asked to
-/// look at 60 %).
-pub const IDLE_OPACITY: f32 = 0.6;
+/// How strong the dot of an idle agent is drawn (40 %; it was 80 % for a few minutes on 2026-12-02, 60 % until 2026-12-07,
+/// when the owner asked for a more transparent grey).
+pub const IDLE_OPACITY: f32 = 0.4;
 
 /// How long a dot takes to fade into the idle look when its agent stops being anything but idle (owner, 2026-12-03: 3 s;
 /// every other change of a dot is instant).
@@ -291,6 +291,66 @@ fn mix(from: Hsla, to: Hsla, progress: f32) -> Hsla {
     })
 }
 
+/// The idle look as a plain colour, for a dot that lies over other dots: what [`IDLE_OPACITY`] of the idle colour shows on
+/// what is behind it. A dot with transparency would show the dot under it through the overlap (owner, 2026-12-07), a
+/// plain light colour does not.
+///
+/// The theme's panel colours are see-through layers (a card's `raised` is a faint tint over the column's colour), so the
+/// background is worked out by laying the surfaces one over the other.
+///
+/// # Parameters
+/// - `colour`: the idle colour of the theme.
+/// - `surfaces`: the colours of what the dots lie on, from the bottom one up (the column's colour, then the card's); the
+///   bottom one counts as plain. Empty means the idle colour itself.
+///
+/// # Returns
+/// An opaque colour between the background and the idle colour. A theme's idle colour may be see-through itself, and the
+/// transparent look multiplies that with [`IDLE_OPACITY`], so the share of the idle colour is the product of the two.
+// TEST:status_dot[a_stacked_idle_dot_has_no_transparency]
+pub fn idle_on(colour: Hsla, surfaces: &[Hsla]) -> Hsla {
+    let opaque = |c: Hsla| Hsla { a: 1.0, ..c };
+    if surfaces.is_empty() {
+        return opaque(colour);
+    }
+    mix(backdrop(surfaces), opaque(colour), colour.a * IDLE_OPACITY)
+}
+
+/// The plain colour that some layers make together: what the eye sees behind a dot.
+///
+/// # Parameters
+/// - `surfaces`: the layers, bottom one first; the bottom one counts as plain.
+///
+/// # Returns
+/// The plain colour; black when there is no layer.
+// TEST:status_dot[a_stacked_idle_dot_has_no_transparency]
+pub fn backdrop(surfaces: &[Hsla]) -> Hsla {
+    let opaque = |c: Hsla| Hsla { a: 1.0, ..c };
+    let Some((bottom, rest)) = surfaces.split_first() else {
+        return Hsla::black();
+    };
+    rest.iter()
+        .fold(opaque(*bottom), |below, above| over(*above, below))
+}
+
+/// One colour laid over another that is plain.
+///
+/// # Parameters
+/// - `top`: the colour on top, with its own strength.
+/// - `bottom`: the colour under it; its strength is taken as full.
+///
+/// # Returns
+/// The plain colour the two make.
+fn over(top: Hsla, bottom: Hsla) -> Hsla {
+    let (t, b) = (Rgba::from(top), Rgba::from(bottom));
+    let keep = 1.0 - t.a;
+    Hsla::from(Rgba {
+        r: t.r * t.a + b.r * keep,
+        g: t.g * t.a + b.g * keep,
+        b: t.b * t.a + b.b * keep,
+        a: 1.0,
+    })
+}
+
 /// The fades of the dots on screen. One for the whole process, like the blink clock, because the drawing code only has
 /// shared access to the app.
 static FADES: LazyLock<Mutex<DotFades>> = LazyLock::new(|| Mutex::new(DotFades::default()));
@@ -332,7 +392,7 @@ mod tests {
 
     use super::{
         BLINK_DIM, BLINK_HALF, DotFades, DotLook, FORGET_AFTER, IDLE_FADE, IDLE_OPACITY,
-        MAX_REMEMBERED, blink_opacity, status_dot, take_blink_asked,
+        MAX_REMEMBERED, blink_opacity, idle_on, status_dot, take_blink_asked,
     };
     use crate::agent_dots::Level;
 
@@ -348,6 +408,34 @@ mod tests {
             && (a.g - b.g).abs() < 2e-3
             && (a.b - b.b).abs() < 2e-3
             && (a.a - b.a).abs() < 2e-3
+    }
+
+    #[test]
+    fn a_stacked_idle_dot_has_no_transparency() {
+        // Black on white at the idle strength is the grey that the transparent dot would show there, but opaque.
+        let black = hsla(0.0, 0.0, 0.0, 1.0);
+        let white = hsla(0.0, 0.0, 1.0, 1.0);
+        let got = idle_on(black, &[white]);
+        assert!((alpha(got) - 1.0).abs() < 1e-6);
+        assert!((Rgba::from(got).r - (1.0 - IDLE_OPACITY)).abs() < 2e-3);
+        // An idle colour that is itself see-through counts with its own strength, and over a see-through surface the
+        // result is still a plain colour: half black at the idle strength over white is 1 - 0.5 * 0.4.
+        let faint = hsla(0.0, 0.0, 0.0, 0.5);
+        assert!((alpha(idle_on(faint, &[faint])) - 1.0).abs() < 1e-6);
+        let got = idle_on(faint, &[white]);
+        assert!((Rgba::from(got).r - (1.0 - 0.5 * IDLE_OPACITY)).abs() < 2e-3);
+        // The same colour on its own surface stays as it is.
+        assert!(same(idle_on(white, &[white]), white));
+        // Surfaces are laid one over the other: a half black card on white is grey 0.5, and white at the idle strength on
+        // it gives 0.5 + 0.5 * 0.4.
+        let card = hsla(0.0, 0.0, 0.0, 0.5);
+        let got = idle_on(white, &[white, card]);
+        assert!((Rgba::from(got).r - (0.5 + 0.5 * IDLE_OPACITY)).abs() < 2e-3);
+        // No surface at all: the idle colour as it is, but plain.
+        assert!(same(idle_on(black, &[]), black));
+        // The background alone is the layers laid over each other.
+        assert!((Rgba::from(super::backdrop(&[white, card])).r - 0.5).abs() < 2e-3);
+        assert!(same(super::backdrop(&[]), black));
     }
 
     #[test]

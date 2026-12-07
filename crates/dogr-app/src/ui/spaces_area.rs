@@ -9,7 +9,7 @@
 use super::drag_area::Slot;
 use super::*;
 use crate::reorder::Container;
-use crate::status_dot::DotLook;
+use crate::status_dot::{DOT_SIDE, DotLook};
 use crate::store::Mode;
 use dogr_hc::git;
 use dogr_hc::world::{SHELL_AGENT, Tab};
@@ -662,21 +662,26 @@ impl DogrApp {
             .child(initial.to_owned())
     }
 
-    /// The dots of some agents: one per agent while they fit, else one count per level.
+    /// The dots of some agents: one per agent while they fit, else one count per level. The idle dots of a row are
+    /// stacked (each covers half of the one before it, drawn as plain light colours so that the overlap shows no dot
+    /// through another); the others stand apart.
     ///
     /// # Parameters
     /// - `levels`: the level of each agent.
     /// - `per_row`: dots in a row.
     /// - `max_rows`: rows before the dots turn into counts.
+    /// - `surfaces`: the layers the dots lie on, bottom one first (the column, then the card), which the plain idle colour is
+    ///   worked out from.
     ///
     /// # Returns
     /// The element, or `None` when there is no agent.
-    // TEST:agent_dots[a_row_is_filled_before_the_next_one_starts, a_full_plan_turns_into_counts]
+    // TEST:agent_dots[a_row_is_filled_before_the_next_one_starts, a_full_plan_turns_into_counts, idle_dots_are_stacked_and_take_less_room]
     pub(super) fn levels_view(
         &self,
         levels: &[Level],
         per_row: usize,
         max_rows: usize,
+        surfaces: &[Hsla],
     ) -> Option<AnyElement> {
         if levels.is_empty() {
             return None;
@@ -688,12 +693,49 @@ impl DogrApp {
                 .gap_1()
                 .items_start()
                 .children(rows.into_iter().map(|row| {
+                    // The idle dots are the end of a row (the plan sorts them last): each covers half of the one before
+                    // it, as one stack, while every other dot keeps its own place. The plan counted the room this way.
+                    let stack_from = row
+                        .iter()
+                        .position(|l| *l == Level::Recent)
+                        .unwrap_or(row.len());
+                    let (apart, idle) = row.split_at(stack_from);
+                    let overlap = px(-(DOT_SIDE * (1.0 - agent_dots::STACK_STEP)));
+                    let ring = crate::status_dot::backdrop(surfaces);
                     // `flex_wrap` is a safety net: a row that the estimate of the room let be one dot too long wraps
                     // instead of running out of the card.
-                    h_flex().gap_1().flex_wrap().children(
-                        row.into_iter()
-                            .map(|l| Self::dot(self.level_colour(l), DotLook::of_level(l))),
-                    )
+                    h_flex()
+                        .gap_1()
+                        .flex_wrap()
+                        .children(
+                            apart
+                                .iter()
+                                .map(|l| Self::dot(self.level_colour(*l), DotLook::of_level(*l))),
+                        )
+                        .children((!idle.is_empty()).then(|| {
+                            h_flex().children(idle.iter().enumerate().map(|(i, l)| {
+                                // A plain light colour, not the transparent idle look: where two dots overlap, a
+                                // transparent one would show the other through it.
+                                let dot = Self::dot(
+                                    crate::status_dot::idle_on(self.level_colour(*l), surfaces),
+                                    DotLook::Still,
+                                );
+                                // Later dots are drawn over the earlier ones.
+                                if i == 0 {
+                                    dot
+                                } else {
+                                    // A thin ring in the background's colour around it keeps the dot it lies over
+                                    // apart from it (otherwise the strip would be one bar).
+                                    dot.ml(overlap).shadow(vec![BoxShadow {
+                                        color: ring,
+                                        offset: point(px(0.0), px(0.0)),
+                                        blur_radius: px(0.0),
+                                        spread_radius: px(1.0),
+                                        inset: false,
+                                    }])
+                                }
+                            }))
+                        }))
                 }))
                 .into_any_element(),
             DotPlan::Counts(counts) => h_flex()
@@ -792,6 +834,10 @@ impl DogrApp {
         // worktree box inside it (that box blocks the pointer, see the end of this function). Ids repeat between
         // machines, so the machine is part of the name.
         let card_group = SharedString::from(format!("card-group-{machine}-{}", card.id));
+        // What an open card leaves out because its one and only pane row says it (nothing for a folded card, which has no
+        // row on show).
+        // TEST:workspaces[a_card_with_one_row_leaves_out_what_the_row_says, a_worktree_card_with_one_row_leaves_out_only_the_name]
+        let echo = if open { card.echo() } else { Echo::default() };
         let mut header = h_flex()
             .id(SharedString::from(format!("card-title-{}", card.id)))
             .gap_2()
@@ -843,7 +889,8 @@ impl DogrApp {
                             .into_any_element()
                     }),
             )
-            // The name takes two lines at most, then is cut with an ellipsis.
+            // The name takes two lines at most, then is cut with an ellipsis. An open card whose one pane row says the
+            // same leaves it out (the box keeps its place, so the mark and the plus stay where they are).
             .child(
                 div()
                     .flex_1()
@@ -851,7 +898,7 @@ impl DogrApp {
                     .min_h(self.ui(HEADER_LINE))
                     .flex()
                     .items_center()
-                    .child({
+                    .children((!echo.name).then(|| {
                         // A click on the chosen card's header opens its details, on another card it opens the card.
                         let mut name = self
                             .clipped(
@@ -874,7 +921,7 @@ impl DogrApp {
                         // Underlined only on the chosen card, where a click opens a window (its details); on another
                         // card a click only chooses it.
                         name.link_if(chosen)
-                    }),
+                    })),
             );
         // The plus adds a terminal, an agent or a worktree to that workspace. Every card has it, a worktree card too. It
         // is on screen only on the chosen card, on a card the pointer is on, and on the card whose plus menu is open (so
@@ -957,13 +1004,22 @@ impl DogrApp {
                 .text_color(p.muted),
             );
         }
-        let git_line = if open && !no_subtitle {
-            card.git_line.clone()
-        } else {
+        // The git line of an open card; when the row says the branch, only the repository is left of it (and on the chosen
+        // card, which shows the branch line instead of this one, nothing).
+        let git_line = if !open || no_subtitle {
             None
+        } else if echo.branch {
+            if chosen { None } else { card.repo_line.clone() }
+        } else {
+            card.git_line.clone()
         };
-        // No branch line either for the main card of worktrees: `None` makes the match fall through to nothing.
-        let branch = if no_subtitle { &None } else { &card.git_branch };
+        // No branch line either for the main card of worktrees, nor for a card whose row says the branch: `None` makes
+        // the match fall through to nothing.
+        let branch = if no_subtitle || echo.branch {
+            &None
+        } else {
+            &card.git_branch
+        };
         match (branch, chosen && !card.nested, &git_line) {
             // The chosen first-level card shows its branch under the whole header row: it wraps and takes two lines at
             // most, then is cut with an ellipsis. A click opens the space's details window (the full branch is there),
@@ -1089,6 +1145,8 @@ impl DogrApp {
                 &card.fold_levels(),
                 per_row,
                 agent_dots::MAX_ROWS,
+                // The column's colour and the card's own background over it (see `outer` below).
+                &[p.chrome, if card.nested { p.raised } else { p.popover }],
             ));
         }
         let outer = v_flex()

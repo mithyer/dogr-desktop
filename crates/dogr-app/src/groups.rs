@@ -433,6 +433,7 @@ mod tests {
             initial: "X".into(),
             slot: 0,
             git_line: None,
+            repo_line: None,
             git_branch: None,
             folder: String::new(),
             nested: false,

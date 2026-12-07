@@ -4,7 +4,9 @@
 //! count for each level ("dot x10, dot x5"). The idea is the one of `AgentDotPlan` of the iOS app
 //! (`app-ios/CollieKit/Sources/CollieKit/Models/AgentDotPlan.swift`), written as plain code without a window so it can
 //! be tested. Unlike the phone, a row is as long as the card is wide ([`dots_per_row`]): a row is filled first and the
-//! next one starts when it is full. The view maps a level to a theme colour; shells are not agents and never count.
+//! next one starts when it is full. The idle dots of a row are stacked: each one covers a quarter of the one before it, so a
+//! machine with many idle agents needs little room for them, while every other dot keeps its own place ([`STACK_STEP`]).
+//! The view maps a level to a theme colour; shells are not agents and never count.
 
 use dogr_hc::world::MachineWorld;
 
@@ -12,6 +14,18 @@ use crate::unseen::Unseen;
 
 /// The most rows of dots on a card.
 pub const MAX_ROWS: usize = 2;
+
+/// How far a stacked idle dot sits from the dot before it, as a part of a dot's side: a quarter of it is covered (owner,
+/// 2026-12-07: first half of a dot, then looser). A separate dot takes its side and a gap (8 and 4 px, 12 px in all), a
+/// stacked one only 6 px, half of that.
+pub const STACK_STEP: f32 = 0.75;
+
+/// What a separate dot takes of a row, in the unit of [`STACK_COST`] (a dot with its gap: 12 px).
+const SLOT_COST: usize = 2;
+
+/// What a stacked idle dot takes of a row, half of what a separate dot takes (6 px of 12 px). Keep it in step with
+/// [`STACK_STEP`]: step times side, over a separate dot's room.
+const STACK_COST: usize = 1;
 
 /// How urgent an agent is. The order of the variants is the order of urgency: the last one is the most urgent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -94,13 +108,16 @@ pub fn levels(machine: &MachineWorld, unseen: &Unseen) -> Vec<Level> {
 /// TEST:agent_dots[a_row_is_filled_before_the_next_one_starts, a_full_plan_turns_into_counts]
 pub fn plan(levels: &[Level], per_row: usize, max_rows: usize) -> DotPlan {
     let per_row = per_row.max(1);
-    // Most urgent first, so the dots that matter come first when reading from the top left.
+    // Most urgent first, so the dots that matter come first when reading from the top left. The idle ones are last, so
+    // they are the stack at the end of the last rows.
     let mut sorted = levels.to_vec();
     sorted.sort_by(|a, b| b.cmp(a));
-    if sorted.len() > per_row * max_rows.max(1) {
+    let rows = rows(&sorted, per_row);
+    // Too many agents for the rows: the card shows a count for each level instead.
+    if rows.len() > max_rows.max(1) {
         return DotPlan::Counts(tallies(&sorted));
     }
-    DotPlan::Dots(rows(&sorted, per_row))
+    DotPlan::Dots(rows)
 }
 
 /// How many agents there are at each level.
@@ -122,17 +139,41 @@ pub fn tallies(levels: &[Level]) -> Vec<(Level, usize)> {
         .collect()
 }
 
-/// Splits dots into rows: a row is filled up to `per_row` before the next one starts (nine dots at eight a row are 8
-/// and 1; the card is as wide as it is, so the row takes all the room it has).
+/// Splits dots into rows: a row is filled up to `per_row` dots before the next one starts (nine separate dots at eight a
+/// row are 8 and 1; the card is as wide as it is, so the row takes all the room it has). An idle dot that follows another
+/// idle dot in the same row is stacked on it and takes half of the room ([`STACK_COST`] of [`SLOT_COST`]); the first
+/// idle dot of a row, and every other dot, takes a whole place.
 ///
 /// # Parameters
-/// - `sorted`: the levels, most urgent first. At most as many as fit the rows.
-/// - `per_row`: the most dots in one row.
+/// - `sorted`: the levels, most urgent first, so the idle ones are last.
+/// - `per_row`: how many separate dots a row holds.
 ///
 /// # Returns
-/// The rows from the top; empty when there is nothing to show.
+/// The rows from the top; empty when there is nothing to show. Within a row the idle dots are a suffix: the view draws
+/// them as one stack.
+///
+/// TEST:agent_dots[idle_dots_are_stacked_and_take_less_room, a_stack_starts_again_in_the_next_row]
 fn rows(sorted: &[Level], per_row: usize) -> Vec<Vec<Level>> {
-    sorted.chunks(per_row).map(<[Level]>::to_vec).collect()
+    let room = per_row * SLOT_COST;
+    let mut rows: Vec<Vec<Level>> = Vec::new();
+    let mut row: Vec<Level> = Vec::new();
+    let mut used = 0;
+    for &level in sorted {
+        let stacked = level == Level::Recent && row.last() == Some(&Level::Recent);
+        let mut cost = if stacked { STACK_COST } else { SLOT_COST };
+        // The dot does not fit: it starts the next row, as the first dot of it (never stacked on the row before).
+        if used + cost > room && !row.is_empty() {
+            rows.push(std::mem::take(&mut row));
+            used = 0;
+            cost = SLOT_COST;
+        }
+        row.push(level);
+        used += cost;
+    }
+    if !row.is_empty() {
+        rows.push(row);
+    }
+    rows
 }
 
 #[cfg(test)]
@@ -237,6 +278,45 @@ mod tests {
             plan(&[Level::Working; 9], 8, 1),
             DotPlan::Counts(_)
         ));
+    }
+
+    #[test]
+    fn idle_dots_are_stacked_and_take_less_room() {
+        // A row of eight places holds fifteen stacked idle dots (a whole place for the first, half of one for each of the
+        // others), where eight separate dots would fill it.
+        let DotPlan::Dots(rows) = plan(&[Level::Recent; 15], EIGHT, 1) else {
+            panic!("fifteen idle agents fit one row when they are stacked");
+        };
+        assert_eq!(rows.iter().map(Vec::len).collect::<Vec<_>>(), vec![15]);
+        // One more does not fit the single row of a folded card: counts.
+        assert!(matches!(
+            plan(&[Level::Recent; 16], EIGHT, 1),
+            DotPlan::Counts(_)
+        ));
+        // The other levels keep a whole place each: six working dots and five idle ones leave room for the first idle dot
+        // and two stacked ones, the fourth starts the next row.
+        let mut mixed = vec![Level::Working; 6];
+        mixed.extend([Level::Recent; 5]);
+        let DotPlan::Dots(rows) = plan(&mixed, EIGHT, MAX_ROWS) else {
+            panic!("eleven agents still get a dot each");
+        };
+        assert_eq!(rows.iter().map(Vec::len).collect::<Vec<_>>(), vec![9, 2]);
+        assert!(rows[0][..6].iter().all(|l| *l == Level::Working));
+    }
+
+    #[test]
+    fn a_stack_starts_again_in_the_next_row() {
+        // Seven working dots and the first idle dot fill the first row (14 + 2 of 16 halves); the next idle dot would
+        // stack on it but does not fit, so it opens the second row, where a new stack starts with a whole place.
+        let mut all = vec![Level::Working; 7];
+        all.extend([Level::Recent; 30]);
+        let DotPlan::Dots(rows) = plan(&all, EIGHT, 3) else {
+            panic!("three rows hold them");
+        };
+        assert_eq!(
+            rows.iter().map(Vec::len).collect::<Vec<_>>(),
+            vec![8, 15, 14]
+        );
     }
 
     #[test]

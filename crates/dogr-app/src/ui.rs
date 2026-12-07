@@ -32,7 +32,7 @@ use crate::settings_panel::{PanelState, SettingsEvent, SettingsPanel, ThemeRow};
 use crate::size_note::SizeNotes;
 use crate::store::{self, Store};
 use crate::unseen::Unseen;
-use crate::workspaces::{self, Card, Child, Inputs, PaneRow, UrgentRow};
+use crate::workspaces::{self, Card, Child, Echo, Inputs, PaneRow, UrgentRow};
 use dogr_hc::agents::AgentBook;
 use dogr_hc::git::GitBook;
 use dogr_hc::machines::{connect_machine, remove_machine};
@@ -2119,16 +2119,18 @@ impl DogrApp {
     ///
     /// # Parameters
     /// - `machine`: the machine.
+    /// - `surfaces`: the layers under the dots, bottom one first (the column, then the card), which the stacked idle dots
+    ///   are coloured from.
     ///
     /// # Returns
     /// The element, or `None` when the machine has no agent.
     ///
     /// TEST:agent_dots[a_row_is_filled_before_the_next_one_starts, a_full_plan_turns_into_counts]
-    fn agent_dots(&self, machine: &MachineWorld) -> Option<AnyElement> {
+    fn agent_dots(&self, machine: &MachineWorld, surfaces: &[Hsla]) -> Option<AnyElement> {
         let levels = agent_dots::levels(machine, &self.unseen);
         // The card's room: the column minus the list's padding and the card's padding and border (two of each side).
         let per_row = self.dots_in_row(self.column_px.0, 34.0);
-        self.levels_view(&levels, per_row, MAX_ROWS)
+        self.levels_view(&levels, per_row, MAX_ROWS, surfaces)
     }
 
     /// One machine's card: its name and route, how far it can be reached, and what runs on it.
@@ -2181,7 +2183,12 @@ impl DogrApp {
             "machines.counts %lld %lld",
             &[&machine.spaces.len(), &machine.pane_count()],
         );
-        let dots = self.agent_dots(machine);
+        // The same layers as the card's own (the column's colour, then the card's tint, see `.bg(...)` below), for the idle
+        // dots.
+        let dots = self.agent_dots(
+            machine,
+            &[p.popover, if chosen { p.selected } else { p.raised }],
+        );
         // What a click on the card does, for the hint of a text that is cut (the card is one click target).
         let open_note = || Some(t("desktop.hint.openMachine"));
         let select_key = key.clone();
