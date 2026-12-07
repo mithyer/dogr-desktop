@@ -32,7 +32,7 @@ use crate::settings_panel::{PanelState, SettingsEvent, SettingsPanel, ThemeRow};
 use crate::size_note::SizeNotes;
 use crate::store::{self, Store};
 use crate::unseen::Unseen;
-use crate::workspaces::{self, Card, Child, Echo, Inputs, PaneRow, UrgentRow};
+use crate::workspaces::{self, Card, Child, Inputs, PaneRow, UrgentRow};
 use dogr_hc::agents::AgentBook;
 use dogr_hc::git::GitBook;
 use dogr_hc::machines::{connect_machine, remove_machine};
@@ -403,6 +403,12 @@ pub struct DogrApp {
     held: RefCell<Vec<String>>,
     /// Whether the pointer is over the urgency list (set while drawing, read by the next draw).
     list_hover: Rc<Cell<bool>>,
+    /// What the pointer is on among the things whose size depends on it: the names of the cards and pane rows of the
+    /// workspaces list (see `workspaces::card_hover_key`, `workspaces::row_hover_key`). A card shows its branch and a row
+    /// its second line and age only then. GPUI applies hover styles after the layout, so a size that follows the pointer
+    /// has to be state of the app; a set, so the order in which the pointer leaves one thing and enters the next does not
+    /// matter.
+    hovered: HashSet<String>,
     /// The button the pointer rests on and whose hint waits or shows (see `ui/hover_area.rs`).
     hover: Option<HoverState>,
     /// The wait before the hint shows; dropping it cancels the wait.
@@ -657,6 +663,7 @@ impl DogrApp {
             only_needs: false,
             held: RefCell::new(Vec::new()),
             list_hover: Rc::new(Cell::new(false)),
+            hovered: HashSet::new(),
             hover: None,
             hover_task: None,
             note: None,

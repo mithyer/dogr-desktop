@@ -117,9 +117,6 @@ pub struct Card {
     pub slot: usize,
     /// The small line beside the title (repository and branch), only when it says something new.
     pub git_line: Option<String>,
-    /// The git line without its branch (the repository only, when it is news): what an open card keeps when its only pane
-    /// row already shows the branch, see [`Card::echo`].
-    pub repo_line: Option<String>,
     /// The branch the space's folder is on, in full and always (`main` too; `detached` for a detached head): what the
     /// chosen card of the first level shows under its title. `None` when git says nothing about the folder.
     pub git_branch: Option<String>,
@@ -138,46 +135,44 @@ pub struct Card {
     pub children: Vec<Child>,
 }
 
-/// What an open card leaves out because its only pane row already says it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Echo {
-    /// The card shows no branch (neither the chosen card's branch line nor the branch part of the git line).
-    pub branch: bool,
-    /// The card shows no name (its mark and its plus stay).
-    pub name: bool,
+/// The name under which the pointer's presence on a card is kept (see `DogrApp::hovered`). Ids repeat between machines, so
+/// the machine is part of it.
+///
+/// # Parameters
+/// - `machine`: the machine's key.
+/// - `card`: the card's space id.
+// TEST:workspaces[a_card_is_hot_while_the_pointer_is_on_it_or_on_a_worktree_in_it]
+pub fn card_hover_key(machine: &str, card: &str) -> String {
+    format!("card:{machine}:{card}")
+}
+
+/// The name under which the pointer's presence on a pane row is kept (see `DogrApp::hovered`).
+///
+/// # Parameters
+/// - `address`: the pane's address.
+// TEST:workspaces[a_card_is_hot_while_the_pointer_is_on_it_or_on_a_worktree_in_it]
+pub fn row_hover_key(address: &str) -> String {
+    format!("row:{address}")
 }
 
 impl Card {
-    /// What this card leaves out when it is open, because its one and only pane row says the same (owner, 2026-12-07).
+    /// Whether the pointer is on this card, a worktree box inside it included (owner, 2026-12-07: a first-level card shows
+    /// its branch only then). A worktree box blocks the pointer from the card around it, so the card itself is no longer
+    /// hovered while the pointer is on the box; the box counts for it.
     ///
-    /// It applies when the card has exactly one child, a tab with exactly one pane row. A first-level card then drops its
-    /// branch when the row shows the same branch, and drops its name too when it equals the row's name (ignoring case). A
-    /// card whose folder git knows nothing about keeps both: there is no branch to compare, and a card with neither a name
-    /// nor a branch would say nothing. A worktree's card never showed a branch, so only the name rule is left for it: it
-    /// drops its name when the row has the same one.
+    /// # Parameters
+    /// - `machine`: the card's machine key.
+    /// - `hovered`: what the pointer is on (`DogrApp::hovered`).
     ///
     /// # Returns
-    /// What to leave out; nothing when the card has more than that one row (another tab, a worktree, a second pane).
-    // TEST:workspaces[a_card_with_one_row_leaves_out_what_the_row_says, a_worktree_card_with_one_row_leaves_out_only_the_name]
-    pub fn echo(&self) -> Echo {
-        let [Child::Tab(group)] = self.children.as_slice() else {
-            return Echo::default();
-        };
-        let [row] = group.rows.as_slice() else {
-            return Echo::default();
-        };
-        let same_name = self.title.trim().to_lowercase() == row.title.trim().to_lowercase();
-        if self.is_worktree {
-            return Echo {
-                branch: false,
-                name: same_name,
-            };
-        }
-        let same_branch = self.git_branch.as_deref() == Some(row.branch.as_str());
-        Echo {
-            branch: same_branch,
-            name: same_branch && same_name,
-        }
+    /// Whether the card or one of its worktrees is hovered.
+    // TEST:workspaces[a_card_is_hot_while_the_pointer_is_on_it_or_on_a_worktree_in_it]
+    pub fn hot(&self, machine: &str, hovered: &HashSet<String>) -> bool {
+        hovered.contains(&card_hover_key(machine, &self.id))
+            || self.children.iter().any(|child| match child {
+                Child::Worktree(kid) => hovered.contains(&card_hover_key(machine, &kid.id)),
+                Child::Tab(_) => false,
+            })
     }
 
     /// Every pane row of the card, its worktrees' rows included, in the order they are drawn.
@@ -583,41 +578,6 @@ pub fn branch_line(facts: Option<&GitFacts>) -> String {
 /// `repo · branch`, or one of them, or `None` when there is nothing unusual to say.
 // TEST:workspaces[the_git_line_says_only_what_is_new]
 pub fn git_line(title: &str, facts: Option<&GitFacts>, nested: bool) -> Option<String> {
-    let (repo, branch) = git_parts(title, facts, nested)?;
-    let line: Vec<&str> = [repo.as_str(), branch.as_str()]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect();
-    if line.is_empty() {
-        None
-    } else {
-        Some(line.join(" · "))
-    }
-}
-
-/// The git line without its branch: only the repository, when it tells something the title does not. A card that leaves its
-/// branch out because its only pane row says it (see [`Card::echo`]) keeps this much.
-///
-/// # Parameters
-/// - `title`: the card's title; a repository that equals it (ignoring case) is left out.
-/// - `facts`: what git says about the space's folder.
-/// - `nested`: the card hangs inside its main checkout's card, which already names the repository.
-///
-/// # Returns
-/// The repository name, or `None` when there is nothing unusual to say.
-// TEST:workspaces[the_git_line_says_only_what_is_new]
-pub fn repo_line(title: &str, facts: Option<&GitFacts>, nested: bool) -> Option<String> {
-    let (repo, _) = git_parts(title, facts, nested)?;
-    (!repo.is_empty()).then_some(repo)
-}
-
-/// The two parts of the git line, each empty when it is left out: the repository and the branch.
-///
-/// # Parameters
-/// - `title`: the card's title.
-/// - `facts`: what git says about the space's folder; `None` gives `None`.
-/// - `nested`: the card hangs inside its main checkout's card.
-fn git_parts(title: &str, facts: Option<&GitFacts>, nested: bool) -> Option<(String, String)> {
     let facts = facts?;
     let same = |other: &str| other.to_lowercase() == title.to_lowercase();
     let mut branch = if facts.detached {
@@ -633,7 +593,15 @@ fn git_parts(title: &str, facts: Option<&GitFacts>, nested: bool) -> Option<(Str
     if nested || same(&repo) {
         repo.clear();
     }
-    Some((repo, branch))
+    let line: Vec<&str> = [repo.as_str(), branch.as_str()]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect();
+    if line.is_empty() {
+        None
+    } else {
+        Some(line.join(" · "))
+    }
 }
 
 /// The full branch of a card's folder, for the chosen card: unlike [`git_line`] nothing is left out because it is usual
@@ -785,7 +753,6 @@ fn make_card(space: &Space, facts: Option<&GitFacts>, nested: bool, inputs: &Inp
         initial: initial(&title),
         slot: inputs.store.colour_slot(key, &space.id),
         git_line: git_line(&title, facts, nested),
-        repo_line: repo_line(&title, facts, nested),
         git_branch: git_branch(facts),
         folder: space_folder(space),
         title,
@@ -1068,9 +1035,10 @@ mod tests {
     use dogr_hc::world::{AgentStatus, MachineWorld, Pane, SHELL_AGENT, Space, Tab};
 
     use super::{
-        Card, Child, Echo, Inputs, PaneRow, addresses, after_close, age_text, agent_title,
-        branch_line, build, cards_holding, exact_age_text, first_pane, folder_tail, git_branch,
-        git_line, initial, program_name, row_title, space_count, tab_key, urgent, worktree_key,
+        Card, Child, Inputs, PaneRow, addresses, after_close, age_text, agent_title, branch_line,
+        build, card_hover_key, cards_holding, exact_age_text, first_pane, folder_tail, git_branch,
+        git_line, initial, program_name, row_hover_key, row_title, space_count, tab_key, urgent,
+        worktree_key,
     };
     use crate::agent_dots::Level;
     use crate::store::Store;
@@ -1439,97 +1407,8 @@ mod tests {
     }
 
     #[test]
-    fn a_worktree_card_stays_a_worktree_card_without_its_main_checkout() {
-        // Only the worktree is open, its main checkout is not: the card is first-level, but it is still a worktree card.
-        let m = machine(vec![space(
-            "fix",
-            "/w/fix",
-            vec![pane("t3", "pi", AgentStatus::Idle, "/w/fix")],
-        )]);
-        let cards = cards_of(&m, &repo_git, false);
-        assert_eq!(cards.len(), 1);
-        assert!(!cards[0].nested && cards[0].is_worktree);
-    }
-
-    /// Git answers for a main checkout `/w/repo` on `main`, a second checkout `/w/main` on `main` and the worktree `/w/fix`.
-    fn echo_git(folder: &str) -> Option<GitFacts> {
-        match folder {
-            "/w/fix" => Some(facts(folder, "fix-1", Some("fix"))),
-            "/w/dev" => Some(facts(folder, "dev", None)),
-            _ => Some(facts(folder, "main", None)),
-        }
-    }
-
-    #[test]
-    fn a_card_with_one_row_leaves_out_what_the_row_says() {
-        // One tab, one pane: the row shows the folder's name and the branch `main`, so the card drops its branch; its name
-        // is the row's name too, so it drops that as well.
-        let m = machine(vec![space(
-            "repo",
-            "/w/repo",
-            vec![pane("t1", "pi", AgentStatus::Idle, "/w/repo")],
-        )]);
-        let cards = cards_of(&m, &echo_git, false);
-        assert_eq!(
-            cards[0].echo(),
-            Echo {
-                branch: true,
-                name: true
-            }
-        );
-        // A name of its own keeps the name but not the branch.
-        let mut named = space(
-            "mine",
-            "/w/repo",
-            vec![pane("t1", "pi", AgentStatus::Idle, "/w/repo")],
-        );
-        named.label = "My project".into();
-        let cards = cards_of(&machine(vec![named]), &echo_git, false);
-        assert_eq!(
-            cards[0].echo(),
-            Echo {
-                branch: true,
-                name: false
-            }
-        );
-        // The repository is news under that name, and it is what is left of the git line without the branch.
-        assert_eq!(cards[0].repo_line.as_deref(), Some("repo"));
-        // The case of the name does not matter.
-        let mut loud = space(
-            "loud",
-            "/w/repo",
-            vec![pane("t1", "pi", AgentStatus::Idle, "/w/repo")],
-        );
-        loud.label = "REPO".into();
-        let cards = cards_of(&machine(vec![loud]), &echo_git, false);
-        assert!(cards[0].echo().name);
-        // A second pane, a second tab or a worktree: the row does not stand for the card, everything stays.
-        let two_panes = machine(vec![space(
-            "repo",
-            "/w/repo",
-            vec![
-                pane("t1", "pi", AgentStatus::Idle, "/w/repo"),
-                pane("t2", "pi", AgentStatus::Idle, "/w/repo"),
-            ],
-        )]);
-        assert_eq!(
-            cards_of(&two_panes, &echo_git, false)[0].echo(),
-            Echo::default()
-        );
-        let mut two_tabs = space(
-            "repo",
-            "/w/repo",
-            vec![pane("t1", "pi", AgentStatus::Idle, "/w/repo")],
-        );
-        two_tabs.tabs.push(tab(
-            "repo-t2",
-            vec![pane("t2", "pi", AgentStatus::Idle, "/w/repo")],
-        ));
-        assert_eq!(
-            cards_of(&machine(vec![two_tabs]), &echo_git, false)[0].echo(),
-            Echo::default()
-        );
-        let with_worktree = machine(vec![
+    fn a_card_is_hot_while_the_pointer_is_on_it_or_on_a_worktree_in_it() {
+        let m = machine(vec![
             space(
                 "repo",
                 "/w/repo",
@@ -1541,89 +1420,33 @@ mod tests {
                 vec![pane("t3", "pi", AgentStatus::Idle, "/w/fix")],
             ),
         ]);
-        assert_eq!(
-            cards_of(&with_worktree, &repo_git, false)[0].echo(),
-            Echo::default()
-        );
-        // A row on another branch than the card (the pane went somewhere else) is not an echo.
-        let moved = machine(vec![space(
-            "repo",
-            "/w/repo",
-            vec![pane("t1", "pi", AgentStatus::Idle, "/w/dev")],
-        )]);
-        assert_eq!(
-            cards_of(&moved, &echo_git, false)[0].echo(),
-            Echo::default()
-        );
-        // A folder git knows nothing about has no branch to compare: the card keeps both.
-        let no_git = machine(vec![space(
-            "notes",
-            "/w/notes",
-            vec![pane("t1", "pi", AgentStatus::Idle, "/w/notes")],
-        )]);
-        assert_eq!(
-            cards_of(&no_git, &|_| None, false)[0].echo(),
-            Echo::default()
-        );
-        // The repository part of the git line is kept apart for a card that drops its branch; here the repository is the
-        // card's own name, so there is nothing to say.
-        let cards = cards_of(&m, &echo_git, false);
-        assert_eq!(cards[0].repo_line, None);
+        let cards = cards_of(&m, &repo_git, false);
+        let mut hovered: HashSet<String> = HashSet::new();
+        assert!(!cards[0].hot("here", &hovered));
+        // The card itself.
+        hovered.insert(card_hover_key("here", "repo"));
+        assert!(cards[0].hot("here", &hovered));
+        // Another machine's card of the same id does not count.
+        assert!(!cards[0].hot("there", &hovered));
+        // The worktree box blocks the pointer from the card, which still counts as hovered.
+        hovered.clear();
+        hovered.insert(card_hover_key("here", "fix"));
+        assert!(cards[0].hot("here", &hovered));
+        // A pane row has its own name.
+        assert_ne!(row_hover_key("t1"), card_hover_key("here", "t1"));
     }
 
     #[test]
-    fn a_worktree_card_with_one_row_leaves_out_only_the_name() {
-        // The worktree card `fix` with one pane in its folder `/w/fix`: the row is named `fix` too, so the name goes; the
-        // card never showed a branch, so nothing else changes.
-        let m = machine(vec![
-            space(
-                "repo",
-                "/w/repo",
-                vec![
-                    pane("t1", "pi", AgentStatus::Idle, "/w/repo"),
-                    pane("t2", "pi", AgentStatus::Idle, "/w/repo"),
-                ],
-            ),
-            space(
-                "fix",
-                "/w/fix",
-                vec![pane("t3", "pi", AgentStatus::Idle, "/w/fix")],
-            ),
-        ]);
+    fn a_worktree_card_stays_a_worktree_card_without_its_main_checkout() {
+        // Only the worktree is open, its main checkout is not: the card is first-level, but it is still a worktree card.
+        let m = machine(vec![space(
+            "fix",
+            "/w/fix",
+            vec![pane("t3", "pi", AgentStatus::Idle, "/w/fix")],
+        )]);
         let cards = cards_of(&m, &repo_git, false);
-        let Child::Worktree(wt) = &cards[0].children[1] else {
-            panic!("the worktree is a child");
-        };
-        assert_eq!(
-            wt.echo(),
-            Echo {
-                branch: false,
-                name: true
-            }
-        );
-        // The main card has two panes in one tab: no echo for it.
-        assert_eq!(cards[0].echo(), Echo::default());
-        // A worktree whose row has another name keeps the name.
-        let other = machine(vec![
-            space(
-                "repo",
-                "/w/repo",
-                vec![
-                    pane("t1", "pi", AgentStatus::Idle, "/w/repo"),
-                    pane("t2", "pi", AgentStatus::Idle, "/w/repo"),
-                ],
-            ),
-            space(
-                "feature login",
-                "/w/fix",
-                vec![pane("t3", "pi", AgentStatus::Idle, "/w/fix")],
-            ),
-        ]);
-        let cards = cards_of(&other, &repo_git, false);
-        let Child::Worktree(wt) = &cards[0].children[1] else {
-            panic!("the worktree is a child");
-        };
-        assert_eq!(wt.echo(), Echo::default());
+        assert_eq!(cards.len(), 1);
+        assert!(!cards[0].nested && cards[0].is_worktree);
     }
 
     #[test]
@@ -1968,7 +1791,6 @@ mod tests {
             initial: initial(id),
             slot: 0,
             git_line: None,
-            repo_line: None,
             git_branch: None,
             folder: String::new(),
             nested: false,

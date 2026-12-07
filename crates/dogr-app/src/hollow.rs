@@ -145,7 +145,6 @@ mod tests {
             initial: "X".to_owned(),
             slot: 0,
             git_line: None,
-            repo_line: None,
             git_branch: None,
             folder: format!("/{id}"),
             nested: false,
