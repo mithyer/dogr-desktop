@@ -193,14 +193,14 @@ fn previous_dir(bundle: &Path) -> PathBuf {
         .join(PREVIOUS_NAME)
 }
 
-/// Tells whether the entries of a zip are the app and nothing else, and none leaves the folder it is unpacked in.
+/// Tells whether the entries of a zip are the app, its release notices and metadata, with no paths outside the folder.
 ///
 /// # Parameters
 /// - `listing`: one entry name per line (`unzip -Z1`).
 ///
 /// # Returns
-/// `true` when every entry is under `Dogr.app/` (or `__MACOSX/`, the system's file-attribute leftovers), no entry is an
-/// absolute path or has a `..` part, and the app is there.
+/// `true` when every entry is under `Dogr.app/` or `__MACOSX/`, or is the top-level `Third-Party-Notices.html`,
+/// no entry is an absolute path or has a `..` part, and the app is there.
 // TEST:app_install::tests[a_zip_may_hold_the_app_and_nothing_else]
 pub fn zip_entries_ok(listing: &str) -> bool {
     let mut app_seen = false;
@@ -210,6 +210,10 @@ pub fn zip_entries_ok(listing: &str) -> bool {
             || entry.split('/').any(|part| part == "..")
         {
             return false;
+        }
+        // Official release ZIPs carry this one notice beside the app; do not allow a directory with that name.
+        if entry == "Third-Party-Notices.html" {
+            continue;
         }
         let top = entry.split('/').next().unwrap_or("");
         match top {
@@ -714,7 +718,7 @@ mod tests {
     /// Whether this machine has the tools a full preparation needs (a Mac).
     fn have_tools() -> bool {
         cfg!(target_os = "macos")
-            && ["ditto", "codesign", "plutil", "unzip", "curl"]
+            && ["ditto", "codesign", "plutil", "unzip", "zip", "curl"]
                 .iter()
                 .all(|tool| {
                     std::process::Command::new("which")
@@ -741,10 +745,14 @@ mod tests {
         }
     }
 
+    /// Official archives also carry the third-party notices next to the app.
     #[test]
     fn a_zip_may_hold_the_app_and_nothing_else() {
         assert!(zip_entries_ok(
             "Dogr.app/\nDogr.app/Contents/\nDogr.app/Contents/Info.plist\n"
+        ));
+        assert!(zip_entries_ok(
+            "Dogr.app/Contents/x\nThird-Party-Notices.html\n__MACOSX/._Third-Party-Notices.html\n"
         ));
         assert!(zip_entries_ok(
             "Dogr.app/Contents/x\n__MACOSX/\n__MACOSX/Dogr.app/._x\n"
@@ -753,6 +761,9 @@ mod tests {
             "",
             "__MACOSX/only\n",
             "Dogr.app/x\nother.txt\n",
+            "Dogr.app/x\nThird-Party-Notices.html/child\n",
+            "Dogr.app/x\nThird-Party-Notices.html.evil\n",
+            "Third-Party-Notices.html\n",
             "Dogr.app/x\n/etc/passwd\n",
             "Dogr.app/../../escape\n",
             "Dogr.app/x\n../Dogr.app/y\n",
@@ -881,6 +892,7 @@ mod tests {
         assert!(bundle.exists() && previous_dir(&bundle).exists());
     }
 
+    /// A release-shaped archive stages successfully without weakening the signature and identity checks.
     #[test]
     fn a_package_is_checked_before_it_is_staged() {
         if !have_tools() {
@@ -900,6 +912,19 @@ mod tests {
         }
         let zip = downloads.join("Dogr-0.3.0-aaaaaaaa-arm64.zip");
         zip_of(&fresh, &zip).expect("zip");
+        // The publisher places the notices beside Dogr.app in the same archive.
+        let notices = build.join("Third-Party-Notices.html");
+        std::fs::write(&notices, "test notices").unwrap();
+        assert!(
+            std::process::Command::new("zip")
+                .arg("-j")
+                .arg(&zip)
+                .arg(&notices)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
         let offer = offer_for(&zip);
         let work = place.0.join("work");
         let steps = std::cell::RefCell::new(Vec::new());
