@@ -3,8 +3,8 @@
 //! Plain data, no drawing (`ui/app_update_area.rs` draws it). The reminder shows while a newer Dogr is known
 //! ([`Status::Available`]) and the person has not closed it for that version. It follows the install: first the offer
 //! with "Update now", then the progress of the download and the check, then "Restart now" when the new app waits, or
-//! the reason when the install failed. Its sentences are the ones of the settings page ([`update_note`],
-//! [`install_note`]), so both places always say the same.
+//! the reason when the install failed. Its status sentences come from the settings page ([`update_note`],
+//! [`install_note`]); only the first offer may also show a short summary from the update file.
 // TEST:update_toast::tests (this file)
 
 use crate::app_install::Install;
@@ -31,6 +31,8 @@ pub struct Toast {
     pub version: String,
     /// The sentence: the key of its text, the value it holds and whether it is a failure (drawn red).
     pub note: (&'static str, Option<String>, bool),
+    /// Optional short release text, separate from the status and the linked release page.
+    pub summary: Option<String>,
     /// The buttons, in the order they are drawn from left to right. [`Action::Close`] is always the last one.
     pub actions: Vec<Action>,
 }
@@ -43,6 +45,7 @@ pub struct Toast {
 /// - `can_install`: whether this copy can replace itself (it runs from an app folder). Without it the reminder offers the
 ///   release page instead of "Update now".
 /// - `dismissed`: the version whose reminder the person closed, if any.
+/// - `language`: the current app language for selecting a short summary.
 ///
 /// # Returns
 /// `None` when no newer version is known or the person closed this version's reminder; otherwise the reminder.
@@ -52,6 +55,7 @@ pub fn plan(
     install: Option<&Install>,
     can_install: bool,
     dismissed: Option<&str>,
+    language: &str,
 ) -> Option<Toast> {
     let status = status?;
     let Status::Available(offer) = status else {
@@ -80,6 +84,12 @@ pub fn plan(
     Some(Toast {
         version: offer.version.clone(),
         note,
+        // Keep progress, restart, and error messages focused on the step that needs attention.
+        summary: if install.is_none() {
+            offer.summary_for(language).map(str::to_owned)
+        } else {
+            None
+        },
         actions,
     })
 }
@@ -102,6 +112,11 @@ mod tests {
                 size: 1,
                 sha256: "b".repeat(64),
             },
+            summary: [
+                ("en".into(), "Clearer update notices.".into()),
+                ("zh".into(), "更新提示更清楚。".into()),
+            ]
+            .into(),
         }
     }
 
@@ -115,6 +130,7 @@ mod tests {
         }
     }
 
+    /// No summary can trigger a toast without a valid offer.
     #[test]
     fn no_newer_version_no_reminder() {
         for status in [
@@ -124,22 +140,28 @@ mod tests {
             Some(Status::UpToDate),
             Some(Status::Failed(crate::app_update::Problem::Invalid)),
         ] {
-            assert_eq!(plan(status.as_ref(), None, true, None), None, "{status:?}");
+            assert_eq!(
+                plan(status.as_ref(), None, true, None, "en"),
+                None,
+                "{status:?}"
+            );
         }
         // An install state alone (the look has no newer version) shows nothing either.
         let ready = Install::Ready(staged());
         assert_eq!(
-            plan(Some(&Status::UpToDate), Some(&ready), true, None),
+            plan(Some(&Status::UpToDate), Some(&ready), true, None, "en"),
             None
         );
     }
 
+    /// The localized summary appears with the first offer only, without replacing its release-page action.
     #[test]
     fn the_reminder_follows_the_install() {
         let status = Status::Available(offer());
         // The offer: install (when this copy can), the release page, close.
-        let first = plan(Some(&status), None, true, None).expect("offer");
+        let first = plan(Some(&status), None, true, None, "zh").expect("offer");
         assert_eq!(first.version, "0.3.0");
+        assert_eq!(first.summary.as_deref(), Some("更新提示更清楚。"));
         assert_eq!(
             first.note,
             (
@@ -153,39 +175,59 @@ mod tests {
             vec![Action::Install, Action::Page, Action::Close]
         );
         // A copy that cannot replace itself offers the page only.
-        let by_hand = plan(Some(&status), None, false, None).expect("offer");
+        let by_hand = plan(Some(&status), None, false, None, "tr").expect("offer");
+        assert_eq!(by_hand.summary.as_deref(), Some("Clearer update notices."));
         assert_eq!(by_hand.actions, vec![Action::Page, Action::Close]);
+        let mut without_summary = offer();
+        without_summary.summary.clear();
+        let plain = plan(
+            Some(&Status::Available(without_summary)),
+            None,
+            true,
+            None,
+            "en",
+        )
+        .unwrap();
+        assert_eq!(plain.summary, None);
+        assert_eq!(plain.actions, first.actions);
         // Working: the progress, nothing to press but close.
         let working = Install::Working(Step::Downloading, "0.3.0".into());
-        let toast = plan(Some(&status), Some(&working), true, None).expect("working");
+        let toast = plan(Some(&status), Some(&working), true, None, "en").expect("working");
+        assert_eq!(toast.summary, None);
         assert_eq!(toast.note.0, "desktop.settings.update.working.download");
         assert_eq!(toast.actions, vec![Action::Close]);
         // Ready: restart.
         let ready = Install::Ready(staged());
-        let toast = plan(Some(&status), Some(&ready), true, None).expect("ready");
+        let toast = plan(Some(&status), Some(&ready), true, None, "en").expect("ready");
+        assert_eq!(toast.summary, None);
         assert_eq!(toast.note.0, "desktop.settings.update.ready");
         assert_eq!(toast.actions, vec![Action::Restart, Action::Close]);
         // Failed: red, and the install can be tried again.
         let failed = Install::Failed(Problem::Damaged);
-        let toast = plan(Some(&status), Some(&failed), true, None).expect("failed");
+        let toast = plan(Some(&status), Some(&failed), true, None, "en").expect("failed");
+        assert_eq!(toast.summary, None);
         assert!(toast.note.2, "a failure is drawn as one");
         assert_eq!(
             toast.actions,
             vec![Action::Install, Action::Page, Action::Close]
         );
-        let toast = plan(Some(&status), Some(&failed), false, None).expect("failed");
+        let toast = plan(Some(&status), Some(&failed), false, None, "en").expect("failed");
         assert_eq!(toast.actions, vec![Action::Page, Action::Close]);
     }
 
+    /// A summary cannot bring back a reminder dismissed for the same version.
     #[test]
     fn a_closed_reminder_stays_closed_for_its_version() {
         let status = Status::Available(offer());
-        assert_eq!(plan(Some(&status), None, true, Some("0.3.0")), None);
+        assert_eq!(plan(Some(&status), None, true, Some("0.3.0"), "en"), None);
         // Closed for another version: this one still shows.
-        assert!(plan(Some(&status), None, true, Some("0.2.5")).is_some());
+        assert!(plan(Some(&status), None, true, Some("0.2.5"), "en").is_some());
         // The window forgets the closing when the install answers (see `DogrApp::set_app_install`), so a state that
         // needs the person (ready, failed) is never hidden by an old close: here the plan itself obeys `dismissed`.
         let ready = Install::Ready(staged());
-        assert_eq!(plan(Some(&status), Some(&ready), true, Some("0.3.0")), None);
+        assert_eq!(
+            plan(Some(&status), Some(&ready), true, Some("0.3.0"), "en"),
+            None
+        );
     }
 }

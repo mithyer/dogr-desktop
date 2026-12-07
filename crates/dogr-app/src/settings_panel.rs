@@ -1258,6 +1258,8 @@ mod tests {
                 size: 1,
                 sha256: "b".repeat(64),
             },
+            // The release summary is display-only and not part of this check.
+            summary: Default::default(),
         };
         // The version is shown the short way, like the running one.
         assert_eq!(

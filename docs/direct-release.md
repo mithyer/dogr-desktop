@@ -17,7 +17,7 @@ On 2026-12-02, the owner decided to distribute Dogr Desktop directly from `dogr.
 
 | Item | Current state | Source |
 | --- | --- | --- |
-| App version and bundle ID | `0.2.3` (`CFBundleShortVersionString` `0.2.3`), `dev.dogr.desktop` | [crates/dogr-app/Cargo.toml](../crates/dogr-app/Cargo.toml), [tools/package-macos.sh](../tools/package-macos.sh) |
+| App version and bundle ID | `0.2.4` (`CFBundleShortVersionString` `0.2.4`), `dev.dogr.desktop` | [crates/dogr-app/Cargo.toml](../crates/dogr-app/Cargo.toml), [tools/package-macos.sh](../tools/package-macos.sh) |
 | Local signing identities | A `Developer ID Application` identity for team `7X9CQ3AD4W` was created and used for private notarization tests | `security find-identity -v -p codesigning`, `asc certificates list` |
 | Local packaging script | [tools/package-macos.sh](../tools/package-macos.sh) signs ad hoc (`codesign --force --sign -`), writes `LSMinimumSystemVersion` `12.0`, omits `NSHumanReadableCopyright`, and reads `resources/app-icon.svg` (or `DOGR_APP_ICON` when set) | [tools/package-macos.sh](../tools/package-macos.sh) |
 | Local release output | [tools/release-macos.py](../tools/release-macos.py) produces `out/release/Dogr-<version>-<commit>-<cpu>.zip` and installs `/Applications/Dogr.app`; no `.dmg`, no notarization | [tools/release-macos.py](../tools/release-macos.py) |
@@ -171,7 +171,15 @@ GitHub builds. Public upload still uses `tools/desktop-publish.py`; a manual upl
 repository is private, so its Actions minutes are limited (the free plan gives 2000 a month, counted ten
 times for macOS and twice for Windows). On 2026-12-05 a run stopped at once with "recent account payments have failed
 or your spending limit needs to be increased". Version 0.2.2 was therefore built, signed, notarized and published from
-the owner's Mac, with the same tools and the same checks as the GitHub run. Windows cannot be built this way.
+the owner's Mac, with the same tools and the same checks as the GitHub run. The 0.2.3 release followed this path
+from `7f7b988c100a`: both macOS packages and their stable update files were verified after publication. Windows cannot
+be built this way.
+
+Write optional short update text in `distribution/update-summaries/<version>.json`, separately from the full GitHub
+release notes. Use the app's language codes (English `en` is required) and no more than 120 Unicode characters on
+one line for each translation. The local and GitHub publishers copy the same text into both stable macOS update files,
+not previews or Windows downloads. Invalid source text stops publication before any release is made public. Omit the
+file when no summary is needed; old clients ignore `summary`, and new clients fall back to English or show no summary.
 
 | Step | What was done | Notes |
 |---|---|---|

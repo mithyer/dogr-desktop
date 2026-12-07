@@ -542,6 +542,48 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(document["dmg"]["size"], 9)
         self.assertNotIn("http", json.dumps(document))
 
+    # TEST:tools/desktop-publish.py[feed_document,read_update_summary]
+    def test_update_summary_is_versioned_and_macos_only(self):
+        """Both macOS feeds get the same translations; Windows and releases without a file do not."""
+        with tempfile.TemporaryDirectory(prefix="dogr-summary-test-") as temp:
+            root = Path(temp)
+            commit, version = "a" * 40, "1.0.0"
+            source = root / "distribution/update-summaries"
+            source.mkdir(parents=True)
+            translated = {"en": "  Clearer update notices. ", "de": "Klarere Update-Hinweise."}
+            (source / f"{version}.json").write_text(json.dumps(translated), encoding="utf-8")
+            # Fake asset bytes are sufficient to test the document and its architecture-specific names.
+            for architecture in ("arm64", "x86_64"):
+                for name in publish.signed.preview.asset_names(version, commit, architecture):
+                    (root / name).write_bytes(b"archive")
+            windows = publish.windows_package.TARGET
+            (root / publish.windows_package.asset_name(version, commit)).write_bytes(b"archive")
+            with mock.patch.object(publish, "REPO", root):
+                for target in ("macos-arm64", "macos-x86_64"):
+                    document = publish.feed_document(target, version, commit, f"v1-{target}", root, "today")
+                    self.assertEqual(document["summary"], {**translated, "en": "Clearer update notices."})
+                self.assertNotIn("summary", publish.feed_document(windows, version, commit, f"v1-{windows}", root, "today"))
+                self.assertEqual(publish.read_update_summary("1.0.1"), {})
+
+    # TEST:tools/desktop-publish.py[publish_targets,read_update_summary]
+    def test_invalid_update_summary_stops_publication(self):
+        """A malformed summary cannot leave a public release without its intended stable feed."""
+        with tempfile.TemporaryDirectory(prefix="dogr-summary-test-") as temp:
+            root = Path(temp)
+            path = root / "distribution/update-summaries/1.0.0.json"
+            path.parent.mkdir(parents=True)
+            with (mock.patch.object(publish, "REPO", root), mock.patch.object(publish, "verify_targets"),
+                  mock.patch.object(publish, "read_feed") as read, mock.patch.object(publish, "publish") as release):
+                for invalid in ({"de": "No English"}, {"en": "ok", "xx": "unknown"}, {"en": False},
+                                {"en": " "}, {"en": "two\nlines"}, {"en": "x" * 121}, {"en": "\ud800"}):
+                    with self.subTest(invalid=invalid):
+                        path.write_text(json.dumps(invalid), encoding="utf-8")
+                        with self.assertRaisesRegex(ValueError, "update summary"):
+                            publish.publish_targets({"prerelease": False}, root, "1.0.0", "a" * 40,
+                                                    ["macos-arm64"], "v1", False)
+                read.assert_not_called()
+                release.assert_not_called()
+
     # TEST:tools/desktop-publish.py[read_feed]
     def test_feed_is_read_with_its_revision_and_a_missing_file_is_none(self):
         """Only a 404 means there is no update file yet; every other failure stops the release."""

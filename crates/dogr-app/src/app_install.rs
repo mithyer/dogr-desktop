@@ -703,6 +703,8 @@ mod tests {
                 size: std::fs::metadata(zip).unwrap().len(),
                 sha256: crate::sha256::file_hex(zip).unwrap(),
             },
+            // The installer uses the package, not the optional display text.
+            summary: Default::default(),
         }
     }
 
@@ -1060,6 +1062,8 @@ mod tests {
                 size: 10,
                 sha256: "0".repeat(64),
             },
+            // The release summary is display-only and not part of this check.
+            summary: Default::default(),
         };
         let got = prepare(
             &offer,
@@ -1084,6 +1088,8 @@ mod tests {
                 size: 10,
                 sha256: "0".repeat(64),
             },
+            // The release summary is display-only and not part of this check.
+            summary: Default::default(),
         };
         // No `Contents/Info.plist`: not an app folder.
         let got = prepare(

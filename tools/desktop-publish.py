@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+import unicodedata
 from urllib.parse import quote
 import uuid
 import zipfile
@@ -47,6 +48,10 @@ TARGETS = {
 RUNNERS = {target: "windows-2022" if target == windows_package.TARGET else "macos-26" for target in TARGETS}
 # The shape of the update file the app reads (crates/dogr-app/src/app_update.rs, FEED_SCHEMA); change both together.
 FEED_SCHEMA = 1
+# The app bounds each language's short display text to this many Unicode characters too.
+SUMMARY_MAX_CHARS = 120
+# Use the same language codes as crates/dogr-app/src/i18n.rs.
+SUMMARY_LANGUAGES = frozenset("en de es ko ja zh zh-TW ru it fr pt tr".split())
 # Historical spellings remain available for the existing single-target CLI.
 TARGET_ALIASES = {"arm64": "macos-arm64", "x86_64": "macos-x86_64"}
 # A dispatch requires this workflow to exist on the source repository's default branch.
@@ -588,6 +593,33 @@ def parse_version(text: str) -> tuple[int, int, int]:
     return major, minor, patch
 
 
+# The optional short texts travel with the source version; the full notes stay in release-notes.md.
+# TEST:tools/test-desktop-publish.py[PublishTests.test_update_summary_is_versioned_and_macos_only,PublishTests.test_invalid_update_summary_stops_publication]
+def read_update_summary(version: str) -> dict[str, str]:
+    """Load and validate the version's short, localized update texts for stable macOS feeds.
+
+    Args:
+        version: Three-part version of the release whose file is selected.
+
+    Returns:
+        The display texts by language, or an empty dictionary if the file is absent. Invalid text raises ValueError.
+    """
+    parse_version(version)
+    path = REPO / "distribution/update-summaries" / f"{version}.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    if not isinstance(data, dict) or "en" not in data or not data.keys() <= SUMMARY_LANGUAGES:
+        raise ValueError(f"{path.name}: update summary needs English and may use only supported language codes")
+    for language, text in data.items():
+        # Keep the field small and single-line; reject lone surrogates before the UTF-8 feed write.
+        if (not isinstance(text, str) or not 1 <= len(text.strip()) <= SUMMARY_MAX_CHARS
+                or any(unicodedata.category(char) in {"Cc", "Cs", "Zl", "Zp"} for char in text)):
+            raise ValueError(f"{path.name}: update summary for {language} must be 1–{SUMMARY_MAX_CHARS} characters on one line")
+    return {language: text.strip() for language, text in data.items()}
+
+
 # The update file of one target lives at a fixed path of the public repository's target branch.
 # TEST:tools/test-desktop-publish.py[PublishTests.test_feed_document_describes_the_release_without_addresses]
 def feed_document(target: str, version: str, commit: str, tag: str, directory: Path,
@@ -615,6 +647,9 @@ def feed_document(target: str, version: str, commit: str, tag: str, directory: P
     if target == windows_package.TARGET:
         # The Windows download file names the one ZIP; it has no disk image.
         return {**document, "zip": entry(windows_package.asset_name(version, commit))}
+    # The website's Windows download file does not describe an in-app update.
+    if summary := read_update_summary(version):
+        document["summary"] = summary
     dmg_name, zip_name = signed.preview.asset_names(version, commit, TARGETS[target][0])
     return {**document, "zip": entry(zip_name), "dmg": entry(dmg_name)}
 
@@ -719,7 +754,8 @@ def publish_feed(config: dict, target: str, version: str, commit: str, tag: str,
     existing, revision = read_feed(config, target)
     check_feed_order(version, target, existing)
     when = published or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    text = json.dumps(feed_document(target, version, commit, tag, directory, when), indent=2) + "\n"
+    # Write translations as UTF-8, not expanded Unicode escapes, to stay within the app's feed size limit.
+    text = json.dumps(feed_document(target, version, commit, tag, directory, when), indent=2, ensure_ascii=False) + "\n"
     verb = "Point the site at" if target == windows_package.TARGET else "Offer"
     payload = {"message": f"{verb} Dogr {version} for {target}",
                "content": base64.b64encode(text.encode("utf-8")).decode("ascii"),
@@ -794,6 +830,9 @@ def publish_targets(config: dict, output: Path, version: str, commit: str, targe
     # writes its download file. A version that would not move a file forward is found now, before any release is
     # public, not after.
     writers = [target for target in targets if writes_small_file(config, target)]
+    # A bad summary must fail before any stable release is made public, not when its feed is written.
+    if any(target != windows_package.TARGET for target in writers):
+        read_update_summary(version)
     for target in writers:
         check_feed_order(version, target, read_feed(config, target)[0])
     for target in targets:

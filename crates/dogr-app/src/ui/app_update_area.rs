@@ -132,6 +132,7 @@ impl DogrApp {
             self.app_install.as_ref(),
             self.can_install,
             self.update_dismissed.as_deref(),
+            crate::i18n::language(),
         )?;
         let p = &self.palette;
         let (key, value, failed) = toast.note;
@@ -225,6 +226,16 @@ impl DogrApp {
                         .child(line)
                         .child(close),
                 )
+                // Keep the feed's plain text separate from the status line and the linked full notes.
+                .children(toast.summary.map(|summary| {
+                    div()
+                        .id("update-toast-summary")
+                        .text_sm()
+                        .text_color(p.muted)
+                        .text_ellipsis()
+                        .line_clamp(3)
+                        .child(summary)
+                }))
                 .child(buttons)
                 .into_any_element(),
         )

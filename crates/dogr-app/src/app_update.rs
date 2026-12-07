@@ -6,8 +6,8 @@
 //! system `curl`, compares the version with its own and tells the person; the person then opens the release page or
 //! lets the app install it (`crate::app_install` downloads, checks and swaps the app).
 //!
-//! What the app trusts: only the version, the tag, the commit and the package's name, size and checksum of the file, and
-//! only in a fixed shape. The addresses of the release page and of the package are built from [`REPOSITORY`], the tag
+//! Only fixed fields identify a release and its package. An optional translated summary is display text only.
+//! The addresses of the release page and of the package are built from [`REPOSITORY`], the tag
 //! and the checked name, never read from the file, so a damaged or altered file cannot send the person to another site.
 //! The checksum only tells a damaged download from a whole one: what makes a package trusted is its Developer ID
 //! signature, which `crate::app_install` checks after the download. This module is plain data and text plus one `curl`
@@ -15,6 +15,8 @@
 // TEST:app_update::tests (this file); the file the publisher writes: tools/test-desktop-publish.py[PublishTests]
 
 use serde::Deserialize;
+use serde_json::Value;
+use std::collections::BTreeMap;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -39,6 +41,9 @@ const FETCH_SECONDS: &str = "15";
 /// The most bytes the update file may have (it is a few hundred bytes); a longer answer is not an update file.
 const FEED_MAX_BYTES: usize = 16 * 1024;
 
+/// The most characters allowed in one short translation; keep in step with `tools/desktop-publish.py`.
+const SUMMARY_MAX_CHARS: usize = 120;
+
 /// The most bytes the package may have (the zip is a few tens of megabytes); the feed's size is checked against this.
 pub const PACKAGE_MAX_BYTES: u64 = 512 * 1024 * 1024;
 
@@ -57,6 +62,8 @@ pub struct Offer {
     pub commit: String,
     /// The package (the ZIP of the app) the install downloads.
     pub zip: Asset,
+    /// Short, plain-text release summaries indexed by the app's language codes; empty for older feeds.
+    pub summary: BTreeMap<String, String>,
 }
 
 /// One file of the release, as the update file describes it.
@@ -71,6 +78,21 @@ pub struct Asset {
 }
 
 impl Offer {
+    /// Selects the short text for an update reminder, independently of the full release notes.
+    ///
+    /// # Parameters
+    /// - `language`: The app's current language code.
+    ///
+    /// # Returns
+    /// The matching text, English if it is missing, or `None` if neither is available.
+    // TEST:app_update::tests[an_optional_summary_is_localized_and_does_not_block_updates]
+    pub fn summary_for(&self, language: &str) -> Option<&str> {
+        self.summary
+            .get(language)
+            .or_else(|| self.summary.get("en"))
+            .map(String::as_str)
+    }
+
     /// The version as people read it (`0.3` for `0.3.0`), the same way the settings page shows the running version.
     // TEST:app_update::tests[an_offer_is_shown_like_the_running_version]
     pub fn shown_version(&self) -> String {
@@ -249,6 +271,9 @@ struct RawFeed {
     commit: String,
     /// The package of the release.
     zip: RawAsset,
+    /// Optional display data: parse it separately so a bad translation cannot block a valid update.
+    #[serde(default)]
+    summary: Value,
 }
 
 /// A file of the release as the update file writes it (`name`, `size`, `sha256`).
@@ -299,6 +324,22 @@ fn asset_ok(asset: &RawAsset) -> bool {
     name_ok && hash_ok && (1..=PACKAGE_MAX_BYTES).contains(&asset.size)
 }
 
+/// Keeps only supported translations with a short, single-line text from the feed's optional `summary` object.
+// TEST:app_update::tests[an_optional_summary_is_localized_and_does_not_block_updates]
+fn clean_summary(raw: &Value) -> BTreeMap<String, String> {
+    crate::i18n::LANGUAGES
+        .into_iter()
+        .filter_map(|language| {
+            let text = raw.get(language)?.as_str()?.trim();
+            let single_line = !text
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'));
+            (!text.is_empty() && single_line && text.chars().count() <= SUMMARY_MAX_CHARS)
+                .then(|| (language.to_owned(), text.to_owned()))
+        })
+        .collect()
+}
+
 /// Reads the update file.
 ///
 /// # Parameters
@@ -347,6 +388,7 @@ pub fn parse_feed(text: &str, target: &str) -> Result<Offer, Problem> {
             size: raw.zip.size,
             sha256: raw.zip.sha256,
         },
+        summary: clean_summary(&raw.summary),
     })
 }
 
@@ -512,6 +554,30 @@ mod tests {
         assert_eq!(offer.zip.name, "Dogr-0.3.0-aaaaaaaa-arm64.zip");
         assert_eq!(offer.zip.size, 1_234_567);
         assert_eq!(offer.zip.sha256, "b".repeat(64));
+    }
+
+    /// A summary is optional display data and leaves the same validated package offer in place.
+    #[test]
+    fn an_optional_summary_is_localized_and_does_not_block_updates() {
+        let mut document: Value = serde_json::from_str(&feed("0.3.0")).unwrap();
+        let before = parse_feed(&document.to_string(), "macos-arm64").unwrap();
+        assert_eq!(before.summary_for("en"), None);
+        document["summary"] = serde_json::json!({
+            "en": " Better update notices. ", "zh": "更新提示更清楚。", "de": false,
+            "fr": "two\nlines", "ja": "あ".repeat(SUMMARY_MAX_CHARS + 1), "xx": "unsupported",
+        });
+        let offer = parse_feed(&document.to_string(), "macos-arm64").unwrap();
+        assert_eq!(offer.summary_for("zh"), Some("更新提示更清楚。"));
+        for language in ["en", "de", "fr", "ja", "xx", "pt"] {
+            assert_eq!(offer.summary_for(language), Some("Better update notices."));
+        }
+        assert_eq!(offer.zip, before.zip);
+        assert_eq!(offer.release_url(), before.release_url());
+        document["summary"] = serde_json::json!(["unexpected shape"]);
+        assert_eq!(
+            parse_feed(&document.to_string(), "macos-arm64").unwrap(),
+            before
+        );
     }
 
     #[test]
