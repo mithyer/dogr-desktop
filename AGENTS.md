@@ -155,15 +155,17 @@ The reserved Collie JS core and pane page are not built or committed here.
     page shows it with the commit. Never install over `/Applications/Dogr.app` by another way. Tests:
     `python3 tools/test-release-macos.py`; `shellcheck -s sh tools/*.sh tools/hooks/*` covers the bundle script.
     Public releases on GitHub are rule 13; neither path replaces the installed application by itself.
-13. **Public desktop releases are built by GitHub and published with `tools/desktop-publish.py --github`, never by hand.**
+13. **Public desktop releases use `tools/desktop-publish.py`.** GitHub builds are the default; when the owner explicitly
+    asks for a local macOS build and publication, follow the signed and notarized local procedure in
+    `docs/direct-release.md` ("Local macOS release"). Never replace its checks with a manual upload.
     The Windows x64 preview target is `windows-x86_64`. It may be selected alone or alongside the macOS targets.
     Windows builds natively on `windows-2022`; its unsigned portable ZIP has no installer or automatic update feed.
     The Windows release is always a GitHub pre-release and never "latest", whatever `publish.prerelease` says (that
     setting decides only about the macOS targets), so one run can publish macOS stable and Windows as a preview. Windows
     has no update file; its release instead writes `download/windows-x86_64.json` in the public repository, which only
     the web site reads. Omit `--publish` to build private test artifacts only. Keep the registered workflow filename `.github/workflows/macos-publish.yml`.
-    When the owner asks to publish the macOS app ("publish", "release to GitHub"), run this from the worktree whose branch is to be
-    published:
+    When the owner asks to publish the macOS app ("publish", "release to GitHub") without specifying a local build, run this
+    from the worktree whose branch is to be published:
 
     ```text
     python3 tools/desktop-publish.py package --github --publish --architecture macos-arm64,macos-x86_64
@@ -197,14 +199,19 @@ The reserved Collie JS core and pane page are not built or committed here.
       not wait for or poll the run (the same as rule 12). For an explicit status request use
       `gh run view <id> -R mithyer/dogr-desktop`. If the script says "dispatch was not confirmed", look at the Actions
       list before trying again, as a run may exist.
-    - **Credentials** live only in the private repository's Actions secrets (`DOGR_SIGN_P12_BASE64`,
+    - **Credentials.** GitHub builds use the private repository's Actions secrets (`DOGR_SIGN_P12_BASE64`,
       `DOGR_SIGN_P12_PASSWORD`, `ASC_NOTARY_P8_BASE64`, `ASC_NOTARY_KEY_ID`, `ASC_NOTARY_ISSUER_ID`,
-      `DOGR_PUBLISH_TOKEN`); never print, commit or paste their values (rule 4).
+      `DOGR_PUBLISH_TOKEN`). An explicitly authorized local release uses the keychain and protected temporary key file
+      described in `docs/direct-release.md`; remove the temporary key afterwards. Never print, commit or paste credentials
+      (rule 4).
     - **When part of it fails.** A failed build or check for any architecture stops all publication. A release that is
       public but whose update file failed is completed with `python3 tools/desktop-publish.py feed --tag <tag> ...` (same
       arguments as the publish step; it writes only that file).
-    - **Other paths.** The local operations `package` (with `--app`), `verify` and `publish` work on apps built by hand and
-      are for troubleshooting. An explicitly authorized ad-hoc Apple Silicon preview follows
+    - **Local public macOS release.** When the owner explicitly asks for it, build both requested architectures from the
+      same clean commit in the external build worktree under its lock, package, sign, notarize and verify them with
+      `tools/desktop-publish.py`, and publish with that tool as described in `docs/direct-release.md`. Use the owner's
+      chosen stable or preview channel, and do not change the shared configuration to select it. A local release never
+      installs over `/Applications/Dogr.app`. An explicitly authorized ad-hoc Apple Silicon preview follows
       `.github/workflows/macos-arm64-preview.yml` and `docs/direct-release.md`. Intel execution has not yet been
       verified on an Intel Mac.
     - **Notices.** Public packages include the offline `Third-Party-Notices.html` beside and inside the app;

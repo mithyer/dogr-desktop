@@ -164,9 +164,11 @@ preview, remove its output directory; the packager does not install or run the e
 For the mb17 Windows VM build and release procedure, see the [parent wiki runbook](https://github.com/mithyer/herdogr/blob/feature/ios-v0.8/dogr-desktop-windows-release.md)
 (`dogr-desktop-windows-release.md` in a local checkout of the parent repository).
 
-### Local macOS release when Actions cannot run (2026-12-05)
+### Local macOS release (2026-12-07)
 
-The source repository is private, so its Actions minutes are limited (the free plan gives 2000 a month, counted ten
+When the owner explicitly asks for a local macOS release, this signed, notarized and verified path may be used instead of
+GitHub builds. Public upload still uses `tools/desktop-publish.py`; a manual upload does not replace its checks. The source
+repository is private, so its Actions minutes are limited (the free plan gives 2000 a month, counted ten
 times for macOS and twice for Windows). On 2026-12-05 a run stopped at once with "recent account payments have failed
 or your spending limit needs to be increased". Version 0.2.2 was therefore built, signed, notarized and published from
 the owner's Mac, with the same tools and the same checks as the GitHub run. Windows cannot be built this way.

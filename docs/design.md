@@ -1835,6 +1835,12 @@ its cause was not captured. The next 31 full queue-suite runs and 50 isolated ca
 not modify the queue. The new hosted workflow has not yet run, and the Intel target is cross-compiled, not run on an
 Intel Mac. See `docs/direct-release.md` for commands, credentials and recovery.
 
+**Local public macOS release policy (2026-12-07):** GitHub builds remain the default. At the owner's explicit request,
+macOS releases may instead be built on the local Mac from one clean commit under the external build lock, then signed,
+notarized, verified and published with `tools/desktop-publish.py`; the checks and the stable or preview distinction stay
+in place. The 0.2.2 release used this path when Actions could not run. The procedure and cleanup are in
+`docs/direct-release.md`; publishing does not install the app on the local Mac.
+
 **Earlier publisher verification:** seven isolated tests passed, including changed output during publication and a corrupt downloaded
 asset. The publisher checked the actual signed and notarized DMG and ZIP from hosted run `47095443361` and then exercised
 the draft, download and publish sequence against a simulated GitHub service; it did not create a public release. The
