@@ -5,3 +5,6 @@
 [submodule "distribution/dogr-desktop-publish"]
 	path = distribution/dogr-desktop-publish
 	url = https://github.com/mithyer/dogr-desktop-publish.git
+[submodule "dogr-shell"]
+	path = dogr-shell
+	url = https://github.com/mithyer/dogr-shell.git

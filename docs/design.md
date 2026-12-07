@@ -89,6 +89,22 @@ Manage terminals and coding agents on a computer: see which one is busy and whic
 - The `core-js` of Collie needs only 9 functions from its host (`fetch`, `cancelFetch`, `setTimer`, `clearTimer`, `storageGet`, `storageSet`, `storageRemove`, `log`, `timeoutScale`), so implementing them in QuickJS is small. This route is **a judgement on paper only**; it has not been run.
 - A machine that is reachable only through Collie (no SSH) has no `hc` channel; its terminal could only be drawn from Collie's web mirror, which belongs to the second phase.
 
+### Shared terminal backend library (2026-12-07)
+
+The public [Dogr Shell repository](https://github.com/mithyer/dogr-shell) is checked out as `dogr-shell/`.
+It is an English-language, Apache-2.0 Rust library. It is intended to hold the common terminal backend interface
+and separate herdr-core and Rex adapters. The desktop app should keep its UI and native terminal renderer; backend
+selection should not require a separate machine, workspace, tab, or pane view for each protocol.
+
+Only the library scaffold is checked in. It builds and passes the Cargo format, lint, and test commands on its own;
+it is not a desktop workspace member or build dependency. The running app still uses herdr-core. The first backend
+check is a local Rex attachment with snapshot restore, live output, input, and resize alongside Rex's own window.
+No Rex server was run for this change. The protocol research is in `rex-research.md` of the parent repository.
+
+To work on the library, run `git submodule update --init -- dogr-shell` if it is not checked out, then run Cargo
+inside `dogr-shell/`. Reverting this registration in the desktop repository does not remove the public repository
+or change any running terminal sessions.
+
 ## Layout (after the landscape iPad)
 
 | Area | Width |

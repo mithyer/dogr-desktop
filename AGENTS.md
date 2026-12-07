@@ -44,6 +44,7 @@ crates/dogr-hc/                   # the herdr-core client (framed JSON-RPC over 
 crates/dogr-remote/               # adding machines, installing hc, the SSH flow (system `ssh`)
 crates/dogr-platform/             # one small module per OS difference (settings folder, process start, the PATH of a window app, whether the mouse button is held, whether a process id is still running (process.rs), the minute of the day on the wall clock (clock.rs); later secrets, keep awake, links)
 crates/dogr-kit/                  # RESERVED for the chat view (Collie data layer in QuickJS); nothing may depend on it yet
+dogr-shell/                       # Public Rust library submodule for terminal backends; scaffold only, not a desktop build dependency
 resources/                        # reviewed snapshots of the shared string table, themes, and macOS icon; parity fixtures live in crates/dogr-theme/tests/fixtures/
 NOTICE                            # attribution for code copied from herdr-app and others
 ```
@@ -53,6 +54,10 @@ texts, themes, fixtures or the icon change, review and update the desktop snapsh
 Texts that only the desktop uses (`desktop.*`) are written in `resources/strings.csv` alone (owner's decision of 2026-12-04):
 the parent repository is not changed for them.
 The reserved Collie JS core and pane page are not built or committed here.
+
+`dogr-shell/` is the public, Apache-2.0-licensed `mithyer/dogr-shell` repository. Develop and commit library changes
+inside it, following its own `AGENTS.md`, then update the Git pointer here when needed. It has its own Cargo build
+and is not a member of this workspace. Keep private desktop code and fixtures out of the public repository.
 
 ## Rules
 
