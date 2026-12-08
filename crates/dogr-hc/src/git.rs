@@ -7,9 +7,10 @@
 //!
 //! Everything here only reads. Making a worktree is a separate action of the screen that asks for it.
 // TEST:git::tests (this file), live[git_facts_come_from_the_machine_that_owns_the_folders] (crates/dogr-hc/tests/live.rs)
-use crate::Core;
 use crate::exec::{ExecResult, exec};
 use anyhow::{Result, bail};
+use dogr_shell::ScopedMachineId;
+use dogr_shell::herdr::Connection;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -208,19 +209,29 @@ pub fn script_argv(folders: &[String]) -> Vec<String> {
 /// Reads the git facts of some folders of one machine, in one call.
 ///
 /// # Parameters
-/// - `core`: the connection to herdr-core.
-/// - `machine`: the machine's name; empty for this computer.
+/// - `connection`: the connection to herdr-core.
+/// - `machine`: the machine that owns the folders.
 /// - `folders`: the folders to ask about; those that are not [`askable`] are left out.
 ///
 /// # Returns
 /// The facts of the folders that are work trees of a repository; a folder that is not one simply has no entry. An
 /// error means the whole call failed (unreachable machine, no `sh`, time ran out); the caller shows no git line then.
-pub fn fetch(core: &Core, machine: &str, folders: &[String]) -> Result<Vec<GitFacts>> {
+pub fn fetch(
+    connection: &Connection,
+    machine: &ScopedMachineId,
+    folders: &[String],
+) -> Result<Vec<GitFacts>> {
     let folders: Vec<String> = folders.iter().filter(|f| askable(f)).cloned().collect();
     if folders.is_empty() {
         return Ok(Vec::new());
     }
-    let result = exec(core, machine, &script_argv(&folders), None, CALL_LIMIT)?;
+    let result = exec(
+        connection,
+        machine,
+        &script_argv(&folders),
+        None,
+        CALL_LIMIT,
+    )?;
     facts_of(&result)
 }
 
@@ -300,13 +311,17 @@ pub fn parse_worktrees(output: &str) -> Vec<Worktree> {
 /// Lists the work trees of the repository that holds a folder.
 ///
 /// # Parameters
-/// - `core`: the connection to herdr-core.
-/// - `machine`: the machine's name; empty for this computer.
+/// - `connection`: the connection to herdr-core.
+/// - `machine`: the machine that owns the folder.
 /// - `folder`: a folder inside the repository (an [`askable`] one).
 ///
 /// # Returns
 /// The work trees, or an error when the call failed or the folder is not in a repository.
-pub fn list_worktrees(core: &Core, machine: &str, folder: &str) -> Result<Vec<Worktree>> {
+pub fn list_worktrees(
+    connection: &Connection,
+    machine: &ScopedMachineId,
+    folder: &str,
+) -> Result<Vec<Worktree>> {
     if !askable(folder) {
         bail!("worktrees: the folder cannot be asked");
     }
@@ -314,7 +329,7 @@ pub fn list_worktrees(core: &Core, machine: &str, folder: &str) -> Result<Vec<Wo
         .iter()
         .map(|s| (*s).to_owned())
         .collect();
-    let result = exec(core, machine, &argv, Some(folder), CALL_LIMIT)?;
+    let result = exec(connection, machine, &argv, Some(folder), CALL_LIMIT)?;
     if !result.success() {
         bail!("worktrees: git ended with {:?}", result.code);
     }
@@ -341,13 +356,17 @@ pub fn parse_branches(output: &str) -> Vec<String> {
 /// Lists the local branches of the repository that holds a folder.
 ///
 /// # Parameters
-/// - `core`: the connection to herdr-core.
-/// - `machine`: the machine's name; empty for this computer.
+/// - `connection`: the connection to herdr-core.
+/// - `machine`: the machine that owns the folder.
 /// - `folder`: a folder inside the repository (an [`askable`] one).
 ///
 /// # Returns
 /// The branch names, or an error when the call failed or the folder is not in a repository.
-pub fn list_branches(core: &Core, machine: &str, folder: &str) -> Result<Vec<String>> {
+pub fn list_branches(
+    connection: &Connection,
+    machine: &ScopedMachineId,
+    folder: &str,
+) -> Result<Vec<String>> {
     if !askable(folder) {
         bail!("branches: the folder cannot be asked");
     }
@@ -360,7 +379,7 @@ pub fn list_branches(core: &Core, machine: &str, folder: &str) -> Result<Vec<Str
     .iter()
     .map(|s| (*s).to_owned())
     .collect();
-    let result = exec(core, machine, &argv, Some(folder), CALL_LIMIT)?;
+    let result = exec(connection, machine, &argv, Some(folder), CALL_LIMIT)?;
     if !result.success() {
         bail!("branches: git ended with {:?}", result.code);
     }

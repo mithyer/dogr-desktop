@@ -20,20 +20,12 @@
 // TEST:identity::tests (this file), store::legacy::tests (crates/dogr-app/src/store/legacy.rs)
 use dogr_shell::{ConnectionId, MachineId, PaneId, ScopedMachineId};
 
-/// The connection id of the window's one herdr-core connection. It is part of every machine key, so it never changes: a new
-/// text here would make every saved key a stranger.
-pub const CONNECTION: &str = "local-core";
+// The connection id of the window's one herdr-core connection is part of every machine key, so it never changes; it lives
+// beside the code that opens the connection.
+pub use dogr_hc::link::{CONNECTION, connection_id};
 
 /// The start of a key that is not resolved yet.
 const LEGACY_PREFIX: &str = "unresolved:";
-
-/// The connection id of the window's herdr-core connection.
-///
-/// # Returns
-/// A [`ConnectionId`] made of [`CONNECTION`].
-pub fn connection_id() -> ConnectionId {
-    ConnectionId::new(CONNECTION)
-}
 
 /// Escapes a part of a key: `%`, `|` and `:` become `%25`, `%7C` and `%3A`, so the parts of a key can be told apart.
 ///

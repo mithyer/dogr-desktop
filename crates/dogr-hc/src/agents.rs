@@ -10,9 +10,10 @@
 //! POSIX machines only (the same limit as the git facts): a machine without `sh` answers an error and the menu shows
 //! only the plain terminal.
 // TEST:agents::tests (this file)
-use crate::Core;
 use crate::exec::{ExecResult, exec};
 use anyhow::{Result, bail};
+use dogr_shell::ScopedMachineId;
+use dogr_shell::herdr::Connection;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -196,7 +197,7 @@ pub fn check_argv(commands: &[String]) -> Vec<String> {
 /// - `run`: the program and its arguments.
 ///
 /// # Returns
-/// The argument list for `Core::run`.
+/// The argument list for `TerminalAdmin::run`.
 // TEST:agents::tests[the_launch_runs_the_program_and_keeps_the_shell]
 pub fn launch_argv(run: &[&str]) -> Vec<String> {
     let args: Vec<String> = run.iter().map(|s| (*s).to_owned()).collect();
@@ -254,19 +255,25 @@ pub fn installed_agents(found: &HashSet<String>) -> Vec<&'static Agent> {
 /// Asks a machine which agents of the table it can start (blocks up to [`CHECK_LIMIT`]).
 ///
 /// # Parameters
-/// - `core`: the connection to herdr-core.
-/// - `machine`: the machine's name; empty for this computer.
+/// - `connection`: the connection to herdr-core.
+/// - `machine`: the machine to ask.
 ///
 /// # Returns
 /// The agents it has, or an error when the machine could not be asked or the check did not work.
-pub fn probe(core: &Core, machine: &str) -> Result<Vec<&'static Agent>> {
+pub fn probe(connection: &Connection, machine: &ScopedMachineId) -> Result<Vec<&'static Agent>> {
     let mut commands: Vec<String> = AGENTS
         .iter()
         .filter_map(|a| a.run.first())
         .map(|c| (*c).to_owned())
         .collect();
     commands.dedup();
-    let result = exec(core, machine, &check_argv(&commands), None, CHECK_LIMIT)?;
+    let result = exec(
+        connection,
+        machine,
+        &check_argv(&commands),
+        None,
+        CHECK_LIMIT,
+    )?;
     Ok(installed_agents(&parse_installed(&result)?))
 }
 

@@ -5,13 +5,9 @@
 //! machine) cannot be answered through a JSON call: the caller offers to run `hc machine add` in a terminal instead
 //! ([`AddError::needs_person`], [`add_command`]).
 // TEST:machines::tests (this file), live[a_machine_is_added_listed_used_and_removed] (crates/dogr-hc/tests/live.rs)
-use crate::world::MachineInfo;
-use crate::{Core, error_kind};
-use serde_json::{Value, json};
-use std::time::Duration;
-
-/// How long a `machine.add` may take: it dials, may wait on a slow network and checks the other `hc`.
-const ADD_TIMEOUT: Duration = Duration::from_secs(90);
+use crate::link::connection_id;
+use dogr_shell::herdr::Connection;
+use dogr_shell::{AddMachine, CallOptions, Machine, MachineAdmin, ScopedMachineId};
 
 /// What to add.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -30,23 +26,17 @@ pub struct AddRequest {
 }
 
 impl AddRequest {
-    /// The parameters of `machine.add`; empty fields are left out so the core's defaults apply.
-    pub fn params(&self) -> Value {
-        let mut p = serde_json::Map::new();
-        for (key, text) in [
-            ("target", &self.target),
-            ("name", &self.name),
-            ("session", &self.session),
-            ("via", &self.via),
-        ] {
-            if !text.trim().is_empty() {
-                p.insert(key.into(), text.trim().into());
-            }
+    /// The library's request; empty fields are left out so the core's defaults apply.
+    // TEST:machines::tests[a_request_leaves_out_empty_fields]
+    pub fn to_shell(&self) -> AddMachine {
+        let text = |field: &str| Some(field.trim().to_owned()).filter(|t| !t.is_empty());
+        AddMachine {
+            target: text(&self.target),
+            via: text(&self.via),
+            name: text(&self.name),
+            session: text(&self.session),
+            temporary: self.temporary,
         }
-        if self.temporary {
-            p.insert("temporary".into(), true.into());
-        }
-        Value::Object(p)
     }
 }
 
@@ -78,29 +68,6 @@ impl AddError {
             self,
             AddError::HcMissing | AddError::Incompatible | AddError::NeedsLogin(_)
         )
-    }
-
-    /// Classifies the failure of a `machine.add` call.
-    ///
-    /// # Parameters
-    /// - `error`: what the call returned.
-    pub fn from_error(error: &anyhow::Error) -> AddError {
-        let message = error
-            .downcast_ref::<crate::RpcError>()
-            .and_then(|e| e.0["message"].as_str().map(str::to_owned))
-            .unwrap_or_else(|| format!("{error:#}"));
-        match error_kind(error) {
-            Some("name_taken") => AddError::NameTaken,
-            Some("already_added") => AddError::AlreadyAdded,
-            Some("hc_missing") => AddError::HcMissing,
-            Some("incompatible") => AddError::Incompatible,
-            Some("invalid_params") => AddError::Invalid(message),
-            Some("login_needed" | "auth_failed" | "host_key") => AddError::NeedsLogin(message),
-            Some("unreachable") if asks_a_person(&message) => AddError::NeedsLogin(message),
-            Some("unreachable") => AddError::Unreachable(message),
-            _ if asks_a_person(&message) => AddError::NeedsLogin(message),
-            _ => AddError::Other(message),
-        }
     }
 }
 
@@ -150,47 +117,54 @@ fn asks_a_person(message: &str) -> bool {
 
 /// Adds a machine.
 ///
+/// The library sends the call as one that changes something and never repeats it: a lost answer is reported as an error
+/// whose outcome is unknown, and the caller looks at the machine list before trying again.
+///
 /// # Parameters
-/// - `core`: the connection to the core.
+/// - `connection`: the connection to herdr-core.
 /// - `request`: what to add.
 ///
 /// # Returns
 /// The machine as the core now lists it, or why not.
-pub fn add_machine(core: &Core, request: &AddRequest) -> Result<MachineInfo, AddError> {
-    let answer = core
-        .call_timeout("machine.add", request.params(), ADD_TIMEOUT)
-        .map_err(|e| AddError::from_error(&e))?;
-    // The result is the machine's view; an answer without a name still means the machine was added.
-    MachineInfo::from_entry(&answer)
-        .or_else(|| MachineInfo::from_entry(&answer["machine"]))
-        .ok_or_else(|| AddError::Other(format!("the core answered without a machine: {answer}")))
+pub fn add_machine(connection: &Connection, request: &AddRequest) -> Result<Machine, AddError> {
+    // The call waits for the machine (the library's default for adding is 90 s).
+    connection
+        .add(
+            &connection_id(),
+            &request.to_shell(),
+            CallOptions::default(),
+        )
+        .map_err(|e| AddError::from_shell(&e))
 }
 
 /// Forgets a machine; its terminals keep running there.
 ///
 /// # Parameters
-/// - `core`: the connection to the core.
-/// - `name`: the machine's name here.
+/// - `connection`: the connection to herdr-core.
+/// - `machine`: the machine to forget.
 ///
 /// # Returns
 /// `Ok` when the core forgot it.
-pub fn remove_machine(core: &Core, name: &str) -> anyhow::Result<()> {
-    core.call("machine.rm", json!({ "machine": name }))
-        .map(drop)
+pub fn remove_machine(
+    connection: &Connection,
+    machine: &ScopedMachineId,
+) -> Result<(), dogr_shell::Error> {
+    connection.remove(machine, CallOptions::default())
 }
 
 /// Dials a machine now instead of at its next retry (after a login).
 ///
 /// # Parameters
-/// - `core`: the connection to the core.
-/// - `name`: the machine's name here.
+/// - `connection`: the connection to herdr-core.
+/// - `machine`: the machine to dial.
 ///
 /// # Returns
-/// The machine's line now.
-pub fn connect_machine(core: &Core, name: &str) -> anyhow::Result<MachineInfo> {
-    let answer = core.call_timeout("machine.connect", json!({ "machine": name }), ADD_TIMEOUT)?;
-    MachineInfo::from_entry(&answer)
-        .ok_or_else(|| anyhow::anyhow!("the core answered without a machine: {answer}"))
+/// The machine with its line now.
+pub fn connect_machine(
+    connection: &Connection,
+    machine: &ScopedMachineId,
+) -> Result<Machine, dogr_shell::Error> {
+    connection.connect(machine, CallOptions::default())
 }
 
 /// The command a person runs in a terminal to add a machine that needs answers (`hc machine add ...`).
@@ -396,59 +370,6 @@ fn glob_matches(pattern: &str, text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::RpcError;
-
-    /// An error the way the core answers a refused call.
-    fn refused(kind: &str, message: &str) -> anyhow::Error {
-        anyhow::Error::new(RpcError(
-            json!({"code": -32000, "message": message, "data": {"kind": kind}}),
-        ))
-        .context("machine.add")
-    }
-
-    #[test]
-    fn the_core_s_kinds_become_our_errors() {
-        assert_eq!(
-            AddError::from_error(&refused("name_taken", "x")),
-            AddError::NameTaken
-        );
-        assert_eq!(
-            AddError::from_error(&refused("already_added", "x")),
-            AddError::AlreadyAdded
-        );
-        assert_eq!(
-            AddError::from_error(&refused("hc_missing", "x")),
-            AddError::HcMissing
-        );
-        assert_eq!(
-            AddError::from_error(&refused("incompatible", "x")),
-            AddError::Incompatible
-        );
-        assert_eq!(
-            AddError::from_error(&refused("invalid_params", "no target")),
-            AddError::Invalid("no target".into())
-        );
-        assert_eq!(
-            AddError::from_error(&refused("unreachable", "connection refused")),
-            AddError::Unreachable("connection refused".into())
-        );
-    }
-
-    #[test]
-    fn a_question_for_a_person_is_told_from_an_unreachable_machine() {
-        let host_key =
-            AddError::from_error(&refused("unreachable", "Host key verification failed."));
-        assert!(matches!(host_key, AddError::NeedsLogin(_)));
-        assert!(host_key.needs_person());
-        let denied = AddError::from_error(&refused(
-            "unreachable",
-            "me@box: Permission denied (publickey).",
-        ));
-        assert!(denied.needs_person());
-        assert!(!AddError::Unreachable("timed out".into()).needs_person());
-        assert!(AddError::HcMissing.needs_person() && AddError::Incompatible.needs_person());
-        assert!(!AddError::NameTaken.needs_person());
-    }
 
     /// A library error with an action, as the adapter builds it from the core's answer.
     fn library_error(
@@ -498,25 +419,26 @@ mod tests {
         assert!(
             !AddError::from_shell(&library_error(Some(A::Unreachable), "timed out")).needs_person()
         );
+        // Which failures need a person at a terminal.
+        assert!(AddError::HcMissing.needs_person() && AddError::Incompatible.needs_person());
+        assert!(!AddError::NameTaken.needs_person());
     }
 
     #[test]
-    fn a_failure_without_a_kind_keeps_its_words() {
-        let plain = anyhow::anyhow!("machine.add: no reply from core");
-        assert_eq!(
-            AddError::from_error(&plain),
-            AddError::Other("machine.add: no reply from core".into())
-        );
-    }
-
-    #[test]
-    fn empty_fields_are_left_out_of_the_request() {
+    fn a_request_leaves_out_empty_fields() {
         let r = AddRequest {
             target: " me@box ".into(),
             name: "box".into(),
             ..Default::default()
         };
-        assert_eq!(r.params(), json!({"target": "me@box", "name": "box"}));
+        assert_eq!(
+            r.to_shell(),
+            AddMachine {
+                target: Some("me@box".into()),
+                name: Some("box".into()),
+                ..Default::default()
+            }
+        );
         let temp = AddRequest {
             via: "ssh x".into(),
             name: "n".into(),
@@ -524,8 +446,13 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            temp.params(),
-            json!({"name": "n", "via": "ssh x", "temporary": true})
+            temp.to_shell(),
+            AddMachine {
+                via: Some("ssh x".into()),
+                name: Some("n".into()),
+                temporary: true,
+                ..Default::default()
+            }
         );
     }
 

@@ -9,10 +9,11 @@
 //! and [`expand_home`] puts the answer in front.
 // TEST:folder::tests (this file)
 
-use crate::Core;
 use crate::exec::{ExecResult, exec};
 use crate::git::{CALL_LIMIT, askable};
 use anyhow::{Result, bail};
+use dogr_shell::ScopedMachineId;
+use dogr_shell::herdr::Connection;
 
 /// The program and arguments that tell whether a folder exists (`test -d`; run as given, no shell, so the folder can
 /// never be taken for a command).
@@ -47,17 +48,27 @@ pub fn read_check(result: &ExecResult) -> Result<bool> {
 /// Whether a folder exists on a machine.
 ///
 /// # Parameters
-/// - `core`: the connection to herdr-core.
-/// - `machine`: the machine's name; empty for this computer.
+/// - `connection`: the connection to herdr-core.
+/// - `machine`: the machine that owns the folder.
 /// - `folder`: the folder, which must be [`askable`] (absolute, no line break).
 ///
 /// # Returns
 /// Whether it is a folder there, or an error when the call failed (the machine does not answer, the time ran out).
-pub fn is_directory(core: &Core, machine: &str, folder: &str) -> Result<bool> {
+pub fn is_directory(
+    connection: &Connection,
+    machine: &ScopedMachineId,
+    folder: &str,
+) -> Result<bool> {
     if !askable(folder) {
         bail!("folder: the folder cannot be checked");
     }
-    read_check(&exec(core, machine, &check_argv(folder), None, CALL_LIMIT)?)
+    read_check(&exec(
+        connection,
+        machine,
+        &check_argv(folder),
+        None,
+        CALL_LIMIT,
+    )?)
 }
 
 /// The program and arguments that print a machine's home folder (`$HOME`, read by the machine's own `sh`; the text of
@@ -98,13 +109,13 @@ pub fn read_home(result: &ExecResult) -> Result<String> {
 /// The home folder of a machine.
 ///
 /// # Parameters
-/// - `core`: the connection to herdr-core.
-/// - `machine`: the machine's name; empty for this computer.
+/// - `connection`: the connection to herdr-core.
+/// - `machine`: the machine to ask.
 ///
 /// # Returns
 /// Its home folder, or an error when the machine did not answer.
-pub fn home_of(core: &Core, machine: &str) -> Result<String> {
-    read_home(&exec(core, machine, &home_argv(), None, CALL_LIMIT)?)
+pub fn home_of(connection: &Connection, machine: &ScopedMachineId) -> Result<String> {
+    read_home(&exec(connection, machine, &home_argv(), None, CALL_LIMIT)?)
 }
 
 /// Whether a typed folder starts at the home folder: `~` alone, or `~/` and more. (`~name` is another user's home and

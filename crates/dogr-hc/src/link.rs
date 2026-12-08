@@ -9,11 +9,23 @@
 // TEST:link::tests (this file), live_link (crates/dogr-hc/tests/link_live.rs)
 use dogr_shell::herdr::{Connection, OpenOptions};
 use dogr_shell::transport::{ChildTransport, CommandSpec, Spawner};
-use dogr_shell::{ActionRequired, Error, ErrorKind};
+use dogr_shell::{ActionRequired, ConnectionId, Error, ErrorKind};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+
+/// The connection id of the window's one herdr-core connection. It is part of every machine key the window saves, so it
+/// never changes: a new text here would make every saved key a stranger.
+pub const CONNECTION: &str = "local-core";
+
+/// The connection id of the window's herdr-core connection.
+///
+/// # Returns
+/// A [`ConnectionId`] made of [`CONNECTION`].
+pub fn connection_id() -> ConnectionId {
+    ConnectionId::new(CONNECTION)
+}
 
 /// How to start `hc connect`: which `hc` to run and which environment to give it (tests give an isolated session).
 #[derive(Clone, Debug)]
