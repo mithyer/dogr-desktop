@@ -23,9 +23,9 @@ use dogr_hc::worktree::Source;
 use dogr_hc::{agents, worktree};
 use dogr_shell::herdr::Connection;
 use dogr_shell::{
-    AckMode, AttachMode, AttachOptions, Attachment, CallOptions, DisplayFacts, Documents,
-    ErrorKind, Input, LinkState, MachineAdmin, Origin, PaneId, RunOptions, ScopedMachineId, Size,
-    StreamItem, TerminalAdmin, World,
+    AckMode, AttachMode, AttachOptions, Attachment, CallOptions, Capability, DisplayFacts,
+    Documents, ErrorKind, Input, LinkState, MachineAdmin, Origin, PaneId, RunOptions,
+    ScopedMachineId, Size, StreamItem, TerminalAdmin, World,
 };
 use dogr_term::vt::Vt;
 use serde_json::json;
@@ -1032,4 +1032,139 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
         "stop the other scratch session"
     );
     let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Two controlling viewers of one terminal (the window and a second window, or the window and a phone) both answer the
+/// program's terminal queries, and the one that only sits there does not take the terminal's size from the one that
+/// leads. The program asks three times for the kitty graphics support and the synchronized-output mode; each viewer
+/// parses the query with its own screen state and sends the reply back as automatic input. The terminal's size must
+/// stay that of the viewer that attached last (100 columns) whenever the core confirmed automatic replies for the idle
+/// viewer (a core that did not confirm them keeps the idle viewer's size, 80), and the program's tty must get an answer
+/// to every query.
+///
+/// How many copies of the kitty answer reach the program is the core's business: herdr-core 0.1.23 passes on one copy
+/// per query (three in all) and drops the second viewer's identical answer, an older core passed both (six). The test
+/// asks for at least one per query and at most one per viewer, and prints what it saw. The same test written against
+/// the old client of this repository (`Core::automatic_input`, before the library) sees the same three on a 0.1.23
+/// core (checked 2026-12-08), so the difference is the core's and not the library's.
+///
+/// This is the live half of what the library checks on the wire (`dogr-shell/tests/herdr_boundaries.rs`): the answer of
+/// a real core to two real viewers.
+#[test]
+#[ignore = "starts an isolated herdr-core session and needs `hc` on PATH"]
+fn two_viewers_answer_queries_without_idle_size_theft() {
+    need_hc();
+    let scratch = IsolatedSession::new();
+    assert!(
+        scratch.hc(&["server", "start"]),
+        "the scratch core did not start"
+    );
+    let connection = link::connect(&scratch.launch()).expect("connect to the scratch core");
+    let host = host_of(&connection);
+    // The program reads its own tty into a file, so the replies the viewers send can be counted afterwards.
+    let root = scratch.root.join("state");
+    std::fs::create_dir_all(&root).expect("the state folder");
+    let program = format!(
+        "stty raw -echo; cat </dev/tty > {0}/received & printf ready; for n in 0 1 2; do \
+         while [ ! -e {0}/query$n ]; do sleep 0.02; done; \
+         printf '\\033[?2048l\\033[?2048h\\033_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\\033\\\\'; done; wait",
+        root.display()
+    );
+    let pane = start(
+        &connection,
+        &host,
+        vec!["sh".to_owned(), "-c".to_owned(), program],
+        &[],
+        None,
+    );
+    let mut idle = connection
+        .attach(
+            &pane,
+            Size { cols: 80, rows: 24 },
+            &window_options(),
+            CallOptions::default(),
+        )
+        .expect("attach the idle viewer");
+    let mut leader = connection
+        .attach(
+            &pane,
+            Size {
+                cols: 100,
+                rows: 30,
+            },
+            &window_options(),
+            CallOptions::default(),
+        )
+        .expect("attach the leading viewer");
+    let capable = idle.capabilities().contains(&Capability::AutomaticReplies);
+    let mut idle_vt = Vt::new(80, 24);
+    let mut leader_vt = Vt::new(100, 30);
+    idle_vt.resize(80, 24, 10, 20);
+    leader_vt.resize(100, 30, 10, 20);
+    for round in 0..3 {
+        std::fs::write(root.join(format!("query{round}")), "").expect("ask the program");
+        for (name, viewer, vt, expected) in [
+            (
+                "idle",
+                &mut idle,
+                &mut idle_vt,
+                if capable { 100 } else { 80 },
+            ),
+            ("leader", &mut leader, &mut leader_vt, 100),
+        ] {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let handle = viewer.handle().clone();
+            let mut replies = Vec::new();
+            // Parse what arrives until the screen state has made its reply to the query (it ends in `;OK`).
+            while !replies.windows(3).any(|w| w == b";OK") {
+                assert!(Instant::now() < deadline, "query never reached {name}");
+                match viewer.try_recv() {
+                    Ok(StreamItem::Output(bytes)) => {
+                        vt.write(&bytes);
+                        handle.acknowledge(bytes.len());
+                        replies.extend(vt.take_replies());
+                    }
+                    Ok(StreamItem::Ended(reason)) => panic!("{name} was disconnected: {reason:?}"),
+                    Ok(_) => {}
+                    Err(_) => std::thread::sleep(Duration::from_millis(10)),
+                }
+            }
+            handle.send_automatic(&replies).expect("send the replies");
+            let size = connection
+                .call(
+                    "terminal.get",
+                    json!({"terminal": pane.0.native}),
+                    CallOptions::default(),
+                )
+                .expect("terminal.get");
+            eprintln!(
+                "round {round} {name}: {}x{}, replies {:?}",
+                size["cols"],
+                size["rows"],
+                String::from_utf8_lossy(&replies)
+            );
+            assert_eq!(size["cols"], expected, "round {round}, after {name}");
+        }
+    }
+    // Every query was answered: the program's tty received at least one kitty answer per query. Whether the core also
+    // passes on the second viewer's identical answer is its own rule (see the comment above), so the count is checked
+    // against the two bounds and printed.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let received = std::fs::read(root.join("received")).unwrap_or_default();
+        let count = received.windows(3).filter(|w| *w == b";OK").count();
+        if (3..=6).contains(&count) {
+            eprintln!("the program received {count} kitty answers for 3 queries and 2 viewers");
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the program received {count} kitty answers, expected 3 to 6: {:?}",
+            String::from_utf8_lossy(&received)
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    connection
+        .kill(&pane, CallOptions::default())
+        .expect("terminal.kill");
 }
