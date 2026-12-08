@@ -9,13 +9,19 @@ pub mod hc;
 pub use hc::*;
 
 pub mod agents;
+/// Whether a running core can serve this app (generation, oldest version, methods).
+pub mod compat;
 pub mod core_bin;
 pub mod exec;
+/// What a screen derives from a pane of the library's world (agent, status, folder, grid).
+pub mod facts;
 pub mod folder;
 pub mod git;
 pub mod install;
 /// Versioned transport for Dogr's own workspace layout.
 pub mod layout;
+/// How the window reaches herdr-core: `hc connect` opened as a `dogr_shell` connection.
+pub mod link;
 pub mod scratch;
 pub mod update;
 

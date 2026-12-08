@@ -32,80 +32,10 @@ pub const LAYOUT_DOC: &str = "herdr-app";
 pub const IMPLICIT_SPACE_ID: &str = "herdr-core";
 /// The one tab of the implicit space.
 pub const IMPLICIT_TAB_ID: &str = "herdr-core.1";
-/// The agent name of a pane that runs no agent.
-pub const SHELL_AGENT: &str = "shell";
 
-/// The agent names the apps know (the same list as `MUX_AGENT_NAMES` of Collie, `bridge/mux/agents.ts`).
-const AGENT_NAMES: [&str; 15] = [
-    "agy",
-    "antigravity",
-    "claude",
-    "codex",
-    "cursor",
-    "dsh-tui",
-    "grok",
-    "hermes",
-    "kiro",
-    "mcode",
-    "muse",
-    "omp",
-    "openclaw",
-    "opencode",
-    "pi",
-];
-
-/// Names a program reports that differ from the agent name (`claude-code` is `claude`).
-const AGENT_ALIASES: [(&str, &str); 2] = [("claude-code", "claude"), ("cursor-agent", "cursor")];
-
-/// The agent name for a program name the core reported or saw running.
-///
-/// # Parameters
-/// - `app`: the program's own name (`status.app`) or the foreground process name.
-///
-/// # Returns
-/// The agent name, or `None` when the apps have no agent of that name.
-pub fn agent_for_app(app: &str) -> Option<&'static str> {
-    let key = app.trim().to_lowercase();
-    if key.is_empty() {
-        return None;
-    }
-    let key = AGENT_ALIASES
-        .iter()
-        .find(|(from, _)| *from == key)
-        .map_or(key.as_str(), |(_, to)| to);
-    AGENT_NAMES.iter().copied().find(|name| *name == key)
-}
-
-/// What a program says it is doing, in the words the screens use.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AgentStatus {
-    /// Waiting for the next message.
-    Idle,
-    /// Working on a turn.
-    Working,
-    /// Stopped and needs a person (a question, a permission, an error).
-    Blocked,
-    /// Finished its turn.
-    Done,
-    /// No word from the program.
-    Unknown,
-}
-
-impl AgentStatus {
-    /// The status for the core's state word. `error` counts as blocked: the turn stopped and a person should look.
-    ///
-    /// # Parameters
-    /// - `state`: `status.state` of a terminal record.
-    pub fn from_state(state: &str) -> AgentStatus {
-        match state {
-            "idle" => AgentStatus::Idle,
-            "working" => AgentStatus::Working,
-            "blocked" | "error" => AgentStatus::Blocked,
-            "done" => AgentStatus::Done,
-            _ => AgentStatus::Unknown,
-        }
-    }
-}
+// DOGR: the agent table, `AgentStatus` and `folder_name` live in `crate::facts` now (they are read from the library's
+// panes too); they are re-exported here until this module goes away.
+pub use crate::facts::{AgentStatus, SHELL_AGENT, agent_for_app, folder_name};
 
 /// One terminal, as a pane of a screen.
 #[derive(Clone, Debug, PartialEq)]
@@ -322,15 +252,6 @@ impl World {
     pub fn float(&self, address: &str) -> Option<&Floating> {
         self.floats.iter().find(|f| f.pane.address == address)
     }
-}
-
-/// The last part of a folder path (`~` for home); empty for an empty path.
-///
-/// # Parameters
-/// - `path`: a folder as the core reports it.
-pub fn folder_name(path: &str) -> String {
-    let trimmed = path.trim_end_matches('/');
-    trimmed.rsplit('/').next().unwrap_or_default().to_owned()
 }
 
 /// The two names in a `where` label (`"<space> / <tab>"`); the tab may be empty.
@@ -893,22 +814,5 @@ mod tests {
         assert_eq!(box_world.pane_count(), 1);
         assert_eq!(world.pane("box/t4").unwrap().address, "box/t4");
         assert!(world.pane("t99").is_none());
-    }
-
-    #[test]
-    fn agent_names_follow_the_shared_table() {
-        assert_eq!(agent_for_app("Claude-Code"), Some("claude"));
-        assert_eq!(agent_for_app("cursor-agent"), Some("cursor"));
-        assert_eq!(agent_for_app(" pi "), Some("pi"));
-        assert_eq!(agent_for_app(""), None);
-        assert_eq!(agent_for_app("zsh"), None);
-    }
-
-    #[test]
-    fn folder_names_cut_the_path() {
-        assert_eq!(folder_name("/a/b/"), "b");
-        assert_eq!(folder_name("~"), "~");
-        assert_eq!(folder_name(""), "");
-        assert_eq!(folder_name("/"), "");
     }
 }

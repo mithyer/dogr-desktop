@@ -104,6 +104,36 @@ impl AddError {
     }
 }
 
+impl AddError {
+    /// Classifies the failure of a machine-adding call of the library by the action it asks of a person.
+    ///
+    /// The library keeps the core's own message with its hint added in brackets, so a text kept here may be a little longer
+    /// than the core's message alone.
+    ///
+    /// # Parameters
+    /// - `error`: what the library's `AddMachine::add` returned.
+    ///
+    /// # Returns
+    /// The failure in this module's words.
+    // TEST:machines::tests[the_librarys_actions_become_our_errors, a_library_question_for_a_person_is_told_from_an_unreachable_machine]
+    pub fn from_shell(error: &dogr_shell::Error) -> AddError {
+        use dogr_shell::ActionRequired as A;
+        let message = error.message.clone();
+        match &error.action {
+            Some(A::NameTaken) => AddError::NameTaken,
+            Some(A::AlreadyAdded) => AddError::AlreadyAdded,
+            Some(A::BackendMissing) => AddError::HcMissing,
+            Some(A::Incompatible) => AddError::Incompatible,
+            Some(A::InvalidInput) => AddError::Invalid(message),
+            Some(A::LoginNeeded | A::AuthFailed | A::HostKey) => AddError::NeedsLogin(message),
+            Some(A::Unreachable) if asks_a_person(&message) => AddError::NeedsLogin(message),
+            Some(A::Unreachable) => AddError::Unreachable(message),
+            _ if asks_a_person(&message) => AddError::NeedsLogin(message),
+            _ => AddError::Other(message),
+        }
+    }
+}
+
 /// Whether ssh's words say it wanted an answer from a person.
 fn asks_a_person(message: &str) -> bool {
     let lower = message.to_lowercase();
@@ -418,6 +448,56 @@ mod tests {
         assert!(!AddError::Unreachable("timed out".into()).needs_person());
         assert!(AddError::HcMissing.needs_person() && AddError::Incompatible.needs_person());
         assert!(!AddError::NameTaken.needs_person());
+    }
+
+    /// A library error with an action, as the adapter builds it from the core's answer.
+    fn library_error(
+        action: Option<dogr_shell::ActionRequired>,
+        message: &str,
+    ) -> dogr_shell::Error {
+        let mut error = dogr_shell::Error::new(dogr_shell::ErrorKind::Conflict, message);
+        error.action = action;
+        error
+    }
+
+    #[test]
+    fn the_librarys_actions_become_our_errors() {
+        use dogr_shell::ActionRequired as A;
+        let from = |action, message: &str| AddError::from_shell(&library_error(action, message));
+        assert_eq!(from(Some(A::NameTaken), "x"), AddError::NameTaken);
+        assert_eq!(from(Some(A::AlreadyAdded), "x"), AddError::AlreadyAdded);
+        assert_eq!(from(Some(A::BackendMissing), "x"), AddError::HcMissing);
+        assert_eq!(from(Some(A::Incompatible), "x"), AddError::Incompatible);
+        assert_eq!(
+            from(Some(A::InvalidInput), "no target"),
+            AddError::Invalid("no target".into())
+        );
+        for action in [A::LoginNeeded, A::AuthFailed, A::HostKey] {
+            assert!(matches!(from(Some(action), "x"), AddError::NeedsLogin(_)));
+        }
+        assert_eq!(
+            from(Some(A::Unreachable), "connection refused"),
+            AddError::Unreachable("connection refused".into())
+        );
+        assert_eq!(from(None, "no reply"), AddError::Other("no reply".into()));
+    }
+
+    #[test]
+    fn a_library_question_for_a_person_is_told_from_an_unreachable_machine() {
+        use dogr_shell::ActionRequired as A;
+        let host_key = AddError::from_shell(&library_error(
+            Some(A::Unreachable),
+            "Host key verification failed.",
+        ));
+        assert!(host_key.needs_person());
+        let denied = AddError::from_shell(&library_error(
+            None,
+            "me@box: Permission denied (publickey).",
+        ));
+        assert!(denied.needs_person());
+        assert!(
+            !AddError::from_shell(&library_error(Some(A::Unreachable), "timed out")).needs_person()
+        );
     }
 
     #[test]

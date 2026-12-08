@@ -27,49 +27,8 @@ pub const FOCUS: u8 = 4;
 pub const FACTS: u8 = 5;
 pub const AUTOMATIC_INPUT: u8 = 6;
 
-/// DOGR: how to start `hc connect`. herdr-app finds the binary in its own installer module (`core_bin::path()`);
-/// here the caller says which `hc` to run and which environment to give it (tests give an isolated session).
-#[derive(Clone, Debug)]
-pub struct Launch {
-    /// The `hc` program: a bare name is looked up on PATH.
-    pub program: std::path::PathBuf,
-    /// Variables set for the child on top of ours (for example `HC_SESSION` and the `XDG_*` folders of an isolated session).
-    pub env: Vec<(std::ffi::OsString, std::ffi::OsString)>,
-}
-
-impl Default for Launch {
-    fn default() -> Self {
-        Launch { program: crate::core_bin::program(), env: Vec::new() }
-    }
-}
-
-impl Launch {
-    /// The user's own core: `hc` from PATH with our environment unchanged.
-    pub fn user_core() -> Self {
-        Self::default()
-    }
-
-    /// The user's own core in a session of a given name: `hc` from PATH with `HC_SESSION` set to `name`, so the
-    /// window reaches that session whatever `HC_SESSION` the app was started with. Folders (`XDG_*`) stay the
-    /// person's own, so the session lives beside their `default` one and keeps its terminals after the window closes.
-    ///
-    /// # Parameters
-    /// - `name`: the session name; the caller has cleaned it (letters, digits, `-`, `_`). `default` is the same core
-    ///   as `hc` reaches without any name.
-    // TEST:hc::tests[a_named_session_sets_hc_session]
-    pub fn session(name: &str) -> Self {
-        Launch {
-            program: crate::core_bin::program(),
-            env: vec![("HC_SESSION".into(), name.into())],
-        }
-    }
-
-    /// An `hc` run with nothing added; the variables `HC_SESSION` and `XDG_*` already in our environment still apply.
-    #[cfg(test)]
-    fn from_env() -> Self {
-        Self::default()
-    }
-}
+/// DOGR: `Launch` (how to start `hc connect`) lives in `crate::link` now, beside the library connection.
+pub use crate::link::Launch;
 
 pub enum Stream {
     Data(Vec<u8>),
@@ -262,11 +221,6 @@ struct Routes {
     early: HashMap<u32, Vec<Stream>>,
 }
 
-/// The supported core API generation; a generation change requires a matching app update.
-pub const GENERATION: u64 = 1;
-/// What the app calls on the core: a core without one of them can't run it.
-pub const USES: &[&str] = &["terminal.run", "terminal.list", "terminal.kill", "terminal.label", "terminal.attach", "terminal.keep", "doc.get", "doc.set", "events.subscribe"];
-
 #[derive(Debug)]
 pub struct RpcError(pub Value);
 
@@ -284,42 +238,6 @@ impl std::error::Error for RpcError {}
 
 pub fn error_kind(error: &anyhow::Error) -> Option<&str> {
     error.downcast_ref::<RpcError>().and_then(RpcError::kind)
-}
-
-/// Why a running core can't serve this app.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Mismatch {
-    /// Older than the oldest core this app works with: update the core.
-    TooOld { have: String, need: String },
-    /// A newer generation than this app speaks: update the app.
-    Newer { generation: u64 },
-    /// It lacks methods the app calls (an unusual build): update the core.
-    Missing(Vec<String>),
-}
-
-/// The oldest core this app works with (distribution/core-version).
-pub fn core_min() -> &'static str {
-    include_str!("../distribution/core-version").trim()
-}
-
-fn semver(v: &str) -> (u64, u64, u64) {
-    let mut p = v.trim().trim_start_matches("hc ").split(['.', '-']).map(|n| n.parse::<u64>().unwrap_or(0));
-    (p.next().unwrap_or(0), p.next().unwrap_or(0), p.next().unwrap_or(0))
-}
-
-/// Whether a core's hello says it can serve this app.
-pub fn check(hello: &Value) -> Result<(), Mismatch> {
-    let generation = hello.get("generation").and_then(Value::as_u64).unwrap_or(0);
-    if generation > GENERATION {
-        return Err(Mismatch::Newer { generation });
-    }
-    let have = hello.get("version").and_then(Value::as_str).unwrap_or("0.0.0").to_owned();
-    if generation < GENERATION || semver(&have) < semver(core_min()) {
-        return Err(Mismatch::TooOld { have, need: core_min().to_owned() });
-    }
-    let methods: Vec<&str> = hello.get("methods").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
-    let missing: Vec<String> = USES.iter().filter(|m| !methods.contains(m)).map(|m| m.to_string()).collect();
-    if missing.is_empty() { Ok(()) } else { Err(Mismatch::Missing(missing)) }
 }
 
 pub struct Core {
@@ -659,18 +577,6 @@ pub fn offline() -> Arc<Core> {
 mod tests {
     use super::*;
 
-    /// DOGR: a named session is reached by setting `HC_SESSION` on the child, nothing else.
-    #[test]
-    fn a_named_session_sets_hc_session() {
-        let launch = Launch::session("work");
-        assert_eq!(launch.program, std::path::PathBuf::from("hc"));
-        assert_eq!(launch.env.len(), 1);
-        assert_eq!(launch.env[0].0, std::ffi::OsString::from("HC_SESSION"));
-        assert_eq!(launch.env[0].1, std::ffi::OsString::from("work"));
-        // The old constructor adds nothing, so an inherited `HC_SESSION` still applies there.
-        assert!(Launch::user_core().env.is_empty());
-    }
-
     #[test]
     fn startup_errors_keep_the_cores_message_and_recovery_hint() {
         let stderr = json!({"error": {
@@ -873,7 +779,7 @@ mod tests {
         assert!(std::env::var("HC_SESSION").unwrap().starts_with("test-"));
         let root = std::path::PathBuf::from(std::env::var_os("XDG_STATE_HOME").unwrap());
         std::fs::create_dir_all(&root).unwrap();
-        let core = Core::connect(&Launch::from_env()).unwrap();
+        let core = Core::connect(&Launch::default()).unwrap();
         let program = format!(
             "stty raw -echo; cat </dev/tty > {0}/received & printf ready; for n in 0 1 2; do \
              while [ ! -e {0}/query$n ]; do sleep 0.02; done; \
@@ -926,27 +832,5 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         core.call("terminal.kill", json!({"terminal": t})).unwrap();
-    }
-
-    fn hello(generation: u64, version: &str, methods: &[&str]) -> Value {
-        json!({ "generation": generation, "version": version, "methods": methods })
-    }
-
-    #[test]
-    fn a_core_serves_the_app_by_generation_version_and_methods() {
-        assert_eq!(check(&hello(1, "9.9.9", USES)), Ok(()));
-        assert_eq!(check(&hello(1, "0.0.1", USES)), Err(Mismatch::TooOld { have: "0.0.1".into(), need: core_min().into() }));
-        assert_eq!(check(&hello(2, "9.9.9", USES)), Err(Mismatch::Newer { generation: 2 }));
-        assert_eq!(check(&hello(1, "9.9.9", &["terminal.run"])), Err(Mismatch::Missing(USES[1..].iter().map(|m| m.to_string()).collect())));
-        // 0.10 is newer than 0.9 (numbers, not text).
-        assert!(semver("0.10.0") > semver("0.9.3"));
-    }
-
-    #[test]
-    fn cores_without_the_new_child_lifetime_default_require_an_update() {
-        for have in ["0.1.11", "0.1.12"] {
-            assert!(matches!(check(&hello(GENERATION, have, USES)), Err(Mismatch::TooOld { .. })));
-        }
-        assert_eq!(check(&hello(GENERATION, core_min(), USES)), Ok(()));
     }
 }
