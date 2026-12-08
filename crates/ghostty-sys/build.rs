@@ -53,6 +53,18 @@ fn main() {
         println!("cargo:rerun-if-changed={}", src.join(path).display());
     }
     println!("cargo:rerun-if-env-changed=ZIG");
+    println!("cargo:rerun-if-env-changed=DOGR_ZIG_CACHE_DIR");
+
+    // DOGR: the folder of Zig's compile cache. By default it lives in this build's own output folder, so every clone,
+    // profile and fresh `target/` compiles libghostty-vt again (about 70 s). `DOGR_ZIG_CACHE_DIR` (set by
+    // tools/install-external-target.py in `.cargo/local.toml`) names one folder shared by all of them: Zig's cache is
+    // keyed by the content of the sources, the flags and the compiler, takes file locks, and so is safe to share; a
+    // second build of the same libghostty then only installs the finished library. Deleting the folder costs one
+    // rebuild, nothing else.
+    let zig_cache = std::env::var_os("DOGR_ZIG_CACHE_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| out.join("zig-cache"));
 
     // DOGR: `.cargo/config.toml` sets ZIG to tools/zig/zig (installed by tools/install-zig.sh); a ZIG set in the
     // shell, or a `zig` on PATH, still works as long as it is new enough.
@@ -75,7 +87,7 @@ fn main() {
         .arg("--prefix")
         .arg(out.join("zig-out"))
         .arg("--cache-dir")
-        .arg(out.join("zig-cache"))
+        .arg(&zig_cache)
         .status()
         .unwrap_or_else(|e| {
             panic!("cannot run {zig:?} (Zig 0.17 required, run tools/install-zig.sh): {e}")
