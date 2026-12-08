@@ -778,20 +778,18 @@ impl DogrApp {
                                     crate::status_dot::idle_on(self.level_colour(*l), surfaces),
                                     DotLook::Still,
                                 );
-                                // Later dots are drawn over the earlier ones.
-                                if i == 0 {
-                                    dot
-                                } else {
-                                    // A thin ring in the background's colour around it keeps the dot it lies over
-                                    // apart from it (otherwise the strip would be one bar).
-                                    dot.ml(overlap).shadow(vec![BoxShadow {
-                                        color: ring,
-                                        offset: point(px(0.0), px(0.0)),
-                                        blur_radius: px(0.0),
-                                        spread_radius: px(1.0),
-                                        inset: false,
-                                    }])
-                                }
+                                // Later dots are drawn over the earlier ones. Every dot of the stack has the thin ring
+                                // in the background's colour around it, the first one too (owner, 2026-12-08), so they
+                                // look alike and a dot keeps the one it lies over apart (otherwise the strip would be
+                                // one bar); only the later dots are pulled over the one before.
+                                let dot = dot.shadow(vec![BoxShadow {
+                                    color: ring,
+                                    offset: point(px(0.0), px(0.0)),
+                                    blur_radius: px(0.0),
+                                    spread_radius: px(1.0),
+                                    inset: false,
+                                }]);
+                                if i == 0 { dot } else { dot.ml(overlap) }
                             }))
                         }))
                 }))
