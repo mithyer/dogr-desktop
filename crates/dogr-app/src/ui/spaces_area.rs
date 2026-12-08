@@ -848,8 +848,8 @@ impl DogrApp {
     /// dots).
     ///
     /// An open first-level card shows its branch (the full branch, with the branch picture) in its own line only while the
-    /// header's fold switch is off; with the switch on the pointer on the card (or on a worktree box inside it) shows the
-    /// branch in a bubble at its right instead (`DogrApp::branch_bar`, owner 2026-12-08). On the chosen card the line is a
+    /// header's fold switch is off; with the switch on the pointer on a card, a folded one included (or on a worktree box
+    /// inside it) shows the branch in a bubble at its right instead (`DogrApp::branch_bar`, owner 2026-12-08). On the chosen card the line is a
     /// button for its details.
     ///
     /// The name is a button (underlined while the pointer is on it): on a card that is not chosen it chooses the pane that
@@ -1223,7 +1223,7 @@ impl DogrApp {
         // at its header (a worktree's card ranks before the card around it, a row before both).
         // TEST:workspaces[the_most_exact_bar_wins]
         let hover_key = workspaces::card_hover_key(&context.machine, &card.id);
-        if hover_state && open && self.hovered.contains(&hover_key) {
+        if hover_state && self.hovered.contains(&hover_key) {
             let rank = if card.nested {
                 workspaces::BAR_WORKTREE
             } else {
@@ -1245,8 +1245,9 @@ impl DogrApp {
             .bg(if card.nested { p.raised } else { p.popover })
             .child(column)
             .children(tag.map(|machine| self.corner_tag(machine, cx)));
-        // Only the open card of a folded list has a hover state (see `hover_state` above).
-        let outer = if hover_state && open {
+        // With the fold switch on every card has a hover state, a folded one included (owner, 2026-12-08: the pointer on a
+        // folded card shows its branch too); see `hover_state` above.
+        let outer = if hover_state {
             outer.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 this.set_hover(hover_key.clone(), *hovered, cx);
             }))
