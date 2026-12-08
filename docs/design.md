@@ -112,7 +112,8 @@ is unaffected. Validation uses this clone's external target under `/Volumes/Disk
 `target/` is neither moved nor deleted. No Rex adapter exists yet; the first Rex
 check is a local attachment with snapshot restore, live output, input, and resize alongside Rex's own window. A scratch
 Rex Server 1.0.1 (API revision 31) was run on 2026-12-08 in isolation, with nothing installed; what it showed is in
-`dogr-shell/docs/rex-live-research.md` (two real snapshots restore with libghostty-vt 1.0.2; Rex has no binary-safe input;
+`dogr-shell/docs/rex-live-research.md` (real snapshots restore with libghostty-vt 1.0.2, including a stopped parser, kitty images and
+16 MB of history, and the end of a snapshot is found by walking its records; Rex has no binary-safe input;
 the server answers terminal queries itself; the stable machine identity is `host_id`). The protocol research is in
 `rex-research.md` of the parent repository.
 
