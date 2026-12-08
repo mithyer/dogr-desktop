@@ -7,6 +7,8 @@ repositories on that date.
 
 ## 1. Verdict
 
+> **Status, 2026-12-08: M2e is done.** The window runs on the library's types with no facade, the gate of section 2 is met, and the results are in `docs/design.md` ("The window runs on the library"). The rest of this page is the plan as it was written; read it as history.
+
 The herdr-core adapter of the library is complete enough to start moving the desktop onto it. Four limits:
 
 | Question | Answer |
@@ -35,10 +37,10 @@ The gate is the list in `dogr-shell/docs/design.md` section 14, row M2.
 | Every queue bounded, 32 MiB burst test (D12), cancellable connect and calls | Done | Library, `tests/herdr_wire.rs` |
 | Endpoint context and start policy (design section 8) | **Dropped from M2 by the owner's decision of 2026-12-08.** Not implemented (no `EndpointContext`, no `StartPolicy` in `src/`). | The desktop reaches the core through the child process `hc connect`, so it does not need them. They come back with the benchmark tool at M4, with their own live test. Record this in the library's section 14 and in open question Q4 when M2e closes. |
 | A live test on an isolated core passes | **Done** (2026-12-08): 7 tests in `dogr-shell/tests/herdr_live.rs`, all pass against herdr-core 0.1.23. | Step P0 |
-| The live tests are split (connection parts move, the rest stay) | **Left** | Step P4 |
-| The desktop behaves as before | **Left** | Steps P1 to P3, checked in P4 |
-| Moved tests pass | **Left** | Step P4 |
-| Saved-file migration of section 9.3 | **Left** | Steps P1 and P2 |
+| The live tests are split (connection parts move, the rest stay) | **Done** (2026-12-08): the library's own are in `dogr-shell/tests/herdr_live.rs`; `crates/dogr-hc/tests/live.rs` keeps the desktop's (screen state, documents, machines, git, worktrees) | Step P4 |
+| The desktop behaves as before | **Done** (2026-12-08): speed equal, CPU lower, key paths driven on the Intel test Mac; the numbers and what was not looked at are in `docs/design.md`, "The window runs on the library" | Steps P1 to P3, checked in P4 |
+| Moved tests pass | **Done** (2026-12-08) | Step P4 |
+| Saved-file migration of section 9.3 | **Done** (2026-12-08): format 2, `workspace.v1.json` kept | Steps P1 and P2 |
 
 ## 3. Safety rules for this work
 

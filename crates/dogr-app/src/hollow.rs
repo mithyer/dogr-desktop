@@ -3,7 +3,7 @@
 //! The core knows a workspace only through its live terminals, so when the last terminal of a main checkout's card is
 //! closed the space is gone from the world, and the worktree cards that hung inside it would jump out to the first level.
 //! Dogr keeps such a card instead: it remembers the card (its id and folder, `Store::set_hollow`) and puts an empty
-//! [`dogr_hc::world::Space`] back into every world that arrives (`DogrApp::with_hollow`). The card then shows its worktrees
+//! [`dogr_shell::Workspace`] back into every world that arrives (`DogrApp::with_hollow`). The card then shows its worktrees
 //! and nothing else, and its plus menu still starts a terminal, an agent or a worktree in the main folder (which makes the
 //! space real again).
 //!
