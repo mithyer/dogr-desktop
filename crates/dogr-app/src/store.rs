@@ -276,6 +276,47 @@ pub struct Store {
     dirty: bool,
     /// Shared projections currently tracked under this window's machine keys.
     layout_tracking: BTreeMap<String, layout::Tracking>,
+    /// The text of an old-format file whose copy ([`V1_COPY`]) could not be written when the file was read. While it is
+    /// set, [`Store::flush`] first tries to write the copy again and does not replace the file before that worked, so
+    /// the original is never lost to an upgrade.
+    original_to_keep: Option<String>,
+}
+
+/// Keeps the text of an old-format file once as [`V1_COPY`] in the settings folder.
+///
+/// The copy is made from the text that was READ (not by copying the live file again, which another window could have
+/// rewritten meanwhile) and is created exclusively, so an existing copy is never replaced: the first one is the state
+/// before any upgrade.
+///
+/// # Parameters
+/// - `dir`: the settings folder.
+/// - `text`: the old file as it was read.
+///
+/// # Returns
+/// `Ok(())` when the copy exists afterwards (written now or kept from before); an error when it could not be written
+/// (a half-written copy is removed, so a later try is not mistaken for a finished one).
+// TEST:store::tests[an_existing_copy_is_never_overwritten, a_failed_copy_holds_back_the_new_file_until_it_works, the_old_copy_is_kept_once]
+fn keep_original(dir: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let copy = dir.join(V1_COPY);
+    let mut file = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&copy)
+    {
+        Ok(file) => file,
+        // A copy exists: it is the first one and stays.
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let written = file
+        .write_all(text.as_bytes())
+        .and_then(|()| file.sync_all());
+    if written.is_err() {
+        drop(file);
+        let _ = std::fs::remove_file(&copy);
+    }
+    written
 }
 
 /// Keeps an alias: trimmed, cut to [`ALIAS_LIMIT`] characters, and none when nothing is left.
@@ -402,20 +443,20 @@ impl Store {
                 Err(e) => return Self::broken(dir, e.to_string()),
             }
         };
-        if upgraded {
-            // The file of format 1 is kept once beside the new one, so that a build from before the migration can still
-            // read it. An existing copy is never replaced (the first one is the one before any upgrade), and a failed copy
-            // does not stop the upgrade: the data is in memory either way.
-            let copy = dir.join(V1_COPY);
-            if !copy.exists() {
-                let _ = std::fs::copy(&path, &copy);
-            }
-        }
+        // The file of format 1 is kept once beside the new one, so that a build from before the migration can still
+        // read it. A failed copy does not stop the upgrade (the data is in memory either way), but the text is held
+        // and the first flush that would replace the file tries again first: the original must not be lost.
+        let original_to_keep = if upgraded {
+            keep_original(dir, &text).err().map(|_| text)
+        } else {
+            None
+        };
         let mut store = Store {
             data,
             dir: Some(dir.to_owned()),
             // The upgraded content has to be written in the new format at the next flush.
             dirty: upgraded,
+            original_to_keep,
             ..Self::default()
         };
         store.gc(now);
@@ -453,8 +494,9 @@ impl Store {
     ///
     /// # Returns
     /// `Ok(())` when nothing had to be written or the write worked; an error when the folder or file cannot be
-    /// written. The file is written whole under another name and then renamed, so a crash cannot leave half a file.
-    // TEST:store::tests[save_then_load_gives_the_same_data, nothing_is_written_when_nothing_changed]
+    /// written, or when the copy of an old-format file is still missing (the file is then left as it is). The file is
+    /// written whole under another name and then renamed, so a crash cannot leave half a file.
+    // TEST:store::tests[save_then_load_gives_the_same_data, nothing_is_written_when_nothing_changed, a_failed_copy_holds_back_the_new_file_until_it_works]
     pub fn flush(&mut self) -> std::io::Result<()> {
         self.capture_layouts();
         if !self.dirty {
@@ -465,6 +507,11 @@ impl Store {
             return Ok(());
         };
         std::fs::create_dir_all(dir)?;
+        // The old file is the only record of the state before the upgrade: replace it only when its copy exists.
+        if let Some(original) = &self.original_to_keep {
+            keep_original(dir, original)?;
+            self.original_to_keep = None;
+        }
         let mut text = serde_json::to_string_pretty(&self.data).map_err(std::io::Error::other)?;
         text.push('\n');
         let target = dir.join(FILE);
@@ -1899,6 +1946,70 @@ mod tests {
             std::fs::read_to_string(dir.0.join(V1_COPY)).unwrap(),
             FORMAT_1
         );
+    }
+
+    /// A copy that is already there is the state before any upgrade: it is not replaced, and the upgrade goes on.
+    // TEST:store::tests[an_existing_copy_is_never_overwritten]
+    #[test]
+    fn an_existing_copy_is_never_overwritten() {
+        let dir = Scratch::new("format1-existing");
+        std::fs::write(dir.0.join(V1_COPY), "first").unwrap();
+        std::fs::write(dir.0.join(FILE), FORMAT_1).unwrap();
+        let mut store = Store::load(Some(&dir.0), 1000).store;
+        assert_eq!(
+            std::fs::read_to_string(dir.0.join(V1_COPY)).unwrap(),
+            "first"
+        );
+        // Nothing is held back: the copy is there, so the new file is written.
+        store.flush().unwrap();
+        assert!(
+            std::fs::read_to_string(dir.0.join(FILE))
+                .unwrap()
+                .contains("\"version\": 2")
+        );
+    }
+
+    /// When the copy cannot be written the file of format 1 is not replaced: the flush says so and tries the copy again,
+    /// and the new file is written only after the copy exists, with the bytes that were read at the start.
+    // TEST:store::tests[a_failed_copy_holds_back_the_new_file_until_it_works]
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_copy_holds_back_the_new_file_until_it_works() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = Scratch::new("format1-held");
+        std::fs::write(dir.0.join(FILE), FORMAT_1).unwrap();
+        // A folder nobody can add files to makes the copy fail (and the replacement of the file would fail too, so the
+        // test also checks the error, not only the bytes).
+        std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let loaded = Store::load(Some(&dir.0), 1000);
+        let mut store = loaded.store;
+        let held = store.flush();
+        let kept = std::fs::read_to_string(dir.0.join(FILE)).unwrap();
+        let copy_made = dir.0.join(V1_COPY).exists();
+        std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if copy_made {
+            // The account can write into a read-only folder (root): the case cannot be made here.
+            return;
+        }
+        assert!(loaded.problem.is_none(), "the upgrade itself goes on");
+        assert!(
+            held.is_err(),
+            "the flush must not pass over the missing copy"
+        );
+        assert_eq!(kept, FORMAT_1, "the old file must stay as it was");
+        assert!(store.is_dirty(), "the change is still to be written");
+        // The folder works again: the copy comes first, then the new file.
+        store.flush().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.0.join(V1_COPY)).unwrap(),
+            FORMAT_1
+        );
+        assert!(
+            std::fs::read_to_string(dir.0.join(FILE))
+                .unwrap()
+                .contains("\"version\": 2")
+        );
+        assert!(!store.is_dirty());
     }
 
     #[test]
