@@ -1344,6 +1344,7 @@ dependencies = [
  "csv",
  "dogr-hc",
  "dogr-platform",
+ "dogr-shell",
  "dogr-term",
  "dogr-theme",
  "find-msvc-tools",

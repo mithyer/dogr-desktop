@@ -10,6 +10,8 @@ dogr-term = { path = "../dogr-term" }
 dogr-hc = { path = "../dogr-hc" }
 dogr-theme = { path = "../dogr-theme" }
 dogr-platform = { path = "../dogr-platform" }
+# The library that opens herdr-core and names machines and panes (see docs/dogr-shell-integration.md).
+dogr-shell.workspace = true
 gpui-kit.workspace = true
 serde.workspace = true
 serde_json.workspace = true
