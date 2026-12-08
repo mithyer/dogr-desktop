@@ -403,12 +403,14 @@ pub struct DogrApp {
     held: RefCell<Vec<String>>,
     /// Whether the pointer is over the urgency list (set while drawing, read by the next draw).
     list_hover: Rc<Cell<bool>>,
-    /// What the pointer is on among the things whose size depends on it: the names of the cards and pane rows of the
-    /// workspaces list (see `workspaces::card_hover_key`, `workspaces::row_hover_key`). A card shows its branch and a row
-    /// its second line and age only then. GPUI applies hover styles after the layout, so a size that follows the pointer
-    /// has to be state of the app; a set, so the order in which the pointer leaves one thing and enters the next does not
-    /// matter.
+    /// What the pointer is on among the cards and pane rows of the compact tree (the names of `workspaces::card_hover_key`
+    /// and `workspaces::row_hover_key`); the thing that is drawn from it is the branch bar (`bar`). A set, so the order in
+    /// which the pointer leaves one thing and enters the next does not matter.
     hovered: HashSet<String>,
+    /// The branch bar to draw in this frame: while the cards and rows are drawn each hovered one offers its bar
+    /// (`DogrApp::offer_bar`) and the most exact one is kept; `branch_bar` draws it at the end of the frame, and the next
+    /// frame starts with none.
+    bar: RefCell<Option<workspaces::Bar>>,
     /// The button the pointer rests on and whose hint waits or shows (see `ui/hover_area.rs`).
     hover: Option<HoverState>,
     /// The wait before the hint shows; dropping it cancels the wait.
@@ -664,6 +666,7 @@ impl DogrApp {
             held: RefCell::new(Vec::new()),
             list_hover: Rc::new(Cell::new(false)),
             hovered: HashSet::new(),
+            bar: RefCell::new(None),
             hover: None,
             hover_task: None,
             note: None,
@@ -2657,6 +2660,8 @@ impl Render for DogrApp {
             window.set_rem_size(rem);
         }
         self.viewport = window.viewport_size();
+        // The cards and rows drawn below offer the branch bar of the one the pointer is on; this frame starts with none.
+        *self.bar.borrow_mut() = None;
         // The notification rules stay silent about the pane in front of the person; a window that is not in front is not looked at.
         self.window_active = window.is_window_active();
         // Give the chosen terminal the keyboard once it exists; while the add panel is open its inputs keep it, and
@@ -2828,6 +2833,7 @@ impl Render for DogrApp {
             .child(self.columns_view(&columns, window, cx))
             .children(self.preview_view(window, cx))
             .children(self.swap_hint())
+            .children(self.branch_bar())
             .children(self.update_toast(cx))
             .children(self.search_view(cx))
             .children(self.hover_hint())
