@@ -1073,12 +1073,19 @@ all three public 0.2.5 releases and their update/download records were verified 
 `08e033ddb58a2f94a02167ebdfc17945c24d880b`: both macOS releases are stable and Windows x64 remains a preview.
 This confirms publication, not a new Intel or Windows runtime check.
 
-The 0.2.6 release preparation (2026-12-08) adds `distribution/update-summaries/0.2.6.json` in all twelve languages:
+The 0.2.6 release (2026-12-08) uses `distribution/update-summaries/0.2.6.json` in all twelve languages:
 branch hints float beside workspace cards and rows, including folded cards, and stacked idle dots have consistent
-borders. The owner selected local builds again: both macOS architectures are stable, Windows x64 is a preview,
-and the source branch is not pushed. Cargo format, workspace Clippy and tests passed after merging the feature branch
-(774 passed, 10 ignored). Publication remains gated on three packages built from one clean commit and all standard
-signature, notarization, notice, checksum and package checks; preparation is not a claim that 0.2.6 is already public.
+borders. All three targets were built locally from `fc4cfe889f4a35b780368322f0a8d9cb0a865a7a`, before the later
+in-progress Dogr Shell migration was merged. That release source passed Cargo format, workspace Clippy and tests
+(774 passed, 10 ignored). Both macOS apps and DMGs were signed and accepted by Apple, and all three packages passed
+the standard signature, notarization, notice, checksum and package checks before publication.
+
+The worker completed publication at 14:07:37 UTC+8. An independent check at 14:37 confirmed all three public tags
+(`v0.2.6-macos-arm64`, `v0.2.6-macos-x86_64`, `v0.2.6-windows-x86_64`) and their update/download records match the
+release source commit: both macOS releases are stable, Windows x64 is a preview, and both macOS feeds contain the
+same twelve-language short notes. Every uploaded asset was downloaded and byte-checked by the publication flow.
+No source branch was pushed and no installed app was replaced. Publication is verified; a new Intel or Windows
+runtime check is not claimed.
 
 ### Installing a newer Dogr: download, check, swap (2026-12-07)
 

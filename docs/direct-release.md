@@ -181,7 +181,18 @@ build lock before reusing its clean workspace. The 0.2.6 lockfile changes only D
 Windows 0.2.2 dependency set, so the offline dependency snapshot does not need to change. All three 0.2.5 public
 releases and update/download records were verified on 2026-12-08 at `08e033ddb58a2f94a02167ebdfc17945c24d880b`.
 The owner selected the same local three-target route for 0.2.6, with no source push: macOS is stable and Windows
-remains a preview. All three packages must pass verification before any is published.
+remains a preview. All three packages passed verification and publication completed at 14:07:37 UTC+8 on
+2026-12-08. An independent check at 14:37 confirmed all three public releases and update/download records at
+`fc4cfe889f4a35b780368322f0a8d9cb0a865a7a`; both stable macOS feeds also match the twelve-language short-note file.
+Both macOS applications and DMGs were accepted by Apple. The publication flow downloaded every uploaded asset
+and compared its bytes before making each draft public. No local installation or source push was performed.
+
+The 0.2.6 ARM wait initially lost its TLS connection after Apple had accepted the job. The continuation checked the
+exact original ZIP checksum and Apple's CodeDirectory hash before adopting that ticket, without a duplicate upload.
+A later verification left a release-owned temporary read-only DMG mounted; it was detached normally, the abandoned
+temporary directory was removed, and all standard package checks were rerun successfully. The final recovery ran
+publication only, with bounded retries for a busy verification-owned mount and no forced detach, relaxed TLS,
+rebuild or new notarization.
 
 The 0.2.5 run exposed two recoverable service failures. An Intel notarization wait disconnected and its first task later
 vanished from Apple's history; the replacement task was submitted only after confirming that absence. For subsequent
