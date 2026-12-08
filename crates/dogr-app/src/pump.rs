@@ -14,8 +14,9 @@ use std::time::Duration;
 /// How long the forwarder rests after it passed on a burst of items before it looks again. The core sends a flood in
 /// frames of a few hundred bytes (measured: about 350 bytes each, 90 000 a second), and a thread that wakes for every
 /// frame, and wakes the window's executor after it, spends more CPU on the wake-ups than on the screen state itself.
-/// Resting for this long lets a few dozen frames collect, which are then passed on together behind one wake-up. A single
-/// item (a typed key's echo) is never delayed: the rest follows a burst only.
+/// Resting for this long lets a few dozen frames collect, which are then passed on together behind one wake-up. The rest
+/// follows a burst only (a round that held more than one item): an item that arrives alone (a typed key's echo) is passed
+/// on at once, and one that arrives during the rest waits at most this long.
 const BURST_REST: Duration = Duration::from_micros(500);
 
 /// The most items passed on in one round before the forwarder rests, so a stream that never pauses still lets the
@@ -65,16 +66,18 @@ fn pass(attachment: &Attachment, out: &async_channel::Sender<Pumped>, item: Stre
 
 /// Starts the thread that forwards one attachment's stream and returns where it arrives.
 ///
-/// The thread ends after the last item (`End`), or when nobody reads any more (the pane was closed): then it detaches so
-/// that the core hears that this viewer is gone. Dropping the pane's handle side first (`detach` on the handle) makes the
-/// stream end with `Detached`, which also ends the thread.
+/// The thread ends after the last item (`End`), or when it passes an item on and finds that nobody reads any more (the
+/// pane was closed): then it detaches so that the core hears that this viewer is gone. It does NOT poll for a dropped
+/// receiver (a wake-up on a silent stream would cost CPU for nothing): on a stream that stays silent, the owner ends the
+/// thread by calling `detach` on the attachment's handle, which makes the stream end with `Detached`. The window does
+/// that when a pane is dropped (`PaneTerminal::drop`).
 ///
 /// # Parameters
 /// - `attachment`: the attachment; the thread owns it from now on, because the library detaches when it is dropped.
 ///
 /// # Returns
 /// The receiving side. It closes without an `End` only when the thread could not be started or died.
-// TEST:tests/live.rs (an attached terminal's output arrives and ends in an `End`), tests/forward_cost.rs (the CPU of a flood)
+// TEST:crates/dogr-hc/tests/live.rs (an attached terminal's output arrives and ends in an `End`), crates/dogr-app/tests/forward_cost.rs (the CPU of a flood)
 pub fn forward(mut attachment: Attachment) -> async_channel::Receiver<Pumped> {
     let (out, items) = async_channel::unbounded();
     let spawned = std::thread::Builder::new()
