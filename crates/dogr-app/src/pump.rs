@@ -8,6 +8,19 @@
 //! the task is bounded by the library's in-flight budget.
 // TEST:pump::tests (this file)
 use dogr_shell::{Attachment, EndReason, LimitKind, StreamItem};
+use std::sync::mpsc::TryRecvError;
+use std::time::Duration;
+
+/// How long the forwarder rests after it passed on a burst of items before it looks again. The core sends a flood in
+/// frames of a few hundred bytes (measured: about 350 bytes each, 90 000 a second), and a thread that wakes for every
+/// frame, and wakes the window's executor after it, spends more CPU on the wake-ups than on the screen state itself.
+/// Resting for this long lets a few dozen frames collect, which are then passed on together behind one wake-up. A single
+/// item (a typed key's echo) is never delayed: the rest follows a burst only.
+const BURST_REST: Duration = Duration::from_micros(500);
+
+/// The most items passed on in one round before the forwarder rests, so a stream that never pauses still lets the
+/// consumer see the items in steady slices.
+const ROUND_MAX: usize = 1024;
 
 /// One thing the forwarder passes on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +36,33 @@ pub enum Pumped {
     },
 }
 
+/// Passes one item on to the window.
+///
+/// # Parameters
+/// - `attachment`: the attachment the item came from (for the note of an end and for the detach).
+/// - `out`: the channel to the window's reader task.
+/// - `item`: what the library gave.
+///
+/// # Returns
+/// `true` while the stream goes on; `false` after the end was passed on, or when nobody reads any more (then the
+/// viewer has been detached, so the core hears that it is gone).
+fn pass(attachment: &Attachment, out: &async_channel::Sender<Pumped>, item: StreamItem) -> bool {
+    let last = matches!(item, StreamItem::Ended(_));
+    let pumped = match item {
+        StreamItem::Ended(reason) => Pumped::End {
+            reason,
+            note: attachment.end_note(),
+        },
+        item => Pumped::Item(item),
+    };
+    // Nobody reads any more: the pane is gone, so the viewer leaves.
+    if out.send_blocking(pumped).is_err() {
+        attachment.handle().detach();
+        return false;
+    }
+    !last
+}
+
 /// Starts the thread that forwards one attachment's stream and returns where it arrives.
 ///
 /// The thread ends after the last item (`End`), or when nobody reads any more (the pane was closed): then it detaches so
@@ -34,28 +74,33 @@ pub enum Pumped {
 ///
 /// # Returns
 /// The receiving side. It closes without an `End` only when the thread could not be started or died.
-// TEST:tests/live.rs (an attached terminal's output arrives and ends in an `End`)
+// TEST:tests/live.rs (an attached terminal's output arrives and ends in an `End`), tests/forward_cost.rs (the CPU of a flood)
 pub fn forward(mut attachment: Attachment) -> async_channel::Receiver<Pumped> {
     let (out, items) = async_channel::unbounded();
     let spawned = std::thread::Builder::new()
         .name("dogr-attach".into())
         .spawn(move || {
-            while let Some(item) = attachment.recv() {
-                let last = matches!(item, StreamItem::Ended(_));
-                let pumped = match item {
-                    StreamItem::Ended(reason) => Pumped::End {
-                        reason,
-                        note: attachment.end_note(),
-                    },
-                    item => Pumped::Item(item),
-                };
-                // Nobody reads any more: the pane is gone, so the viewer leaves.
-                if out.send_blocking(pumped).is_err() {
-                    attachment.handle().detach();
+            // One round: wait for an item, then take whatever else is already queued. After a round that held more
+            // than one item the thread rests (see `BURST_REST`), so a flood is passed on in slices and not frame by frame.
+            while let Some(first) = attachment.recv() {
+                if !pass(&attachment, &out, first) {
                     return;
                 }
-                if last {
-                    return;
+                let mut round = 1usize;
+                while round < ROUND_MAX {
+                    match attachment.try_recv() {
+                        Ok(item) => {
+                            if !pass(&attachment, &out, item) {
+                                return;
+                            }
+                            round += 1;
+                        }
+                        Err(TryRecvError::Empty) => break,
+                        Err(TryRecvError::Disconnected) => return,
+                    }
+                }
+                if round > 1 {
+                    std::thread::sleep(BURST_REST);
                 }
             }
         });
