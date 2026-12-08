@@ -15,10 +15,10 @@ use super::*;
 use crate::menu::{self, Gate, Problem};
 use crate::workspaces::space_folder;
 use dogr_hc::agents::{self, Known};
+use dogr_hc::facts::SHELL_AGENT;
 use dogr_hc::git::{self, Worktree};
 use dogr_hc::programs::{self, Program};
 use dogr_hc::worktree::{self, AddError, BranchState, Source};
-use dogr_hc::world::SHELL_AGENT;
 use gpui_kit::component::Disableable;
 use std::time::Instant;
 
@@ -187,7 +187,10 @@ impl DogrApp {
     /// - `machine`: the machine's key (see [`machine_key`]).
     /// - `cx`: the view context.
     fn ensure_agents(&mut self, machine: &str, cx: &mut Context<Self>) {
-        let Some(core) = self.core.clone() else {
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        let Some(asked) = identity::parse_machine_key(machine) else {
             return;
         };
         if !self.agents.begin(machine, Instant::now()) {
@@ -195,10 +198,9 @@ impl DogrApp {
         }
         let machine = machine.to_owned();
         cx.spawn(async move |this, cx| {
-            let asked = machine.clone();
             let found = cx
                 .background_executor()
-                .spawn(async move { agents::probe(&core, &asked).ok() })
+                .spawn(async move { agents::probe(&connection, &asked).ok() })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.agents.finish(&machine, found, Instant::now());
@@ -411,7 +413,7 @@ impl DogrApp {
         let folder = self
             .model
             .machine(machine)
-            .and_then(|m| m.spaces.iter().find(|s| s.id == space))
+            .and_then(|m| m.workspace(space))
             .map(space_folder)
             .unwrap_or_default();
         menu::gate(self.git.get(machine, &folder))
@@ -487,18 +489,21 @@ impl DogrApp {
         page: MenuPage,
         cx: &mut Context<Self>,
     ) {
-        let (Some(core), Gate::Ready { top, .. }) = (self.core.clone(), gate) else {
+        let (Some(connection), Gate::Ready { top, .. }) = (self.connection.clone(), gate) else {
+            return;
+        };
+        let Some(asked) = identity::parse_machine_key(machine) else {
             return;
         };
         let (machine, space, top) = (machine.to_owned(), space.to_owned(), top.clone());
         cx.spawn(async move |this, cx| {
-            let (asked, folder) = (machine.clone(), top);
+            let folder = top;
             let (listed, branches) = cx
                 .background_executor()
                 .spawn(async move {
-                    let listed = git::list_worktrees(&core, &asked, &folder).ok();
+                    let listed = git::list_worktrees(&connection, &asked, &folder).ok();
                     let branches = (page == MenuPage::Create)
-                        .then(|| git::list_branches(&core, &asked, &folder).ok())
+                        .then(|| git::list_branches(&connection, &asked, &folder).ok())
                         .flatten();
                     (listed, branches)
                 })
@@ -631,7 +636,7 @@ impl DogrApp {
         let cwd = self
             .model
             .machine(machine)
-            .and_then(|m| m.spaces.iter().find(|s| s.id == space))
+            .and_then(|m| m.workspace(space))
             .map(space_folder)
             .filter(|f| !f.is_empty());
         let launch = Launch {
@@ -754,9 +759,12 @@ impl DogrApp {
         let Some((machine, space, MenuPage::Create)) = self.menu_state() else {
             return;
         };
-        let (Some(core), Gate::Ready { top, branch: head }) =
-            (self.core.clone(), self.gate_of(&machine, &space))
+        let (Some(connection), Gate::Ready { top, branch: head }) =
+            (self.connection.clone(), self.gate_of(&machine, &space))
         else {
+            return;
+        };
+        let Some(asked) = identity::parse_machine_key(&machine) else {
             return;
         };
         let Some(form) = &self.new_form else {
@@ -812,7 +820,6 @@ impl DogrApp {
         // existing branch has no base to remember, see `open_made_worktree`.
         let started_from = (!existing).then(|| if base.is_empty() { head } else { base.clone() });
         cx.spawn(async move |this, cx| {
-            let asked = machine.clone();
             let result = cx
                 .background_executor()
                 .spawn(async move {
@@ -821,7 +828,7 @@ impl DogrApp {
                     } else {
                         Source::New(&base)
                     };
-                    worktree::add(&core, &asked, &top, &branch, from, &parent, make_parent)
+                    worktree::add(&connection, &asked, &top, &branch, from, &parent, make_parent)
                 })
                 .await;
             let _ = this.update(cx, |app, cx| match result {
@@ -997,8 +1004,8 @@ impl DogrApp {
         let existing = self
             .model
             .machine(machine)
-            .and_then(|m| menu::space_in(&m.spaces, &path))
-            .map(|s| s.id.clone());
+            .and_then(|m| menu::space_in(&m.workspaces, &path))
+            .map(|s| s.space_id().to_owned());
         if let Some(id) = existing {
             // Opened from this card's menu: a worktree that is open already moves into this card.
             if self
@@ -1197,7 +1204,7 @@ impl DogrApp {
         let folders = self
             .model
             .machine(machine)
-            .map(|m| menu::known_folders(&m.spaces))
+            .map(|m| menu::known_folders(&m.workspaces))
             .unwrap_or_default();
         // The folders of workspaces that were closed lately, except the ones that are open (those are listed above).
         let recent = menu::recent_closed(
@@ -1310,12 +1317,12 @@ impl DogrApp {
             // The first world of a machine, and one after a break in the line, have nothing to compare with.
             let left = self
                 .model
-                .machine(key)
+                .machine(&key)
                 .filter(|old| old.connected())
-                .map(|old| menu::left_folders(&old.spaces, &machine.spaces))
+                .map(|old| menu::left_folders(&old.workspaces, &machine.workspaces))
                 .unwrap_or_default();
-            let open = menu::known_folders(&machine.spaces);
-            self.store.update_closed(key, &left, &open);
+            let open = menu::known_folders(&machine.workspaces);
+            self.store.update_closed(&key, &left, &open);
         }
     }
 
@@ -1856,7 +1863,7 @@ impl DogrApp {
         let spaces = self
             .model
             .machine(machine)
-            .map(|m| m.spaces.as_slice())
+            .map(|m| m.workspaces.as_slice())
             .unwrap_or_default();
         let list: AnyElement = match &form.trees {
             Trees::Loading => self.note(t("desktop.menu.loading")).into_any_element(),

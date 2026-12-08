@@ -6,7 +6,9 @@ use crate::folder::Refused;
 use crate::workspaces::space_folder;
 use dogr_hc::git::{GitFacts, Worktree};
 use dogr_hc::worktree::{AddError, BranchState, branch_state};
-use dogr_hc::world::Space;
+use dogr_shell::Workspace;
+
+use crate::world_view::WorkspaceView;
 
 /// Whether, and how, a workspace may start or open a worktree.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,7 +53,7 @@ pub fn gate(facts: Option<&GitFacts>) -> Gate {
 /// # Returns
 /// The distinct folders git could be asked about, in alphabetical order.
 // TEST:menu::tests[known_folders_are_distinct_and_sorted]
-pub fn known_folders(spaces: &[Space]) -> Vec<String> {
+pub fn known_folders(spaces: &[Workspace]) -> Vec<String> {
     let mut folders: Vec<String> = spaces
         .iter()
         .map(space_folder)
@@ -75,9 +77,12 @@ pub const RECENT_SHOWN: usize = 5;
 /// # Returns
 /// The folder of each workspace that left (empty ones skipped), in the old world's order, each once.
 // TEST:menu::tests[workspaces_that_left_are_told_by_their_folders]
-pub fn left_folders(old: &[Space], new: &[Space]) -> Vec<String> {
+pub fn left_folders(old: &[Workspace], new: &[Workspace]) -> Vec<String> {
     let mut folders: Vec<String> = Vec::new();
-    for space in old.iter().filter(|s| !new.iter().any(|n| n.id == s.id)) {
+    for space in old
+        .iter()
+        .filter(|s| !new.iter().any(|n| n.space_id() == s.space_id()))
+    {
         let folder = space_folder(space);
         if !folder.is_empty() && !folders.contains(&folder) {
             folders.push(folder);
@@ -213,7 +218,7 @@ pub fn chosen_branch<'a>(
 /// # Returns
 /// The id of the first workspace whose folder is exactly that one.
 // TEST:menu::tests[a_folder_that_is_open_is_found]
-pub fn space_in<'a>(spaces: &'a [Space], folder: &str) -> Option<&'a Space> {
+pub fn space_in<'a>(spaces: &'a [Workspace], folder: &str) -> Option<&'a Workspace> {
     spaces.iter().find(|s| space_folder(s) == folder)
 }
 
@@ -338,9 +343,11 @@ mod tests {
         known_folders, left_folders, openable, recent_closed, space_in, words,
     };
     use crate::folder::Refused;
+    use crate::testing as t;
+    use crate::world_view::WorkspaceView;
     use dogr_hc::git::{GitFacts, Worktree};
     use dogr_hc::worktree::{AddError, BranchState};
-    use dogr_hc::world::{Space, Tab};
+    use dogr_shell::Workspace;
 
     /// Facts of a folder; `linked` makes it a linked worktree.
     fn facts(top: &str, branch: &str, linked: bool) -> GitFacts {
@@ -359,14 +366,8 @@ mod tests {
     }
 
     /// A workspace in a folder.
-    fn space(id: &str, folder: &str) -> Space {
-        Space {
-            id: id.into(),
-            label: id.into(),
-            named: false,
-            folder: folder.into(),
-            tabs: Vec::<Tab>::new(),
-        }
+    fn space(id: &str, folder: &str) -> Workspace {
+        t::space(id, folder, Vec::new())
     }
 
     /// A work tree of a repository.
@@ -506,7 +507,7 @@ mod tests {
     #[test]
     fn a_folder_that_is_open_is_found() {
         let spaces = [space("a", "/x"), space("b", "/y")];
-        assert_eq!(space_in(&spaces, "/y").map(|s| s.id.as_str()), Some("b"));
+        assert_eq!(space_in(&spaces, "/y").map(|s| s.space_id()), Some("b"));
         assert!(space_in(&spaces, "/q").is_none());
     }
 

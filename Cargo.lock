@@ -1340,7 +1340,7 @@ dependencies = [
 name = "dogr-app"
 version = "0.2.6"
 dependencies = [
- "base64 0.22.1",
+ "async-channel",
  "csv",
  "dogr-hc",
  "dogr-platform",

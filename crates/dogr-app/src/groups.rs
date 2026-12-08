@@ -9,7 +9,7 @@
 //! choice of a group in `model.rs` and the drawing in `ui/groups_area.rs`. The rules follow the iOS app's
 //! `MachineGroup.swift` (the kernel) so the two apps agree.
 // TEST:groups::tests (this file)
-use dogr_hc::world::{Connection, MachineWorld};
+use dogr_shell::{LinkState, Machine, Origin};
 use serde::{Deserialize, Serialize};
 
 use crate::store::Mode;
@@ -64,13 +64,11 @@ pub fn avatar_slot(machine: &str, slots: usize) -> usize {
 /// # Parameters
 /// - `machine`: the machine.
 // TEST:groups::tests[only_an_offline_or_unpaired_machine_is_away]
-pub fn is_away(machine: &MachineWorld) -> bool {
-    machine.info.as_ref().is_some_and(|i| {
-        matches!(
-            i.connection,
-            Connection::Unreachable | Connection::NeedsLogin
-        )
-    })
+pub fn is_away(machine: &Machine) -> bool {
+    // The machine the core runs on has no link to lose: only a machine reached through the core can be away. A link state
+    // this library does not know (`LinkState::Other`) is neither away nor broken.
+    machine.origin != Origin::Host
+        && matches!(machine.link, LinkState::Unreachable | LinkState::NeedsLogin)
 }
 
 /// Which space of which machine. Space ids repeat between machines, so a space is always named with its machine.
@@ -342,7 +340,7 @@ pub struct GroupUrgent {
 ///
 /// # Parameters
 /// - `sources`: what each machine brings, in the order of the group.
-/// - `held`: the pane addresses in the order the list had a moment ago; while it is given that order is kept (a pane it does
+/// - `held`: the pane keys in the order the list had a moment ago; while it is given that order is kept (a pane it does
 ///   not know goes to the end, sorted). Addresses are unique across machines.
 ///
 /// # Returns
@@ -371,10 +369,9 @@ pub fn merged_urgent(sources: &[Source], held: Option<&[String]>) -> Vec<GroupUr
     let Some(held) = held else {
         return sorted(all);
     };
-    let (mut known, unknown): (Vec<_>, Vec<_>) = all
-        .into_iter()
-        .partition(|r| held.contains(&r.row.row.address));
-    known.sort_by_key(|r| held.iter().position(|a| *a == r.row.row.address));
+    let (mut known, unknown): (Vec<_>, Vec<_>) =
+        all.into_iter().partition(|r| held.contains(&r.row.row.key));
+    known.sort_by_key(|r| held.iter().position(|a| *a == r.row.row.key));
     known.extend(sorted(unknown));
     known
 }
@@ -398,7 +395,10 @@ pub fn place_of(target: &SpaceKey, id: &SpaceKey, cards: &[SpaceKey]) -> Option<
 
 #[cfg(test)]
 mod tests {
-    use dogr_hc::world::{AgentStatus, Connection, MachineInfo, MachineWorld, SHELL_AGENT};
+    use dogr_hc::facts::{AgentStatus, SHELL_AGENT};
+    use dogr_shell::{LinkState, Machine};
+
+    use crate::testing as t;
 
     use super::{
         ALL_ID, EMOJI, Group, GroupListing, Source, SpaceKey, avatar_slot, is_away, merged_cards,
@@ -411,7 +411,7 @@ mod tests {
     fn row(address: &str, level: Option<Level>, since_ms: u64) -> PaneRow {
         let agent = if level.is_some() { "pi" } else { SHELL_AGENT };
         PaneRow {
-            address: address.into(),
+            key: address.into(),
             agent,
             program: dogr_hc::programs::program_of(agent, ""),
             status: AgentStatus::Idle,
@@ -464,22 +464,15 @@ mod tests {
             .collect()
     }
 
-    /// A machine in a given connection state.
-    fn machine_in(connection: Option<Connection>) -> MachineWorld {
-        MachineWorld {
-            name: Some("box".into()),
-            display: "box".into(),
-            info: connection.map(|connection| MachineInfo {
-                name: "box".into(),
-                host: "box".into(),
-                target: "box".into(),
-                version: String::new(),
-                connection,
-                why: String::new(),
-                temporary: false,
-                via: false,
-            }),
-            spaces: Vec::new(),
+    /// A machine of the core in a given link state (`None`: the machine the core runs on).
+    fn machine_in(link: Option<LinkState>) -> Machine {
+        match link {
+            None => t::machine("box", Vec::new()),
+            Some(link) => {
+                let mut machine = t::machine_on("box", Vec::new());
+                machine.link = link;
+                machine
+            }
         }
     }
 
@@ -509,13 +502,13 @@ mod tests {
     #[test]
     fn only_an_offline_or_unpaired_machine_is_away() {
         assert!(!is_away(&machine_in(None)));
-        assert!(!is_away(&machine_in(Some(Connection::Connected))));
-        assert!(!is_away(&machine_in(Some(Connection::Connecting))));
-        assert!(!is_away(&machine_in(Some(Connection::Other(
+        assert!(!is_away(&machine_in(Some(LinkState::Connected))));
+        assert!(!is_away(&machine_in(Some(LinkState::Connecting))));
+        assert!(!is_away(&machine_in(Some(LinkState::Other(
             "needs_update".into()
         )))));
-        assert!(is_away(&machine_in(Some(Connection::Unreachable))));
-        assert!(is_away(&machine_in(Some(Connection::NeedsLogin))));
+        assert!(is_away(&machine_in(Some(LinkState::Unreachable))));
+        assert!(is_away(&machine_in(Some(LinkState::NeedsLogin))));
     }
 
     #[test]
@@ -641,7 +634,7 @@ mod tests {
             ),
         ];
         let list = merged_urgent(&sources, None);
-        let order: Vec<&str> = list.iter().map(|r| r.row.row.address.as_str()).collect();
+        let order: Vec<&str> = list.iter().map(|r| r.row.row.key.as_str()).collect();
         // What needs a person first, then the resting agent, then the shell; the away machine's pane is last although it needs a person.
         assert_eq!(order, ["box/t1", "t1", "t2", "far/t1"]);
         assert!(list[3].away && !list[0].away);
@@ -669,7 +662,7 @@ mod tests {
         ];
         let held = vec!["t1".to_owned(), "box/t1".to_owned()];
         let list = merged_urgent(&sources, Some(&held));
-        let order: Vec<&str> = list.iter().map(|r| r.row.row.address.as_str()).collect();
+        let order: Vec<&str> = list.iter().map(|r| r.row.row.key.as_str()).collect();
         // The held order stays; a pane it does not know goes to the end.
         assert_eq!(order, ["t1", "box/t1", "box/t2"]);
     }

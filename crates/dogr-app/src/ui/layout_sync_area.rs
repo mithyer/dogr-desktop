@@ -13,25 +13,27 @@ impl DogrApp {
     /// - `cx`: the window context that schedules background work and receives its completion.
     pub(super) fn flush_shared_layout(&mut self, cx: &mut Context<Self>) {
         self.flush_store();
-        let Some(core) = self.core.clone() else {
+        let Some(connection) = self.connection.clone() else {
             return;
         };
         for job in self.store.layout_jobs() {
-            if !self.layout_writes.insert(job.source.id.clone()) {
+            // One write per owning machine at a time; the machine's key names it.
+            let owner_key = identity::machine_key(&job.owner);
+            if !self.layout_writes.insert(owner_key.clone()) {
                 continue;
             }
             let background = job.clone();
-            let core = core.clone();
-            let work = cx.background_spawn(async move { background.save(&core) });
+            let connection = connection.clone();
+            let work = cx.background_spawn(async move { background.save(&connection) });
             cx.spawn(async move |this, cx| {
                 let result = work.await;
                 let _ = this.update(cx, |app, cx| {
-                    app.layout_writes.remove(&job.source.id);
+                    app.layout_writes.remove(&owner_key);
                     if let Some(doc) = result {
                         app.store.acknowledge_layout(&job, &doc);
                         // Read the merged view even if the change event was missed (or a retry was a no-op).
-                        if let Some(watch) = &app.watch {
-                            watch.refresh();
+                        if let Some(feed) = &app.feed {
+                            feed.refresh();
                         }
                         app.flush_shared_layout(cx);
                     }

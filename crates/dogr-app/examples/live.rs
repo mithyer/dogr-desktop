@@ -12,15 +12,17 @@
 //! Safety: it only ever uses an isolated herdr-core session (`dogr_hc::scratch::IsolatedSession`: its own session
 //! name, `XDG_*`, `HOME` and `ZDOTDIR` under /tmp). It never connects to the owner's `default` session, and the
 //! session and its folder are removed when the window closes.
-use dogr_app::core_io::CoreIo;
+use dogr_app::core_io::{self, CoreIo};
+use dogr_app::pump::{self, Pumped};
+use dogr_app::session::run_options;
+use dogr_hc::link;
 use dogr_hc::scratch::IsolatedSession;
-use dogr_hc::{Attached, Core, Stream};
+use dogr_shell::{CallOptions, MachineAdmin, Origin, Size, StreamItem, TerminalAdmin};
 use dogr_term::fonts;
 use dogr_term::paint::GridFont;
 use dogr_term::view::TerminalView;
 use dogr_term::vt::{OptionAsAlt, Vt};
 use gpui_kit::*;
-use serde_json::json;
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -149,23 +151,41 @@ fn start(
     if !session.hc(&["server", "start"]) {
         return Err("the scratch core did not start (is `hc` on PATH?)".into());
     }
-    let core = Core::connect(&session.launch()).map_err(|e| format!("connect: {e}"))?;
+    let connection = link::connect(&session.launch()).map_err(|e| format!("connect: {e}"))?;
+    // The machine the scratch core runs on: the only one a fresh core lists.
+    let machines = connection
+        .list(&link::connection_id(), CallOptions::default())
+        .map_err(|e| format!("machine.list: {e}"))?;
+    let this = machines
+        .iter()
+        .find(|m| m.origin == Origin::Host)
+        .ok_or("the core lists no machine of its own")?;
     let argv = exec.unwrap_or_else(|| vec!["/bin/zsh".to_owned(), "-f".to_owned()]);
-    let address = core
-        .run(argv, None, json!({}), None, Some((80, 24)), json!({}))
+    let pane = connection
+        .run(
+            &run_options(this.id.clone(), argv, None, Vec::new()),
+            CallOptions::default(),
+        )
         .map_err(|e| format!("run: {e}"))?;
-    let Attached {
-        channel, stream, ..
-    } = core
-        .attach(&address, 80, 24, json!({}))
+    let attachment = connection
+        .attach(
+            &pane,
+            Size { cols: 80, rows: 24 },
+            &core_io::attach_options(),
+            CallOptions::default(),
+        )
         .map_err(|e| format!("attach: {e}"))?;
+    let handle = attachment.handle().clone();
+    // One thread reads the attachment; the view gives credit back after it has fed its screen.
+    let items = pump::forward(attachment);
     let mut vt = Vt::new(80, 24);
     // The Mac default composes characters with Option; a shell user wants Alt (word jumps), so both Option keys send Alt.
     vt.option_as_alt = OptionAsAlt::Both;
     let io = Rc::new(CoreIo {
-        core,
-        channel,
-        terminal: address.clone(),
+        handle,
+        connection,
+        pane,
+        remote: false,
     });
     let font = GridFont {
         family: fonts::FAMILY,
@@ -173,19 +193,17 @@ fn start(
     };
     let view = cx.new(|cx| TerminalView::new(vt, io, font, PADDING, cx));
     let reader = cx.spawn(async move |this, cx| {
-        while let Ok(item) = stream.recv().await {
-            let alive = match item {
-                Stream::Data(bytes) => this.update(cx, |t, cx| t.on_data(&bytes, cx)).is_ok(),
-                Stream::Closed(why) => {
-                    let _ = this.update(cx, |t, cx| {
-                        t.status = format!("terminal closed: {why}");
-                        cx.notify();
-                    });
-                    false
+        while let Ok(pumped) = items.recv().await {
+            let alive = match pumped {
+                Pumped::Item(StreamItem::Output(bytes)) => {
+                    this.update(cx, |t, cx| t.on_data(&bytes, cx)).is_ok()
                 }
-                Stream::Lost => {
+                // Sizes, exits and failed inputs need nothing here: the end item follows an exit.
+                Pumped::Item(_) => true,
+                Pumped::End { reason, note } => {
+                    let why = pump::problem_text(&reason, note.as_deref());
                     let _ = this.update(cx, |t, cx| {
-                        t.status = "connection to the core lost".into();
+                        t.status = why.unwrap_or_else(|| "terminal closed".into());
                         cx.notify();
                     });
                     false

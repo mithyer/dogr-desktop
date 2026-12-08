@@ -3,7 +3,7 @@
 //! The columns sit side by side (`columns_area`): the two dividers of the side columns drag between a lower and an upper
 //! limit, each side column can be folded away (machines first, then spaces) and brought back with the square buttons in
 //! the bottom corners of the dividers, and a narrow window hides machines first, then spaces (`layout`). What is shown
-//! comes from the watch of a herdr-core connection (`dogr_hc::watch`): machines (the one the core runs on and the ones added with `hc machine add`), their spaces and
+//! comes from the feed of a herdr-core connection (`dogr_hc::feed`): machines (the one the core runs on and the ones added with `hc machine add`), their spaces and
 //! panes. What is chosen lives in `model::Model`. Choosing a pane attaches its terminal (once; the screen of an earlier
 //! pane stays in memory while it exists) and shows it in the third column. A new space starts a shell with the labels
 //! herdr-app and Collie read; an "x" closes a pane; a machine can be added in a panel (`add_panel`) and removed.
@@ -17,13 +17,15 @@
 use crate::add_panel::{AddEvent, AddPanel};
 use crate::agent_dots::{self, DotPlan, Level, MAX_ROWS};
 use crate::choice::ChoiceMemory;
-use crate::core_io::CoreIo;
+use crate::core_io::{self, CoreIo};
 use crate::i18n::{t, tf};
 use crate::icons::{ROW_SIDE, branch_icon, fork_icon, pencil_icon, program_icon, swap_icon};
+use crate::identity;
 use crate::layout;
 use crate::model::{Model, machine_key};
 use crate::palette::{self, Palette};
 use crate::pop_window::{self, ArrowDir, Hint, PopWindow};
+use crate::pump::{self, Pumped};
 use crate::quick_panel::QuickPanel;
 use crate::reorder::{Carried, Over};
 use crate::session::{self, Backend};
@@ -33,12 +35,19 @@ use crate::size_note::SizeNotes;
 use crate::store::{self, Store};
 use crate::unseen::Unseen;
 use crate::workspaces::{self, Card, Child, Inputs, PaneRow, UrgentRow};
+use crate::world_view::{
+    MachineView, PaneView, TabView, WorkspaceView, WorldView, empty_world, no_documents,
+};
 use dogr_hc::agents::AgentBook;
+use dogr_hc::facts::AgentStatus;
+use dogr_hc::feed::{Feed, Update};
 use dogr_hc::git::GitBook;
 use dogr_hc::machines::{connect_machine, remove_machine};
-use dogr_hc::watch::Watch;
-use dogr_hc::world::{AgentStatus, Connection, MachineWorld, Pane, Space, World};
-use dogr_hc::{Attached, Core, Stream};
+use dogr_shell::herdr::{Connection, DocumentSnapshot};
+use dogr_shell::{
+    Attachment, AttachmentHandle, CallOptions, LinkState, Machine, Origin, Pane, PaneId,
+    ScopedMachineId, StreamItem, TerminalAdmin, World,
+};
 use dogr_term::fonts;
 use dogr_term::paint::GridFont;
 use dogr_term::view::{
@@ -51,7 +60,6 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
-use serde_json::json;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -207,10 +215,8 @@ struct PaneTerminal {
     view: Entity<TerminalView>,
     /// Keeps the reader task alive.
     _reader: Task<()>,
-    /// The connection the terminal is attached through (to leave the channel when the pane goes).
-    core: Arc<Core>,
-    /// The terminal's channel.
-    channel: u32,
+    /// The attachment's calls (input, resize, leaving). Dropping the pane leaves the terminal; the program keeps running.
+    handle: AttachmentHandle,
     /// Why the terminal ended or was lost, shown over its screen (data from the core, not a translated text).
     problem: Option<String>,
     /// Listens for a click on a picture in the terminal (ends with the pane).
@@ -227,8 +233,8 @@ struct PaneTerminal {
 
 impl Drop for PaneTerminal {
     fn drop(&mut self) {
-        // Leaving the channel tells the core this viewer is gone; the program keeps running there.
-        self.core.detach(self.channel);
+        // Leaving tells the core this viewer is gone; the program keeps running there.
+        self.handle.detach();
     }
 }
 
@@ -253,9 +259,14 @@ pub struct DogrApp {
     /// place is in the zone they belong to ([`layout::zone_at`]).
     corner_pointer: Option<(f32, f32)>,
     /// The connection to the core, if it started.
-    core: Option<Arc<Core>>,
-    /// The watch of the core; dropping it stops the follow-up. [`Watch::refresh`] reads everything again.
-    watch: Option<Watch>,
+    connection: Option<Connection>,
+    /// The feed of the core; dropping it stops the follow-up. [`Feed::refresh`] reads everything again.
+    feed: Option<Feed>,
+    /// The layout documents of the core's machines as of the last feed update (`ui/layout_sync_area.rs`).
+    documents: DocumentSnapshot,
+    /// The newest world the feed gave, before the app's own names and order are laid over it; the layout documents are
+    /// applied to it again when they change without the world changing.
+    core_world: World,
     /// Owning cores with one layout write in progress, so edits for that session stay ordered.
     layout_writes: HashSet<String>,
     /// Retries durable layout edits after a transient write or connection failure.
@@ -266,13 +277,13 @@ pub struct DogrApp {
     core_versions: session::CoreVersions,
     /// What the settings' "Update now" button is doing (`ui/core_update_area.rs`).
     core_update: session::CoreUpdate,
-    /// Keeps the task that applies the watch's worlds alive.
+    /// Keeps the task that applies the feed's worlds alive.
     _world: Option<Task<()>>,
-    /// The terminals that are attached, by pane address.
+    /// The terminals that are attached, by pane key.
     panes: HashMap<String, PaneTerminal>,
-    /// Addresses whose attach is running.
+    /// Pane keys whose attach is running.
     attaching: HashSet<String>,
-    /// A terminal that was just started: choose it (machine key, address) as soon as the world shows it.
+    /// A terminal that was just started: choose it (machine key, pane key) as soon as the world shows it.
     pending_select: Option<(String, String)>,
     /// Set when the chosen pane was closed and nothing took its place (its workspace went with it): the terminal column
     /// stays blank, and the new worlds do not choose a pane by themselves, until the person chooses one. Cleared as soon
@@ -449,6 +460,26 @@ pub struct DogrApp {
     drag_from: Option<Point<Pixels>>,
 }
 
+/// The machine a terminal is started on.
+///
+/// # Parameters
+/// - `world`: the machines the window knows.
+/// - `key`: the machine's key; empty means the computer the window runs on.
+///
+/// # Returns
+/// The machine's id, or `None` when no such machine is known (it was removed meanwhile).
+// TEST:ui::tests[a_launch_without_a_machine_goes_to_this_computer, a_launch_on_a_machine_that_is_gone_finds_nothing]
+fn launch_target(world: &World, key: &str) -> Option<ScopedMachineId> {
+    if key.is_empty() {
+        return world
+            .machines
+            .iter()
+            .find(|m| m.is_this_computer())
+            .map(|m| m.id.clone());
+    }
+    world.machine(key).map(|m| m.id.clone())
+}
+
 /// What to start in a new terminal ([`DogrApp::launch_terminal`]).
 struct Launch {
     /// The machine's key (empty for the one the core runs on).
@@ -458,7 +489,7 @@ struct Launch {
     /// The folder to start in; `None`: the machine's home.
     cwd: Option<String>,
     /// The labels that put the terminal in a space and a tab ([`session::labels_in`]).
-    labels: serde_json::Value,
+    labels: Vec<(String, String)>,
 }
 
 /// The terminal program every machine of this build runs (the core). The capsule on a card and the details show it.
@@ -595,8 +626,10 @@ impl DogrApp {
             column_px: (layout::MACHINES_RANGE.0, layout::SPACES_RANGE.0),
             folded: startup.settings.folded,
             corner_pointer: None,
-            core: None,
-            watch: None,
+            connection: None,
+            feed: None,
+            documents: no_documents(),
+            core_world: empty_world(),
             layout_writes: HashSet::new(),
             _layout_retry: None,
             scratch: true,
@@ -691,14 +724,17 @@ impl DogrApp {
             Ok(backend) => {
                 // The folders the person gave to workspaces are laid over the first world, as over every later one.
                 // Shared names and retained empty parents belong to the owning core, even on the first frame.
-                app.store.receive_layouts(&backend.first, store::now_secs());
+                app.documents = backend.documents;
+                app.store
+                    .receive_layouts(&backend.first, &app.documents, store::now_secs());
+                app.core_world = backend.first.clone();
                 let first = app.with_hollow(backend.first);
                 let first = app.with_folders(first);
                 app.model = Model::new(first);
                 app.model.select_first_pane();
                 // The pane that was chosen when the window was closed comes back (when it is there already).
                 app.settle_choice(cx);
-                app.core = Some(backend.core);
+                app.connection = Some(backend.connection);
                 app.scratch = backend.scratch;
                 app.core_versions = backend.versions;
                 // A core that is older than the app expects and could not be updated by itself: say so where the person
@@ -710,15 +746,23 @@ impl DogrApp {
                     )
                     .to_string();
                 }
-                let updates = backend.watch.updates.clone();
-                app.watch = Some(backend.watch);
-                // Each change of the world arrives here; the channel closes when the core is lost.
+                let updates = backend.feed.updates.clone();
+                app.feed = Some(backend.feed);
+                // Each change of the world or of the layout documents arrives here; the channel closes when the core is
+                // lost.
                 app._world = Some(cx.spawn(async move |this, cx| {
-                    while let Ok(world) = updates.recv().await {
-                        if this
-                            .update(cx, |app, cx| app.apply_world(world, cx))
-                            .is_err()
-                        {
+                    while let Ok(update) = updates.recv().await {
+                        let applied = this.update(cx, |app, cx| match update {
+                            Update::World(world) => app.apply_world(world, cx),
+                            // New documents change what the shared names and folders say, not the world: the world
+                            // that is already known is laid out again with them.
+                            Update::Documents(documents) => {
+                                app.documents = documents;
+                                let world = app.core_world.clone();
+                                app.apply_world(world, cx);
+                            }
+                        });
+                        if applied.is_err() {
                             return;
                         }
                     }
@@ -758,14 +802,17 @@ impl DogrApp {
         cx.notify();
     }
 
-    /// Takes a new world from the watch: keeps the choice while it exists, lets go of terminals whose pane is gone,
+    /// Takes a new world from the feed: keeps the choice while it exists, lets go of terminals whose pane is gone,
     /// attaches the chosen pane.
     ///
     /// # Parameters
     /// - `world`: the newest world.
     /// - `cx`: the view context.
     fn apply_world(&mut self, world: World, cx: &mut Context<Self>) {
-        self.store.receive_layouts(&world, store::now_secs());
+        // The core's own world, kept to lay it out again when only the layout documents change.
+        self.core_world = world.clone();
+        self.store
+            .receive_layouts(&world, &self.documents, store::now_secs());
         // A main card that holds only worktrees has no terminal, so the core does not list it: it is put back first,
         // while the old world is still there to say what held worktrees (see `ui/hollow_area.rs`).
         let world = self.with_hollow(world);
@@ -787,7 +834,7 @@ impl DogrApp {
             let order: Vec<String> = self
                 .model
                 .selected_tab()
-                .map(|t| t.panes.iter().map(|p| p.address.clone()).collect())
+                .map(|t| t.panes.iter().map(PaneView::key).collect())
                 .unwrap_or_default();
             (gone, self.model.selection.machine.clone(), order)
         });
@@ -800,7 +847,8 @@ impl DogrApp {
             // The pane is gone and its machine still answers: it was closed (a machine that dropped out is not this).
             // The next pane is the first of its tab group, else the first of its workspace, and when the workspace
             // went with it nothing is chosen and the terminal column stays blank.
-            let alive: HashSet<&str> = self.model.addresses().into_iter().collect();
+            let keys = self.model.pane_keys();
+            let alive: HashSet<&str> = keys.iter().map(String::as_str).collect();
             let next = workspaces::after_close(
                 &order,
                 &gone,
@@ -841,12 +889,7 @@ impl DogrApp {
         }
         // The pane of the last time comes back as soon as its machine is there; what the app picked is kept.
         self.settle_choice(cx);
-        let alive: HashSet<String> = self
-            .model
-            .addresses()
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
+        let alive: HashSet<String> = self.model.pane_keys().into_iter().collect();
         // A quick terminal is in no space, so the world's pane list does not hold it: its screen stays while it floats.
         let floating: Vec<String> = self
             .float
@@ -865,21 +908,19 @@ impl DogrApp {
     /// # Parameters
     /// - `cx`: the view context.
     fn resolve_pending(&mut self, cx: &mut Context<Self>) {
-        let Some((machine, address)) = self.pending_select.clone() else {
+        let Some((machine, pane)) = self.pending_select.clone() else {
             return;
         };
-        let present = self.model.machine(&machine).is_some_and(|m| {
-            m.spaces
-                .iter()
-                .flat_map(Space::panes)
-                .any(|p| p.address == address)
-        });
+        let present = self
+            .model
+            .machine(&machine)
+            .is_some_and(|m| m.panes().any(|p| p.key_is(&pane)));
         if !present {
             return;
         }
         self.pending_select = None;
         self.model.reach_machine(&machine);
-        self.model.select_pane(&address);
+        self.model.select_pane(&pane);
         self.focus_pending = true;
         self.status.clear();
         self.ensure_attached(cx);
@@ -893,7 +934,7 @@ impl DogrApp {
     /// # Parameters
     /// - `cx`: the view context.
     fn ensure_attached(&mut self, cx: &mut Context<Self>) {
-        let Some(core) = self.core.clone() else {
+        let Some(connection) = self.connection.clone() else {
             return;
         };
         let mut wanted = self.shown_panes();
@@ -911,31 +952,54 @@ impl DogrApp {
             .filter(|f| !f.address.is_empty())
             .map(|f| f.address.clone())
             .collect::<Vec<_>>();
-        for address in tab_floats {
-            if !wanted.contains(&address) {
-                wanted.push(address);
+        for key in tab_floats {
+            if !wanted.contains(&key) {
+                wanted.push(key);
             }
         }
-        for address in wanted {
-            if self.panes.contains_key(&address) || !self.attaching.insert(address.clone()) {
+        for key in wanted {
+            if self.panes.contains_key(&key) || !self.attaching.insert(key.clone()) {
                 continue;
             }
-            let core = core.clone();
+            // The terminal is read off its key, not off the world: a quick terminal that was just started is attached
+            // before the world lists it.
+            let Some(pane) = identity::parse_pane_key(&key) else {
+                self.attaching.remove(&key);
+                continue;
+            };
+            // A terminal of a machine reached through the core's own link takes a pasted file by `terminal.put`.
+            let remote = self
+                .model
+                .world
+                .machine(&identity::machine_key(&pane.0.machine))
+                .is_some_and(|m| m.origin == Origin::Proxied);
             // Asked for the size the core already gives the terminal, so that it is not shrunk to the default and grown
             // again when the view measures its pane (see `session::start_grid`).
-            let start = session::start_grid(self.core_grid(&address));
+            let start = session::start_grid(self.core_grid(&key));
+            let connection = connection.clone();
             cx.spawn(async move |this, cx| {
-                let (size_core, target) = (core.clone(), address.clone());
+                let (attach_through, target) = (connection.clone(), pane.clone());
+                // The call waits on the core, so it runs on the background executor.
                 let result = cx
                     .background_executor()
                     .spawn(async move {
-                        let (cols, rows) = start;
-                        size_core
-                            .attach(&target, cols, rows, json!({}))
+                        let size = dogr_shell::Size {
+                            cols: start.0,
+                            rows: start.1,
+                        };
+                        attach_through
+                            .attach(
+                                &target,
+                                size,
+                                &core_io::attach_options(),
+                                CallOptions::default(),
+                            )
                             .map_err(|e| e.to_string())
                     })
                     .await;
-                let _ = this.update(cx, |app, cx| app.attached(address, core, result, start, cx));
+                let _ = this.update(cx, |app, cx| {
+                    app.attached(key, (connection, pane, remote), result, start, cx)
+                });
             })
             .detach();
         }
@@ -944,34 +1008,36 @@ impl DogrApp {
     /// The answer of an attach: builds the terminal view and starts feeding it.
     ///
     /// # Parameters
-    /// - `address`: the pane's address.
-    /// - `core`: the connection it was attached through.
-    /// - `result`: the attach, or why it failed.
+    /// - `key`: the pane's key.
+    /// - `through`: the connection it was attached through, the terminal's id, and whether it runs on another machine.
+    /// - `result`: the attachment, or why it failed.
     /// - `start`: the grid the attach asked for; the screen state starts with the same one.
     /// - `cx`: the view context.
     fn attached(
         &mut self,
-        address: String,
-        core: Arc<Core>,
-        result: Result<Attached, String>,
+        key: String,
+        through: (Connection, PaneId, bool),
+        result: Result<Attachment, String>,
         start: (u16, u16),
         cx: &mut Context<Self>,
     ) {
-        self.attaching.remove(&address);
-        let Attached {
-            channel, stream, ..
-        } = match result {
-            Ok(attached) => attached,
+        let (connection, pane_id, remote) = through;
+        self.attaching.remove(&key);
+        let attachment = match result {
+            Ok(attachment) => attachment,
             Err(why) => {
                 self.set_status(format!("attach: {why}"), cx);
                 return;
             }
         };
-        // The pane went away while the call was running: leave the channel again.
-        if !self.model.addresses().contains(&address.as_str()) && !self.is_float_address(&address) {
-            core.detach(channel);
+        // The pane went away while the call was running: dropping the attachment leaves the terminal again.
+        if !self.model.pane_keys().contains(&key) && !self.is_float_address(&key) {
             return;
         }
+        let handle = attachment.handle().clone();
+        // One thread reads the attachment and hands its items to the reader task below; credit goes back to the core only
+        // when the view has fed its screen (`core_io::CoreIo::credit`), so the thread never runs ahead.
+        let items = pump::forward(attachment);
         let (cols, rows) = start;
         let mut vt = Vt::new(cols, rows);
         // The Mac default composes characters with Option; a shell user wants Alt (word jumps), so both Option keys send Alt.
@@ -982,9 +1048,10 @@ impl DogrApp {
             dogr_term::pictures::scratch_dir(),
         ));
         let io = Rc::new(CoreIo {
-            core: core.clone(),
-            channel,
-            terminal: address.clone(),
+            handle: handle.clone(),
+            connection,
+            pane: pane_id,
+            remote,
         });
         let font = GridFont {
             family: fonts::FAMILY,
@@ -997,61 +1064,80 @@ impl DogrApp {
             view.set_theme(theme, cx);
             view
         });
-        // A click on a picture the program drew: show it big over this pane. The pane's address is the key.
-        let pane = address.clone();
+        // A click on a picture the program drew: show it big over this pane. The pane's key names it.
+        let pane = key.clone();
         let picture = cx.subscribe(&view, move |this, _, clicked: &PictureClicked, cx| {
             this.show_preview(&pane, clicked, cx);
         });
         // The terminal copied a selection: the pane shows "Copied" for a moment.
-        let pane = address.clone();
+        let pane = key.clone();
         let copied = cx.subscribe(&view, move |this, _, _: &Copied, cx| {
             this.show_copied(&pane, cx);
         });
         // A paste of files or a picture: the pane tells that it is sending, or why something was not pasted.
-        let pane = address.clone();
+        let pane = key.clone();
         let pasted = cx.subscribe(&view, move |this, _, note: &PasteNote, cx| {
             this.show_paste_note(&pane, *note, cx);
         });
         // The find shortcut: the find page opens at the next frame (it needs a window to take the keyboard).
-        let pane = address.clone();
+        let pane = key.clone();
         let find_asked = cx.subscribe(&view, move |this, _, _: &FindRequested, cx| {
             this.ask_find(&pane, cx);
         });
-        let pane = address.clone();
+        let pane = key.clone();
         let find_changed = cx.subscribe(&view, move |this, _, _: &FindChanged, cx| {
             this.find_news(&pane, cx);
         });
         let screen = view.downgrade();
-        let key = address.clone();
+        let reader_key = key.clone();
         let reader = cx.spawn(async move |app, cx| {
-            while let Ok(item) = stream.recv().await {
-                let problem = match item {
-                    Stream::Data(bytes) => {
+            // Whether the stream ended in a way that was told (an end item or the view gone).
+            let mut told = false;
+            while let Ok(pumped) = items.recv().await {
+                let problem = match pumped {
+                    Pumped::Item(StreamItem::Output(bytes)) => {
                         // The view is gone (the pane closed): nothing left to feed.
                         if screen.update(cx, |v, cx| v.feed(bytes, cx)).is_err() {
+                            told = true;
                             break;
                         }
                         continue;
                     }
-                    Stream::Closed(why) => format!("terminal closed: {why}"),
-                    Stream::Lost => "connection to the core lost".to_owned(),
+                    // Sizes, exits and failed inputs need nothing here: the end item follows an exit.
+                    Pumped::Item(_) => continue,
+                    Pumped::End { reason, note } => {
+                        told = true;
+                        match pump::problem_text(&reason, note.as_deref()) {
+                            Some(problem) => problem,
+                            // The window itself left the terminal: nobody needs to be told.
+                            None => break,
+                        }
+                    }
                 };
                 let _ = app.update(cx, |app, cx| {
-                    if let Some(pane) = app.panes.get_mut(&key) {
+                    if let Some(pane) = app.panes.get_mut(&reader_key) {
                         pane.problem = Some(problem);
                     }
                     cx.notify();
                 });
                 break;
             }
+            // The reader thread died without an end item: the connection is the likeliest thing that went wrong.
+            if !told {
+                let _ = app.update(cx, |app, cx| {
+                    if let Some(pane) = app.panes.get_mut(&reader_key) {
+                        pane.problem = Some("connection to the core lost".to_owned());
+                    }
+                    cx.notify();
+                });
+            }
         });
         self.panes.insert(
-            address.clone(),
+            key.clone(),
             PaneTerminal {
                 view,
                 _reader: reader,
-                core,
-                channel,
+                handle,
                 problem: None,
                 _picture: picture,
                 _copied: copied,
@@ -1061,7 +1147,7 @@ impl DogrApp {
             },
         );
         // A terminal attached anew (a lost connection came back) has no search yet: an open find page starts it again.
-        self.find_again(&address, cx);
+        self.find_again(&key, cx);
         self.focus_pending = true;
         cx.notify();
     }
@@ -1104,7 +1190,7 @@ impl DogrApp {
     /// # Parameters
     /// - `launch`: what to start and where.
     /// - `cx`: the view context.
-    /// - `done`: called on the window's thread when the core has answered, with the new pane's address or the core's
+    /// - `done`: called on the window's thread when the core has answered, with the new pane's key or the core's
     ///   words; the terminal is already on its way to be chosen when it runs.
     fn launch_terminal(
         &mut self,
@@ -1112,31 +1198,30 @@ impl DogrApp {
         cx: &mut Context<Self>,
         done: impl FnOnce(&mut Self, Result<String, String>, &mut Context<Self>) + 'static,
     ) {
-        let Some(core) = self.core.clone() else {
+        let Some(connection) = self.connection.clone() else {
             done(self, Err("no connection to the core".into()), cx);
             return;
         };
-        let machine = launch.machine.clone();
-        let on = (!machine.is_empty()).then(|| machine.clone());
+        let Some(target) = launch_target(&self.model.world, &launch.machine) else {
+            done(self, Err("the machine is not known".into()), cx);
+            return;
+        };
+        let machine = identity::machine_key(&target);
+        let options = session::run_options(target, launch.argv, launch.cwd, launch.labels);
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    core.run(
-                        launch.argv,
-                        launch.cwd,
-                        launch.labels,
-                        on.as_deref(),
-                        Some(session::START_SIZE),
-                        json!({}),
-                    )
-                    // The whole chain of reasons: the outer words alone are only the name of the call.
-                    .map_err(|e| format!("{e:#}"))
+                    connection
+                        .run(&options, CallOptions::default())
+                        .map(|pane| identity::pane_key(&pane))
+                        // The whole chain of reasons: the outer words alone are only the name of the call.
+                        .map_err(|e| format!("{e:#}"))
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
-                if let Ok(address) = &result {
-                    app.pending_select = Some((machine, address.clone()));
+                if let Ok(pane) = &result {
+                    app.pending_select = Some((machine, pane.clone()));
                     // The world may already show it.
                     app.resolve_pending(cx);
                 }
@@ -1149,15 +1234,19 @@ impl DogrApp {
     /// Ends a pane's program (the core kills the terminal; the world then loses the pane).
     ///
     /// # Parameters
-    /// - `address`: the pane's address.
+    /// - `key`: the pane's key.
     /// - `cx`: the view context.
-    fn close_pane(&mut self, address: String, cx: &mut Context<Self>) {
-        let Some(core) = self.core.clone() else {
+    fn close_pane(&mut self, key: String, cx: &mut Context<Self>) {
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        let Some(pane) = identity::parse_pane_key(&key) else {
             return;
         };
         cx.background_executor()
             .spawn(async move {
-                let _ = core.call("terminal.kill", json!({ "terminal": address }));
+                // A terminal that is already gone needs no ending; the world drops its pane when the core says so.
+                let _ = connection.kill(&pane, CallOptions::default());
             })
             .detach();
     }
@@ -1182,10 +1271,10 @@ impl DogrApp {
     /// # Returns
     /// The name to show.
     // TEST:store::tests[a_machine_alias_is_kept_and_cleared]
-    fn machine_title(&self, machine: &MachineWorld) -> String {
+    fn machine_title(&self, machine: &Machine) -> String {
         self.store
-            .machine_alias(machine_key(machine))
-            .map_or_else(|| machine.display.clone(), str::to_owned)
+            .machine_alias(&machine.key())
+            .map_or_else(|| machine.name.clone(), str::to_owned)
     }
 
     /// Opens the rename page of a machine inside the open details pop window, with the field filled with the current
@@ -1204,7 +1293,7 @@ impl DogrApp {
         let placeholder = self
             .model
             .machine(&key)
-            .map(|m| m.display.clone())
+            .map(|m| m.name.clone())
             .unwrap_or_default();
         let input = cx.new(|cx| {
             let mut state = InputState::new(window, cx).placeholder(placeholder);
@@ -1270,17 +1359,22 @@ impl DogrApp {
     /// Makes the core forget a machine (its terminals keep running there) and reads the machines again.
     ///
     /// # Parameters
-    /// - `name`: the machine's name.
+    /// - `key`: the machine's key.
     /// - `cx`: the view context.
-    fn remove_machine(&mut self, name: String, cx: &mut Context<Self>) {
-        let Some(core) = self.core.clone() else {
+    fn remove_machine(&mut self, key: String, cx: &mut Context<Self>) {
+        let Some(connection) = self.connection.clone() else {
             return;
         };
-        let forgotten = name.clone();
+        let Some(machine) = identity::parse_machine_key(&key) else {
+            return;
+        };
+        let forgotten = key;
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { remove_machine(&core, &name).map_err(|e| e.to_string()) })
+                .spawn(
+                    async move { remove_machine(&connection, &machine).map_err(|e| e.to_string()) },
+                )
                 .await;
             let _ = this.update(cx, |app, cx| {
                 match result {
@@ -1289,8 +1383,8 @@ impl DogrApp {
                         app.store.forget_machine(&forgotten);
                         app.git.forget_machine(&forgotten);
                         app.flush_store();
-                        if let Some(watch) = &app.watch {
-                            watch.refresh();
+                        if let Some(feed) = &app.feed {
+                            feed.refresh();
                         }
                     }
                     Err(why) => app.status = format!("remove machine: {why}"),
@@ -1568,7 +1662,7 @@ impl DogrApp {
     /// - `window`: the window (the panel's inputs need it).
     /// - `cx`: the view context.
     fn open_add(&mut self, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(core) = self.core.clone() else {
+        let Some(connection) = self.connection.clone() else {
             return;
         };
         if self.add.is_some() {
@@ -1579,12 +1673,12 @@ impl DogrApp {
         self.info_pop = None;
         self.pop_anchor = anchor;
         let palette = self.palette.clone();
-        let panel = cx.new(|cx| AddPanel::new(core, palette, window, cx));
+        let panel = cx.new(|cx| AddPanel::new(connection, palette, window, cx));
         cx.subscribe(&panel, |this, _, event: &AddEvent, cx| match event {
             AddEvent::Added => {
                 this.close_add(cx);
-                if let Some(watch) = &this.watch {
-                    watch.refresh();
+                if let Some(feed) = &this.feed {
+                    feed.refresh();
                 }
             }
             AddEvent::Cancelled => this.close_add(cx),
@@ -2079,23 +2173,24 @@ impl DogrApp {
     ///
     /// # Returns
     /// The picture, the word (a translated text) and the theme colour of the state.
-    fn machine_state(&self, machine: &MachineWorld) -> (IconName, SharedString, Hsla) {
+    fn machine_state(&self, machine: &Machine) -> (IconName, SharedString, Hsla) {
         let p = &self.palette;
-        match machine.info.as_ref().map(|i| &i.connection) {
-            None | Some(Connection::Connected) => {
+        // The computer the core runs on is always here, whatever its link says.
+        let link = (!machine.is_this_computer()).then_some(&machine.link);
+        match link {
+            None | Some(LinkState::Connected) => {
                 (IconName::CircleCheck, t("machines.state.online"), p.accent)
             }
-            Some(Connection::Connecting) => {
+            Some(LinkState::Connecting) => {
                 (IconName::Loader, t("machines.state.connecting"), p.working)
             }
-            Some(Connection::NeedsLogin) => (
+            Some(LinkState::NeedsLogin) => (
                 IconName::CircleAlert,
                 t("desktop.machines.state.needsLogin"),
                 p.blocked,
             ),
-            Some(Connection::Unreachable | Connection::Other(_)) => {
-                (IconName::CircleX, t("machines.state.offline"), p.idle)
-            }
+            // A state the library does not know is no news of a working link: it is shown as not reached.
+            Some(_) => (IconName::CircleX, t("machines.state.offline"), p.idle),
         }
     }
 
@@ -2103,11 +2198,13 @@ impl DogrApp {
     ///
     /// # Parameters
     /// - `machine`: the machine.
-    fn machine_route(machine: &MachineWorld) -> SharedString {
-        match machine.info.as_ref() {
-            None => t("desktop.machines.route.local"),
-            Some(info) if info.via => t("desktop.machines.route.command"),
-            Some(_) => t("add.method.ssh"),
+    fn machine_route(machine: &Machine) -> SharedString {
+        if machine.is_this_computer() {
+            t("desktop.machines.route.local")
+        } else if machine.via_command() {
+            t("desktop.machines.route.command")
+        } else {
+            t("add.method.ssh")
         }
     }
 
@@ -2136,7 +2233,7 @@ impl DogrApp {
     /// The element, or `None` when the machine has no agent.
     ///
     /// TEST:agent_dots[a_row_is_filled_before_the_next_one_starts, a_full_plan_turns_into_counts]
-    fn agent_dots(&self, machine: &MachineWorld, surfaces: &[Hsla]) -> Option<AnyElement> {
+    fn agent_dots(&self, machine: &Machine, surfaces: &[Hsla]) -> Option<AnyElement> {
         let levels = agent_dots::levels(machine, &self.unseen);
         // The card's room: the column minus the list's padding and the card's padding and border (two of each side).
         let per_row = self.dots_in_row(self.column_px.0, 34.0);
@@ -2156,7 +2253,7 @@ impl DogrApp {
     fn machine_card(
         &self,
         index: usize,
-        machine: &MachineWorld,
+        machine: &Machine,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = &self.palette;
@@ -2166,32 +2263,32 @@ impl DogrApp {
             && self.model.selection.machine.as_deref() == Some(key.as_str());
         let (state_icon, state_text, state_colour) = self.machine_state(machine);
         // Where it is: nothing to say for this computer beyond its name; an added machine shows how it is reached.
-        let address = match machine.info.as_ref() {
-            None => t("desktop.machines.route.local"),
-            Some(info) if info.target.is_empty() => Self::machine_route(machine),
-            Some(info) => SharedString::from(info.target.clone()),
+        let address = if machine.is_this_computer() {
+            t("desktop.machines.route.local")
+        } else if machine.target().is_empty() {
+            Self::machine_route(machine)
+        } else {
+            SharedString::from(machine.target().to_owned())
         };
         // A machine with a name of the person's own keeps the core's name beside the address, in brackets.
         let title = self.machine_title(machine);
-        let address = if title == machine.display {
+        let address = if title == machine.name {
             address
         } else {
-            SharedString::from(format!("{address} ({})", machine.display))
+            SharedString::from(format!("{address} ({})", machine.name))
         };
-        let route_icon = if machine.info.is_none() {
+        let route_icon = if machine.is_this_computer() {
             IconName::HardDrive
         } else {
             IconName::Globe
         };
         // The question mark is for a machine that cannot be reached; a machine that is still dialling has nothing to explain.
-        let why_key = machine
-            .info
-            .as_ref()
-            .filter(|i| !matches!(i.connection, Connection::Connected | Connection::Connecting))
-            .map(|_| key.clone());
+        let why_key = (!machine.is_this_computer()
+            && !matches!(machine.link, LinkState::Connected | LinkState::Connecting))
+        .then(|| key.clone());
         let counts = tf(
             "machines.counts %lld %lld",
-            &[&machine.spaces.len(), &machine.pane_count()],
+            &[&machine.workspaces.len(), &machine.pane_count()],
         );
         // The same layers as the card's own (the column's colour, then the card's tint, see `.bg(...)` below), for the idle
         // dots.
@@ -2413,11 +2510,7 @@ impl DogrApp {
             | InfoPop::QuickInstall { .. } => div().into_any_element(),
             InfoPop::Why { .. } => {
                 // The core's own words come first, as they are; then the usual causes.
-                let why = machine
-                    .info
-                    .as_ref()
-                    .map(|i| i.why.clone())
-                    .filter(|w| !w.is_empty());
+                let why = Some(machine.why().to_owned()).filter(|w| !w.is_empty());
                 panel
                     .child(
                         div()
@@ -2430,7 +2523,7 @@ impl DogrApp {
             }
             InfoPop::Rename { .. } => {
                 // The core's own name stays visible: it is what "use the core's name" gives back.
-                let host = machine.display.clone();
+                let host = machine.name.clone();
                 let save_key = key.clone();
                 let host_key = key.clone();
                 let back_key = key.clone();
@@ -2510,7 +2603,8 @@ impl DogrApp {
                     .into_any_element()
             }
             InfoPop::Details { removing: true, .. } => {
-                let name = machine.name.clone().unwrap_or_default();
+                // The machine is forgotten by its key.
+                let forget_key = key.clone();
                 let back = key.clone();
                 panel
                     .child(
@@ -2544,7 +2638,7 @@ impl DogrApp {
                                     .label(t("common.remove"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.close_pop(cx);
-                                        this.remove_machine(name.clone(), cx);
+                                        this.remove_machine(forget_key.clone(), cx);
                                     })),
                             ),
                     )
@@ -2552,42 +2646,43 @@ impl DogrApp {
             }
             InfoPop::Details { .. } => {
                 let (state_icon, state_text, state_colour) = self.machine_state(machine);
-                let info = machine.info.as_ref();
+                // The computer the core runs on has no line to describe: only an added machine shows the rows below.
+                let info = (!machine.is_this_computer()).then_some(machine);
                 let state = h_flex()
                     .gap_1()
                     .items_center()
                     .text_color(state_colour)
                     .child(Icon::new(state_icon).size_4())
                     .child(state_text);
-                let mux = match info.map(|i| i.version.as_str()).filter(|v| !v.is_empty()) {
+                let mux = match info.map(|m| m.version_text()).filter(|v| !v.is_empty()) {
                     Some(version) => format!("{MUX_NAME} {version}"),
                     None => MUX_NAME.to_owned(),
                 };
                 let counts = tf(
                     "machines.counts %lld %lld",
-                    &[&machine.spaces.len(), &machine.pane_count()],
+                    &[&machine.workspaces.len(), &machine.pane_count()],
                 );
                 let mut rows = vec![row(t("pane.details.status"), state.into_any_element())];
                 // What the other core calls itself and the address are words of the service: shown as they are.
-                if let Some(info) = info.filter(|i| !i.host.is_empty()) {
+                if let Some(info) = info.filter(|m| !m.host_name().is_empty()) {
                     rows.push(row(
                         t("machine.details.host"),
-                        info.host.clone().into_any_element(),
+                        info.host_name().to_owned().into_any_element(),
                     ));
                 }
                 rows.push(row(
                     t("machine.details.connection"),
                     Self::machine_route(machine).into_any_element(),
                 ));
-                if let Some(info) = info.filter(|i| !i.target.is_empty()) {
+                if let Some(info) = info.filter(|m| !m.target().is_empty()) {
                     rows.push(row(
                         t("machine.details.address"),
-                        info.target.clone().into_any_element(),
+                        info.target().to_owned().into_any_element(),
                     ));
                 }
                 rows.push(row(t("machine.details.mux"), mux.into_any_element()));
                 // Only an added machine can be removed; the one the core runs on is always there.
-                let forget = machine.name.is_some().then(|| {
+                let forget = (!machine.is_this_computer()).then(|| {
                     let key = key.clone();
                     Button::new("machine-forget")
                         .danger()
@@ -2844,7 +2939,8 @@ impl Render for DogrApp {
 #[cfg(test)]
 mod tests {
     // Named imports, not `super::*`: the glob would bring in gpui's own `test` macro and shadow `#[test]`.
-    use super::{InfoPop, MenuPage, Page, info_pop_is_centered};
+    use super::{InfoPop, MenuPage, Page, info_pop_is_centered, launch_target};
+    use crate::testing as t;
 
     #[test]
     fn pop_windows_are_centred_by_what_they_ask() {
@@ -2910,5 +3006,27 @@ mod tests {
             address: "a".to_owned()
         })));
         assert!(!info_pop_is_centered(None));
+    }
+
+    #[test]
+    fn a_launch_without_a_machine_goes_to_this_computer() {
+        let world = t::world(vec![
+            t::machine("this", vec![]),
+            t::machine_on("box", vec![]),
+        ]);
+        assert_eq!(launch_target(&world, ""), Some(t::machine_id("this")));
+        // A key names its own machine, also one that is not this computer.
+        assert_eq!(
+            launch_target(&world, &t::machine_key("box")),
+            Some(t::machine_id("box"))
+        );
+    }
+
+    #[test]
+    fn a_launch_on_a_machine_that_is_gone_finds_nothing() {
+        let world = t::world(vec![t::machine("this", vec![])]);
+        assert_eq!(launch_target(&world, &t::machine_key("box")), None);
+        // A world with no machine at all has no "this computer" either.
+        assert_eq!(launch_target(&t::world(vec![]), ""), None);
     }
 }

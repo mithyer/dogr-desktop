@@ -1,9 +1,11 @@
 //! Speed and memory of taking a flood of terminal output: the numbers behind guard rail 2 of
 //! `docs/dogr-shell-integration.md` (the baseline from `main`, compared again at the end of the migration).
 //!
-//! The path measured is the one the app uses before it draws anything: a real core behind `hc connect`, the client
-//! that reads its stream, and the terminal screen state of `dogr_term::vt::Vt` that parses every byte, with the
-//! acknowledgment sent after each chunk is parsed. Drawing is not part of it; the app-level numbers come from the app
+//! The path measured is the one the app uses before it draws anything: a real core behind `hc connect`, the library
+//! connection and attachment that read its stream (since the migration to `dogr-shell`; the baseline of `main` was taken
+//! through the old client), and the terminal screen state of `dogr_term::vt::Vt` that parses every byte, with the
+//! acknowledgment sent after each chunk is parsed. The attach options are the app's own (2000 lines of history, 32 MiB
+//! of extra credit, explicit acknowledgment). Drawing is not part of it; the app-level numbers come from the app
 //! itself (see "Shared terminal backend library" in `docs/design.md`).
 //!
 //! Run by hand, in release mode, because a debug build of the parser says nothing about speed:
@@ -12,10 +14,15 @@
 //! Isolation (AGENTS.md "Safety"): the core is an `IsolatedSession` (its own session, `XDG_*`, `HOME` and `ZDOTDIR`
 //! under `/tmp/dogr-hc-test-<pid>`); the owner's `default` session and Herdr.app are never touched.
 
+use dogr_hc::link;
 use dogr_hc::scratch::IsolatedSession;
-use dogr_hc::{Core, Stream};
+use dogr_shell::herdr::Connection;
+use dogr_shell::{
+    AckMode, AttachMode, AttachOptions, CallOptions, DisplayFacts, MachineAdmin, Origin,
+    RunOptions, ScopedMachineId, Size, StreamItem, TerminalAdmin,
+};
 use dogr_term::vt::Vt;
-use serde_json::json;
+use std::collections::BTreeMap;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -89,9 +96,14 @@ struct Flood {
 /// starts at the first byte after that. It ends with `DOGR_DONE`, which the harness looks for in the stream.
 ///
 /// # Parameters
-/// - `core`: the connection to the scratch core.
+/// - `connection`: the connection to the scratch core.
+/// - `machine`: the machine the scratch core runs on (where the terminal starts).
 /// - `flood`: the workload.
-fn run_flood(core: &Core, flood: &Flood) -> (usize, f64, u64) {
+fn run_flood(
+    connection: &Connection,
+    machine: &ScopedMachineId,
+    flood: &Flood,
+) -> (usize, f64, u64) {
     let go = std::env::temp_dir().join(format!("dogr-flood-{}-{}", std::process::id(), flood.name));
     let _ = std::fs::remove_file(&go);
     let program = format!(
@@ -99,19 +111,37 @@ fn run_flood(core: &Core, flood: &Flood) -> (usize, f64, u64) {
         go.display(),
         flood.line
     );
-    let address = core
+    let size = Size {
+        cols: 120,
+        rows: 40,
+    };
+    let pane = connection
         .run(
-            vec!["sh".into(), "-c".into(), program],
-            None,
-            json!({}),
-            None,
-            Some((120, 40)),
-            json!({}),
+            &RunOptions {
+                target: machine.clone(),
+                argv: vec!["sh".into(), "-c".into(), program],
+                cwd: None,
+                env: BTreeMap::new(),
+                labels: Vec::new(),
+                size: Some(size),
+                display: None,
+                keep: false,
+            },
+            CallOptions::default(),
         )
         .expect("terminal.run");
-    let attached = core
-        .attach(&address, 120, 40, json!({}))
+    // The options the app attaches with (`dogr_app::core_io::attach_options`).
+    let options = AttachOptions {
+        mode: AttachMode::Control,
+        history_lines: 2000,
+        extra_credit: 32 << 20,
+        ack: AckMode::Explicit,
+        display: DisplayFacts::default(),
+    };
+    let mut attachment = connection
+        .attach(&pane, size, &options, CallOptions::default())
         .expect("terminal.attach");
+    let handle = attachment.handle().clone();
     let mut vt = Vt::new(120, 40);
     vt.resize(120, 40, 8, 18);
     let sampler = PeakRss::start();
@@ -124,17 +154,17 @@ fn run_flood(core: &Core, flood: &Flood) -> (usize, f64, u64) {
             Instant::now() < deadline,
             "the end of the flood never arrived ({received} bytes)"
         );
-        match attached.stream.try_recv() {
-            Ok(Stream::Data(bytes)) => {
+        match attachment.try_recv() {
+            Ok(StreamItem::Output(bytes)) => {
                 received += bytes.len();
                 // The parser takes every byte, as the app's screen state does.
                 vt.write(&bytes);
                 let replies = vt.take_replies();
                 if !replies.is_empty() {
-                    core.automatic_input(attached.channel, &replies);
+                    let _ = handle.send_automatic(&replies);
                 }
                 // The acknowledgment goes out after the bytes are parsed, as in the app.
-                core.credit(attached.channel, bytes.len());
+                handle.acknowledge(bytes.len());
                 tail.extend_from_slice(&bytes);
                 if tail.windows(9).any(|w| w == b"DOGR_DONE") {
                     break;
@@ -142,14 +172,15 @@ fn run_flood(core: &Core, flood: &Flood) -> (usize, f64, u64) {
                 let keep = tail.len().saturating_sub(8);
                 tail.drain(..keep);
             }
-            Ok(Stream::Closed(why)) => panic!("terminal closed: {why}"),
-            Ok(Stream::Lost) => panic!("connection lost"),
+            // The first item is the screen as it is now; the app does not feed it either.
+            Ok(StreamItem::Ended(reason)) => panic!("terminal closed: {reason:?}"),
+            Ok(_) => {}
             Err(_) => std::thread::sleep(Duration::from_micros(200)),
         }
     }
     let seconds = started.elapsed().as_secs_f64();
     let peak = sampler.finish();
-    let _ = core.call("terminal.kill", json!({ "terminal": address }));
+    let _ = connection.kill(&pane, CallOptions::default());
     let _ = std::fs::remove_file(&go);
     (received, seconds, peak)
 }
@@ -175,7 +206,15 @@ fn a_flood_is_taken_through_the_client_and_the_screen_state() {
         scratch.hc(&["server", "start"]),
         "the scratch core did not start"
     );
-    let core = Core::connect(&scratch.launch()).expect("connect to the scratch core");
+    let connection = link::connect(&scratch.launch()).expect("connect to the scratch core");
+    // The machine the scratch core runs on: the only one a fresh core lists.
+    let machine = connection
+        .list(&link::connection_id(), CallOptions::default())
+        .expect("machine.list")
+        .into_iter()
+        .find(|m| m.origin == Origin::Host)
+        .expect("the core lists its own machine")
+        .id;
     let baseline = resident_kib(&std::process::id().to_string()).unwrap_or(0);
     println!("FLOOD idle_rss_mib={:.1}", baseline as f64 / 1024.0);
     let floods = [
@@ -191,7 +230,7 @@ fn a_flood_is_taken_through_the_client_and_the_screen_state() {
     for flood in &floods {
         // Three runs each: the first one warms the page cache and the core's buffers.
         for round in 1..=3 {
-            let (bytes, seconds, peak) = run_flood(&core, flood);
+            let (bytes, seconds, peak) = run_flood(&connection, &machine, flood);
             println!(
                 "FLOOD {} run={round} bytes={bytes} seconds={seconds:.2} mib_per_s={:.1} peak_rss_mib={:.1}",
                 flood.name,

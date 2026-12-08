@@ -12,7 +12,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use dogr_hc::world::AgentStatus;
+use dogr_hc::facts::AgentStatus;
 use serde::{Deserialize, Serialize};
 
 /// The longest wait before a message, in seconds (the iOS limit).
@@ -262,7 +262,8 @@ pub enum Kind {
 /// A message to send now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Alert {
-    /// The pane's address (also the tag of the system notification, so a reminder replaces the earlier message).
+    /// The pane's key, kept under the old field name (also the tag of the system notification, so a reminder replaces the
+    /// earlier message).
     pub address: String,
     /// What it is about.
     pub kind: Kind,
@@ -283,7 +284,7 @@ pub struct Outcome {
 /// One agent pane as the tracker sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Seen<'a> {
-    /// The pane's address.
+    /// The pane's key, kept under the old field name.
     pub address: &'a str,
     /// What the program says it does.
     pub status: AgentStatus,
@@ -327,7 +328,7 @@ impl Track {
 /// The memory of the rules' clock: which panes have been in a state worth a message, for how long, and what was said.
 #[derive(Debug, Default)]
 pub struct Tracker {
-    /// Every agent pane seen, by address.
+    /// Every agent pane seen, by pane key.
     panes: HashMap<String, Track>,
 }
 
@@ -350,7 +351,7 @@ impl Tracker {
     /// - `rules`: the rules now.
     /// - `minute`: the minute of the day on the wall clock (for the quiet hours).
     /// - `panes`: every agent pane (plain shells are left out by the caller).
-    /// - `looking`: the address of the pane the person is looking at right now (the chosen pane of a window that is in
+    /// - `looking`: the key of the pane the person is looking at right now (the chosen pane of a window that is in
     ///   front), if any.
     ///
     /// # Returns
@@ -466,7 +467,7 @@ mod tests {
     use super::{
         Alert, DAY, Field, Kind, Outcome, Quiet, Rules, Seen, Tracker, clock_text, in_quiet,
     };
-    use dogr_hc::world::AgentStatus;
+    use dogr_hc::facts::AgentStatus;
 
     /// Rules that are on, with a 10 s wait for both events.
     fn rules() -> Rules {

@@ -279,7 +279,7 @@ impl DogrApp {
         let Some(pane) = panel.find_pane.as_deref() else {
             return false;
         };
-        !self.panes.contains_key(pane) && !self.model.addresses().contains(&pane)
+        !self.panes.contains_key(pane) && !self.model.pane_keys().iter().any(|key| key == pane)
     }
 
     /// Forgets the words of panes that are gone. Called every frame, and does nothing when none was ever kept.
@@ -289,9 +289,8 @@ impl DogrApp {
         }
         let alive: HashSet<String> = self
             .model
-            .addresses()
+            .pane_keys()
             .into_iter()
-            .map(str::to_owned)
             .chain(self.panes.keys().cloned())
             .collect();
         self.find_words.retain(|address, _| alive.contains(address));

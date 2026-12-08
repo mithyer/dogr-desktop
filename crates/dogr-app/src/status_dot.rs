@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use dogr_hc::world::AgentStatus;
+use dogr_hc::facts::AgentStatus;
 use gpui_kit::*;
 
 use crate::agent_dots::Level;
@@ -387,7 +387,7 @@ pub fn status_dot_fading(key: &str, colour: Hsla, look: DotLook) -> Div {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use dogr_hc::world::AgentStatus;
+    use dogr_hc::facts::AgentStatus;
     use gpui_kit::{Hsla, Rgba, hsla};
 
     use super::{

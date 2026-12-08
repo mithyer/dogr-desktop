@@ -2,15 +2,32 @@
 //! The local store is the rendered view; a read from core never becomes an outgoing edit by itself.
 
 use super::{MachineData, SpaceData, Store};
-use dogr_hc::layout::{Document, Source};
-use dogr_hc::{Core, error_kind};
+use crate::identity::machine_key;
+use crate::world_view::WorkspaceView;
+use dogr_hc::feed::DOCUMENT;
+use dogr_shell::herdr::{Connection, DocumentSnapshot};
+use dogr_shell::{CallOptions, Document, Documents, ErrorKind, ScopedMachineId, World};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
+use std::time::Duration;
 
 /// On-the-wire schema version, independent of the core's compare-and-set version.
 const SCHEMA: u32 = 1;
 /// Limit conflict retries in one background job; the outbox can retry later.
 const ATTEMPTS: usize = 4;
+/// A document call must not wait indefinitely for an SSH connection.
+const TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The key under which a machine's unsent edits are kept in the saved file: the machine's own id (the core's persistent
+/// id when it gives one), so a file written before the library keeps finding its outbox. The connection part is left out
+/// because the window has only one connection and the old file never had it.
+///
+/// # Parameters
+/// - `owner`: the machine that holds the document.
+// TEST:store::layout::tests[the_outbox_is_kept_under_the_machines_own_id]
+fn outbox_key(owner: &ScopedMachineId) -> String {
+    owner.machine.as_str().to_owned()
+}
 
 /// Only the card fields intentionally shared with other Dogr clients.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -121,8 +138,8 @@ impl Outbox {
 /// The values last shown for one tracked machine key, not serialized.
 #[derive(Debug)]
 pub(super) struct Tracking {
-    /// The stable identity and current routing and read status.
-    source: Source,
+    /// The machine whose core holds the document (its id is stable; a new core under an old name is another machine).
+    owner: ScopedMachineId,
     /// Latest accepted version; older worlds may still be queued in the UI.
     version: Option<u64>,
     /// The projection last installed or recorded as an edit.
@@ -134,8 +151,8 @@ pub(super) struct Tracking {
 /// One background write to a core session.
 #[derive(Clone, Debug)]
 pub(crate) struct Job {
-    /// The session whose document owns this layout.
-    pub(crate) source: Source,
+    /// The machine whose document owns this layout.
+    pub(crate) owner: ScopedMachineId,
     /// Exactly which outstanding edits this write can acknowledge.
     sent: Outbox,
 }
@@ -152,22 +169,36 @@ impl Job {
     /// Reads and merges a fresh document before each write; unrelated concurrent fields are preserved.
     ///
     /// # Parameters
-    /// - `core`: the connection through which the owning core is reachable.
+    /// - `connection`: the connection through which the owning core is reachable.
     ///
     /// # Returns
     /// The saved or already-current document, or `None` if the outbox should stay pending.
     // TEST:store::layout::tests[conflict_retries_merge_unrelated_fields]
-    pub(crate) fn save(&self, core: &Core) -> Option<Document> {
+    pub(crate) fn save(&self, connection: &Connection) -> Option<Document> {
         self.merge_save(
-            || self.source.read(core).ok(),
+            || {
+                connection
+                    .get(&self.owner, DOCUMENT, CallOptions::with_timeout(TIMEOUT))
+                    .ok()
+            },
             |version, value| {
-                self.source.write(core, version, value).map_err(|error| {
-                    if error_kind(&error) == Some("conflict") {
-                        WriteFailure::Conflict
-                    } else {
-                        WriteFailure::Unavailable
-                    }
-                })
+                // A write whose reply cannot be read may have been applied; the next attempt reads the document again
+                // before it writes (the loop above), so nothing is written on top of a guess.
+                connection
+                    .compare_set(
+                        &self.owner,
+                        DOCUMENT,
+                        version,
+                        &value,
+                        CallOptions::with_timeout(TIMEOUT),
+                    )
+                    .map_err(|error| {
+                        if error.kind == ErrorKind::Conflict {
+                            WriteFailure::Conflict
+                        } else {
+                            WriteFailure::Unavailable
+                        }
+                    })
             },
         )
     }
@@ -369,7 +400,7 @@ impl Store {
             if !edits.is_empty() {
                 self.data
                     .layout_outbox
-                    .entry(track.source.id.clone())
+                    .entry(outbox_key(&track.owner))
                     .or_default()
                     .extend(edits);
                 track.shown = next;
@@ -381,34 +412,41 @@ impl Store {
     /// Uses the latest readable layout for each machine, preserving unfinished local edits over it.
     ///
     /// # Parameters
-    /// - `world`: raw terminals and owning core documents from the same watch step.
+    /// - `world`: the machines and their terminals (which space ids are alive on each).
+    /// - `documents`: the owning cores' documents from the same watch; an entry with no document is a core that cannot
+    ///   be read now, never an empty one.
     /// - `now`: Unix seconds for newly cached entries.
-    // TEST:store::layout::tests[reconnect_preserves_pending_fields, migration_waits_for_live_ids_and_includes_the_empty_parent, unknown_formats_are_not_overwritten, new_core_at_old_name_cannot_take_the_other_outbox]
-    pub(crate) fn receive_layouts(&mut self, world: &dogr_hc::world::World, now: u64) {
+    // TEST:store::layout::tests[reconnect_preserves_pending_fields, migration_waits_for_live_ids_and_includes_the_empty_parent, unknown_formats_are_not_overwritten, a_new_core_gets_its_own_outbox_and_tracking]
+    pub(crate) fn receive_layouts(
+        &mut self,
+        world: &World,
+        documents: &DocumentSnapshot,
+        now: u64,
+    ) {
         self.capture_layouts();
+        let entries: Vec<_> = documents
+            .entries
+            .iter()
+            .filter(|entry| entry.name == DOCUMENT)
+            .map(|entry| (machine_key(&entry.machine), entry))
+            .collect();
         self.layout_tracking
-            .retain(|key, _| world.layouts.contains_key(key));
-        for (key, source) in &world.layouts {
-            let local = Layout::from_machine(self.data.machines.get(key));
+            .retain(|key, _| entries.iter().any(|(entry_key, _)| entry_key == key));
+        for (key, entry) in entries {
+            let local = Layout::from_machine(self.data.machines.get(&key));
             let track = self
                 .layout_tracking
                 .entry(key.clone())
                 .or_insert_with(|| Tracking {
-                    source: source.clone(),
+                    owner: entry.machine.clone(),
                     version: None,
                     shown: local.clone(),
                     ready: false,
                 });
-            if track.source.id != source.id {
-                *track = Tracking {
-                    source: source.clone(),
-                    version: None,
-                    shown: local.clone(),
-                    ready: false,
-                };
-            }
-            track.source = source.clone();
-            let Some(doc) = &source.document else {
+            // The key holds the machine's id, so the same key is the same core; a core that took an old name has another id
+            // and so another key, tracking and outbox.
+            track.owner = entry.machine.clone();
+            let Some(doc) = &entry.document else {
                 track.ready = false;
                 continue;
             };
@@ -420,13 +458,13 @@ impl Store {
                 continue;
             };
             track.ready = true;
+            let outbox_at = outbox_key(&entry.machine);
             if track.version.is_none() && doc.version == 0 {
-                let alive: HashSet<_> = world
+                let alive: HashSet<&str> = world
                     .machines
                     .iter()
-                    .find(|machine| machine.name.as_deref().unwrap_or_default() == key)
-                    .into_iter()
-                    .flat_map(|machine| machine.spaces.iter().map(|space| space.id.as_str()))
+                    .filter(|machine| machine.id == entry.machine)
+                    .flat_map(|machine| machine.workspaces.iter().map(|space| space.space_id()))
                     .collect();
                 // A newly connected remote can report its document before it mirrors any terminals.
                 // Wait for actual IDs before deciding which old on-device records belong to this core.
@@ -435,13 +473,13 @@ impl Store {
                 }
                 let seed = local
                     .clone()
-                    .migration(&alive, self.data.machines.get(key))
+                    .migration(&alive, self.data.machines.get(&key))
                     .changes(&Layout::default());
                 if !seed.is_empty() {
                     let outbox = self
                         .data
                         .layout_outbox
-                        .entry(source.id.clone())
+                        .entry(outbox_at.clone())
                         .or_default();
                     if outbox.seed.is_empty() {
                         outbox.seed = seed;
@@ -450,7 +488,7 @@ impl Store {
                 }
             }
             track.version = Some(doc.version);
-            if let Some(outbox) = self.data.layout_outbox.get_mut(&source.id) {
+            if let Some(outbox) = self.data.layout_outbox.get_mut(&outbox_at) {
                 if doc.version != 0 && !outbox.seed.is_empty() {
                     outbox.seed.clear();
                     self.dirty = true;
@@ -470,12 +508,9 @@ impl Store {
         self.layout_tracking
             .values()
             .filter_map(|track| {
-                let sent = self.data.layout_outbox.get(&track.source.id)?;
+                let sent = self.data.layout_outbox.get(&outbox_key(&track.owner))?;
                 (track.ready && !sent.is_empty()).then(|| Job {
-                    source: Source {
-                        document: None,
-                        ..track.source.clone()
-                    },
+                    owner: track.owner.clone(),
                     sent: sent.clone(),
                 })
             })
@@ -489,17 +524,17 @@ impl Store {
     /// - `doc`: the saved or already-current document from its core.
     pub(crate) fn acknowledge_layout(&mut self, job: &Job, doc: &Document) {
         self.capture_layouts();
-        if let Some(outbox) = self.data.layout_outbox.get_mut(&job.source.id) {
+        if let Some(outbox) = self.data.layout_outbox.get_mut(&outbox_key(&job.owner)) {
             outbox.acknowledge(&job.sent);
             if outbox.is_empty() {
-                self.data.layout_outbox.remove(&job.source.id);
+                self.data.layout_outbox.remove(&outbox_key(&job.owner));
             }
             self.dirty = true;
         }
         for track in self
             .layout_tracking
             .values_mut()
-            .filter(|track| track.source.id == job.source.id)
+            .filter(|track| track.owner == job.owner)
         {
             track.version = Some(track.version.unwrap_or_default().max(doc.version));
         }
@@ -509,9 +544,9 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dogr_hc::world::{MachineWorld, Space, World};
+    use crate::testing as t;
+    use dogr_shell::herdr::WatchedDocument;
     use serde_json::{Value, json};
-    use std::collections::HashMap;
 
     /// Packs a layout the way core stores it.
     fn document(version: u64, order: &[&str], cards: Value) -> Document {
@@ -523,42 +558,43 @@ mod tests {
         Document { version, value }
     }
 
-    /// A named machine with a stable ID, a set of live space IDs, and a document read result.
-    fn world(id: &str, doc: Option<Document>, alive: &[&str]) -> World {
-        let name = "box".to_owned();
-        World {
-            layouts: HashMap::from([(
-                name.clone(),
-                Source {
-                    id: id.into(),
-                    remote: true,
-                    document: doc,
-                },
-            )]),
-            machines: vec![MachineWorld {
-                name: Some(name),
-                display: "box".into(),
-                info: None,
-                spaces: alive
-                    .iter()
-                    .map(|id| Space {
-                        id: (*id).into(),
-                        folder: "/scratch".into(),
-                        label: (*id).into(),
-                        named: false,
-                        tabs: vec![],
-                    })
-                    .collect(),
+    /// The key a machine with the core id `id` has in the saved file (the fixture names a machine after its id).
+    fn key(id: &str) -> String {
+        t::machine_key(id)
+    }
+
+    /// A machine whose core has the stable id `id`, a set of live space IDs, and a document read result.
+    fn world(id: &str, doc: Option<Document>, alive: &[&str]) -> (World, DocumentSnapshot) {
+        let machine = t::machine(
+            id,
+            alive
+                .iter()
+                .map(|space| t::space(space, "/scratch", Vec::new()))
+                .collect(),
+        );
+        let documents = DocumentSnapshot {
+            epoch: 1,
+            seq: 1,
+            entries: vec![WatchedDocument {
+                machine: machine.id.clone(),
+                name: DOCUMENT.to_owned(),
+                document: doc,
             }],
-            ..World::default()
-        }
+        };
+        (t::world(vec![machine]), documents)
+    }
+
+    /// Feeds the store one watch step.
+    fn receive(store: &mut Store, step: &(World, DocumentSnapshot), now: u64) {
+        store.receive_layouts(&step.0, &step.1, now);
     }
 
     /// A newer unrelated edit survives a stale-version rejection on the first write.
     #[test]
     fn conflict_retries_merge_unrelated_fields() {
         let mut store = Store::default();
-        store.receive_layouts(
+        receive(
+            &mut store,
             &world(
                 "owner",
                 Some(document(1, &["a", "b"], json!({}))),
@@ -566,7 +602,7 @@ mod tests {
             ),
             1,
         );
-        store.set_space_alias("box", "a", "new title", 2);
+        store.set_space_alias(&key("owner"), "a", "new title", 2);
         store.capture_layouts();
         let job = store.layout_jobs().pop().unwrap();
         let reads = [
@@ -605,20 +641,22 @@ mod tests {
     fn acknowledgement_does_not_drop_a_newer_edit() {
         let mut store = Store::default();
         let initial = world("owner", Some(document(1, &[], json!({}))), &["a"]);
-        store.receive_layouts(&initial, 1);
-        store.set_space_alias("box", "a", "first", 2);
+        receive(&mut store, &initial, 1);
+        store.set_space_alias(&key("owner"), "a", "first", 2);
         store.capture_layouts();
         let job = store.layout_jobs().pop().unwrap();
-        store.set_space_alias("box", "a", "second", 3);
+        store.set_space_alias(&key("owner"), "a", "second", 3);
         store.acknowledge_layout(&job, &document(2, &[], json!({"a": {"alias": "first"}})));
-        store.receive_layouts(&initial, 4);
+        receive(&mut store, &initial, 4);
         let next = store.layout_jobs().pop().unwrap();
         assert_eq!(
             next.sent.edits,
             [Edit::Alias("a".into(), Some("second".into()))]
         );
         assert_eq!(
-            store.data.machines["box"].spaces["a"].alias.as_deref(),
+            store.data.machines[&key("owner")].spaces["a"]
+                .alias
+                .as_deref(),
             Some("second")
         );
     }
@@ -627,7 +665,8 @@ mod tests {
     #[test]
     fn reconnect_preserves_pending_fields() {
         let mut store = Store::default();
-        store.receive_layouts(
+        receive(
+            &mut store,
             &world(
                 "owner",
                 Some(document(1, &["a", "b"], json!({"a": {"alias": "old"}}))),
@@ -635,8 +674,8 @@ mod tests {
             ),
             1,
         );
-        store.receive_layouts(&world("owner", None, &[]), 2);
-        store.set_space_alias("box", "a", "", 3);
+        receive(&mut store, &world("owner", None, &[]), 2);
+        store.set_space_alias(&key("owner"), "a", "", 3);
         store.capture_layouts();
         assert!(store.layout_jobs().is_empty());
         let data = serde_json::from_value(serde_json::to_value(store.data).unwrap()).unwrap();
@@ -644,7 +683,8 @@ mod tests {
             data,
             ..Store::default()
         };
-        reopened.receive_layouts(
+        receive(
+            &mut reopened,
             &world(
                 "owner",
                 Some(document(2, &["b", "a"], json!({"a": {"alias": "remote"}}))),
@@ -652,7 +692,7 @@ mod tests {
             ),
             4,
         );
-        let machine = &reopened.data.machines["box"];
+        let machine = &reopened.data.machines[&key("owner")];
         assert_eq!(machine.space_order, ["b", "a"]);
         assert_eq!(machine.spaces["a"].alias, None);
         assert_eq!(
@@ -665,19 +705,20 @@ mod tests {
     #[test]
     fn migration_waits_for_live_ids_and_includes_the_empty_parent() {
         let mut store = Store::default();
-        store.set_parent("box", "child", "parent", 1);
-        store.set_hollow("box", "parent", Some("/scratch/main"), 1);
-        store.set_space_alias("box", "dead", "not this core", 1);
+        store.set_parent(&key("owner"), "child", "parent", 1);
+        store.set_hollow(&key("owner"), "parent", Some("/scratch/main"), 1);
+        store.set_space_alias(&key("owner"), "dead", "not this core", 1);
         let empty = document(0, &[], Value::Null);
-        store.receive_layouts(&world("owner", Some(empty.clone()), &[]), 2);
+        receive(&mut store, &world("owner", Some(empty.clone()), &[]), 2);
         assert!(store.layout_jobs().is_empty());
-        store.receive_layouts(&world("owner", Some(empty), &["child"]), 3);
+        receive(&mut store, &world("owner", Some(empty), &["child"]), 3);
         let seed = store.layout_jobs().pop().unwrap().sent.seed;
         assert!(seed.contains(&Edit::Parent("child".into(), Some("parent".into()))));
         assert!(seed.contains(&Edit::Hollow("parent".into(), Some("/scratch/main".into()))));
         assert_eq!(seed.len(), 2);
         // Another client won the initialization: its document replaces the seed, without echoing it back.
-        store.receive_layouts(
+        receive(
+            &mut store,
             &world(
                 "owner",
                 Some(document(1, &[], json!({"child": {"alias": "winner"}}))),
@@ -687,7 +728,9 @@ mod tests {
         );
         assert!(store.layout_jobs().is_empty());
         assert_eq!(
-            store.data.machines["box"].spaces["child"].alias.as_deref(),
+            store.data.machines[&key("owner")].spaces["child"]
+                .alias
+                .as_deref(),
             Some("winner")
         );
     }
@@ -700,8 +743,8 @@ mod tests {
             version: 1,
             value: json!({"schema": SCHEMA + 1, "layout": {"order": [], "cards": {}}}),
         };
-        store.receive_layouts(&world("owner", Some(future), &["a"]), 1);
-        store.set_space_alias("box", "a", "local", 2);
+        receive(&mut store, &world("owner", Some(future), &["a"]), 1);
+        store.set_space_alias(&key("owner"), "a", "local", 2);
         store.capture_layouts();
         assert!(store.layout_jobs().is_empty());
         assert_eq!(
@@ -710,36 +753,51 @@ mod tests {
         );
     }
 
-    /// A reused name cannot route already queued edits to another core session.
+    /// A new core under an old name has another id, so it gets its own tracking and outbox: edits queued for the old
+    /// core cannot be written into it.
     #[test]
-    fn new_core_at_old_name_cannot_take_the_other_outbox() {
+    fn a_new_core_gets_its_own_outbox_and_tracking() {
         let mut store = Store::default();
-        store.receive_layouts(&world("old", Some(document(1, &[], json!({}))), &["a"]), 1);
-        store.set_space_alias("box", "a", "old session's title", 2);
-        store.receive_layouts(
+        receive(
+            &mut store,
+            &world("old", Some(document(1, &[], json!({}))), &["a"]),
+            1,
+        );
+        store.set_space_alias(&key("old"), "a", "old session's title", 2);
+        receive(
+            &mut store,
             &world("new", Some(document(0, &[], Value::Null)), &["b"]),
             3,
         );
         assert!(store.layout_jobs().is_empty());
         assert_eq!(store.data.layout_outbox["old"].edits.len(), 1);
+        assert!(!store.layout_tracking.contains_key(&key("old")));
+        assert!(store.layout_tracking.contains_key(&key("new")));
+    }
+
+    /// The outbox is kept under the machine's own id, the text a file written before the library already uses.
+    #[test]
+    fn the_outbox_is_kept_under_the_machines_own_id() {
+        assert_eq!(outbox_key(&t::machine_id("2f6c9a")), "2f6c9a");
     }
 
     /// A legacy empty card may have recorded the private display folder, which cannot be uploaded.
     #[test]
     fn legacy_hollow_folder_does_not_export_an_override() {
         let mut store = Store::default();
-        store.set_parent("box", "child", "parent", 1);
-        store.set_hollow("box", "parent", Some("/private"), 1);
+        store.set_parent(&key("owner"), "child", "parent", 1);
+        store.set_hollow(&key("owner"), "parent", Some("/private"), 1);
         store
             .data
             .machines
-            .get_mut("box")
+            .get_mut(&key("owner"))
             .unwrap()
             .spaces
             .get_mut("parent")
             .unwrap()
             .folder = Some("/private".into());
-        store.receive_layouts(
+        receive(
+            &mut store,
             &world("owner", Some(document(0, &[], Value::Null)), &["child"]),
             2,
         );
@@ -758,13 +816,15 @@ mod tests {
             Some(document(1, &["a"], json!({"a": {"alias": "shared"}}))),
             &["a"],
         );
-        store.receive_layouts(&snapshot, 1);
-        store.forget_machine("box");
+        receive(&mut store, &snapshot, 1);
+        store.forget_machine(&key("owner"));
         store.capture_layouts();
         assert!(store.data.layout_outbox.is_empty());
-        store.receive_layouts(&snapshot, 2);
+        receive(&mut store, &snapshot, 2);
         assert_eq!(
-            store.data.machines["box"].spaces["a"].alias.as_deref(),
+            store.data.machines[&key("owner")].spaces["a"]
+                .alias
+                .as_deref(),
             Some("shared")
         );
     }

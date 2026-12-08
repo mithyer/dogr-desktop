@@ -7,14 +7,16 @@
 
 use std::collections::{HashMap, HashSet};
 
-use dogr_hc::world::{AgentStatus, MachineWorld, Pane, SHELL_AGENT};
+use dogr_hc::facts::{AgentStatus, SHELL_AGENT};
+use dogr_shell::{Machine, Pane};
 
 use crate::agent_dots::Level;
+use crate::world_view::{MachineView, PaneView};
 
 /// The marks, and the status of every pane the last time it was looked at, to see a change.
 #[derive(Debug, Default)]
 pub struct Unseen {
-    /// The status of every pane at the last update, by address.
+    /// The status of every pane at the last update, by pane key.
     last: HashMap<String, AgentStatus>,
     /// The panes that finished a turn out of sight.
     marked: HashSet<String>,
@@ -34,67 +36,64 @@ impl Unseen {
     ///
     /// # Parameters
     /// - `machines`: every machine of the world.
-    /// - `selected`: the address of the pane that is on the screen, if any.
+    /// - `selected`: the key of the pane that is on the screen, if any.
     ///
     /// # Returns
     /// `true` when the set of marks changed (the window must be drawn again).
     // TEST:unseen[a_finished_turn_out_of_sight_is_marked, the_chosen_pane_is_never_marked, a_new_turn_clears_the_mark, a_pane_that_is_gone_is_forgotten]
-    pub fn update(&mut self, machines: &[MachineWorld], selected: Option<&str>) -> bool {
+    pub fn update(&mut self, machines: &[Machine], selected: Option<&str>) -> bool {
         let was = self.marked.clone();
-        let mut present: HashSet<&str> = HashSet::new();
-        for pane in machines
-            .iter()
-            .flat_map(|m| m.spaces.iter())
-            .flat_map(|s| s.panes())
-        {
-            present.insert(pane.address.as_str());
-            if pane.agent == SHELL_AGENT {
-                self.last.remove(&pane.address);
-                self.marked.remove(&pane.address);
+        let mut present: HashSet<String> = HashSet::new();
+        for pane in machines.iter().flat_map(|m| m.panes()) {
+            let key = pane.key();
+            let facts = pane.facts();
+            if facts.agent == SHELL_AGENT {
+                self.last.remove(&key);
+                self.marked.remove(&key);
+                present.insert(key);
                 continue;
             }
-            let previous = self.last.insert(pane.address.clone(), pane.status);
-            match pane.status {
+            let previous = self.last.insert(key.clone(), facts.status);
+            match facts.status {
                 // A new turn, or a question: whatever was finished before is old news.
                 AgentStatus::Working | AgentStatus::Blocked => {
-                    self.marked.remove(&pane.address);
+                    self.marked.remove(&key);
                 }
                 AgentStatus::Done | AgentStatus::Idle => {
-                    if previous == Some(AgentStatus::Working)
-                        && selected != Some(pane.address.as_str())
-                    {
-                        self.marked.insert(pane.address.clone());
+                    if previous == Some(AgentStatus::Working) && selected != Some(key.as_str()) {
+                        self.marked.insert(key.clone());
                     }
                 }
                 AgentStatus::Unknown => {}
             }
-            if selected == Some(pane.address.as_str()) {
-                self.marked.remove(&pane.address);
+            if selected == Some(key.as_str()) {
+                self.marked.remove(&key);
             }
+            present.insert(key);
         }
         // Panes that are gone take their record with them.
-        self.last.retain(|a, _| present.contains(a.as_str()));
-        self.marked.retain(|a| present.contains(a.as_str()));
+        self.last.retain(|a, _| present.contains(a));
+        self.marked.retain(|a| present.contains(a));
         was != self.marked
     }
 
     /// The person looked at a pane (it was chosen).
     ///
     /// # Parameters
-    /// - `address`: the pane's address.
+    /// - `key`: the pane's key.
     ///
     /// # Returns
     /// `true` when it was marked.
-    pub fn see(&mut self, address: &str) -> bool {
-        self.marked.remove(address)
+    pub fn see(&mut self, key: &str) -> bool {
+        self.marked.remove(key)
     }
 
     /// Whether a pane finished a turn the person has not seen.
     ///
     /// # Parameters
-    /// - `address`: the pane's address.
-    pub fn is_unseen(&self, address: &str) -> bool {
-        self.marked.contains(address)
+    /// - `key`: the pane's key.
+    pub fn is_unseen(&self, key: &str) -> bool {
+        self.marked.contains(key)
     }
 
     /// The status a pane is drawn with: a finished turn that was seen rests as idle, as in the iOS app.
@@ -103,13 +102,14 @@ impl Unseen {
     /// - `pane`: the pane.
     // TEST:unseen[a_finished_turn_that_was_seen_rests_as_idle]
     pub fn shown_status(&self, pane: &Pane) -> AgentStatus {
-        if pane.agent != SHELL_AGENT
-            && pane.status == AgentStatus::Done
-            && !self.is_unseen(&pane.address)
+        let facts = pane.facts();
+        if facts.agent != SHELL_AGENT
+            && facts.status == AgentStatus::Done
+            && !self.is_unseen(&pane.key())
         {
             AgentStatus::Idle
         } else {
-            pane.status
+            facts.status
         }
     }
 
@@ -122,13 +122,14 @@ impl Unseen {
     /// `None` for a plain shell, which is not an agent and has no urgency.
     // TEST:unseen[levels_follow_the_marks]
     pub fn level(&self, pane: &Pane) -> Option<Level> {
-        if pane.agent == SHELL_AGENT {
+        let facts = pane.facts();
+        if facts.agent == SHELL_AGENT {
             return None;
         }
-        Some(match pane.status {
+        Some(match facts.status {
             AgentStatus::Blocked => Level::Needs,
             AgentStatus::Working => Level::Working,
-            AgentStatus::Done | AgentStatus::Idle if self.is_unseen(&pane.address) => Level::Ready,
+            AgentStatus::Done | AgentStatus::Idle if self.is_unseen(&pane.key()) => Level::Ready,
             _ => Level::Recent,
         })
     }
@@ -136,45 +137,27 @@ impl Unseen {
 
 #[cfg(test)]
 mod tests {
-    use dogr_hc::world::{AgentStatus, MachineWorld, Pane, Space, Tab};
+    use crate::testing as t;
+    use dogr_hc::facts::{AgentStatus, SHELL_AGENT};
+    use dogr_shell::Machine;
 
     use super::{Level, Unseen};
 
+    /// The key of a pane of these tests by its address.
+    fn k(address: &str) -> String {
+        t::pane_key("this", address)
+    }
+
     /// One machine with one pane per given (address, agent, status).
-    fn world(panes: &[(&str, &'static str, AgentStatus)]) -> Vec<MachineWorld> {
-        let panes: Vec<Pane> = panes
+    fn world(panes: &[(&str, &'static str, AgentStatus)]) -> Vec<Machine> {
+        let panes = panes
             .iter()
-            .map(|(address, agent, status)| Pane {
-                address: (*address).into(),
-                agent,
-                status: *status,
-                failed: false,
-                cwd: String::new(),
-                name: String::new(),
-                title: String::new(),
-                command: String::new(),
-                since_ms: 0,
-                cols: 0,
-                rows: 0,
-            })
+            .map(|(address, agent, status)| t::pane("this", address, agent, *status, ""))
             .collect();
-        vec![MachineWorld {
-            name: None,
-            display: "here".into(),
-            info: None,
-            spaces: vec![Space {
-                id: "s".into(),
-                label: "s".into(),
-                named: false,
-                folder: String::new(),
-                tabs: vec![Tab {
-                    id: "t".into(),
-                    label: "1".into(),
-                    named: false,
-                    panes,
-                }],
-            }],
-        }]
+        vec![t::machine(
+            "this",
+            vec![t::space("s", "", vec![t::tab("t", panes)])],
+        )]
     }
 
     #[test]
@@ -184,12 +167,12 @@ mod tests {
         assert!(!unseen.update(&a, None));
         let b = world(&[("t1", "claude", AgentStatus::Done)]);
         assert!(unseen.update(&b, None));
-        assert!(unseen.is_unseen("t1"));
+        assert!(unseen.is_unseen(&k("t1")));
         // The same picture again changes nothing.
         assert!(!unseen.update(&b, None));
         // Choosing it clears the mark.
-        assert!(unseen.see("t1"));
-        assert!(!unseen.is_unseen("t1"));
+        assert!(unseen.see(&k("t1")));
+        assert!(!unseen.is_unseen(&k("t1")));
     }
 
     #[test]
@@ -197,17 +180,20 @@ mod tests {
         let mut unseen = Unseen::new();
         unseen.update(
             &world(&[("t1", "claude", AgentStatus::Working)]),
-            Some("t1"),
+            Some(&k("t1")),
         );
-        unseen.update(&world(&[("t1", "claude", AgentStatus::Done)]), Some("t1"));
-        assert!(!unseen.is_unseen("t1"));
+        unseen.update(
+            &world(&[("t1", "claude", AgentStatus::Done)]),
+            Some(&k("t1")),
+        );
+        assert!(!unseen.is_unseen(&k("t1")));
         // A pane that was marked and is then chosen loses the mark on the next update.
         let mut other = Unseen::new();
         other.update(&world(&[("t1", "pi", AgentStatus::Working)]), None);
         other.update(&world(&[("t1", "pi", AgentStatus::Idle)]), None);
-        assert!(other.is_unseen("t1"));
-        assert!(other.update(&world(&[("t1", "pi", AgentStatus::Idle)]), Some("t1")));
-        assert!(!other.is_unseen("t1"));
+        assert!(other.is_unseen(&k("t1")));
+        assert!(other.update(&world(&[("t1", "pi", AgentStatus::Idle)]), Some(&k("t1"))));
+        assert!(!other.is_unseen(&k("t1")));
     }
 
     #[test]
@@ -215,13 +201,13 @@ mod tests {
         let mut unseen = Unseen::new();
         unseen.update(&world(&[("t1", "claude", AgentStatus::Working)]), None);
         unseen.update(&world(&[("t1", "claude", AgentStatus::Done)]), None);
-        assert!(unseen.is_unseen("t1"));
+        assert!(unseen.is_unseen(&k("t1")));
         unseen.update(&world(&[("t1", "claude", AgentStatus::Working)]), None);
-        assert!(!unseen.is_unseen("t1"));
+        assert!(!unseen.is_unseen(&k("t1")));
         // A question after work is not a finished turn either.
         unseen.update(&world(&[("t1", "claude", AgentStatus::Blocked)]), None);
         unseen.update(&world(&[("t1", "claude", AgentStatus::Done)]), None);
-        assert!(!unseen.is_unseen("t1"));
+        assert!(!unseen.is_unseen(&k("t1")));
     }
 
     #[test]
@@ -229,26 +215,20 @@ mod tests {
         let mut unseen = Unseen::new();
         unseen.update(&world(&[("t1", "claude", AgentStatus::Working)]), None);
         unseen.update(&world(&[("t1", "claude", AgentStatus::Done)]), None);
-        assert!(unseen.is_unseen("t1"));
+        assert!(unseen.is_unseen(&k("t1")));
         assert!(unseen.update(&world(&[("t2", "claude", AgentStatus::Idle)]), None));
-        assert!(!unseen.is_unseen("t1"));
+        assert!(!unseen.is_unseen(&k("t1")));
         // Shells are not agents and are never marked.
-        unseen.update(
-            &world(&[("t3", dogr_hc::world::SHELL_AGENT, AgentStatus::Working)]),
-            None,
-        );
-        unseen.update(
-            &world(&[("t3", dogr_hc::world::SHELL_AGENT, AgentStatus::Idle)]),
-            None,
-        );
-        assert!(!unseen.is_unseen("t3"));
+        unseen.update(&world(&[("t3", SHELL_AGENT, AgentStatus::Working)]), None);
+        unseen.update(&world(&[("t3", SHELL_AGENT, AgentStatus::Idle)]), None);
+        assert!(!unseen.is_unseen(&k("t3")));
     }
 
     #[test]
     fn a_finished_turn_that_was_seen_rests_as_idle() {
         let mut unseen = Unseen::new();
         let done = world(&[("t1", "claude", AgentStatus::Done)]);
-        let pane = &done[0].spaces[0].tabs[0].panes[0];
+        let pane = &done[0].workspaces[0].tabs[0].panes[0];
         // Never marked: it is drawn as idle.
         assert_eq!(unseen.shown_status(pane), AgentStatus::Idle);
         unseen.update(&world(&[("t1", "claude", AgentStatus::Working)]), None);
@@ -264,7 +244,7 @@ mod tests {
                 ("t1", "claude", AgentStatus::Working),
                 ("t2", "pi", AgentStatus::Working),
                 ("t3", "codex", AgentStatus::Blocked),
-                ("t4", dogr_hc::world::SHELL_AGENT, AgentStatus::Unknown),
+                ("t4", SHELL_AGENT, AgentStatus::Unknown),
             ]),
             None,
         );
@@ -272,10 +252,10 @@ mod tests {
             ("t1", "claude", AgentStatus::Done),
             ("t2", "pi", AgentStatus::Working),
             ("t3", "codex", AgentStatus::Blocked),
-            ("t4", dogr_hc::world::SHELL_AGENT, AgentStatus::Unknown),
+            ("t4", SHELL_AGENT, AgentStatus::Unknown),
         ]);
         unseen.update(&now, None);
-        let panes = &now[0].spaces[0].tabs[0].panes;
+        let panes = &now[0].workspaces[0].tabs[0].panes;
         let levels: Vec<Option<Level>> = panes.iter().map(|p| unseen.level(p)).collect();
         assert_eq!(
             levels,

@@ -133,6 +133,10 @@ impl Drop for Feed {
     }
 }
 
+/// What a forwarder waits with: the watch and the numbers of what the caller holds; the answer is the numbers of
+/// something newer and its update, or nothing when the wait ended without a change.
+type WaitFn = fn(&Watch, Option<(u64, u64)>) -> Option<((u64, u64), Update)>;
+
 /// Starts one forwarder thread.
 ///
 /// # Parameters
@@ -148,7 +152,7 @@ fn spawn_forwarder(
     stop: Arc<AtomicBool>,
     out: async_channel::Sender<Update>,
     mut seen: Option<(u64, u64)>,
-    wait: fn(&Watch, Option<(u64, u64)>) -> Option<((u64, u64), Update)>,
+    wait: WaitFn,
 ) {
     let spawned = std::thread::Builder::new()
         .name(name.to_owned())

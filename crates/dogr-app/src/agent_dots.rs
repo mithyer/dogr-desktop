@@ -8,9 +8,10 @@
 //! machine with many idle agents needs little room for them, while every other dot keeps its own place ([`STACK_STEP`]).
 //! The view maps a level to a theme colour; shells are not agents and never count.
 
-use dogr_hc::world::MachineWorld;
+use dogr_shell::Machine;
 
 use crate::unseen::Unseen;
+use crate::world_view::MachineView;
 
 /// The most rows of dots on a card.
 pub const MAX_ROWS: usize = 2;
@@ -85,13 +86,8 @@ pub fn dots_per_row(width: f32, gap: f32) -> usize {
 /// One level per agent, in the order the panes are listed.
 ///
 /// TEST:agent_dots[shells_are_not_agents]
-pub fn levels(machine: &MachineWorld, unseen: &Unseen) -> Vec<Level> {
-    machine
-        .spaces
-        .iter()
-        .flat_map(|s| s.panes())
-        .filter_map(|p| unseen.level(p))
-        .collect()
+pub fn levels(machine: &Machine, unseen: &Unseen) -> Vec<Level> {
+    machine.panes().filter_map(|p| unseen.level(p)).collect()
 }
 
 /// Plans the dots for these levels.
@@ -179,26 +175,16 @@ fn rows(sorted: &[Level], per_row: usize) -> Vec<Vec<Level>> {
 #[cfg(test)]
 mod tests {
     use super::{DotPlan, Level, MAX_ROWS, Unseen, dots_per_row, levels, plan, tallies};
-    use dogr_hc::world::{AgentStatus, MachineWorld, Pane, SHELL_AGENT, Space, Tab};
+    use crate::testing as t;
+    use dogr_hc::facts::{AgentStatus, SHELL_AGENT};
+    use dogr_shell::Pane;
 
     /// A row of eight dots (what a card of a middle width holds).
     const EIGHT: usize = 8;
 
     /// A pane that runs `agent` with this status.
     fn pane(agent: &'static str, status: AgentStatus) -> Pane {
-        Pane {
-            address: "t1".into(),
-            agent,
-            status,
-            failed: false,
-            cwd: String::new(),
-            name: String::new(),
-            title: String::new(),
-            command: String::new(),
-            since_ms: 0,
-            cols: 0,
-            rows: 0,
-        }
+        t::pane("this", "t1", agent, status, "")
     }
 
     #[test]
@@ -330,27 +316,21 @@ mod tests {
 
     #[test]
     fn shells_are_not_agents() {
-        let machine = MachineWorld {
-            name: None,
-            display: "here".into(),
-            info: None,
-            spaces: vec![Space {
-                id: "s".into(),
-                label: "s".into(),
-                named: false,
-                folder: String::new(),
-                tabs: vec![Tab {
-                    id: "1".into(),
-                    label: "1".into(),
-                    named: false,
-                    panes: vec![
+        let machine = t::machine(
+            "this",
+            vec![t::space(
+                "s",
+                "",
+                vec![t::tab(
+                    "1",
+                    vec![
                         pane(SHELL_AGENT, AgentStatus::Unknown),
                         pane("pi", AgentStatus::Blocked),
                         pane("claude", AgentStatus::Working),
                     ],
-                }],
-            }],
-        };
+                )],
+            )],
+        );
         assert_eq!(
             levels(&machine, &Unseen::new()),
             vec![Level::Needs, Level::Working]

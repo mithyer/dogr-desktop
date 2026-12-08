@@ -13,13 +13,13 @@
 //! unit tested here.
 // TEST:session::tests (this file)
 use dogr_hc::compat::{Mismatch, check};
+use dogr_hc::feed::{Feed, SPACE_LABEL, TAB_LABEL};
 use dogr_hc::scratch::IsolatedSession;
 use dogr_hc::update::{self, Reply};
-use dogr_hc::watch::{Watch, watch};
-use dogr_hc::world::{SPACE_LABEL, TAB_LABEL, World};
-use dogr_hc::{Core, Launch};
-use serde_json::{Value, json};
-use std::sync::Arc;
+use dogr_hc::{Launch, link};
+use dogr_shell::herdr::{Connection, DocumentSnapshot};
+use dogr_shell::{RunOptions, ScopedMachineId, Size, World};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -49,11 +49,13 @@ pub fn start_grid(core: Option<(u16, u16)>) -> (u16, u16) {
 /// A connection to a core, with what the window needs to follow it.
 pub struct Backend {
     /// The connection; terminals, machines and layouts are asked through it.
-    pub core: Arc<Core>,
-    /// The running watch; dropping it stops the follow-up.
-    pub watch: Watch,
+    pub connection: Connection,
+    /// The running follow-up of the core; dropping it stops the follow-up.
+    pub feed: Feed,
     /// The first world, so the window can choose a pane before its first frame.
     pub first: World,
+    /// The first documents (the layout of each machine), read in the same step as the first world.
+    pub documents: DocumentSnapshot,
     /// Whether this is a scratch session (the person's own terminals are not involved).
     pub scratch: bool,
     /// The core's version, the version this app recommends, and what the start did about a core that was older.
@@ -146,8 +148,8 @@ fn plan(have: &str, recommended: &str, scratch: bool) -> Plan {
 }
 
 /// The version a connected core says it runs.
-fn version_of(core: &Core) -> String {
-    core.hello["version"]
+fn version_of(connection: &Connection) -> String {
+    connection.hello()["version"]
         .as_str()
         .unwrap_or_default()
         .to_owned()
@@ -183,11 +185,11 @@ fn refusal(mismatch: &Mismatch) -> Option<String> {
 ///
 /// # Parameters
 /// - `launch`: how to start `hc connect`.
-fn reconnect(launch: &Launch) -> Result<Arc<Core>, String> {
+fn reconnect(launch: &Launch) -> Result<Connection, String> {
     let mut last = String::new();
     for _ in 0..20 {
-        match Core::connect(launch) {
-            Ok(core) => return Ok(core),
+        match link::connect(launch) {
+            Ok(connection) => return Ok(connection),
             Err(e) => last = e.to_string(),
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
@@ -226,11 +228,12 @@ pub fn start_user(name: &str) -> Result<Backend, String> {
 /// - `launch`: how to start `hc connect`.
 /// - `scratch`: whether the core is a scratch one.
 fn connect(launch: &Launch, scratch: bool) -> Result<Backend, String> {
-    let mut core = Core::connect(launch).map_err(|e| format!("connect: {e}"))?;
+    // The library's error already says the way the install page expects when `hc` is missing (see `dogr_hc::link::connect`).
+    let mut connection = link::connect(launch).map_err(|e| format!("connect: {}", e.message))?;
     let recommended = update::core_recommended();
     let mut versions = CoreVersions {
         recommended: recommended.to_owned(),
-        current: version_of(&core),
+        current: version_of(&connection),
         upgrade: Upgrade::NotNeeded,
     };
     match plan(&versions.current, recommended, scratch) {
@@ -243,9 +246,9 @@ fn connect(launch: &Launch, scratch: bool) -> Result<Backend, String> {
                 // Whatever `hc update` said, ask the core that runs now: an old core that kept running beside a newer
                 // program is restarted by the update too.
                 let from = versions.current.clone();
-                drop(core);
-                core = reconnect(launch)?;
-                versions.current = version_of(&core);
+                drop(connection);
+                connection = reconnect(launch)?;
+                versions.current = version_of(&connection);
                 versions.upgrade = if update::is_older(&versions.current, recommended) {
                     Upgrade::Failed {
                         message: format!("the core still runs {}", versions.current),
@@ -258,15 +261,18 @@ fn connect(launch: &Launch, scratch: bool) -> Result<Backend, String> {
         },
     }
     // After the update step, so a core that was too old and has just been updated is judged by what it is now.
-    if let Some(why) = check(&core.hello).err().as_ref().and_then(refusal) {
+    if let Some(why) = check(connection.hello()).err().as_ref().and_then(refusal) {
         return Err(why);
     }
-    let watch = watch(core.clone()).map_err(|e| format!("watch: {e}"))?;
-    let first = watch.updates.try_recv().unwrap_or_default();
+    // Epoch 1: the first feed of this window. A caller that follows a new connection after this one was lost uses a higher
+    // number, so a late world of the old feed can be told and dropped.
+    let (feed, first, documents) =
+        Feed::start(&connection, 1).map_err(|e| format!("watch: {}", e.message))?;
     Ok(Backend {
-        core,
-        watch,
+        connection,
+        feed,
         first,
+        documents,
         scratch,
         versions,
     })
@@ -304,7 +310,7 @@ pub fn fresh_id(prefix: &str) -> String {
 
 /// The labels of a terminal that opens a new space with one tab; herdr-app and Collie read the same labels, so such a
 /// space looks the same everywhere.
-pub fn new_space_labels() -> Value {
+pub fn new_space_labels() -> Vec<(String, String)> {
     labels_in(&fresh_id("sp"), &fresh_id("tb"))
 }
 
@@ -315,13 +321,76 @@ pub fn new_space_labels() -> Value {
 /// - `space`: the space id.
 /// - `tab`: the tab id (made with [`fresh_id`] for a new tab).
 // TEST:session::tests[labels_name_the_space_and_the_tab]
-pub fn labels_in(space: &str, tab: &str) -> Value {
-    json!({ SPACE_LABEL: space, TAB_LABEL: tab })
+pub fn labels_in(space: &str, tab: &str) -> Vec<(String, String)> {
+    vec![
+        (SPACE_LABEL.to_owned(), space.to_owned()),
+        (TAB_LABEL.to_owned(), tab.to_owned()),
+    ]
+}
+
+/// The value of one label in a list of labels (the first with that key).
+///
+/// # Parameters
+/// - `labels`: the labels.
+/// - `key`: the label's name.
+pub fn label_of<'a>(labels: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    labels
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.as_str())
+}
+
+/// The environment every terminal of the app starts with: the same words herdr-app gives, so programs draw their
+/// colours and pictures the same way in both.
+// TEST:session::tests[a_new_terminal_is_started_kept_and_sized_like_before]
+pub fn terminal_env() -> BTreeMap<String, String> {
+    [
+        ("TERM", "xterm-256color"),
+        ("COLORTERM", "truecolor"),
+        ("TERM_PROGRAM", "herdr"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    .collect()
+}
+
+/// What to ask the core for a new terminal: kept (a lost program is replaced by a shell, not by a closed pane), at the
+/// start size, with the app's environment.
+///
+/// # Parameters
+/// - `target`: the machine to start it on.
+/// - `argv`: the program and its arguments; empty means the machine's own shell.
+/// - `cwd`: the working directory there.
+/// - `labels`: the labels to put on the terminal (the space and the tab it belongs to).
+///
+/// # Returns
+/// The options for `TerminalAdmin::run`.
+// TEST:session::tests[a_new_terminal_is_started_kept_and_sized_like_before]
+pub fn run_options(
+    target: ScopedMachineId,
+    argv: Vec<String>,
+    cwd: Option<String>,
+    labels: Vec<(String, String)>,
+) -> RunOptions {
+    RunOptions {
+        target,
+        argv,
+        cwd,
+        env: terminal_env(),
+        labels,
+        size: Some(Size {
+            cols: START_SIZE.0,
+            rows: START_SIZE.1,
+        }),
+        display: None,
+        keep: true,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dogr_shell::{ConnectionId, MachineId};
 
     #[test]
     fn the_update_button_is_offered_for_an_older_core_of_the_persons_own() {
@@ -373,18 +442,41 @@ mod tests {
     #[test]
     fn labels_name_the_space_and_the_tab() {
         let labels = labels_in("sp-1", "tb-9");
-        assert_eq!(labels[SPACE_LABEL], "sp-1");
-        assert_eq!(labels[TAB_LABEL], "tb-9");
+        assert_eq!(label_of(&labels, SPACE_LABEL), Some("sp-1"));
+        assert_eq!(label_of(&labels, TAB_LABEL), Some("tb-9"));
+        assert_eq!(label_of(&labels, "other"), None);
     }
 
     #[test]
     fn a_new_space_gets_its_own_space_and_tab_ids() {
         let a = new_space_labels();
         let b = new_space_labels();
-        assert_ne!(a[SPACE_LABEL], b[SPACE_LABEL]);
-        assert_ne!(a[TAB_LABEL], b[TAB_LABEL]);
-        assert!(a[SPACE_LABEL].as_str().unwrap().starts_with("sp-"));
-        assert!(a[TAB_LABEL].as_str().unwrap().starts_with("tb-"));
+        assert_ne!(label_of(&a, SPACE_LABEL), label_of(&b, SPACE_LABEL));
+        assert_ne!(label_of(&a, TAB_LABEL), label_of(&b, TAB_LABEL));
+        assert!(label_of(&a, SPACE_LABEL).unwrap().starts_with("sp-"));
+        assert!(label_of(&a, TAB_LABEL).unwrap().starts_with("tb-"));
+    }
+
+    #[test]
+    fn a_new_terminal_is_started_kept_and_sized_like_before() {
+        let target = ScopedMachineId::new(ConnectionId::new("core"), MachineId::new("studio"));
+        let options = run_options(
+            target.clone(),
+            vec!["lazygit".to_owned()],
+            Some("/work".to_owned()),
+            labels_in("sp-1", "tb-1"),
+        );
+        assert_eq!(options.target, target);
+        assert_eq!(options.argv, ["lazygit"]);
+        assert_eq!(options.cwd.as_deref(), Some("/work"));
+        assert!(options.keep);
+        assert_eq!(options.size, Some(Size { cols: 80, rows: 24 }));
+        assert_eq!(options.display, None);
+        assert_eq!(options.env["TERM"], "xterm-256color");
+        assert_eq!(options.env["COLORTERM"], "truecolor");
+        assert_eq!(options.env["TERM_PROGRAM"], "herdr");
+        assert_eq!(options.env.len(), 3);
+        assert_eq!(label_of(&options.labels, SPACE_LABEL), Some("sp-1"));
     }
 
     #[test]

@@ -14,8 +14,8 @@
 use crate::agent_dots::Level;
 use crate::quick::QuickCommand;
 use crate::workspaces::{Card, Child, NO_BRANCH, PaneRow, TabGroup};
+use dogr_hc::facts::AgentStatus;
 use dogr_hc::programs::{self, Program};
-use dogr_hc::world::AgentStatus;
 
 /// How many hits the list keeps; more would only be scrolled past.
 pub const HIT_LIMIT: usize = 60;
@@ -281,7 +281,7 @@ fn add_card(out: &mut Vec<Entry>, machine: &Machine, card: &Card, several: bool)
         place: Place {
             machine: machine.key.clone(),
             space: Some(card.id.clone()),
-            pane: card.target().map(|row| row.address.clone()),
+            pane: card.target().map(|row| row.key.clone()),
         },
         key: format!("space:{}:{}", machine.key, card.id),
         name: card.title.clone(),
@@ -327,14 +327,14 @@ fn add_tab(
         let first = tab
             .rows
             .iter()
-            .max_by_key(|row| (row.level, std::cmp::Reverse(row.address.as_str())))
+            .max_by_key(|row| (row.level, std::cmp::Reverse(row.key.as_str())))
             .or(tab.rows.first());
         out.push(Entry {
             kind: Kind::Tab,
             place: Place {
                 machine: machine.key.clone(),
                 space: Some(card.id.clone()),
-                pane: first.map(|row| row.address.clone()),
+                pane: first.map(|row| row.key.clone()),
             },
             key: format!("tab:{}:{}:{}", machine.key, card.id, tab.id),
             name: tab.label.clone(),
@@ -429,9 +429,9 @@ fn pane_entry(
         place: Place {
             machine: machine.key.clone(),
             space: Some(card.id.clone()),
-            pane: Some(row.address.clone()),
+            pane: Some(row.key.clone()),
         },
-        key: format!("pane:{}:{}", machine.key, row.address),
+        key: format!("pane:{}:{}", machine.key, row.key),
         name: row.title.clone(),
         context: join(&[
             if agent { row.program.name } else { "" },
@@ -509,7 +509,7 @@ pub fn rows_that_fit(room: f32, row: f32, most: usize) -> usize {
 /// What a jump chooses once the place has been looked at.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
-    /// A pane (its address).
+    /// A pane (its key).
     Pane(String),
     /// A workspace (its id), with no pane of its own to go to.
     Space(String),
@@ -526,7 +526,7 @@ pub enum Target {
 /// - `kind`: what the row was.
 /// - `place`: where it pointed when the list was made.
 /// - `spaces`: the ids of the machine's workspaces now.
-/// - `panes`: the addresses of the machine's panes now.
+/// - `panes`: the keys of the machine's panes now.
 ///
 /// # Returns
 /// What to choose, or `None` when the thing is gone.
@@ -747,8 +747,8 @@ pub fn rank(entries: &[Entry], query: &str, kind_words: &[(Kind, String)]) -> Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dogr_hc::facts::SHELL_AGENT;
     use dogr_hc::programs::program_of;
-    use dogr_hc::world::SHELL_AGENT;
 
     /// A pane row of a card, as the workspace column builds it.
     fn row(
@@ -760,7 +760,7 @@ mod tests {
         folder: &str,
     ) -> PaneRow {
         PaneRow {
-            address: address.to_owned(),
+            key: address.to_owned(),
             agent,
             program: program_of(agent, ""),
             status: AgentStatus::Idle,

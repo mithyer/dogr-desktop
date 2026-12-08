@@ -1,5 +1,10 @@
 //! Live check against a real `hc` (herdr-core): a real shell behind `hc connect`, its bytes fed into
-//! `dogr_term::vt::Vt`, and a typed command read back from the screen.
+//! `dogr_term::vt::Vt`, and a typed command read back from the screen; the follow of the world and the documents
+//! ([`dogr_hc::feed::Feed`]); machines, git facts, worktrees and the other things Dogr asks a machine to run.
+//!
+//! What only tests the connection itself (the hello, framing, attach, input, resize, a flood, a document write) lives in
+//! the library: `dogr-shell/tests/herdr_live.rs`. The tests here keep what needs the desktop's own types: its screen state,
+//! its feed, its documents and the programs it runs on a machine.
 //!
 //! Run by hand (it starts a core, so it is ignored by default):
 //! `cargo test -p dogr-hc --test live -- --ignored --nocapture --test-threads=1`
@@ -8,17 +13,23 @@
 //! Isolation (AGENTS.md "Safety"): `dogr_hc::scratch::IsolatedSession` gives the core its own session
 //! `test-<pid>`, the four `XDG_*` folders, `HOME` and `ZDOTDIR` under `/tmp/dogr-hc-test-<pid>`; the owner's
 //! `default` session and Herdr.app are never touched, and the folder is removed when the test ends.
-
+use dogr_hc::facts::{AgentStatus, PaneFacts, SHELL_AGENT};
+use dogr_hc::feed::{DOCUMENT, Feed, Update};
 use dogr_hc::git::{fetch, list_worktrees};
+use dogr_hc::link;
 use dogr_hc::machines::{AddRequest, add_machine, remove_machine};
 use dogr_hc::scratch::IsolatedSession;
-use dogr_hc::watch::{Watch, watch};
 use dogr_hc::worktree::Source;
-use dogr_hc::world::{AgentStatus, Connection, World};
-use dogr_hc::{Core, Stream};
 use dogr_hc::{agents, worktree};
+use dogr_shell::herdr::Connection;
+use dogr_shell::{
+    AckMode, AttachMode, AttachOptions, Attachment, CallOptions, DisplayFacts, Documents,
+    ErrorKind, Input, LinkState, MachineAdmin, Origin, PaneId, RunOptions, ScopedMachineId, Size,
+    StreamItem, TerminalAdmin, World,
+};
 use dogr_term::vt::Vt;
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -44,10 +55,22 @@ fn screen_lines(vt: &mut Vt) -> Vec<String> {
         .collect()
 }
 
+/// The options the window attaches with (`dogr_app::core_io::attach_options`): 2000 lines of history, 32 MiB of extra
+/// credit and explicit acknowledgment, so a test reads the stream the way the window does.
+fn window_options() -> AttachOptions {
+    AttachOptions {
+        mode: AttachMode::Control,
+        history_lines: 2000,
+        extra_credit: 32 << 20,
+        ack: AckMode::Explicit,
+        display: DisplayFacts::default(),
+    }
+}
+
 /// Feeds what the core sends into `vt` until `done` is true for the screen, or the time is up.
 ///
 /// # Parameters
-/// - `core`, `attached`: the connection and the terminal channel to read.
+/// - `attachment`: the terminal's stream; its handle sends the acknowledgments and the replies.
 /// - `vt`: the screen the bytes go into; its replies (to terminal queries) are sent back as automatic input.
 /// - `done`: the condition on the screen lines.
 /// - `what`: named in the failure message.
@@ -55,25 +78,28 @@ fn screen_lines(vt: &mut Vt) -> Vec<String> {
 /// # Returns
 /// The screen lines when `done` held; panics with the last screen otherwise.
 fn pump_until(
-    core: &Core,
-    attached: &dogr_hc::Attached,
+    attachment: &mut Attachment,
     vt: &mut Vt,
     done: impl Fn(&[String]) -> bool,
     what: &str,
 ) -> Vec<String> {
     let deadline = Instant::now() + Duration::from_secs(15);
+    let handle = attachment.handle().clone();
     loop {
-        match attached.stream.try_recv() {
-            Ok(Stream::Data(bytes)) => {
+        match attachment.try_recv() {
+            Ok(StreamItem::Output(bytes)) => {
                 vt.write(&bytes);
-                core.credit(attached.channel, bytes.len());
+                handle.acknowledge(bytes.len());
                 let replies = vt.take_replies();
                 if !replies.is_empty() {
-                    core.automatic_input(attached.channel, &replies);
+                    let _ = handle.send_automatic(&replies);
                 }
             }
-            Ok(Stream::Closed(why)) => panic!("terminal closed while waiting for {what}: {why}"),
-            Ok(Stream::Lost) => panic!("connection lost while waiting for {what}"),
+            Ok(StreamItem::Ended(reason)) => {
+                panic!("terminal closed while waiting for {what}: {reason:?}")
+            }
+            // The first item is the screen as it was at the attach; the window does not feed it either.
+            Ok(_) => {}
             Err(_) => std::thread::sleep(Duration::from_millis(10)),
         }
         let lines = screen_lines(vt);
@@ -88,11 +114,8 @@ fn pump_until(
     }
 }
 
-/// A real shell: the output of a typed command reaches the screen, a resize reaches the program, and the
-/// terminal can be killed. The command is written as `$((6*7))` so only the shell's output can contain `dogr-42`.
-#[test]
-#[ignore = "starts an isolated herdr-core session and needs `hc` on PATH"]
-fn a_typed_command_shows_its_output_on_the_screen() {
+/// Fails the test unless `hc` runs.
+fn need_hc() {
     if !Command::new("hc")
         .arg("--version")
         .stdout(Stdio::null())
@@ -101,17 +124,88 @@ fn a_typed_command_shows_its_output_on_the_screen() {
     {
         panic!("`hc` is not on PATH; install herdr-core to run this check");
     }
+}
+
+/// The machine a core runs on: the one its machine list marks as the host.
+///
+/// # Parameters
+/// - `connection`: the connection to the core.
+fn host_of(connection: &Connection) -> ScopedMachineId {
+    connection
+        .list(&link::connection_id(), CallOptions::default())
+        .expect("machine.list")
+        .into_iter()
+        .find(|m| m.origin == Origin::Host)
+        .expect("the core lists its own machine")
+        .id
+}
+
+/// How many terminals a machine shows in its spaces (terminals in no space are not counted).
+///
+/// # Parameters
+/// - `machine`: the machine.
+fn panes_in_spaces(machine: &dogr_shell::Machine) -> usize {
+    machine
+        .workspaces
+        .iter()
+        .flat_map(|w| w.tabs.iter())
+        .map(|t| t.panes.len())
+        .sum()
+}
+
+/// What a test starts on a machine: a program, placed in a space and a tab by their labels.
+///
+/// # Parameters
+/// - `connection`: the connection to the core.
+/// - `target`: the machine to start it on.
+/// - `argv`: the program.
+/// - `labels`: the `(label, value)` pairs (`herdr.space`, `herdr.tab`); none for a terminal in no space.
+/// - `size`: the starting size, or the core's own.
+fn start(
+    connection: &Connection,
+    target: &ScopedMachineId,
+    argv: Vec<String>,
+    labels: &[(&str, &str)],
+    size: Option<Size>,
+) -> PaneId {
+    connection
+        .run(
+            &RunOptions {
+                target: target.clone(),
+                argv,
+                cwd: None,
+                env: BTreeMap::new(),
+                labels: labels
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                    .collect(),
+                size,
+                display: None,
+                keep: false,
+            },
+            CallOptions::default(),
+        )
+        .expect("terminal.run")
+}
+
+/// A real shell: the output of a typed command reaches the screen, a resize reaches the program, and the
+/// terminal can be killed. The command is written as `$((6*7))` so only the shell's output can contain `dogr-42`.
+#[test]
+#[ignore = "starts an isolated herdr-core session and needs `hc` on PATH"]
+fn a_typed_command_shows_its_output_on_the_screen() {
+    need_hc();
     let scratch = IsolatedSession::new();
     assert!(
         scratch.hc(&["server", "start"]),
         "the scratch core did not start"
     );
-    let core = Core::connect(&scratch.launch()).expect("connect to the scratch core");
+    let connection = link::connect(&scratch.launch()).expect("connect to the scratch core");
     eprintln!(
         "connected to session {}: core {}",
-        scratch.session, core.hello["version"]
+        scratch.session,
+        connection.hello()["version"]
     );
-
+    let host = host_of(&connection);
     let shell = if Path::new("/bin/zsh").exists() {
         "/bin/zsh"
     } else {
@@ -125,28 +219,26 @@ fn a_typed_command_shows_its_output_on_the_screen() {
             "-i".to_owned()
         },
     ];
-    let address = core
-        .run(argv, None, json!({}), None, Some((80, 24)), json!({}))
-        .expect("terminal.run");
-    let attached = core
-        .attach(&address, 80, 24, json!({}))
+    let size = Size { cols: 80, rows: 24 };
+    let pane = start(&connection, &host, argv, &[], Some(size));
+    let mut attachment = connection
+        .attach(&pane, size, &window_options(), CallOptions::default())
         .expect("terminal.attach");
+    let handle = attachment.handle().clone();
     let mut vt = Vt::new(80, 24);
     vt.resize(80, 24, 8, 18);
-
     // Wait for the prompt: any text on the screen means the shell started.
     pump_until(
-        &core,
-        &attached,
+        &mut attachment,
         &mut vt,
         |lines| lines.iter().any(|l| !l.is_empty()),
         "the first prompt",
     );
-
-    core.input(attached.channel, b"echo dogr-$((6*7))\r");
+    handle
+        .send(Input::Bytes(b"echo dogr-$((6*7))\r".to_vec()))
+        .expect("input");
     let lines = pump_until(
-        &core,
-        &attached,
+        &mut attachment,
         &mut vt,
         |lines| lines.iter().any(|l| l == "dogr-42"),
         "the output `dogr-42`",
@@ -156,33 +248,21 @@ fn a_typed_command_shows_its_output_on_the_screen() {
         "the typed command is echoed as typed:\n{}",
         lines.join("\n")
     );
-
     // A resize goes to the program: `stty size` prints rows and columns as the program sees them.
-    core.resize(attached.channel, 100, 30);
+    handle.resize(100, 30).expect("resize");
     vt.resize(100, 30, 8, 18);
-    core.input(attached.channel, b"stty size\r");
+    handle
+        .send(Input::Bytes(b"stty size\r".to_vec()))
+        .expect("input");
     pump_until(
-        &core,
-        &attached,
+        &mut attachment,
         &mut vt,
         |lines| lines.iter().any(|l| l == "30 100"),
         "`30 100` from stty size",
     );
-
-    core.call("terminal.kill", json!({ "terminal": address }))
+    connection
+        .kill(&pane, CallOptions::default())
         .expect("terminal.kill");
-}
-
-/// Fails the test unless `hc` runs.
-fn need_hc() {
-    if !Command::new("hc")
-        .arg("--version")
-        .stdout(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
-    {
-        panic!("`hc` is not on PATH; install herdr-core to run this check");
-    }
 }
 
 /// A program that writes far more than the core keeps for a viewer, in one burst (what Pi does when the window
@@ -201,7 +281,8 @@ fn a_burst_bigger_than_the_cores_backlog_arrives_whole() {
         scratch.hc(&["server", "start"]),
         "the scratch core did not start"
     );
-    let core = Core::connect(&scratch.launch()).expect("connect to the scratch core");
+    let connection = link::connect(&scratch.launch()).expect("connect to the scratch core");
+    let host = host_of(&connection);
     let go = std::env::temp_dir().join(format!("dogr-burst-{}", std::process::id()));
     let _ = std::fs::remove_file(&go);
     // The program waits for the viewer, so nothing is written before the attach.
@@ -210,19 +291,18 @@ fn a_burst_bigger_than_the_cores_backlog_arrives_whole() {
          yes 0123456789abcdefghijklmnopqrstuvwxyz | head -c 12000000; printf DOGR_DONE; sleep 30",
         go.display()
     );
-    let address = core
-        .run(
-            vec!["sh".into(), "-c".into(), program],
-            None,
-            json!({}),
-            None,
-            Some((80, 24)),
-            json!({}),
-        )
-        .expect("terminal.run");
-    let attached = core
-        .attach(&address, 80, 24, json!({}))
+    let size = Size { cols: 80, rows: 24 };
+    let pane = start(
+        &connection,
+        &host,
+        vec!["sh".into(), "-c".into(), program],
+        &[],
+        Some(size),
+    );
+    let mut attachment = connection
+        .attach(&pane, size, &window_options(), CallOptions::default())
         .expect("terminal.attach");
+    let handle = attachment.handle().clone();
     std::fs::write(&go, "").unwrap();
     let deadline = Instant::now() + Duration::from_secs(90);
     let (mut lines, mut received, mut tail) = (0usize, 0usize, Vec::<u8>::new());
@@ -231,26 +311,26 @@ fn a_burst_bigger_than_the_cores_backlog_arrives_whole() {
             Instant::now() < deadline,
             "the end of the burst never arrived ({received} bytes, {lines} lines)"
         );
-        match attached.stream.try_recv() {
-            Ok(Stream::Data(bytes)) => {
+        match attachment.try_recv() {
+            Ok(StreamItem::Output(bytes)) => {
                 received += bytes.len();
                 lines += bytes.iter().filter(|b| **b == b'z').count();
                 tail.extend_from_slice(&bytes);
                 // A slow reader: every chunk costs a little time, as drawing and parsing do in the app.
                 std::thread::sleep(Duration::from_micros(300));
-                core.credit(attached.channel, bytes.len());
+                handle.acknowledge(bytes.len());
                 if tail.windows(9).any(|w| w == b"DOGR_DONE") {
                     break;
                 }
                 let keep = tail.len().saturating_sub(8);
                 tail.drain(..keep);
             }
-            Ok(Stream::Closed(why)) => panic!("terminal closed: {why}"),
-            Ok(Stream::Lost) => panic!("connection lost"),
+            Ok(StreamItem::Ended(reason)) => panic!("terminal closed: {reason:?}"),
+            Ok(_) => {}
             Err(_) => std::thread::sleep(Duration::from_millis(5)),
         }
     }
-    let _ = core.call("terminal.kill", json!({ "terminal": address }));
+    let _ = connection.kill(&pane, CallOptions::default());
     let _ = std::fs::remove_file(&go);
     assert_eq!(
         lines, 324_324,
@@ -258,33 +338,93 @@ fn a_burst_bigger_than_the_cores_backlog_arrives_whole() {
     );
 }
 
-/// Reads the watch until `done` is true of a world, or fails after 20 seconds.
-///
-/// # Parameters
-/// - `watch`: the watch to read.
-/// - `done`: whether this world is the one waited for.
-/// - `what`: what is waited for, for the failure message.
-///
-/// # Returns
-/// The world that satisfied `done`.
-fn world_until(watch: &Watch, done: impl Fn(&World) -> bool, what: &str) -> World {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let mut last = None;
-    while Instant::now() < deadline {
-        while let Ok(world) = watch.updates.try_recv() {
-            if done(&world) {
-                return world;
-            }
-            last = Some(world);
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    panic!("timed out waiting for {what}; the last world was {last:#?}");
+/// What a test knows of a core while it follows it: the newest world and the newest documents, brought up to date from
+/// the feed's updates.
+struct Follow {
+    /// The feed; dropping it stops its threads.
+    feed: Feed,
+    /// The newest world seen.
+    world: World,
+    /// The newest documents seen.
+    documents: dogr_shell::herdr::DocumentSnapshot,
 }
 
-/// The watch shows a terminal as a pane of a space, takes the name and order of the space from the layout document
+impl Follow {
+    /// Starts following a core.
+    ///
+    /// # Parameters
+    /// - `connection`: the connection to the core.
+    fn start(connection: &Connection) -> Self {
+        let (feed, world, documents) = Feed::start(connection, 1).expect("start the feed");
+        Self {
+            feed,
+            world,
+            documents,
+        }
+    }
+
+    /// Takes in every update that is waiting.
+    fn catch_up(&mut self) {
+        while let Ok(update) = self.feed.updates.try_recv() {
+            match update {
+                Update::World(world) => self.world = world,
+                Update::Documents(documents) => self.documents = documents,
+            }
+        }
+    }
+
+    /// Follows the feed until `done` is true of the world, or fails after 20 seconds.
+    ///
+    /// # Parameters
+    /// - `done`: whether this world is the one waited for.
+    /// - `what`: what is waited for, for the failure message.
+    ///
+    /// # Returns
+    /// The world that satisfied `done`.
+    fn world_until(&mut self, done: impl Fn(&World) -> bool, what: &str) -> World {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            self.catch_up();
+            if done(&self.world) {
+                return self.world.clone();
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!(
+            "timed out waiting for {what}; the last world was {:#?}",
+            self.world
+        );
+    }
+
+    /// Follows the feed until `done` is true of the documents, or fails after 20 seconds.
+    ///
+    /// # Parameters
+    /// - `done`: whether these documents are the ones waited for.
+    /// - `what`: what is waited for, for the failure message.
+    fn documents_until(
+        &mut self,
+        done: impl Fn(&dogr_shell::herdr::DocumentSnapshot) -> bool,
+        what: &str,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            self.catch_up();
+            if done(&self.documents) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!(
+            "timed out waiting for {what}; the last documents were {:#?}",
+            self.documents
+        );
+    }
+}
+
+/// The feed shows a terminal as a pane of a space, takes the name and order of the space from the layout document
 /// (the one herdr-app and Collie write), follows a new terminal and a removed one, and calls the shell of a terminal
 /// without an agent a shell.
+// TEST:crates/dogr-hc/src/feed.rs[start]
 #[test]
 #[ignore = "starts an isolated herdr-core session and needs `hc` on PATH"]
 fn the_watch_follows_terminals_and_documents() {
@@ -294,84 +434,89 @@ fn the_watch_follows_terminals_and_documents() {
         scratch.hc(&["server", "start"]),
         "the scratch core did not start"
     );
-    let core = Core::connect(&scratch.launch()).expect("connect to the scratch core");
+    let connection = link::connect(&scratch.launch()).expect("connect to the scratch core");
     // The installed core must serve this app: the window refuses a core of a newer generation or one that lacks a method
-    // it calls (`session::connect`), so a core that fails here would keep every person out.
+    // it calls (`compat::check`), so a core that fails here would keep every person out.
     assert_eq!(
-        dogr_hc::compat::check(&core.hello),
+        dogr_hc::compat::check(connection.hello()),
         Ok(()),
         "the installed core fits this app"
     );
+    let host = host_of(&connection);
     let sleeper = || vec!["/bin/sleep".to_owned(), "600".to_owned()];
-    let labels = |space: &str, tab: &str| json!({"herdr.space": space, "herdr.tab": tab});
-    let first = core
-        .run(sleeper(), None, labels("sp1", "tb1"), None, None, json!({}))
-        .expect("terminal.run");
-
-    let watch = watch(core.clone()).expect("start the watch");
+    let first = start(
+        &connection,
+        &host,
+        sleeper(),
+        &[("herdr.space", "sp1"), ("herdr.tab", "tb1")],
+        None,
+    );
+    let mut follow = Follow::start(&connection);
     // Without a document the space is named after the folder of the terminal (or its id) and is not "named".
-    let world = world_until(&watch, |w| w.pane(&first).is_some(), "the first terminal");
+    let world = follow.world_until(|w| w.panes().any(|p| p.id == first), "the first terminal");
     assert_eq!(world.machines.len(), 1, "only this machine is known");
-    let space = &world.machines[0].spaces[0];
-    assert_eq!(space.id, "sp1");
-    assert!(!space.named);
-    assert_eq!(space.pane_count(), 1);
-    let pane = world.pane(&first).expect("the pane");
-    assert_eq!(pane.agent, "shell");
+    let space = &world.machines[0].workspaces[0];
+    assert_eq!(space.id.0.native, "sp1");
+    assert!(space.name.is_none());
+    assert_eq!(space.tabs.iter().map(|t| t.panes.len()).sum::<usize>(), 1);
+    let pane = world.panes().find(|p| p.id == first).expect("the pane");
+    let facts = PaneFacts::of(pane);
+    assert_eq!(facts.agent, SHELL_AGENT);
     // Like Collie: a program that reports no status is `unknown`, not `idle`.
-    assert_eq!(pane.status, AgentStatus::Unknown);
-
+    assert_eq!(facts.status, AgentStatus::Unknown);
     // A second space and a document that names and orders both.
-    let second = core
-        .run(sleeper(), None, labels("sp2", "tb2"), None, None, json!({}))
-        .expect("terminal.run");
-    let version = core
-        .call("doc.get", json!({"name": "herdr-app"}))
-        .expect("doc.get")["version"]
-        .as_u64()
-        .unwrap_or(0);
-    core.call(
-        "doc.set",
-        json!({"name": "herdr-app", "version": version, "value": {"spaces": [
-            {"id": "sp2", "name": "second", "folder": "/tmp", "tabs": [{"id": "tb2", "name": "work"}]},
-            {"id": "sp1", "name": "first", "folder": "/tmp", "tabs": [{"id": "tb1", "name": ""}]},
-        ]}}),
-    )
-    .expect("doc.set");
-    let world = world_until(
-        &watch,
+    let second = start(
+        &connection,
+        &host,
+        sleeper(),
+        &[("herdr.space", "sp2"), ("herdr.tab", "tb2")],
+        None,
+    );
+    let version = connection
+        .get(&host, "herdr-app", CallOptions::default())
+        .expect("doc.get")
+        .version;
+    connection
+        .compare_set(
+            &host,
+            "herdr-app",
+            version,
+            &json!({"spaces": [
+                {"id": "sp2", "name": "second", "folder": "/tmp", "tabs": [{"id": "tb2", "name": "work"}]},
+                {"id": "sp1", "name": "first", "folder": "/tmp", "tabs": [{"id": "tb1", "name": ""}]},
+            ]}),
+            CallOptions::default(),
+        )
+        .expect("doc.set");
+    let world = follow.world_until(
         |w| {
-            let spaces = &w.machines[0].spaces;
-            spaces.len() == 2 && spaces[0].id == "sp2" && spaces[0].named
+            let spaces = &w.machines[0].workspaces;
+            spaces.len() == 2 && spaces[0].id.0.native == "sp2" && spaces[0].name.is_some()
         },
         "the document to name and order the spaces",
     );
-    let spaces = &world.machines[0].spaces;
+    let spaces = &world.machines[0].workspaces;
     assert_eq!(
         (spaces[0].label.as_str(), spaces[1].label.as_str()),
         ("second", "first")
     );
     assert_eq!(spaces[0].tabs[0].label, "work");
-    assert!(world.pane(&second).is_some());
-
+    assert!(world.panes().any(|p| p.id == second));
     // A killed terminal leaves its space; an empty space is dropped.
-    core.call("terminal.kill", json!({"terminal": second}))
+    connection
+        .kill(&second, CallOptions::default())
         .expect("terminal.kill");
-    let world = world_until(
-        &watch,
-        |w| w.pane(&second).is_none(),
+    let world = follow.world_until(
+        |w| w.panes().all(|p| p.id != second),
         "the removal of the second terminal",
     );
-    assert_eq!(world.machines[0].spaces.len(), 1);
-    core.call("terminal.kill", json!({"terminal": first}))
+    assert_eq!(world.machines[0].workspaces.len(), 1);
+    connection
+        .kill(&first, CallOptions::default())
         .expect("terminal.kill");
-    world_until(
-        &watch,
-        |w| w.machines[0].spaces.is_empty(),
-        "no spaces left",
-    );
-    // Dropping the watch ends its threads; the scratch session goes with `scratch`.
-    drop(watch);
+    follow.world_until(|w| w.machines[0].workspaces.is_empty(), "no spaces left");
+    // Dropping the feed ends its threads; the scratch session goes with `scratch`.
+    drop(follow);
 }
 
 /// Runs `hc` in the scratch environment but in another session, and reports whether it succeeded.
@@ -406,7 +551,7 @@ impl Drop for ScratchPeer<'_> {
     }
 }
 
-/// A machine is added through the core's own call, listed with its connection, gets a terminal that the watch shows
+/// A machine is added through the core's own call, listed with its connection, gets a terminal that the feed shows
 /// under that machine, answers a wrong target with a word we can act on, and is forgotten again. The "other machine"
 /// is a second scratch session reached through `sh -c` (`--via`), so no network and no real computer are touched.
 #[test]
@@ -418,75 +563,68 @@ fn a_machine_is_added_listed_used_and_removed() {
         scratch.hc(&["server", "start"]),
         "the scratch core did not start"
     );
-    let core = Core::connect(&scratch.launch()).expect("connect to the scratch core");
+    let connection = link::connect(&scratch.launch()).expect("connect to the scratch core");
+    let host = host_of(&connection);
     let other = format!("other-{}", std::process::id());
     let mut peer = ScratchPeer {
         scratch: &scratch,
         session: &other,
         armed: true,
     };
-    let watch = watch(core.clone()).expect("start the watch");
-
+    let mut follow = Follow::start(&connection);
     let request = AddRequest {
         name: "loop".into(),
         session: other.clone(),
         via: "sh -c".into(),
         ..Default::default()
     };
-    let info = add_machine(&core, &request).expect("machine.add through sh -c");
-    assert_eq!(info.name, "loop");
-    watch.refresh();
-    let world = world_until(
-        &watch,
+    let added = add_machine(&connection, &request).expect("machine.add through sh -c");
+    assert_eq!(added.name, "loop");
+    let looped = added.id.clone();
+    follow.feed.refresh();
+    let world = follow.world_until(
         |w| {
             w.machines.len() == 2
-                && w.machines[1]
-                    .info
-                    .as_ref()
-                    .is_some_and(|i| i.connection == Connection::Connected)
+                && w.machines
+                    .iter()
+                    .any(|m| m.id == looped && m.link == LinkState::Connected)
         },
         "the machine to show as connected",
     );
-    assert_eq!(world.machines[1].name.as_deref(), Some("loop"));
-
+    assert!(world.machines.iter().any(|m| m.name == "loop"));
     // A terminal started on that machine appears under it, in a space of its own.
-    let address = core
-        .run(
-            vec!["/bin/sleep".into(), "600".into()],
-            None,
-            json!({"herdr.space": "spr", "herdr.tab": "tbr"}),
-            Some("loop"),
-            None,
-            json!({}),
-        )
-        .expect("terminal.run on the machine");
-    assert!(
-        address.starts_with("loop/"),
-        "a remote terminal is addressed `machine/tN`: {address}"
-    );
-    let world = world_until(
-        &watch,
-        |w| w.machines.get(1).is_some_and(|m| m.pane_count() == 1),
-        "the remote terminal under its machine",
+    let pane = start(
+        &connection,
+        &looped,
+        vec!["/bin/sleep".into(), "600".into()],
+        &[("herdr.space", "spr"), ("herdr.tab", "tbr")],
+        None,
     );
     assert_eq!(
-        world.machines[0].pane_count(),
+        pane.0.machine, looped,
+        "a remote terminal belongs to its machine"
+    );
+    let world = follow.world_until(
+        |w| {
+            w.machines
+                .iter()
+                .find(|m| m.id == looped)
+                .is_some_and(|m| panes_in_spaces(m) == 1)
+        },
+        "the remote terminal under its machine",
+    );
+    let this = world.machines.iter().find(|m| m.id == host).unwrap();
+    assert_eq!(
+        panes_in_spaces(this),
         0,
         "it does not appear on this machine"
     );
-    assert!(world.pane(&address).is_some());
-    let remote = &world.layouts["loop"];
-    let before = remote
-        .document
-        .as_ref()
+    // Dogr's own document lives on the core that owns the machine: nothing there yet.
+    let before = connection
+        .get(&looped, DOCUMENT, CallOptions::default())
         .expect("read the remote Dogr document");
     assert_eq!(before.version, 0);
     assert!(before.value.is_null());
-    assert_ne!(
-        remote.id, world.layouts[""].id,
-        "separate core sessions have separate owners"
-    );
-
     // A direct client on the owning core and one connected through another core see the same document.
     let mut direct_launch = scratch.launch();
     direct_launch.env.retain(|(key, _)| key != "HC_SESSION");
@@ -494,51 +632,68 @@ fn a_machine_is_added_listed_used_and_removed() {
         .env
         .push(("HC_SESSION".into(), other.clone().into()));
     let direct =
-        Core::connect(&direct_launch).expect("connect directly to the remote scratch core");
-    let direct_watch = dogr_hc::watch::watch(direct.clone()).expect("watch the owner directly");
-    assert_eq!(direct.hello["core"]["id"], remote.id);
+        link::connect(&direct_launch).expect("connect directly to the remote scratch core");
+    let direct_host = host_of(&direct);
+    assert_eq!(
+        direct_host.machine, looped.machine,
+        "the owner is named the same from both cores"
+    );
+    let mut direct_follow = Follow::start(&direct);
     let value = json!({"schema": 1, "layout": {"order": ["main"], "cards": {
         "main": {"alias": "Main checkout", "hollow": "/scratch/main"},
         "spr": {"parent": "main"}
     }}});
-    let saved = remote
-        .write(&core, before.version, value)
-        .expect("write to owner by ID");
-    let local = world.layouts[""]
-        .read(&core)
+    let saved = connection
+        .compare_set(
+            &looped,
+            DOCUMENT,
+            before.version,
+            &value,
+            CallOptions::default(),
+        )
+        .expect("write to the owner by id");
+    let local = connection
+        .get(&host, DOCUMENT, CallOptions::default())
         .expect("read the local Dogr document");
     assert_eq!(
         local.version, 0,
         "the connecting core's own document was not written"
     );
-    for (watch, key) in [(&watch, "loop"), (&direct_watch, "")] {
-        world_until(
-            watch,
-            |w| {
-                w.layouts
-                    .get(key)
-                    .and_then(|source| source.document.as_ref())
-                    == Some(&saved)
-            },
-            "both watches to see the owning core's Dogr document",
-        );
-    }
-    let conflict = remote
-        .write(&core, before.version, json!({}))
+    follow.documents_until(
+        |d| d.get(&looped, DOCUMENT) == Some(&saved),
+        "the first feed to see the owning core's Dogr document",
+    );
+    direct_follow.documents_until(
+        |d| d.get(&direct_host, DOCUMENT) == Some(&saved),
+        "the direct feed to see the owning core's Dogr document",
+    );
+    let conflict = connection
+        .compare_set(
+            &looped,
+            DOCUMENT,
+            before.version,
+            &json!({}),
+            CallOptions::default(),
+        )
         .expect_err("reject a stale write");
-    assert_eq!(dogr_hc::error_kind(&conflict), Some("conflict"));
-    assert_eq!(remote.read(&core).expect("reread"), saved);
+    assert_eq!(conflict.kind, ErrorKind::Conflict);
+    assert_eq!(
+        connection
+            .get(&looped, DOCUMENT, CallOptions::default())
+            .expect("reread"),
+        saved
+    );
     assert!(
         direct
-            .call("doc.get", json!({"name": "herdr-app"}))
-            .expect("read herdr-app")["value"]
+            .get(&direct_host, "herdr-app", CallOptions::default())
+            .expect("read herdr-app")
+            .value
             .is_null()
     );
-    drop(direct_watch);
-    drop(direct);
-
+    drop(direct_follow);
+    direct.close();
     // The same name again, and a target that cannot be reached, answer with words the screen can act on.
-    let again = add_machine(&core, &request).expect_err("the name is taken");
+    let again = add_machine(&connection, &request).expect_err("the name is taken");
     assert!(
         matches!(
             again,
@@ -551,19 +706,15 @@ fn a_machine_is_added_listed_used_and_removed() {
         name: "nowhere".into(),
         ..Default::default()
     };
-    let refused = add_machine(&core, &nowhere).expect_err("nothing listens on port 1");
+    let refused = add_machine(&connection, &nowhere).expect_err("nothing listens on port 1");
     eprintln!("a refused target answers: {refused:?}");
-
-    core.call("terminal.kill", json!({"terminal": address}))
+    connection
+        .kill(&pane, CallOptions::default())
         .expect("terminal.kill");
-    remove_machine(&core, "loop").expect("machine.rm");
-    watch.refresh();
-    world_until(
-        &watch,
-        |w| w.machines.len() == 1,
-        "the machine to be forgotten",
-    );
-    drop(watch);
+    remove_machine(&connection, &looped).expect("machine.rm");
+    follow.feed.refresh();
+    follow.world_until(|w| w.machines.len() == 1, "the machine to be forgotten");
+    drop(follow);
     // The other session was started by the add; stop it too (the scratch folder holds both).
     assert!(
         hc_in_session(&scratch, &other, &["server", "stop"]),
@@ -613,7 +764,8 @@ fn git_facts_come_from_the_machine_that_owns_the_folders() {
         scratch.hc(&["server", "start"]),
         "the scratch core did not start"
     );
-    let core = Core::connect(&scratch.launch()).expect("connect to the scratch core");
+    let connection = link::connect(&scratch.launch()).expect("connect to the scratch core");
+    let host = host_of(&connection);
     let other = format!("other-{}", std::process::id());
     let request = AddRequest {
         name: "loop".into(),
@@ -621,8 +773,9 @@ fn git_facts_come_from_the_machine_that_owns_the_folders() {
         via: "sh -c".into(),
         ..Default::default()
     };
-    add_machine(&core, &request).expect("machine.add through sh -c");
-
+    let looped = add_machine(&connection, &request)
+        .expect("machine.add through sh -c")
+        .id;
     // `canonicalize`: on macOS /tmp is a link and git prints the real folder.
     let base = std::env::temp_dir().join(format!("dogr-git-live-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
@@ -651,10 +804,9 @@ fn git_facts_come_from_the_machine_that_owns_the_folders() {
         .iter()
         .map(|p| p.to_str().unwrap().to_owned())
         .collect();
-
     // The same answer from this computer and from the added machine.
-    for machine in ["", "loop"] {
-        let facts = fetch(&core, machine, &folders)
+    for machine in [&host, &looped] {
+        let facts = fetch(&connection, machine, &folders)
             .unwrap_or_else(|e| panic!("git facts on {machine:?}: {e:#}"));
         assert_eq!(facts.len(), 2, "{machine:?}: the plain folder has no facts");
         let main = facts.iter().find(|f| f.folder == folders[0]).unwrap();
@@ -667,21 +819,26 @@ fn git_facts_come_from_the_machine_that_owns_the_folders() {
         assert!(linked.same_repository(main));
         assert_eq!(linked.repository_name(), "app");
     }
-    let trees = list_worktrees(&core, "loop", &folders[1]).expect("worktree list");
+    let trees = list_worktrees(&connection, &looped, &folders[1]).expect("worktree list");
     assert_eq!(trees.len(), 2);
     assert_eq!(trees[0].branch.as_deref(), Some("main"));
     assert_eq!(trees[1].branch.as_deref(), Some("fix/login"));
     assert!(
-        list_worktrees(&core, "", &folders[2]).is_err(),
+        list_worktrees(&connection, &host, &folders[2]).is_err(),
         "not a repository"
     );
-
     // An unknown machine answers with a kind that is not a result.
-    let unknown = fetch(&core, "nowhere", &folders).expect_err("no such machine");
-    assert_eq!(dogr_hc::error_kind(&unknown), Some("machine_unknown"));
-
-    remove_machine(&core, "loop").expect("machine.rm");
-    drop(core);
+    let nowhere = ScopedMachineId::new(
+        link::connection_id(),
+        dogr_shell::MachineId::new("no-such-machine"),
+    );
+    let unknown = fetch(&connection, &nowhere, &folders).expect_err("no such machine");
+    assert_eq!(
+        unknown.downcast_ref::<dogr_shell::Error>().map(|e| e.kind),
+        Some(ErrorKind::NotFound)
+    );
+    remove_machine(&connection, &looped).expect("machine.rm");
+    connection.close();
     assert!(
         hc_in_session(&scratch, &other, &["server", "stop"]),
         "stop the other scratch session"
@@ -704,7 +861,8 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
         scratch.hc(&["server", "start"]),
         "the scratch core did not start"
     );
-    let core = Core::connect(&scratch.launch()).expect("connect to the scratch core");
+    let connection = link::connect(&scratch.launch()).expect("connect to the scratch core");
+    let host = host_of(&connection);
     let other = format!("other-{}", std::process::id());
     let request = AddRequest {
         name: "loop".into(),
@@ -712,8 +870,9 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
         via: "sh -c".into(),
         ..Default::default()
     };
-    add_machine(&core, &request).expect("machine.add through sh -c");
-
+    let looped = add_machine(&connection, &request)
+        .expect("machine.add through sh -c")
+        .id;
     let base = std::env::temp_dir().join(format!("dogr-worktree-live-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
@@ -728,10 +887,9 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
     std::fs::create_dir_all(&parent).unwrap();
     let top = app.to_str().unwrap();
     let parent_text = parent.to_str().unwrap();
-
-    for (machine, branch) in [("", "feat/here"), ("loop", "feat/there")] {
+    for (machine, branch) in [(&host, "feat/here"), (&looped, "feat/there")] {
         let folder = worktree::add(
-            &core,
+            &connection,
             machine,
             top,
             branch,
@@ -742,7 +900,7 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
         .unwrap_or_else(|e| panic!("{machine:?}: {e:?}"));
         let expected = parent.join(worktree::slug(branch));
         assert_eq!(folder, expected.to_str().unwrap());
-        let trees = list_worktrees(&core, machine, top).expect("worktree list");
+        let trees = list_worktrees(&connection, machine, top).expect("worktree list");
         assert!(
             trees
                 .iter()
@@ -752,7 +910,7 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
         // The same request again: the folder is there and git lists it with this branch, so it counts as done.
         assert_eq!(
             worktree::add(
-                &core,
+                &connection,
                 machine,
                 top,
                 branch,
@@ -766,8 +924,8 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
     }
     // A parent that is missing is refused before git runs.
     match worktree::add(
-        &core,
-        "",
+        &connection,
+        &host,
         top,
         "feat/here",
         Source::New("main"),
@@ -778,10 +936,10 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
         other => panic!("a missing parent: {other:?}"),
     }
     // The same request with the permission to make the folder makes it, on both machines, and the worktree goes in.
-    for (machine, branch) in [("", "feat/made-here"), ("loop", "feat/made-there")] {
+    for (machine, branch) in [(&host, "feat/made-here"), (&looped, "feat/made-there")] {
         let made = parent.join(format!("made-{}", worktree::slug(branch)));
         let folder = worktree::add(
-            &core,
+            &connection,
             machine,
             top,
             branch,
@@ -796,12 +954,20 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
     // A new branch whose name is taken is refused; the same branch as an existing one is used as it is.
     run_git(&base, &app, &["branch", "taken"]);
     assert_eq!(
-        worktree::add(&core, "", top, "taken", Source::New(""), parent_text, false),
+        worktree::add(
+            &connection,
+            &host,
+            top,
+            "taken",
+            Source::New(""),
+            parent_text,
+            false
+        ),
         Err(worktree::AddError::BranchExists)
     );
     match worktree::add(
-        &core,
-        "",
+        &connection,
+        &host,
         top,
         "taken",
         Source::Existing,
@@ -813,8 +979,8 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
     }
     assert_eq!(
         worktree::add(
-            &core,
-            "",
+            &connection,
+            &host,
             top,
             "no-such",
             Source::Existing,
@@ -824,12 +990,12 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
         Err(worktree::AddError::BranchMissing)
     );
     // The list the page reads to tell the person before the button is pressed.
-    let branches = dogr_hc::git::list_branches(&core, "", top).expect("branch list");
+    let branches = dogr_hc::git::list_branches(&connection, &host, top).expect("branch list");
     assert!(branches.iter().any(|b| b == "taken"), "{branches:?}");
     assert_eq!(
         worktree::add(
-            &core,
-            "",
+            &connection,
+            &host,
             plain.to_str().unwrap(),
             "x",
             Source::New(""),
@@ -838,31 +1004,29 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
         ),
         Err(worktree::AddError::NotRepository)
     );
-
     // The agent check works through the machine's own shell on both machines (what is installed does not matter).
-    for machine in ["", "loop"] {
-        agents::probe(&core, machine)
+    for machine in [&host, &looped] {
+        agents::probe(&connection, machine)
             .unwrap_or_else(|e| panic!("agent check on {machine:?}: {e:#}"));
     }
-
     // The folder check of the page that changes a workspace's folder answers on both machines: a folder is one, a file
     // and a missing path are not, and a path that is not absolute is refused before any call.
     let file = base.join("a-file");
     std::fs::write(&file, b"x").unwrap();
-    for machine in ["", "loop"] {
-        let asked =
-            |path: &Path| dogr_hc::folder::is_directory(&core, machine, path.to_str().unwrap());
+    for machine in [&host, &looped] {
+        let asked = |path: &Path| {
+            dogr_hc::folder::is_directory(&connection, machine, path.to_str().unwrap())
+        };
         assert!(asked(&app).unwrap(), "{machine:?}: a folder");
         assert!(!asked(&file).unwrap(), "{machine:?}: a file is no folder");
         assert!(
             !asked(&base.join("missing")).unwrap(),
             "{machine:?}: a missing path"
         );
-        assert!(dogr_hc::folder::is_directory(&core, machine, "relative").is_err());
+        assert!(dogr_hc::folder::is_directory(&connection, machine, "relative").is_err());
     }
-
-    remove_machine(&core, "loop").expect("machine.rm");
-    drop(core);
+    remove_machine(&connection, &looped).expect("machine.rm");
+    connection.close();
     assert!(
         hc_in_session(&scratch, &other, &["server", "stop"]),
         "stop the other scratch session"

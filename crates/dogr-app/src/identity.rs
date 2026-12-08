@@ -208,10 +208,122 @@ pub fn parse_machine_key(key: &str) -> Option<ScopedMachineId> {
     ))
 }
 
+/// Takes the escaped form of `part` off the start of `key`, without building the escaped text.
+///
+/// # Parameters
+/// - `key`: the text to read from.
+/// - `part`: an unescaped connection id, machine id or native id.
+///
+/// # Returns
+/// What follows the escaped `part`, or `None` when `key` does not start with it.
+fn eat<'a>(key: &'a str, part: &str) -> Option<&'a str> {
+    let mut rest = key;
+    for c in part.chars() {
+        rest = match c {
+            '%' => rest.strip_prefix("%25")?,
+            '|' => rest.strip_prefix("%7C")?,
+            ':' => rest.strip_prefix("%3A")?,
+            other => rest.strip_prefix(other)?,
+        };
+    }
+    Some(rest)
+}
+
+/// Whether a machine key names this machine. The same answer as `machine_key(id) == key`, without building the text: the
+/// window asks this for every pane of every redraw.
+///
+/// # Parameters
+/// - `id`: a machine's id.
+/// - `key`: a machine key.
+// TEST:identity::tests[the_non_allocating_tests_agree_with_the_keys]
+pub fn machine_is(id: &ScopedMachineId, key: &str) -> bool {
+    eat(key, id.connection.as_str())
+        .and_then(|rest| rest.strip_prefix('|'))
+        .and_then(|rest| eat(rest, id.machine.as_str()))
+        == Some("")
+}
+
+/// Whether a pane key names this pane. The same answer as `pane_key(id) == key`, without building the text.
+///
+/// # Parameters
+/// - `id`: a pane's id.
+/// - `key`: a pane key.
+// TEST:identity::tests[the_non_allocating_tests_agree_with_the_keys]
+pub fn pane_is(id: &PaneId, key: &str) -> bool {
+    eat(key, id.0.machine.connection.as_str())
+        .and_then(|rest| rest.strip_prefix('|'))
+        .and_then(|rest| eat(rest, id.0.machine.machine.as_str()))
+        .and_then(|rest| rest.strip_prefix('|'))
+        .and_then(|rest| eat(rest, &id.0.native))
+        == Some("")
+}
+
+/// Rebuilds the typed id of a resolved pane key.
+///
+/// # Parameters
+/// - `key`: a pane key made by [`pane_key`].
+///
+/// # Returns
+/// The id, or `None` for a legacy key or text that is not a pane key.
+// TEST:identity::tests[a_pane_key_comes_back_as_its_id]
+pub fn parse_pane_key(key: &str) -> Option<PaneId> {
+    if is_legacy(key) {
+        return None;
+    }
+    let mut parts = key.split('|');
+    let (connection, machine, native) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(PaneId::new(
+        ScopedMachineId::new(
+            ConnectionId::new(unescape(connection)),
+            MachineId::new(unescape(machine)),
+        ),
+        unescape(native),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use dogr_shell::ObjectId;
+
+    #[test]
+    fn the_non_allocating_tests_agree_with_the_keys() {
+        let ids = ["3f2a", "a|b:c", "100%", "%7C", ""].map(machine);
+        for first in &ids {
+            for second in &ids {
+                assert_eq!(
+                    machine_is(first, &machine_key(second)),
+                    first == second,
+                    "{first:?} {second:?}"
+                );
+            }
+            for native in ["t7", "box/t7", "x|y", "%", ""] {
+                let pane = PaneId::new(first.clone(), native);
+                assert!(pane_is(&pane, &pane_key(&pane)));
+                // A longer or shorter key of the same machine is another pane.
+                assert!(!pane_is(&pane, &format!("{}x", pane_key(&pane))));
+                assert!(!pane_is(&pane, &machine_key(first)));
+                assert!(!machine_is(first, &pane_key(&pane)));
+            }
+        }
+        assert!(!machine_is(&machine("3f2a"), "unresolved:3f2a"));
+    }
+
+    #[test]
+    fn a_pane_key_comes_back_as_its_id() {
+        for native in ["t7", "box/t7", "x|y:z%", ""] {
+            let pane = PaneId::new(machine("a|b"), native);
+            assert_eq!(parse_pane_key(&pane_key(&pane)), Some(pane));
+        }
+        // A machine key, a legacy key and text without the separators are not pane keys.
+        assert_eq!(parse_pane_key("local-core|3f2a"), None);
+        assert_eq!(parse_pane_key(&legacy_pane_key("box/t7")), None);
+        assert_eq!(parse_pane_key("t7"), None);
+        assert_eq!(parse_pane_key("a|b|c|d"), None);
+    }
 
     /// A machine id of the window's connection.
     fn machine(id: &str) -> ScopedMachineId {

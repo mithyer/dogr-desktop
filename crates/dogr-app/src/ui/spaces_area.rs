@@ -11,8 +11,9 @@ use super::*;
 use crate::reorder::Container;
 use crate::status_dot::{DOT_SIDE, DotLook};
 use crate::store::Mode;
+use dogr_hc::facts::SHELL_AGENT;
 use dogr_hc::git;
-use dogr_hc::world::{SHELL_AGENT, Tab};
+use dogr_shell::{LinkState, Machine, Tab, Workspace};
 use std::time::{Duration, Instant};
 
 /// How often the git facts are looked at (a fact is only fetched again when it is older than [`git::LIFE`]).
@@ -106,7 +107,7 @@ pub(super) struct CardContext {
 /// The machine a pane row of a merged list belongs to, drawn as a small chip on its second line.
 pub(super) struct RowTag<'a> {
     /// The machine.
-    pub(super) machine: &'a MachineWorld,
+    pub(super) machine: &'a Machine,
     /// Whether it cannot be reached (the row is faded).
     pub(super) away: bool,
 }
@@ -204,7 +205,7 @@ impl DogrApp {
     /// - `cx`: the view context.
     // TEST:workspaces[git_line_hides_what_the_title_says]
     pub(super) fn refresh_git(&mut self, cx: &mut Context<Self>) {
-        let Some(core) = self.core.clone() else {
+        let Some(connection) = self.connection.clone() else {
             return;
         };
         let now = Instant::now();
@@ -220,13 +221,13 @@ impl DogrApp {
             if due.is_empty() || !self.git.begin(&key) {
                 continue;
             }
-            let core = core.clone();
+            let connection = connection.clone();
+            let on = machine.id.clone();
             cx.spawn(async move |this, cx| {
                 let asked = due.clone();
-                let on = key.clone();
                 let found = cx
                     .background_executor()
-                    .spawn(async move { git::fetch(&core, &on, &due).ok() })
+                    .spawn(async move { git::fetch(&connection, &on, &due).ok() })
                     .await;
                 let _ = this.update(cx, |app, cx| {
                     app.git.finish(&key, &asked, found, Instant::now());
@@ -258,9 +259,9 @@ impl DogrApp {
                 .machines
                 .iter()
                 .filter_map(|k| self.model.machine(k))
-                .map(|m| m.spaces.len())
+                .map(|m| m.workspaces.len())
                 .sum(),
-            None => machine.map_or(0, |m| m.spaces.len()),
+            None => machine.map_or(0, |m| m.workspaces.len()),
         };
         // The panes of all those spaces, for the second line of the header.
         let pane_total: usize = match &merged {
@@ -268,9 +269,9 @@ impl DogrApp {
                 .machines
                 .iter()
                 .filter_map(|k| self.model.machine(k))
-                .map(MachineWorld::pane_count)
+                .map(MachineView::pane_count)
                 .sum(),
-            None => machine.map_or(0, MachineWorld::pane_count),
+            None => machine.map_or(0, MachineView::pane_count),
         };
         // The mode and the fold belong to the group's own listing, or to the machine.
         let (mode, fold) = self.scope_listing(group_id.as_deref(), &key);
@@ -280,11 +281,9 @@ impl DogrApp {
                 self.group_body(group, mode, fold, cx)
             }
             None => self.blank(t("blank.workspaces")),
-            Some(m) if m.spaces.is_empty() => {
-                let connecting = m
-                    .info
-                    .as_ref()
-                    .is_some_and(|i| i.connection == Connection::Connecting);
+            Some(m) if m.workspaces.is_empty() => {
+                // This computer never dials; an added machine is connecting while its link says so.
+                let connecting = !m.is_this_computer() && m.link == LinkState::Connecting;
                 self.blank(t(if connecting {
                     "overview.connecting"
                 } else {
@@ -511,7 +510,7 @@ impl DogrApp {
     /// - `cx`: the view context.
     fn spaces_body(
         &self,
-        machine: &MachineWorld,
+        machine: &Machine,
         key: &str,
         mode: Mode,
         fold: bool,
@@ -566,7 +565,7 @@ impl DogrApp {
                 // rows that appear meanwhile go to the end. Left alone, the list follows the live order.
                 let held = self.held_order();
                 let rows: Vec<UrgentRow> = workspaces::urgent(&cards, held.as_deref());
-                *self.held.borrow_mut() = workspaces::addresses(&rows);
+                *self.held.borrow_mut() = workspaces::keys(&rows);
                 let items: Vec<AnyElement> = rows
                     .iter()
                     .map(|r| {
@@ -882,7 +881,7 @@ impl DogrApp {
         let space = card.id.clone();
         let machine = context.machine.clone();
         // The pane that was chosen last in this card; the most urgent one when none was (or it is gone).
-        let target = card.target().map(|r| r.address.clone());
+        let target = card.target().map(|r| r.key.clone());
         let menu = (machine.clone(), space.clone());
         // Ids repeat between machines, so a card is chosen with its machine.
         let pick_machine = machine.clone();
@@ -990,7 +989,7 @@ impl DogrApp {
         if self
             .model
             .machine(&context.machine)
-            .is_some_and(MachineWorld::connected)
+            .is_some_and(MachineView::connected)
         {
             let plus_key = format!("{CARD_PLUS_KEY}:{}:{}", context.machine, card.id);
             let (plus_machine, plus_space, key) =
@@ -1338,11 +1337,11 @@ impl DogrApp {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = &self.palette;
-        let chosen = self.model.selection.pane.as_deref() == Some(row.address.as_str());
-        let address = row.address.clone();
-        let menu_address = row.address.clone();
+        let chosen = self.model.selection.pane.as_deref() == Some(row.key.as_str());
+        let address = row.key.clone();
+        let menu_address = row.key.clone();
         // The row is the trigger of the pane's details pop-up: its arrow points at the middle of the row.
-        let row_key = format!("pane-row:{}", row.address);
+        let row_key = format!("pane-row:{}", row.key);
         let menu_row_key = row_key.clone();
         let dot = if row.failed {
             p.blocked
@@ -1390,7 +1389,7 @@ impl DogrApp {
                 .child(
                     self.clipped(
                         cx,
-                        format!("pane-title:{}", row.address),
+                        format!("pane-title:{}", row.key),
                         row.title.clone(),
                         1,
                         Some(t("desktop.hint.openPane")),
@@ -1402,11 +1401,7 @@ impl DogrApp {
                     // jumping to it; every other change is instant (see `status_dot::DotFades`).
                     div()
                         .flex_none()
-                        .child(crate::status_dot::status_dot_fading(
-                            &row.address,
-                            dot,
-                            look,
-                        ))
+                        .child(crate::status_dot::status_dot_fading(&row.key, dot, look))
                 })),
         );
         if hot {
@@ -1430,7 +1425,7 @@ impl DogrApp {
                             .child(
                                 self.clipped(
                                     cx,
-                                    format!("pane-second:{}", row.address),
+                                    format!("pane-second:{}", row.key),
                                     second,
                                     1,
                                     Some(t("desktop.hint.openPane")),
@@ -1449,7 +1444,7 @@ impl DogrApp {
             text = text.child(line);
         }
         let row_box = h_flex()
-            .id(SharedString::from(format!("pane-{}", row.address)))
+            .id(SharedString::from(format!("pane-{}", row.key)))
             .relative()
             .hover(|s| s.bg(p.hover))
             .cursor_pointer()
@@ -1475,11 +1470,11 @@ impl DogrApp {
         // With the fold switch on, a row inside a card tells the app when the pointer is on it: the app then shows the
         // bubble with the row's branch and age at its right (`offer_bar`, `branch_bar`).
         let row_box = if hover_state {
-            let hover_key = workspaces::row_hover_key(&row.address);
+            let hover_key = workspaces::row_hover_key(&row.key);
             if self.hovered.contains(&hover_key) {
                 self.offer_bar(workspaces::Bar::new(
                     workspaces::BAR_ROW,
-                    format!("pane-row:{}", row.address),
+                    format!("pane-row:{}", row.key),
                     &row.branch,
                     row.age.clone(),
                 ));
@@ -1582,19 +1577,16 @@ impl DogrApp {
             .border_color(palette.accent)
     }
 
-    /// Finds a pane by its address, with the machine, space and tab that hold it.
+    /// Finds a pane by its key, with the machine, space and tab that hold it.
     ///
     /// # Parameters
-    /// - `address`: the pane's address.
-    pub(super) fn find_pane(&self, address: &str) -> Option<(&MachineWorld, &Space, &Tab, &Pane)> {
+    /// - `key`: the pane's key.
+    pub(super) fn find_pane(&self, key: &str) -> Option<(&Machine, &Workspace, &Tab, &Pane)> {
         self.model.world.machines.iter().find_map(|m| {
-            m.spaces.iter().find_map(|s| {
-                s.tabs.iter().find_map(|t| {
-                    t.panes
-                        .iter()
-                        .find(|p| p.address == address)
-                        .map(|p| (m, s, t, p))
-                })
+            m.workspaces.iter().find_map(|s| {
+                s.tabs
+                    .iter()
+                    .find_map(|t| t.panes.iter().find(|p| p.key_is(key)).map(|p| (m, s, t, p)))
             })
         })
     }
@@ -1608,12 +1600,12 @@ impl DogrApp {
             InfoPop::Space { machine, space, .. } => self
                 .model
                 .machine(machine)
-                .is_some_and(|m| m.spaces.iter().any(|s| s.id == *space)),
+                .is_some_and(|m| m.workspaces.iter().any(|s| s.space_id() == space)),
             InfoPop::Pane { address, .. } => self.find_pane(address).is_some(),
             InfoPop::Menu { machine, space, .. } => self
                 .model
                 .machine(machine)
-                .is_some_and(|m| m.spaces.iter().any(|s| s.id == *space)),
+                .is_some_and(|m| m.workspaces.iter().any(|s| s.space_id() == space)),
             InfoPop::NewSpace { machine } => self.model.machine(machine).is_some(),
             InfoPop::Group { id } | InfoPop::GroupDelete { id } => {
                 self.visible_groups().iter().any(|g| g.id == *id)
@@ -1644,20 +1636,20 @@ impl DogrApp {
         let hollow = self
             .model
             .machine(machine)
-            .and_then(|m| m.spaces.iter().find(|s| s.id == space))
+            .and_then(|m| m.workspace(space))
             .is_some_and(|s| s.tabs.is_empty());
         if hollow {
             self.drop_hollow(machine, space, cx);
             return;
         }
-        let addresses: Vec<String> = self
+        let keys: Vec<String> = self
             .model
             .machine(machine)
-            .and_then(|m| m.spaces.iter().find(|s| s.id == space))
-            .map(|s| s.panes().map(|p| p.address.clone()).collect())
+            .and_then(|m| m.workspace(space))
+            .map(|s| s.panes().map(PaneView::key).collect())
             .unwrap_or_default();
-        for address in addresses {
-            self.close_pane(address, cx);
+        for key in keys {
+            self.close_pane(key, cx);
         }
     }
 
@@ -1930,11 +1922,7 @@ impl DogrApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = &self.palette;
-        let Some(found) = self
-            .model
-            .machine(machine)
-            .and_then(|m| m.spaces.iter().find(|s| s.id == space))
-        else {
+        let Some(found) = self.model.machine(machine).and_then(|m| m.workspace(space)) else {
             return div().into_any_element();
         };
         let title = self.store.space_title(machine, found);
@@ -2027,7 +2015,7 @@ impl DogrApp {
                 rows.push(info_row(
                     p,
                     t("pane.details.id"),
-                    found.id.clone().into_any_element(),
+                    found.space_id().to_owned().into_any_element(),
                 ));
                 let rename = pop.with_page(Page::Rename);
                 let remove = pop.with_page(Page::Remove);
@@ -2088,29 +2076,30 @@ impl DogrApp {
     ///
     /// # Parameters
     /// - `pop`: the window.
-    /// - `address`: the pane's address.
+    /// - `pane_key`: the pane's key.
     /// - `page`: the page to show.
     /// - `cx`: the view context.
     fn pane_pop(
         &self,
         pop: &InfoPop,
-        address: &str,
+        pane_key: &str,
         page: Page,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = &self.palette;
-        let Some((machine, space, tab, pane)) = self.find_pane(address) else {
+        let Some((machine, space, tab, pane)) = self.find_pane(pane_key) else {
             return div().into_any_element();
         };
         let key = machine_key(machine);
+        let facts = pane.facts();
         let original = row_title_original(pane, tab);
-        let title = workspaces::row_title(pane, tab, self.store.pane_alias(address));
+        let title = workspaces::row_title(pane, tab, self.store.pane_alias(pane_key));
         match page {
             Page::Rename => self.name_page(pop, "names.rename.pane.title", original, cx),
             // A pane has no "remove" question any more: the button of its details window closes it at once (below), so
             // that page is never asked for; it falls back to the details if it ever is.
             Page::Details | Page::Remove | Page::Folder => {
-                let facts = askable_facts(self, key, &pane.cwd);
+                let git_facts = askable_facts(self, &key, facts.cwd);
                 let status = match self.unseen.level(pane) {
                     Some(level) => t(level_text(level)),
                     None => t("stage.terminal"),
@@ -2120,26 +2109,26 @@ impl DogrApp {
                     t("pane.details.status"),
                     status.into_any_element(),
                 )];
-                if pane.agent != SHELL_AGENT {
+                if facts.agent != SHELL_AGENT {
                     rows.push(info_row(
                         p,
                         t("pane.details.program"),
-                        pane.agent.into_any_element(),
+                        facts.agent.into_any_element(),
                     ));
                 }
-                if !pane.cwd.is_empty() {
+                if !facts.cwd.is_empty() {
                     rows.push(info_row(
                         p,
                         t("pane.details.path"),
                         // The whole folder, wrapped: the details window is where the full text is read.
-                        div().child(pane.cwd.clone()).into_any_element(),
+                        div().child(facts.cwd.to_owned()).into_any_element(),
                     ));
                 }
-                if let Some(facts) = facts {
-                    let branch = if facts.detached {
+                if let Some(git_facts) = git_facts {
+                    let branch = if git_facts.detached {
                         "detached".to_owned()
                     } else {
-                        facts.branch.clone()
+                        git_facts.branch.clone()
                     };
                     rows.push(info_row(
                         p,
@@ -2147,13 +2136,13 @@ impl DogrApp {
                         branch.into_any_element(),
                     ));
                 }
-                let space_title = self.store.space_title(key, space);
+                let space_title = self.store.space_title(&key, space);
                 rows.push(info_row(
                     p,
                     t("pane.details.workspace"),
                     space_title.into_any_element(),
                 ));
-                if let Some(age) = workspaces::exact_age_text(now_ms(), pane.since_ms) {
+                if let Some(age) = workspaces::exact_age_text(now_ms(), facts.since_ms) {
                     rows.push(info_row(
                         p,
                         t("pane.details.lastActive"),
@@ -2163,14 +2152,14 @@ impl DogrApp {
                 rows.push(info_row(
                     p,
                     t("pane.details.id"),
-                    pane.address.clone().into_any_element(),
+                    facts.address.to_owned().into_any_element(),
                 ));
                 let rename = pop.with_page(Page::Rename);
                 // The pane to close, kept for the button's handler.
-                let closing = address.to_owned();
+                let closing = pane_key.to_owned();
                 let current = self
                     .store
-                    .pane_alias(address)
+                    .pane_alias(pane_key)
                     .unwrap_or_default()
                     .to_owned();
                 v_flex()

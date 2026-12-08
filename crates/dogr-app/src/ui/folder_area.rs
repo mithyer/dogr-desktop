@@ -12,6 +12,7 @@
 use super::*;
 use crate::folder::{self, Choice, Refused};
 use crate::menu::Problem;
+use dogr_shell::Workspace;
 use gpui_kit::component::Disableable as _;
 
 /// What the page keeps while it is open.
@@ -37,12 +38,13 @@ impl DogrApp {
     pub(super) fn with_folders(&mut self, mut world: World) -> World {
         self.core_folders.clear();
         for machine in &mut world.machines {
-            let key = machine_key(machine).to_owned();
-            for space in &mut machine.spaces {
-                if let Some(own) = self.store.folder_override(&key, &space.id) {
-                    let core = std::mem::replace(&mut space.folder, own.to_owned());
-                    self.core_folders
-                        .insert((key.clone(), space.id.clone()), core);
+            let key = machine_key(machine);
+            for space in &mut machine.workspaces {
+                let space_id = space.space_id().to_owned();
+                if let Some(own) = self.store.folder_override(&key, &space_id) {
+                    // The core's folder is kept as text (empty when the core gave none).
+                    let core = space.folder.replace(own.to_owned()).unwrap_or_default();
+                    self.core_folders.insert((key.clone(), space_id), core);
                 }
             }
         }
@@ -58,11 +60,11 @@ impl DogrApp {
     ///
     /// # Returns
     /// The source folder, without the owner's private display override.
-    pub(super) fn original_folder(&self, machine: &str, space: &Space) -> String {
+    pub(super) fn original_folder(&self, machine: &str, space: &Workspace) -> String {
         let core = self
             .core_folders
-            .get(&(machine.to_owned(), space.id.clone()))
-            .map_or(space.folder.as_str(), String::as_str);
+            .get(&(machine.to_owned(), space.space_id().to_owned()))
+            .map_or(space.folder_text(), String::as_str);
         workspaces::folder_or_pane(core, space)
     }
 
@@ -81,8 +83,8 @@ impl DogrApp {
     /// # Parameters
     /// - `machine`: the machine's key.
     /// - `space`: the workspace.
-    pub(super) fn can_change_folder(&self, machine: &str, space: &Space) -> bool {
-        !space.is_implicit() && self.model.machine(machine).is_some_and(|m| m.connected())
+    pub(super) fn can_change_folder(&self, machine: &str, space: &Workspace) -> bool {
+        !space.implicit && self.model.machine(machine).is_some_and(|m| m.connected())
     }
 
     /// The note under the folder of a workspace that has its own folder: where the core's one is.
@@ -93,8 +95,8 @@ impl DogrApp {
     ///
     /// # Returns
     /// The note; `None` when the workspace uses the core's folder.
-    pub(super) fn own_folder_note(&self, machine: &str, space: &Space) -> Option<Div> {
-        if !self.has_own_folder(machine, &space.id) {
+    pub(super) fn own_folder_note(&self, machine: &str, space: &Workspace) -> Option<Div> {
+        if !self.has_own_folder(machine, space.space_id()) {
             return None;
         }
         let original = self.original_folder(machine, space);
@@ -123,11 +125,7 @@ impl DogrApp {
         let InfoPop::Space { machine, space, .. } = &pop else {
             return;
         };
-        let Some(found) = self
-            .model
-            .machine(machine)
-            .and_then(|m| m.spaces.iter().find(|s| s.id == *space))
-        else {
+        let Some(found) = self.model.machine(machine).and_then(|m| m.workspace(space)) else {
             return;
         };
         let current = workspaces::space_folder(found);
@@ -171,7 +169,7 @@ impl DogrApp {
         &self,
         pop: &InfoPop,
         machine: &str,
-        found: &Space,
+        found: &Workspace,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = &self.palette;
@@ -246,7 +244,7 @@ impl DogrApp {
             );
         }
         page = page.children(self.problem_view(&problem));
-        if self.has_own_folder(machine, &found.id) && !original.is_empty() {
+        if self.has_own_folder(machine, found.space_id()) && !original.is_empty() {
             page = page.child(
                 Button::new("folder-use-original")
                     .outline()
@@ -344,16 +342,18 @@ impl DogrApp {
             done(self, Ok(expanded), window, cx);
             return;
         }
-        let Some(core) = self.core.clone() else {
+        let (Some(connection), Some(asked)) = (
+            self.connection.clone(),
+            identity::parse_machine_key(machine),
+        ) else {
             done(self, Err(()), window, cx);
             return;
         };
         let machine = machine.to_owned();
         cx.spawn_in(window, async move |this, cx| {
-            let asked = machine.clone();
             let home = cx
                 .background_executor()
-                .spawn(async move { dogr_hc::folder::home_of(&core, &asked) })
+                .spawn(async move { dogr_hc::folder::home_of(&connection, &asked) })
                 .await;
             let _ = this.update_in(cx, |app, window, cx| match home {
                 Ok(home) => {
@@ -387,7 +387,7 @@ impl DogrApp {
         let Some(original) = self
             .model
             .machine(machine)
-            .and_then(|m| m.spaces.iter().find(|s| s.id == *space))
+            .and_then(|m| m.workspace(space))
             .map(|found| self.original_folder(machine, found))
         else {
             return;
@@ -428,7 +428,10 @@ impl DogrApp {
         let InfoPop::Space { machine, .. } = pop else {
             return;
         };
-        let Some(core) = self.core.clone() else {
+        let (Some(connection), Some(on)) = (
+            self.connection.clone(),
+            identity::parse_machine_key(machine),
+        ) else {
             self.set_folder_problem(Some(Problem::Folder(Refused::Unchecked)), cx);
             return;
         };
@@ -437,12 +440,12 @@ impl DogrApp {
             form.problem = None;
         }
         cx.notify();
-        let (pop, machine) = (pop.clone(), machine.clone());
+        let pop = pop.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let (asked, on) = (folder.clone(), machine);
+            let asked = folder.clone();
             let found = cx
                 .background_executor()
-                .spawn(async move { dogr_hc::folder::is_directory(&core, &on, &asked) })
+                .spawn(async move { dogr_hc::folder::is_directory(&connection, &on, &asked) })
                 .await;
             let _ = this.update_in(cx, |app, window, cx| {
                 // The page was left while the machine answered: nothing is kept, nothing is shown.
@@ -490,19 +493,20 @@ impl DogrApp {
         // world from the core gets the same treatment in `with_folders`.
         let key = (machine.clone(), space.clone());
         for m in &mut self.model.world.machines {
-            if machine_key(m) != machine {
+            if machine_key(m) != *machine {
                 continue;
             }
-            for s in m.spaces.iter_mut().filter(|s| s.id == *space) {
+            for s in m.workspaces.iter_mut().filter(|s| s.space_id() == space) {
                 match &folder {
                     Some(own) => {
                         // The first change keeps the core's folder; a second one replaces only the person's.
-                        let before = std::mem::replace(&mut s.folder, own.clone());
+                        let before = s.folder.replace(own.clone()).unwrap_or_default();
                         self.core_folders.entry(key.clone()).or_insert(before);
                     }
                     None => {
                         if let Some(core) = self.core_folders.remove(&key) {
-                            s.folder = core;
+                            // An empty text is the core giving no folder at all.
+                            s.folder = Some(core).filter(|c| !c.is_empty());
                         }
                     }
                 }

@@ -376,16 +376,16 @@ impl DogrApp {
         let space = self.model.selected_space()?;
         let tab = self.model.selected_tab()?;
         Some(Shown {
-            machine: machine_key(machine).to_owned(),
-            key: store::splits_key(&space.id, &tab.id),
-            panes: tab.panes.iter().map(|p| p.address.clone()).collect(),
+            machine: machine_key(machine),
+            key: store::splits_key(space.space_id(), tab.tab_id()),
+            panes: tab.panes.iter().map(PaneView::key).collect(),
         })
     }
 
     /// The panes the terminal column draws now: the chosen pane's whole tab group.
     ///
     /// # Returns
-    /// Their addresses; just the chosen pane when its tab cannot be found; empty with no pane chosen.
+    /// Their keys; just the chosen pane when its tab cannot be found; empty with no pane chosen.
     pub(super) fn shown_panes(&self) -> Vec<String> {
         match self.shown() {
             Some(shown) => shown.panes,
@@ -393,7 +393,7 @@ impl DogrApp {
         }
     }
 
-    /// The addresses of the panes of one tab.
+    /// The keys of the panes of one tab.
     ///
     /// # Parameters
     /// - `machine`: the machine's key.
@@ -403,11 +403,11 @@ impl DogrApp {
             return Vec::new();
         };
         machine
-            .spaces
+            .workspaces
             .iter()
             .flat_map(|s| s.tabs.iter().map(move |t| (s, t)))
-            .find(|(s, t)| store::splits_key(&s.id, &t.id) == key)
-            .map(|(_, t)| t.panes.iter().map(|p| p.address.clone()).collect())
+            .find(|(s, t)| store::splits_key(s.space_id(), t.tab_id()) == key)
+            .map(|(_, t)| t.panes.iter().map(PaneView::key).collect())
             .unwrap_or_default()
     }
 
@@ -437,20 +437,20 @@ impl DogrApp {
         // forget its layouts.
         let mut changes = Vec::new();
         for machine in &self.model.world.machines {
-            if !machine.connected() || machine.spaces.is_empty() {
+            if !machine.connected() || machine.workspaces.is_empty() {
                 continue;
             }
             let key = machine_key(machine);
             for (space, tab) in machine
-                .spaces
+                .workspaces
                 .iter()
                 .flat_map(|s| s.tabs.iter().map(move |t| (s, t)))
             {
-                let tab_key = store::splits_key(&space.id, &tab.id);
-                let panes: Vec<String> = tab.panes.iter().map(|p| p.address.clone()).collect();
-                let fitted = split::fit(self.store.splits(key, &tab_key), &panes);
-                if fitted.as_ref() != self.store.splits(key, &tab_key) {
-                    changes.push((key.to_owned(), tab_key, fitted));
+                let tab_key = store::splits_key(space.space_id(), tab.tab_id());
+                let panes: Vec<String> = tab.panes.iter().map(PaneView::key).collect();
+                let fitted = split::fit(self.store.splits(&key, &tab_key), &panes);
+                if fitted.as_ref() != self.store.splits(&key, &tab_key) {
+                    changes.push((key.clone(), tab_key, fitted));
                 }
             }
         }
@@ -486,11 +486,11 @@ impl DogrApp {
         }
         let machine_key = shown.machine.clone();
         // The folder of the focused pane when git could be asked about it; else the machine's own home.
-        let cwd = Some(focus.cwd.clone()).filter(|c| git::askable(c));
-        let focus = focus.address.clone();
+        let cwd = Some(focus.facts().cwd.to_owned()).filter(|c| git::askable(c));
+        let focus = focus.key();
         let (Some(space), Some(tab)) = (
-            self.model.selected_space().map(|s| s.id.clone()),
-            self.model.selected_tab().map(|t| t.id.clone()),
+            self.model.selected_space().map(|s| s.space_id().to_owned()),
+            self.model.selected_tab().map(|t| t.tab_id().to_owned()),
         ) else {
             return;
         };
@@ -600,7 +600,7 @@ impl DogrApp {
             connected: self
                 .model
                 .selected_machine()
-                .is_some_and(MachineWorld::connected),
+                .is_some_and(MachineView::connected),
             adopting: self.float.as_ref().is_some_and(|f| f.adopting),
         }
     }
@@ -930,7 +930,7 @@ impl DogrApp {
         };
         // A problem of the whole connection, in the corner over the screen (a pane's own problem is drawn on the pane).
         let own = pane
-            .and_then(|pn| self.panes.get(&pn.address))
+            .and_then(|pn| self.panes.get(&pn.key()))
             .is_some_and(|terminal| terminal.problem.is_some());
         let status = (!own && !self.status.is_empty()).then(|| self.status.clone());
         v_flex()
@@ -1117,31 +1117,25 @@ impl DogrApp {
     /// The grid the core says a terminal has now: its pane in a space, or a floating terminal.
     ///
     /// # Parameters
-    /// - `address`: the terminal's address.
+    /// - `key`: the terminal's pane key.
     ///
     /// # Returns
     /// Columns and rows, or `None` when the terminal is not listed or the core gave no size.
-    pub(super) fn core_grid(&self, address: &str) -> Option<(u16, u16)> {
-        let pane = self.listed_pane(address)?;
-        (pane.cols > 0 && pane.rows > 0).then_some((pane.cols, pane.rows))
+    pub(super) fn core_grid(&self, key: &str) -> Option<(u16, u16)> {
+        let facts = self.listed_pane(key)?.facts();
+        (facts.cols > 0 && facts.rows > 0).then_some((facts.cols, facts.rows))
     }
 
     /// A terminal as the core lists it: its pane in a space, or a floating terminal.
     ///
     /// # Parameters
-    /// - `address`: the terminal's address.
+    /// - `key`: the terminal's pane key.
     ///
     /// # Returns
     /// The pane, or `None` when the terminal is not listed.
-    fn listed_pane(&self, address: &str) -> Option<&dogr_hc::world::Pane> {
-        let world = &self.model.world;
-        world.pane(address).or_else(|| {
-            world
-                .floats
-                .iter()
-                .map(|f| &f.pane)
-                .find(|p| p.address == address)
-        })
+    fn listed_pane(&self, key: &str) -> Option<&Pane> {
+        // A pane in a space and a terminal in no space are both found by the key.
+        self.model.world.terminal(key).map(|(_, pane)| pane)
     }
 
     /// Tells a terminal's view where its program runs, so that a path in its text opens on a Cmd-click: the program's
@@ -1156,13 +1150,18 @@ impl DogrApp {
         let Some(terminal) = self.panes.get(address) else {
             return;
         };
-        let remote = crate::core_io::is_remote(address);
+        // A program runs on another machine when its machine is reached through the core's own link.
+        let remote = self
+            .model
+            .world
+            .terminal(address)
+            .is_some_and(|(machine, _)| !machine.is_this_computer());
         // The folder of a program on another machine names a place over there: no use for it here.
         let folder = self
             .listed_pane(address)
             .filter(|_| !remote)
             .and_then(|pane| {
-                dogr_term::links::folder_of(&pane.cwd, std::env::home_dir().as_deref())
+                dogr_term::links::folder_of(pane.facts().cwd, std::env::home_dir().as_deref())
             });
         terminal
             .view
@@ -1178,13 +1177,7 @@ impl DogrApp {
     // TEST:size_note::tests (the rule); drawn and clicked in a real window (docs/design.md, "Several windows on one terminal")
     pub(super) fn look_at_sizes(&mut self, cx: &mut Context<Self>) {
         let mut addresses = self.shown_panes();
-        addresses.extend(
-            self.model
-                .world
-                .floats
-                .iter()
-                .map(|f| f.pane.address.clone()),
-        );
+        addresses.extend(self.model.world.floats().iter().map(|f| f.pane.key()));
         let looks: Vec<_> = addresses
             .into_iter()
             .filter_map(|address| {
@@ -1275,18 +1268,16 @@ impl DogrApp {
         let quick = self.float_kind_of(address) == Some(FloatKind::Quick);
         let (machine, pane) = if quick {
             let float = self.float.as_ref()?;
-            (
-                float.machine.clone(),
-                &self.model.world.float(address)?.pane,
-            )
+            (float.machine.clone(), self.model.world.float(address)?.pane)
         } else {
             let (machine, _, _, pane) = self.find_pane(address)?;
-            (machine_key(machine).to_owned(), pane)
+            (machine_key(machine), pane)
         };
-        let facts = spaces_area::askable_facts(self, &machine, &pane.cwd);
+        let cwd = pane.facts().cwd;
+        let facts = spaces_area::askable_facts(self, &machine, cwd);
         let branch = workspaces::git_branch(facts);
         // The whole folder: the line gives it all the room it has, and a folder that does not fit loses its start.
-        let path = pane.cwd.trim().to_owned();
+        let path = cwd.trim().to_owned();
         let key = format!("pane-head:{address}");
         // What a click on the folder or on the branch does: opens the details, pointing at the line. The line notes
         // where it is drawn (`key`), so the window's arrow has something to point at. Each text gets its own handler.

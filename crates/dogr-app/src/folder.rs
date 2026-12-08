@@ -6,7 +6,9 @@
 // TEST:folder::tests (this file)
 
 use dogr_hc::git::askable;
-use dogr_hc::world::Space;
+use dogr_shell::Workspace;
+
+use crate::world_view::{PaneView, WorkspaceView};
 
 /// What the text typed in the page means.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,10 +38,10 @@ pub enum Refused {
 /// # Returns
 /// The distinct folders of its panes that can be used (absolute ones); a pane with no folder known adds nothing.
 // TEST:folder::tests[the_panes_offer_their_folders_once_each_in_order]
-pub fn pane_folders(space: &Space) -> Vec<String> {
+pub fn pane_folders(space: &Workspace) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for pane in space.panes() {
-        let cwd = pane.cwd.as_str();
+        let cwd = pane.facts().cwd;
         if askable(cwd) && !out.iter().any(|f| f == cwd) {
             out.push(cwd.to_owned());
         }
@@ -78,42 +80,24 @@ pub fn parse(text: &str, original: &str) -> Result<Choice, Refused> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dogr_hc::world::{AgentStatus, Pane, SHELL_AGENT, Tab};
-
-    /// A pane of the given folder (only the folder matters here).
-    fn pane(cwd: &str) -> Pane {
-        Pane {
-            address: "t".into(),
-            agent: SHELL_AGENT,
-            status: AgentStatus::Unknown,
-            failed: false,
-            cwd: cwd.into(),
-            name: String::new(),
-            title: String::new(),
-            command: String::new(),
-            since_ms: 0,
-            cols: 0,
-            rows: 0,
-        }
-    }
+    use crate::testing as t;
+    use dogr_hc::facts::AgentStatus;
 
     /// A workspace whose tabs hold one pane per given folder, one tab for each.
-    fn space(folders: &[&str]) -> Space {
-        Space {
-            id: "sp".into(),
-            label: "sp".into(),
-            named: false,
-            folder: String::new(),
-            tabs: folders
+    fn space(folders: &[&str]) -> Workspace {
+        t::space(
+            "sp",
+            "",
+            folders
                 .iter()
-                .map(|f| Tab {
-                    id: "tb".into(),
-                    label: "1".into(),
-                    named: false,
-                    panes: vec![pane(f)],
+                .map(|f| {
+                    t::tab(
+                        "tb",
+                        vec![t::pane("this", "t", "shell", AgentStatus::Unknown, f)],
+                    )
                 })
                 .collect(),
-        }
+        )
     }
 
     #[test]

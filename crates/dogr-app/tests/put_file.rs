@@ -10,9 +10,10 @@
 //! computer, so the file lands on the same disk; what a terminal on another machine adds is only the transfer,
 //! which the core does behind the same call.
 use dogr_app::core_io::put_file;
-use dogr_hc::Core;
+use dogr_app::session::run_options;
+use dogr_hc::link;
 use dogr_hc::scratch::IsolatedSession;
-use serde_json::json;
+use dogr_shell::{CallOptions, MachineAdmin, Origin, PaneId, TerminalAdmin};
 
 #[test]
 #[ignore = "starts a herdr-core session (needs `hc` on PATH)"]
@@ -22,16 +23,23 @@ fn a_file_put_beside_a_terminal_lands_with_its_bytes() {
         scratch.hc(&["server", "start"]),
         "the scratch core did not start"
     );
-    let core = Core::connect(&scratch.launch()).expect("connect to the scratch core");
-    let address = core
-        .run(
-            vec!["/bin/sh".to_owned(), "-c".to_owned(), "sleep 60".to_owned()],
-            None,
-            json!({}),
-            None,
-            Some((80, 24)),
-            json!({}),
-        )
+    let connection = link::connect(&scratch.launch()).expect("connect to the scratch core");
+    // The machine the scratch core runs on: the only one a fresh core lists.
+    let machines = connection
+        .list(&link::connection_id(), CallOptions::default())
+        .expect("machine.list");
+    let this = machines
+        .iter()
+        .find(|m| m.origin == Origin::Host)
+        .expect("the core lists its own machine");
+    let options = run_options(
+        this.id.clone(),
+        vec!["/bin/sh".to_owned(), "-c".to_owned(), "sleep 60".to_owned()],
+        None,
+        Vec::new(),
+    );
+    let pane = connection
+        .run(&options, CallOptions::default())
         .expect("terminal.run");
 
     // A name with a space and a non-ASCII letter, and bytes that are not text.
@@ -39,7 +47,7 @@ fn a_file_put_beside_a_terminal_lands_with_its_bytes() {
     let bytes: Vec<u8> = (0..=255u8).cycle().take(5000).collect();
     std::fs::write(&local, &bytes).unwrap();
 
-    let there = put_file(&core, &address, &local).expect("terminal.put");
+    let there = put_file(&connection, &pane, &local).expect("terminal.put");
     eprintln!("landed at {there}");
     // The core cleans the name (a space and a non-ASCII letter become `_`) and keeps the extension, so `.png`
     // stays `.png`; the path it returns is the one to paste, never the local name.
@@ -50,10 +58,12 @@ fn a_file_put_beside_a_terminal_lands_with_its_bytes() {
     assert_eq!(std::fs::read(&there).unwrap(), bytes);
 
     // The same name again never replaces the first file.
-    let again = put_file(&core, &address, &local).expect("terminal.put again");
+    let again = put_file(&connection, &pane, &local).expect("terminal.put again");
     assert_ne!(again, there);
     assert_eq!(std::fs::read(&there).unwrap(), bytes);
 
     // A terminal that does not exist is an error, not a path.
-    assert!(put_file(&core, "t99999", &local).is_err());
+    let missing = PaneId::new(this.id.clone(), "t99999");
+    assert!(put_file(&connection, &missing, &local).is_err());
+    connection.close();
 }

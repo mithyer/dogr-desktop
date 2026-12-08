@@ -7,14 +7,15 @@
 //! as `workspace.json.broken` (the settings page tells the person). This module is plain data (no GPUI) and is tested
 //! on its own.
 //!
-//! Keys: a machine is its name (`""` is this computer), a space or tab is its id (the `herdr.space` / `herdr.tab`
-//! label, local to its machine), a pane is its terminal address (`t7` here, `box/t7` on another machine). Terminal
+//! Keys: a machine is its key text ([`crate::identity`]), a space or tab is its id (the `herdr.space` / `herdr.tab`
+//! label, local to its machine), a pane is its key text (its machine and its terminal address). Terminal
 //! numbers may repeat after a core restart, so every entry records when it was last seen and an entry not seen for
 //! [`LIFE_SECONDS`] is deleted: a stale alias must not stick to a new terminal.
 // TEST:store::tests (this file)
 use crate::groups::{ALL_ID, Group, GroupListing, normalized_emoji};
 use crate::model::Remembered;
-use dogr_hc::world::{MachineWorld, Space};
+use crate::world_view::{MachineView, PaneView, TabView, WorkspaceView};
+use dogr_shell::{Machine, Workspace};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -203,7 +204,7 @@ pub struct PaneData {
 pub struct Data {
     /// The format version, first in the file.
     pub version: u32,
-    /// The machines by name (`""` is this computer).
+    /// The machines by key text ([`crate::identity`]).
     #[serde(default)]
     pub machines: BTreeMap<String, MachineData>,
     /// The panes by terminal address.
@@ -287,14 +288,6 @@ fn unique(machines: &[String]) -> Vec<String> {
         }
     }
     out
-}
-
-/// The key of a machine in the file (`""` for this computer).
-///
-/// # Parameters
-/// - `machine`: the machine.
-fn key(machine: &MachineWorld) -> &str {
-    machine.name.as_deref().unwrap_or_default()
 }
 
 /// Puts the ids that are still present in the saved order, then the ones that are new in the order the core lists them.
@@ -464,7 +457,7 @@ impl Store {
     /// The person's name for a machine.
     ///
     /// # Parameters
-    /// - `machine`: its name (`""` for this computer).
+    /// - `machine`: its key.
     pub fn machine_alias(&self, machine: &str) -> Option<&str> {
         self.data.machines.get(machine)?.alias.as_deref()
     }
@@ -472,7 +465,7 @@ impl Store {
     /// Gives a machine a local name; empty text takes it away.
     ///
     /// # Parameters
-    /// - `machine`: its name (`""` for this computer).
+    /// - `machine`: its key.
     /// - `alias`: what the person typed.
     // TEST:store::tests[an_alias_is_trimmed_cut_and_cleared, aliases_are_kept_per_entry]
     pub fn set_machine_alias(&mut self, machine: &str, alias: &str) {
@@ -486,7 +479,7 @@ impl Store {
     /// The person's name for a space.
     ///
     /// # Parameters
-    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `machine`: the machine's key.
     /// - `space`: the space id.
     pub fn space_alias(&self, machine: &str, space: &str) -> Option<&str> {
         self.data
@@ -501,7 +494,7 @@ impl Store {
     /// Gives a space a local name; empty text takes it away.
     ///
     /// # Parameters
-    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `machine`: the machine's key.
     /// - `space`: the space id.
     /// - `alias`: what the person typed.
     /// - `now`: unix seconds now (the entry counts as seen).
@@ -518,7 +511,7 @@ impl Store {
     /// The name a space had when it was first seen (see [`SpaceData::origin`]).
     ///
     /// # Parameters
-    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `machine`: the machine's key.
     /// - `space`: the space id.
     pub fn space_origin(&self, machine: &str, space: &str) -> Option<&str> {
         self.data
@@ -534,32 +527,32 @@ impl Store {
     /// is a person's choice, so it is followed), else the name it had when it was first seen, else the core's name now.
     ///
     /// # Parameters
-    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `machine`: the machine's key.
     /// - `space`: the space as the world lists it.
     // TEST:store::tests[a_space_keeps_the_name_it_was_first_seen_with]
-    pub fn original_name(&self, machine: &str, space: &Space) -> String {
-        if space.named {
+    pub fn original_name(&self, machine: &str, space: &Workspace) -> String {
+        if space.named() {
             return space.label.clone();
         }
-        self.space_origin(machine, &space.id)
+        self.space_origin(machine, space.space_id())
             .map_or_else(|| space.label.clone(), str::to_owned)
     }
 
     /// The title of a space card: the person's own name for it, else its original name.
     ///
     /// # Parameters
-    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `machine`: the machine's key.
     /// - `space`: the space as the world lists it.
     // TEST:store::tests[a_space_keeps_the_name_it_was_first_seen_with]
-    pub fn space_title(&self, machine: &str, space: &Space) -> String {
-        self.space_alias(machine, &space.id)
+    pub fn space_title(&self, machine: &str, space: &Workspace) -> String {
+        self.space_alias(machine, space.space_id())
             .map_or_else(|| self.original_name(machine, space), str::to_owned)
     }
 
     /// The person's name for a pane.
     ///
     /// # Parameters
-    /// - `address`: the terminal address (`t7`, `box/t7`).
+    /// - `address`: the pane's key.
     pub fn pane_alias(&self, address: &str) -> Option<&str> {
         self.data.panes.get(address)?.alias.as_deref()
     }
@@ -567,7 +560,7 @@ impl Store {
     /// Gives a pane a local name; empty text takes it away (and the entry with it).
     ///
     /// # Parameters
-    /// - `address`: the terminal address (`t7`, `box/t7`).
+    /// - `address`: the pane's key.
     /// - `alias`: what the person typed.
     /// - `now`: unix seconds now (the entry counts as seen).
     pub fn set_pane_alias(&mut self, address: &str, alias: &str, now: u64) {
@@ -609,22 +602,23 @@ impl Store {
     /// # Returns
     /// `true` when something changed (the caller flushes).
     // TEST:store::tests[the_first_six_spaces_take_the_six_colours_in_order, a_colour_stays_when_the_list_changes_around_it, a_vanished_space_frees_its_colour, an_empty_list_changes_nothing, the_home_space_takes_no_colour, a_refresh_writes_seen_only_when_it_is_old]
-    pub fn sync(&mut self, machine: &MachineWorld, now: u64) -> bool {
-        if machine.spaces.is_empty() {
+    pub fn sync(&mut self, machine: &Machine, now: u64) -> bool {
+        if machine.workspaces.is_empty() {
             return false;
         }
-        let name = key(machine);
+        let name = machine.key();
+        let name = name.as_str();
         let before_dirty = self.dirty;
         let mut changed = false;
 
         // Spaces: an entry for each, and `seen`.
-        for space in &machine.spaces {
+        for space in &machine.workspaces {
             let known = self
                 .data
                 .machines
                 .get(name)
-                .is_some_and(|m| m.spaces.contains_key(&space.id));
-            let entry = self.space_mut(name, &space.id);
+                .is_some_and(|m| m.spaces.contains_key(space.space_id()));
+            let entry = self.space_mut(name, space.space_id());
             if !known {
                 changed = true;
             }
@@ -635,17 +629,17 @@ impl Store {
             // The name it has now is the name it keeps (see `SpaceData::origin`). A space whose name is still its id
             // has no real name yet (no folder known), and the implicit space and a named space need no memory.
             if entry.origin.is_none()
-                && !space.named
-                && !space.is_implicit()
+                && !space.named()
+                && !space.implicit
                 && !space.label.is_empty()
-                && space.label != space.id
+                && space.label != space.space_id()
             {
                 entry.origin = Some(space.label.clone());
                 changed = true;
             }
         }
         // Colours: spaces that are gone give theirs back.
-        let present: Vec<&str> = machine.spaces.iter().map(|s| s.id.as_str()).collect();
+        let present: Vec<&str> = machine.workspaces.iter().map(|s| s.space_id()).collect();
         let data = self.machine_mut(name);
         for (id, entry) in data.spaces.iter_mut() {
             if entry.colour.is_some() && !present.contains(&id.as_str()) {
@@ -654,10 +648,10 @@ impl Store {
             }
         }
         // New spaces take the least used colour, the first one on a tie.
-        for space in &machine.spaces {
+        for space in &machine.workspaces {
             let has = data
                 .spaces
-                .get(&space.id)
+                .get(space.space_id())
                 .is_some_and(|e| e.colour.is_some());
             if has || space.label == HOME_SPACE {
                 continue;
@@ -670,26 +664,28 @@ impl Store {
             }
             // `min_by_key` keeps the first of equal keys, which is the tie rule.
             let slot = (0..COLOUR_SLOTS).min_by_key(|s| uses[*s]).unwrap_or(0);
-            if let Some(entry) = data.spaces.get_mut(&space.id) {
+            if let Some(entry) = data.spaces.get_mut(space.space_id()) {
                 entry.colour = u8::try_from(slot).ok();
                 changed = true;
             }
         }
         // Tabs with a split layout and panes with an alias count as seen.
         for (space, tab) in machine
-            .spaces
+            .workspaces
             .iter()
             .flat_map(|s| s.tabs.iter().map(move |t| (s, t)))
         {
-            if let Some(splits) = data.splits.get_mut(&splits_key(&space.id, &tab.id))
+            if let Some(splits) = data
+                .splits
+                .get_mut(&splits_key(space.space_id(), tab.tab_id()))
                 && now.saturating_sub(splits.seen) >= TOUCH_SECONDS
             {
                 splits.seen = now;
                 changed = true;
             }
         }
-        for pane in machine.spaces.iter().flat_map(|s| s.panes()) {
-            if let Some(entry) = self.data.panes.get_mut(&pane.address)
+        for pane in machine.panes() {
+            if let Some(entry) = self.data.panes.get_mut(&pane.key())
                 && now.saturating_sub(entry.seen) >= TOUCH_SECONDS
             {
                 entry.seen = now;
@@ -703,7 +699,7 @@ impl Store {
     /// The colour slot of a space.
     ///
     /// # Parameters
-    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `machine`: the machine's key.
     /// - `space`: the space id.
     ///
     /// # Returns
@@ -723,7 +719,7 @@ impl Store {
     /// The order of the space cards of a machine.
     ///
     /// # Parameters
-    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `machine`: the machine's key.
     /// - `present`: the space ids now, in the core's order.
     pub fn space_order(&self, machine: &str, present: &[String]) -> Vec<String> {
         let saved = self
@@ -738,7 +734,7 @@ impl Store {
     /// Saves the order of the space cards of a machine.
     ///
     /// # Parameters
-    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `machine`: the machine's key.
     /// - `order`: every space id in the order the person wants.
     pub fn set_space_order(&mut self, machine: &str, order: Vec<String>) {
         if self.machine_mut(machine).space_order != order {
@@ -750,7 +746,7 @@ impl Store {
     /// The order of the tab groups inside a space's card.
     ///
     /// # Parameters
-    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `machine`: the machine's key.
     /// - `space`: the space id.
     /// - `present`: the tab ids now, in the core's order.
     pub fn tab_order(&self, machine: &str, space: &str, present: &[String]) -> Vec<String> {
@@ -767,7 +763,7 @@ impl Store {
     /// Saves the order of the tab groups inside a space's card.
     ///
     /// # Parameters
-    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `machine`: the machine's key.
     /// - `space`: the space id.
     /// - `order`: every tab id in the order the person wants.
     /// - `now`: unix seconds now.
@@ -783,7 +779,7 @@ impl Store {
     /// How the space list of a machine is arranged.
     ///
     /// # Parameters
-    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `machine`: the machine's key.
     pub fn mode(&self, machine: &str) -> Mode {
         self.data
             .machines
@@ -794,7 +790,7 @@ impl Store {
     /// Chooses how the space list of a machine is arranged.
     ///
     /// # Parameters
-    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `machine`: the machine's key.
     /// - `mode`: the arrangement.
     pub fn set_mode(&mut self, machine: &str, mode: Mode) {
         if self.mode(machine) != mode {
@@ -806,7 +802,7 @@ impl Store {
     /// Whether the cards of a machine are folded.
     ///
     /// # Parameters
-    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `machine`: the machine's key.
     pub fn fold(&self, machine: &str) -> bool {
         self.data.machines.get(machine).is_some_and(|m| m.fold)
     }
@@ -842,7 +838,7 @@ impl Store {
     /// Folds or unfolds the cards of a machine.
     ///
     /// # Parameters
-    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `machine`: the machine's key.
     /// - `fold`: whether the cards are folded.
     pub fn set_fold(&mut self, machine: &str, fold: bool) {
         if self.fold(machine) != fold {
@@ -1058,7 +1054,7 @@ impl Store {
     /// The branch a worktree made by Dogr was made from.
     ///
     /// # Parameters
-    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `machine`: the machine's key.
     /// - `space`: the worktree's space id.
     pub fn base(&self, machine: &str, space: &str) -> Option<&str> {
         self.data
@@ -1073,7 +1069,7 @@ impl Store {
     /// Remembers the branch a worktree was made from.
     ///
     /// # Parameters
-    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `machine`: the machine's key.
     /// - `space`: the worktree's space id.
     /// - `base`: the branch name.
     /// - `now`: unix seconds now.
@@ -1090,7 +1086,7 @@ impl Store {
     /// The space a worktree was made or opened from.
     ///
     /// # Parameters
-    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `machine`: the machine's key.
     /// - `space`: the worktree's space id.
     ///
     /// # Returns
@@ -1110,7 +1106,7 @@ impl Store {
     /// Remembers the space a worktree was made or opened from, so that it hangs inside that card.
     ///
     /// # Parameters
-    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `machine`: the machine's key.
     /// - `space`: the worktree's space id.
     /// - `parent`: the space whose menu made or opened it; one equal to `space` is ignored.
     /// - `now`: unix seconds now.
@@ -1132,7 +1128,7 @@ impl Store {
     /// The cards of a machine that are kept only for the worktrees inside them (see [`SpaceData::hollow`]).
     ///
     /// # Parameters
-    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `machine`: the machine's key.
     ///
     /// # Returns
     /// The space id and the folder of each, in id order.
@@ -1150,7 +1146,7 @@ impl Store {
     /// Remembers that a main checkout's card is kept for its worktrees, or forgets it.
     ///
     /// # Parameters
-    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `machine`: the machine's key.
     /// - `space`: the card's space id.
     /// - `folder`: the card's folder to remember, or `None` to forget the card (an empty folder is the same as `None`).
     /// - `now`: unix seconds now (a kept card counts as seen, so the entry is not deleted as old).
@@ -1197,7 +1193,7 @@ impl Store {
     /// The folders of the workspaces that were closed on a machine (see [`MachineData::closed`]).
     ///
     /// # Parameters
-    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `machine`: the machine's key.
     ///
     /// # Returns
     /// The folders, the latest closed first; empty when none is kept.
@@ -1216,7 +1212,7 @@ impl Store {
     /// workspace as "left" and "open" at once, and only the open mark is true); the list is cut to [`CLOSED_KEEP`].
     ///
     /// # Parameters
-    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `machine`: the machine's key.
     /// - `closed`: the folders of the workspaces that left the world just now (any order, may repeat).
     /// - `open`: the folders that workspaces are in now.
     ///
@@ -1254,7 +1250,7 @@ impl Store {
     /// The pane that was chosen last among a card's panes, if any.
     ///
     /// # Parameters
-    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `machine`: the machine's key.
     /// - `space`: the card's space id.
     ///
     /// # Returns
@@ -1273,7 +1269,7 @@ impl Store {
     /// Remembers the pane that was chosen last among a card's panes.
     ///
     /// # Parameters
-    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `machine`: the machine's key.
     /// - `space`: the card's space id.
     /// - `pane`: the pane's address; an empty one is ignored.
     /// - `now`: unix seconds now.
@@ -1295,7 +1291,7 @@ impl Store {
     /// The folder the person gave a workspace, if any.
     ///
     /// # Parameters
-    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `machine`: the machine's key.
     /// - `space`: the space's id.
     ///
     /// # Returns
@@ -1314,7 +1310,7 @@ impl Store {
     /// Keeps (or, with `None`, forgets) the folder the person gave a workspace.
     ///
     /// # Parameters
-    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `machine`: the machine's key.
     /// - `space`: the space's id.
     /// - `folder`: the folder, or `None` (and an empty text) to go back to the core's own.
     /// - `now`: unix seconds now.
@@ -1343,7 +1339,7 @@ impl Store {
     /// The split layout of a tab.
     ///
     /// # Parameters
-    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `machine`: the machine's key.
     /// - `tab`: the tab's key, see [`splits_key`].
     pub fn splits(&self, machine: &str, tab: &str) -> Option<&SplitNode> {
         self.data
@@ -1357,7 +1353,7 @@ impl Store {
     /// Saves the split layout of a tab; `None` removes it (the tab is a single pane again).
     ///
     /// # Parameters
-    /// - `machine`: the machine's name (`""` for this computer).
+    /// - `machine`: the machine's key.
     /// - `tab`: the tab's key, see [`splits_key`].
     /// - `tree`: the layout, or `None`.
     /// - `now`: unix seconds now.
@@ -1421,7 +1417,7 @@ impl Store {
     /// Forgets everything kept for a machine that was removed.
     ///
     /// # Parameters
-    /// - `machine`: its name (`""` is this computer, which cannot be removed; nothing happens then).
+    /// - `machine`: its key (an empty key is no machine and nothing happens; the window never removes this computer).
     // TEST:store::layout::tests[forgetting_a_route_does_not_clear_the_remote_layout]
     pub fn forget_machine(&mut self, machine: &str) {
         if machine.is_empty() {
@@ -1429,11 +1425,10 @@ impl Store {
         }
         // Forget only the local route and cache; other clients still own the shared document.
         self.forget_layout_route(machine);
-        let prefix = format!("{machine}/");
         let panes = self.data.panes.len();
         self.data
             .panes
-            .retain(|address, _| !address.starts_with(&prefix));
+            .retain(|pane, _| !crate::identity::belongs_to(pane, machine));
         let removed = self.data.machines.remove(machine).is_some();
         // The machine leaves every group, a group left with no machine is deleted, and the places of its cards are forgotten.
         let mut grouped = self.data.all_listing.forget(machine);
@@ -1459,7 +1454,9 @@ mod tests {
         ordered, splits_key,
     };
     use crate::model::Remembered;
-    use dogr_hc::world::{MachineWorld, Pane, Space, Tab};
+    use crate::testing as t;
+    use dogr_hc::facts::AgentStatus;
+    use dogr_shell::{Machine, Pane};
     use std::path::PathBuf;
 
     /// A scratch folder that removes itself.
@@ -1485,51 +1482,42 @@ mod tests {
     /// Seven days and a second more than `LIFE_SECONDS` after time 1000.
     const LATE: u64 = 1000 + LIFE_SECONDS + 1;
 
+    /// The key of this computer in the tests that read a machine of the world.
+    fn this() -> String {
+        t::machine_key("this")
+    }
+
     /// A pane with an address.
     fn pane(address: &str) -> Pane {
-        Pane {
-            address: address.to_owned(),
-            agent: "shell",
-            status: dogr_hc::world::AgentStatus::Unknown,
-            failed: false,
-            cwd: "/x".to_owned(),
-            name: String::new(),
-            title: String::new(),
-            command: String::new(),
-            since_ms: 0,
-            cols: 0,
-            rows: 0,
-        }
+        t::pane("this", address, "shell", AgentStatus::Unknown, "/x")
     }
 
     /// A machine whose spaces have the given ids and names; each space has one tab `<id>-t` with one pane `t<n>`.
-    fn machine(name: Option<&str>, spaces: &[(&str, &str)]) -> MachineWorld {
-        MachineWorld {
-            name: name.map(str::to_owned),
-            display: name.unwrap_or("this").to_owned(),
-            info: None,
-            spaces: spaces
-                .iter()
-                .enumerate()
-                .map(|(n, (id, label))| Space {
-                    id: (*id).to_owned(),
-                    label: (*label).to_owned(),
-                    named: false,
-                    folder: String::new(),
-                    tabs: vec![Tab {
-                        id: format!("{id}-t"),
-                        label: "1".to_owned(),
-                        named: false,
-                        panes: vec![pane(&format!("t{n}"))],
-                    }],
-                })
-                .collect(),
+    fn machine(name: Option<&str>, spaces: &[(&str, &str)]) -> Machine {
+        let spaces = spaces
+            .iter()
+            .enumerate()
+            .map(|(n, (id, label))| {
+                let mut space = t::space(
+                    id,
+                    "",
+                    vec![t::tab(&format!("{id}-t"), vec![pane(&format!("t{n}"))])],
+                );
+                space.label = (*label).to_owned();
+                space
+            })
+            .collect();
+        match name {
+            None => t::machine("this", spaces),
+            Some(name) => t::machine_on(name, spaces),
         }
     }
 
     /// The colour slots of the spaces in order.
     fn colours(store: &Store, ids: &[&str]) -> Vec<usize> {
-        ids.iter().map(|id| store.colour_slot("", id)).collect()
+        ids.iter()
+            .map(|id| store.colour_slot(&this(), id))
+            .collect()
     }
 
     #[test]
@@ -1850,45 +1838,46 @@ mod tests {
     /// A space keeps the name it was first seen with while the core's name moves (the first pane closed, its program
     /// went to another folder); a name from a layout document and a person's own name still win.
     // TEST:store::tests[a_space_keeps_the_name_it_was_first_seen_with]
+    /// The core's id of the implicit space.
+    const IMPLICIT: &str = "herdr-core";
+
     #[test]
     fn a_space_keeps_the_name_it_was_first_seen_with() {
         let mut store = Store::empty(None);
         let mut world = machine(None, &[("sp1", "app"), ("sp2", "sp2"), ("sp3", "docs")]);
         assert!(store.sync(&world, 1000));
         // `sp2` has no real name yet (its label is its id): nothing is kept for it.
-        assert_eq!(store.space_origin("", "sp1"), Some("app"));
-        assert_eq!(store.space_origin("", "sp2"), None);
+        assert_eq!(store.space_origin(&this(), "sp1"), Some("app"));
+        assert_eq!(store.space_origin(&this(), "sp2"), None);
         // The core's name changes (the first pane went): the card keeps the first name; the unnamed `sp2` follows the core
         // until it has a real name, which it then keeps.
-        world.spaces[0].label = "other".to_owned();
-        world.spaces[1].label = "tools".to_owned();
+        world.workspaces[0].label = "other".to_owned();
+        world.workspaces[1].label = "tools".to_owned();
         assert!(store.sync(&world, 1001));
-        assert_eq!(store.space_title("", &world.spaces[0]), "app");
-        assert_eq!(store.original_name("", &world.spaces[0]), "app");
-        assert_eq!(store.space_title("", &world.spaces[1]), "tools");
-        world.spaces[1].label = "elsewhere".to_owned();
+        assert_eq!(store.space_title(&this(), &world.workspaces[0]), "app");
+        assert_eq!(store.original_name(&this(), &world.workspaces[0]), "app");
+        assert_eq!(store.space_title(&this(), &world.workspaces[1]), "tools");
+        world.workspaces[1].label = "elsewhere".to_owned();
         store.sync(&world, 1002);
-        assert_eq!(store.space_title("", &world.spaces[1]), "tools");
+        assert_eq!(store.space_title(&this(), &world.workspaces[1]), "tools");
         // A person's name beats it, and clearing that name goes back to the first name, not to the core's present one.
-        store.set_space_alias("", "sp1", "API", 1003);
-        assert_eq!(store.space_title("", &world.spaces[0]), "API");
-        assert_eq!(store.original_name("", &world.spaces[0]), "app");
-        store.set_space_alias("", "sp1", "", 1004);
-        assert_eq!(store.space_title("", &world.spaces[0]), "app");
+        store.set_space_alias(&this(), "sp1", "API", 1003);
+        assert_eq!(store.space_title(&this(), &world.workspaces[0]), "API");
+        assert_eq!(store.original_name(&this(), &world.workspaces[0]), "app");
+        store.set_space_alias(&this(), "sp1", "", 1004);
+        assert_eq!(store.space_title(&this(), &world.workspaces[0]), "app");
         // A name from a layout document is a person's choice made elsewhere: it is followed, and nothing is kept for it.
-        world.spaces[2].named = true;
-        world.spaces[2].label = "renamed".to_owned();
-        assert_eq!(store.space_title("", &world.spaces[2]), "renamed");
+        world.workspaces[2].name = Some("renamed".to_owned());
+        world.workspaces[2].label = "renamed".to_owned();
+        assert_eq!(store.space_title(&this(), &world.workspaces[2]), "renamed");
         let mut fresh = Store::empty(None);
         fresh.sync(&world, 1000);
-        assert_eq!(fresh.space_origin("", "sp3"), None);
+        assert_eq!(fresh.space_origin(&this(), "sp3"), None);
         // The implicit space is never kept, and the same world again changes nothing.
-        let loose = machine(None, &[(dogr_hc::world::IMPLICIT_SPACE_ID, "loose")]);
+        let mut loose = machine(None, &[(IMPLICIT, "loose")]);
+        loose.workspaces[0].implicit = true;
         fresh.sync(&loose, 1000);
-        assert_eq!(
-            fresh.space_origin("", dogr_hc::world::IMPLICIT_SPACE_ID),
-            None
-        );
+        assert_eq!(fresh.space_origin(&this(), IMPLICIT), None);
         assert!(!store.sync(&world, 1003));
     }
 
@@ -1918,8 +1907,8 @@ mod tests {
         store.sync(&machine(None, &[("a", "a"), ("b", "b"), ("c", "c")]), 1000);
         // `a` (colour 0) is gone, so the next new space takes colour 0 again.
         store.sync(&machine(None, &[("b", "b"), ("c", "c"), ("d", "d")]), 1001);
-        assert_eq!(store.colour_slot("", "d"), 0);
-        assert_eq!(store.data().machines[""].spaces["a"].colour, None);
+        assert_eq!(store.colour_slot(&this(), "d"), 0);
+        assert_eq!(store.data().machines[&this()].spaces["a"].colour, None);
     }
 
     #[test]
@@ -1928,32 +1917,32 @@ mod tests {
         let mut store = Store::empty(None);
         store.sync(&machine(None, &[("a", "a"), ("b", "b")]), 1000);
         assert!(!store.sync(&machine(None, &[]), 1001));
-        assert_eq!(store.colour_slot("", "b"), 1);
+        assert_eq!(store.colour_slot(&this(), "b"), 1);
     }
 
     #[test]
     fn the_home_space_takes_no_colour() {
         let mut store = Store::empty(None);
         store.sync(&machine(None, &[("home", "~"), ("a", "a")]), 1000);
-        assert_eq!(store.data().machines[""].spaces["home"].colour, None);
+        assert_eq!(store.data().machines[&this()].spaces["home"].colour, None);
         // It still draws with the first colour, and it does not use one up.
-        assert_eq!(store.colour_slot("", "home"), 0);
-        assert_eq!(store.colour_slot("", "a"), 0);
+        assert_eq!(store.colour_slot(&this(), "home"), 0);
+        assert_eq!(store.colour_slot(&this(), "a"), 0);
     }
 
     #[test]
     fn a_refresh_writes_seen_only_when_it_is_old() {
         let mut store = Store::empty(None);
         store.sync(&machine(None, &[("a", "a")]), 1000);
-        store.set_pane_alias("t0", "x", 1000);
+        store.set_pane_alias(&t::pane_key("this", "t0"), "x", 1000);
         store.flush().unwrap();
         // Ten minutes later: nothing to write.
         assert!(!store.sync(&machine(None, &[("a", "a")]), 1600));
         assert!(!store.is_dirty());
         // Two hours later the entries count as seen again, once.
         assert!(store.sync(&machine(None, &[("a", "a")]), 1000 + 7200));
-        assert_eq!(store.data().machines[""].spaces["a"].seen, 8200);
-        assert_eq!(store.data().panes["t0"].seen, 8200);
+        assert_eq!(store.data().machines[&this()].spaces["a"].seen, 8200);
+        assert_eq!(store.data().panes[&t::pane_key("this", "t0")].seen, 8200);
         assert!(store.is_dirty());
     }
 
@@ -2033,19 +2022,29 @@ mod tests {
     #[test]
     fn forgetting_a_machine_drops_its_panes_too() {
         let mut store = Store::empty(None);
-        store.set_machine_alias("box", "B");
-        store.set_pane_alias("box/t1", "x", 1000);
-        store.set_pane_alias("boxer/t1", "other machine", 1000);
-        store.set_pane_alias("t1", "local", 1000);
-        store.forget_machine("box");
-        assert_eq!(store.machine_alias("box"), None);
-        assert_eq!(store.pane_alias("box/t1"), None);
-        assert_eq!(store.pane_alias("boxer/t1"), Some("other machine"));
-        assert_eq!(store.pane_alias("t1"), Some("local"));
-        // This computer cannot be forgotten.
+        let (boxed, boxer, home) = (
+            t::machine_key("box"),
+            t::machine_key("boxer"),
+            t::machine_key("this"),
+        );
+        store.set_machine_alias(&boxed, "B");
+        store.set_pane_alias(&t::pane_key("box", "box/t1"), "x", 1000);
+        store.set_pane_alias(&t::pane_key("boxer", "boxer/t1"), "other machine", 1000);
+        store.set_pane_alias(&t::pane_key("this", "t1"), "local", 1000);
+        store.forget_machine(&boxed);
+        assert_eq!(store.machine_alias(&boxed), None);
+        assert_eq!(store.pane_alias(&t::pane_key("box", "box/t1")), None);
+        // A machine whose key only starts like the forgotten one keeps its panes.
+        assert_eq!(
+            store.pane_alias(&t::pane_key("boxer", "boxer/t1")),
+            Some("other machine")
+        );
+        assert_eq!(store.pane_alias(&t::pane_key("this", "t1")), Some("local"));
+        // An empty key names no machine.
         store.set_machine_alias("", "Mine");
         store.forget_machine("");
         assert_eq!(store.machine_alias(""), Some("Mine"));
+        assert!(!home.is_empty() && !boxer.is_empty());
     }
 
     #[test]

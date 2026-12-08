@@ -8,14 +8,16 @@
 
 use std::collections::{HashMap, HashSet};
 
+use dogr_hc::facts::{AgentStatus, SHELL_AGENT};
 use dogr_hc::git::{GitFacts, askable};
 use dogr_hc::programs::{self, Program};
-use dogr_hc::world::{AgentStatus, MachineWorld, Pane, SHELL_AGENT, Space, Tab};
+use dogr_shell::{Machine, Pane, Tab, Workspace};
 
 use crate::agent_dots::Level;
 use crate::model::machine_key;
 use crate::store::Store;
 use crate::unseen::Unseen;
+use crate::world_view::{PaneView, TabView, WorkspaceView};
 
 /// What stands where a pane's folder has no git branch.
 pub const NO_BRANCH: &str = "~";
@@ -39,8 +41,8 @@ pub fn worktree_key(id: &str) -> String {
 /// One pane as a row of a card.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PaneRow {
-    /// The pane's address (`t7`, `box/t7`).
-    pub address: String,
+    /// The pane's key (its machine and the core's address of the terminal, see [`crate::identity::pane_key`]).
+    pub key: String,
     /// The agent that runs in it, or [`SHELL_AGENT`].
     pub agent: &'static str,
     /// The program whose picture the row shows (the agent's own, a known program a shell runs, or a generic one).
@@ -128,7 +130,7 @@ pub struct Card {
     /// or, when that checkout is not open, as a first-level card. Such a card shows no subtitle (see `card_view`).
     // TEST:workspaces[a_worktree_hangs_inside_its_main_checkout, a_worktree_card_stays_a_worktree_card_without_its_main_checkout]
     pub is_worktree: bool,
-    /// The address of the pane that was chosen last among this card's panes (a worktree's panes included), as the store
+    /// The key of the pane that was chosen last among this card's panes (a worktree's panes included), as the store
     /// keeps it; it may name a pane that is gone, so read it through [`Card::remembered`].
     pub last_pane: Option<String>,
     /// The tab groups and worktrees, in the saved order.
@@ -149,10 +151,10 @@ pub fn card_hover_key(machine: &str, card: &str) -> String {
 /// The name under which the pointer's presence on a pane row is kept (see `DogrApp::hovered`).
 ///
 /// # Parameters
-/// - `address`: the pane's address.
+/// - `key`: the pane's key.
 // TEST:workspaces[hover_names_tell_cards_and_rows_apart]
-pub fn row_hover_key(address: &str) -> String {
-    format!("row:{address}")
+pub fn row_hover_key(key: &str) -> String {
+    format!("row:{key}")
 }
 
 /// The rank of the bar of a pane row: the most exact thing the pointer can be on.
@@ -233,7 +235,7 @@ impl Card {
     // TEST:workspaces[a_card_goes_back_to_the_pane_chosen_last]
     pub fn remembered(&self) -> Option<&PaneRow> {
         let last = self.last_pane.as_deref()?;
-        self.rows().into_iter().find(|r| r.address == last)
+        self.rows().into_iter().find(|r| r.key == last)
     }
 
     /// The pane to choose when the card is clicked: the one chosen last, else the most urgent one.
@@ -284,19 +286,19 @@ impl Card {
 ///
 /// # Parameters
 /// - `cards`: the first-level cards of a machine (see [`build`]).
-/// - `address`: the pane's address.
+/// - `key`: the pane's key.
 ///
 /// # Returns
 /// The ids, the first-level card first; empty when no card holds the pane.
 // TEST:workspaces[a_pane_belongs_to_its_card_and_to_the_card_its_worktree_hangs_in]
-pub fn cards_holding(cards: &[Card], address: &str) -> Vec<String> {
+pub fn cards_holding(cards: &[Card], key: &str) -> Vec<String> {
     let mut ids = Vec::new();
     for card in cards {
-        if card.rows().iter().any(|r| r.address == address) {
+        if card.rows().iter().any(|r| r.key == key) {
             ids.push(card.id.clone());
             for child in &card.children {
                 if let Child::Worktree(kid) = child {
-                    ids.extend(cards_holding(std::slice::from_ref(&**kid), address));
+                    ids.extend(cards_holding(std::slice::from_ref(&**kid), key));
                 }
             }
         }
@@ -312,7 +314,7 @@ fn rank(row: &PaneRow) -> i32 {
 /// What the builder needs to know besides the machine.
 pub struct Inputs<'a> {
     /// The machine whose spaces are listed.
-    pub machine: &'a MachineWorld,
+    pub machine: &'a Machine,
     /// Dogr's own names, colours and order.
     pub store: &'a Store,
     /// Which finished turns nobody has seen.
@@ -332,8 +334,8 @@ pub struct Inputs<'a> {
 ///
 /// # Returns
 /// The folder; empty when there is none that git could be asked about.
-pub fn space_folder(space: &Space) -> String {
-    folder_or_pane(&space.folder, space)
+pub fn space_folder(space: &Workspace) -> String {
+    folder_or_pane(space.folder_text(), space)
 }
 
 /// The folder a space lives in when its own folder is `own`: `own` if git may be asked about it, else the folder of the
@@ -346,13 +348,13 @@ pub fn space_folder(space: &Space) -> String {
 /// # Returns
 /// The folder; empty when there is none that git could be asked about.
 // TEST:workspaces::tests[a_folder_that_git_cannot_be_asked_about_falls_back_to_the_first_pane]
-pub fn folder_or_pane(own: &str, space: &Space) -> String {
+pub fn folder_or_pane(own: &str, space: &Workspace) -> String {
     if askable(own) {
         return own.to_owned();
     }
     space
         .panes()
-        .map(|p| p.cwd.as_str())
+        .map(|p| p.facts().cwd)
         .find(|c| askable(c))
         .unwrap_or_default()
         .to_owned()
@@ -362,12 +364,12 @@ pub fn folder_or_pane(own: &str, space: &Space) -> String {
 ///
 /// # Parameters
 /// - `machine`: the machine.
-pub fn folders_on_screen(machine: &MachineWorld) -> Vec<String> {
+pub fn folders_on_screen(machine: &Machine) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for space in &machine.spaces {
+    for space in &machine.workspaces {
         let folders = std::iter::once(space_folder(space))
-            .chain(space.panes().map(|p| p.cwd.clone()))
+            .chain(space.panes().map(|p| p.facts().cwd.to_owned()))
             .filter(|f| askable(f));
         for folder in folders {
             if seen.insert(folder.clone()) {
@@ -536,25 +538,26 @@ fn is_program_word(word: &str, name: &str, key: &str) -> bool {
 /// The title, or `None` when nothing but the program's name is left.
 // TEST:workspaces[agent_titles_follow_herdr_app, a_title_that_tells_nothing_is_not_used]
 pub fn agent_title(pane: &Pane, tab: &Tab) -> Option<String> {
-    let label = pane.name.trim();
+    let facts = pane.facts();
+    let label = facts.name.trim();
     if !label.is_empty() {
         return Some(label.to_owned());
     }
-    let program = program_name(pane.agent);
-    let live = without_program_mark(&clean_title(&pane.title), program, pane.agent);
-    let raw = pane.title.trim();
+    let program = program_name(facts.agent);
+    let live = without_program_mark(&clean_title(facts.title), program, facts.agent);
+    let raw = facts.title.trim();
     // The path test looks at the title as the terminal wrote it: cleaning strips a leading `~` or `/` first.
     let telling = !live.is_empty()
-        && !is_program_word(&live, program, pane.agent)
+        && !is_program_word(&live, program, facts.agent)
         && !looks_like_path_or_prompt(raw)
         && !looks_like_path_or_prompt(&live);
-    let tab_name = if tab.named { tab.label.trim() } else { "" };
+    let tab_name = if tab.named() { tab.label.trim() } else { "" };
     let unnamed = is_unnamed_tab(tab_name);
-    if telling && (unnamed || is_program_word(tab_name, program, pane.agent)) {
+    if telling && (unnamed || is_program_word(tab_name, program, facts.agent)) {
         return Some(live);
     }
     // A tab called after the program adds nothing to the picture either.
-    if unnamed || is_program_word(tab_name, program, pane.agent) {
+    if unnamed || is_program_word(tab_name, program, facts.agent) {
         return None;
     }
     Some(tab_name.to_owned())
@@ -575,18 +578,19 @@ pub fn row_title(pane: &Pane, tab: &Tab, alias: Option<&str>) -> String {
     if let Some(alias) = alias.map(str::trim).filter(|a| !a.is_empty()) {
         return alias.to_owned();
     }
-    let tail = folder_tail(&pane.cwd);
-    if pane.agent != SHELL_AGENT {
+    let facts = pane.facts();
+    let tail = folder_tail(facts.cwd);
+    if facts.agent != SHELL_AGENT {
         if let Some(title) = agent_title(pane, tab) {
             return title;
         }
         return if tail.is_empty() {
-            program_name(pane.agent).to_owned()
+            program_name(facts.agent).to_owned()
         } else {
             tail
         };
     }
-    let name = pane.name.trim();
+    let name = facts.name.trim();
     if !name.is_empty() {
         return name.to_owned();
     }
@@ -688,29 +692,31 @@ fn needs_you(row: &PaneRow) -> bool {
 
 /// One pane as a row.
 fn make_row(pane: &Pane, tab: &Tab, inputs: &Inputs) -> PaneRow {
-    let facts = askable(&pane.cwd)
-        .then(|| (inputs.git)(&pane.cwd))
+    let pane_facts = pane.facts();
+    let key = pane.key();
+    let facts = askable(pane_facts.cwd)
+        .then(|| (inputs.git)(pane_facts.cwd))
         .flatten();
     let level = inputs.unseen.level(pane);
     PaneRow {
-        address: pane.address.clone(),
-        agent: pane.agent,
-        program: programs::program_of(pane.agent, &pane.command),
+        agent: pane_facts.agent,
+        program: programs::program_of(pane_facts.agent, pane_facts.command),
         status: inputs.unseen.shown_status(pane),
         level,
-        failed: pane.failed,
-        title: row_title(pane, tab, inputs.store.pane_alias(&pane.address)),
+        failed: pane_facts.failed,
+        title: row_title(pane, tab, inputs.store.pane_alias(&key)),
+        key,
         branch: branch_line(facts.as_ref()),
         // Only an agent (a row with a status dot) shows a time; a plain shell's right end stays empty, as in herdr-app's
         // agents list and in the iOS app.
-        age: level.and_then(|_| age_text(inputs.now_ms, pane.since_ms)),
-        since_ms: pane.since_ms,
-        folder: pane.cwd.clone(),
+        age: level.and_then(|_| age_text(inputs.now_ms, pane_facts.since_ms)),
+        since_ms: pane_facts.since_ms,
+        folder: pane_facts.cwd.to_owned(),
     }
 }
 
 /// The tab groups of one space (those that still hold a row after the filter).
-fn tab_groups(space: &Space, inputs: &Inputs) -> Vec<TabGroup> {
+fn tab_groups(space: &Workspace, inputs: &Inputs) -> Vec<TabGroup> {
     space
         .tabs
         .iter()
@@ -723,9 +729,9 @@ fn tab_groups(space: &Space, inputs: &Inputs) -> Vec<TabGroup> {
                 .collect();
             // Under the filter an empty tab is noise; a tab always has a pane otherwise (the world leaves empty ones out).
             (!rows.is_empty()).then(|| TabGroup {
-                id: tab.id.clone(),
+                id: tab.tab_id().to_owned(),
                 label: tab.label.clone(),
-                named: tab.named,
+                named: tab.named(),
                 rows,
             })
         })
@@ -741,22 +747,22 @@ fn tab_groups(space: &Space, inputs: &Inputs) -> Vec<TabGroup> {
 /// - `key`: the machine's key in the store (see [`machine_key`]).
 ///
 /// # Returns
-/// The pane's address; `None` when the workspace holds no pane.
+/// The pane's key; `None` when the workspace holds no pane.
 // TEST:workspaces[the_first_pane_of_a_workspace_follows_the_saved_tab_order]
-pub fn first_pane(space: &Space, store: &Store, key: &str) -> Option<String> {
+pub fn first_pane(space: &Workspace, store: &Store, key: &str) -> Option<String> {
     let present: Vec<String> = space
         .tabs
         .iter()
         .filter(|t| !t.panes.is_empty())
-        .map(|t| tab_key(&t.id))
+        .map(|t| tab_key(t.tab_id()))
         .collect();
     // `tab_order` keeps only the ids that are present, so the worktree keys of a card's order do not get in the way.
     store
-        .tab_order(key, &space.id, &present)
+        .tab_order(key, space.space_id(), &present)
         .iter()
-        .find_map(|k| space.tabs.iter().find(|t| tab_key(&t.id) == *k))
+        .find_map(|k| space.tabs.iter().find(|t| tab_key(t.tab_id()) == *k))
         .and_then(|t| t.panes.first())
-        .map(|p| p.address.clone())
+        .map(PaneView::key)
 }
 
 /// The pane that is chosen after the chosen pane was closed.
@@ -767,7 +773,7 @@ pub fn first_pane(space: &Space, store: &Store, key: &str) -> Option<String> {
 /// the pane (it was the last one, a worktree's too) there is none, and nothing is chosen.
 ///
 /// # Parameters
-/// - `order`: the addresses of the closed pane's tab group before it closed, in the core's order.
+/// - `order`: the keys of the closed pane's tab group before it closed, in the core's order.
 /// - `gone`: the closed pane.
 /// - `alive`: the panes that still exist.
 /// - `space`: the closed pane's workspace as it is now; `None` when it is gone.
@@ -781,7 +787,7 @@ pub fn after_close(
     order: &[String],
     gone: &str,
     alive: &HashSet<&str>,
-    space: Option<&Space>,
+    space: Option<&Workspace>,
     store: &Store,
     key: &str,
 ) -> Option<String> {
@@ -790,21 +796,24 @@ pub fn after_close(
 }
 
 /// One space as a card, without its worktrees.
-fn make_card(space: &Space, facts: Option<&GitFacts>, nested: bool, inputs: &Inputs) -> Card {
+fn make_card(space: &Workspace, facts: Option<&GitFacts>, nested: bool, inputs: &Inputs) -> Card {
     let key = machine_key(inputs.machine);
     // The person's name, else the name the space was first seen with (it does not follow the first pane).
-    let title = inputs.store.space_title(key, space);
+    let title = inputs.store.space_title(&key, space);
     Card {
-        id: space.id.clone(),
+        id: space.space_id().to_owned(),
         initial: initial(&title),
-        slot: inputs.store.colour_slot(key, &space.id),
+        slot: inputs.store.colour_slot(&key, space.space_id()),
         git_line: git_line(&title, facts, nested),
         git_branch: git_branch(facts),
         folder: space_folder(space),
         title,
         nested,
         is_worktree: facts.is_some_and(GitFacts::is_worktree),
-        last_pane: inputs.store.last_pane(key, &space.id).map(str::to_owned),
+        last_pane: inputs
+            .store
+            .last_pane(&key, space.space_id())
+            .map(str::to_owned),
         children: tab_groups(space, inputs)
             .into_iter()
             .map(Child::Tab)
@@ -846,7 +855,7 @@ pub fn build(inputs: &Inputs) -> Vec<Card> {
     let machine = inputs.machine;
     let key = machine_key(machine);
     let facts: HashMap<&str, Option<GitFacts>> = machine
-        .spaces
+        .workspaces
         .iter()
         .map(|s| {
             let folder = space_folder(s);
@@ -855,55 +864,55 @@ pub fn build(inputs: &Inputs) -> Vec<Card> {
             } else {
                 (inputs.git)(&folder)
             };
-            (s.id.as_str(), found)
+            (s.space_id(), found)
         })
         .collect();
     // The repositories that have a main checkout among the spaces.
     let mains: HashSet<&str> = machine
-        .spaces
+        .workspaces
         .iter()
-        .filter_map(|s| facts[s.id.as_str()].as_ref())
+        .filter_map(|s| facts[s.space_id()].as_ref())
         .filter(|f| !f.is_worktree())
         .map(|f| f.common_dir.as_str())
         .collect();
-    let nested = |space: &Space| {
-        facts[space.id.as_str()]
+    let nested = |space: &Workspace| {
+        facts[space.space_id()]
             .as_ref()
             .is_some_and(|f| f.is_worktree() && mains.contains(f.common_dir.as_str()))
     };
-    let top: Vec<&Space> = machine.spaces.iter().filter(|s| !nested(s)).collect();
-    let present: Vec<String> = top.iter().map(|s| s.id.clone()).collect();
-    let order = inputs.store.space_order(key, &present);
+    let top: Vec<&Workspace> = machine.workspaces.iter().filter(|s| !nested(s)).collect();
+    let present: Vec<String> = top.iter().map(|s| s.space_id().to_owned()).collect();
+    let order = inputs.store.space_order(&key, &present);
 
     // The first first-level space of each repository takes the worktrees that were not made or opened from a card.
     let mut owner: HashMap<&str, &str> = HashMap::new();
     for space in &top {
-        if let Some(f) = facts[space.id.as_str()]
+        if let Some(f) = facts[space.space_id()]
             .as_ref()
             .filter(|f| !f.is_worktree())
         {
             owner
                 .entry(f.common_dir.as_str())
-                .or_insert(space.id.as_str());
+                .or_insert(space.space_id());
         }
     }
 
     // The card a worktree hangs in: the card it was made or opened from (Dogr keeps that), when the card is still a main
     // checkout of the same repository; else the first card of the repository. Two cards may hold one repository (for
     // example two workspaces in one folder), and a worktree belongs to the one whose menu made it.
-    let owner_of = |worktree: &Space, f: &GitFacts| -> Option<&str> {
-        let mut at = worktree.id.as_str();
+    let owner_of = |worktree: &Workspace, f: &GitFacts| -> Option<&str> {
+        let mut at = worktree.space_id();
         // A worktree made from a worktree's menu follows that one's parent: a few steps are enough, and a loop ends.
         for _ in 0..4 {
-            let Some(parent) = inputs.store.parent(key, at) else {
+            let Some(parent) = inputs.store.parent(&key, at) else {
                 break;
             };
-            if let Some(card) = top.iter().find(|s| s.id == parent)
-                && facts[card.id.as_str()]
+            if let Some(card) = top.iter().find(|s| s.space_id() == parent)
+                && facts[card.space_id()]
                     .as_ref()
                     .is_some_and(|c| !c.is_worktree() && c.common_dir == f.common_dir)
             {
-                return Some(card.id.as_str());
+                return Some(card.space_id());
             }
             at = parent;
         }
@@ -912,24 +921,24 @@ pub fn build(inputs: &Inputs) -> Vec<Card> {
 
     let mut cards = Vec::new();
     for id in order {
-        let Some(space) = top.iter().find(|s| s.id == id) else {
+        let Some(space) = top.iter().find(|s| s.space_id() == id) else {
             continue;
         };
-        let mut card = make_card(space, facts[space.id.as_str()].as_ref(), false, inputs);
-        for other in machine.spaces.iter().filter(|s| nested(s)) {
-            let Some(f) = facts[other.id.as_str()].as_ref() else {
+        let mut card = make_card(space, facts[space.space_id()].as_ref(), false, inputs);
+        for other in machine.workspaces.iter().filter(|s| nested(s)) {
+            let Some(f) = facts[other.space_id()].as_ref() else {
                 continue;
             };
-            if owner_of(other, f) == Some(space.id.as_str()) {
+            if owner_of(other, f) == Some(space.space_id()) {
                 let mut kid = make_card(other, Some(f), true, inputs);
-                sort_children(&mut kid, key, inputs);
+                sort_children(&mut kid, &key, inputs);
                 if !kid.children.is_empty() || !inputs.only_needs {
                     card.children.push(Child::Worktree(Box::new(kid)));
                 }
             }
         }
         // Tab groups and worktrees share one saved order.
-        sort_children(&mut card, key, inputs);
+        sort_children(&mut card, &key, inputs);
         if !card.children.is_empty() {
             cards.push(card);
         }
@@ -975,7 +984,7 @@ pub struct UrgentRow {
 ///
 /// # Parameters
 /// - `cards`: the first-level cards in the order they are drawn.
-/// - `held`: the addresses in the order the list had a moment ago. While it is given the list keeps that order (a pane it
+/// - `held`: the pane keys in the order the list had a moment ago. While it is given the list keeps that order (a pane it
 ///   does not know goes to the end, sorted), so a list does not move under the pointer.
 ///
 /// # Returns
@@ -993,8 +1002,8 @@ pub fn urgent(cards: &[Card], held: Option<&[String]>) -> Vec<UrgentRow> {
                 .collect();
             let (mut known, unknown): (Vec<_>, Vec<_>) = all
                 .into_iter()
-                .partition(|r| place.contains_key(r.row.address.as_str()));
-            known.sort_by_key(|r| place[r.row.address.as_str()]);
+                .partition(|r| place.contains_key(r.row.key.as_str()));
+            known.sort_by_key(|r| place[r.row.key.as_str()]);
             known.extend(sorted_by_urgency(unknown));
             known
         }
@@ -1065,77 +1074,74 @@ fn sorted_by_urgency(mut rows: Vec<UrgentRow>) -> Vec<UrgentRow> {
     rows
 }
 
-/// The addresses of the rows in the order given, for the held order.
+/// The pane keys of the rows in the order given, for the held order.
 ///
 /// # Parameters
 /// - `rows`: the urgency list.
-pub fn addresses(rows: &[UrgentRow]) -> Vec<String> {
-    rows.iter().map(|r| r.row.address.clone()).collect()
+pub fn keys(rows: &[UrgentRow]) -> Vec<String> {
+    rows.iter().map(|r| r.row.key.clone()).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
 
+    use dogr_hc::facts::{AgentStatus, SHELL_AGENT};
     use dogr_hc::git::GitFacts;
-    use dogr_hc::world::{AgentStatus, MachineWorld, Pane, SHELL_AGENT, Space, Tab};
+    use dogr_shell::{Machine, Pane, Tab, Workspace};
 
     use super::{
-        BAR_CARD, BAR_ROW, BAR_WORKTREE, Bar, Card, Child, Inputs, NO_BRANCH, PaneRow, addresses,
-        after_close, age_text, agent_title, branch_line, build, card_hover_key, cards_holding,
-        exact_age_text, first_pane, folder_tail, git_branch, git_line, initial, program_name,
-        row_hover_key, row_title, space_count, tab_key, urgent, worktree_key,
+        BAR_CARD, BAR_ROW, BAR_WORKTREE, Bar, Card, Child, Inputs, NO_BRANCH, PaneRow, after_close,
+        age_text, agent_title, branch_line, build, card_hover_key, cards_holding, exact_age_text,
+        first_pane, folder_tail, git_branch, git_line, initial, keys, program_name, row_hover_key,
+        row_title, space_count, tab_key, urgent, worktree_key,
     };
     use crate::agent_dots::Level;
     use crate::store::Store;
+    use crate::testing as t;
     use crate::unseen::Unseen;
+
+    /// The name the tests give the machine they build.
+    const HERE: &str = "here";
+
+    /// The key of the machine of these tests (the store keeps its names and order under it).
+    fn mk() -> String {
+        t::machine_key(HERE)
+    }
+
+    /// The key of a pane of these tests by the core's address of its terminal.
+    fn k(address: &str) -> String {
+        t::pane_key(HERE, address)
+    }
 
     /// A pane with an agent and a status; `cwd` is where it is.
     fn pane(address: &str, agent: &'static str, status: AgentStatus, cwd: &str) -> Pane {
-        Pane {
-            address: address.into(),
-            agent,
-            status,
-            failed: false,
-            cwd: cwd.into(),
-            name: String::new(),
-            title: String::new(),
-            command: String::new(),
-            since_ms: 0,
-            cols: 0,
-            rows: 0,
-        }
+        t::pane(HERE, address, agent, status, cwd)
     }
 
     /// A tab that holds these panes.
     fn tab(id: &str, panes: Vec<Pane>) -> Tab {
-        Tab {
-            id: id.into(),
-            label: id.into(),
-            named: false,
-            panes,
-        }
+        t::tab(id, panes)
+    }
+
+    /// A tab a person named, without panes.
+    fn named_tab(id: &str, label: &str) -> Tab {
+        let mut tab = t::tab(id, Vec::new());
+        tab.name = Some(label.to_owned());
+        tab.label = label.to_owned();
+        tab
     }
 
     /// A space of one tab with these panes, made in `folder`.
-    fn space(id: &str, folder: &str, panes: Vec<Pane>) -> Space {
-        Space {
-            id: id.into(),
-            label: id.into(),
-            named: true,
-            folder: folder.into(),
-            tabs: vec![tab(&format!("{id}-t1"), panes)],
-        }
+    fn space(id: &str, folder: &str, panes: Vec<Pane>) -> Workspace {
+        let mut space = t::space(id, folder, vec![tab(&format!("{id}-t1"), panes)]);
+        space.name = Some(id.to_owned());
+        space
     }
 
     /// A machine (this computer) with these spaces.
-    fn machine(spaces: Vec<Space>) -> MachineWorld {
-        MachineWorld {
-            name: None,
-            display: "here".into(),
-            info: None,
-            spaces,
-        }
+    fn machine(spaces: Vec<Workspace>) -> Machine {
+        t::machine(HERE, spaces)
     }
 
     /// Git facts for a folder in the main checkout `/w/repo` (or in its worktree `/w/<wt>` when `worktree` is given).
@@ -1158,7 +1164,7 @@ mod tests {
 
     /// Builds the cards of one machine with the given git answers, nothing seen, nothing renamed.
     fn cards_of(
-        m: &MachineWorld,
+        m: &Machine,
         git: &dyn Fn(&str) -> Option<GitFacts>,
         only_needs: bool,
     ) -> Vec<Card> {
@@ -1286,21 +1292,16 @@ mod tests {
         let t = tab("1", Vec::new());
         let mut p = pane("t1", "claude", AgentStatus::Working, "/w/repo");
         // A title the program wrote, in an unnamed tab.
-        p.title = "✳ Fix the login bug".into();
+        p.title = Some("✳ Fix the login bug".into());
         assert_eq!(agent_title(&p, &t).as_deref(), Some("Fix the login bug"));
         // A mark and the program's name in front are dropped.
-        p.title = "claude - Fix the login bug".into();
+        p.title = Some("claude - Fix the login bug".into());
         assert_eq!(agent_title(&p, &t).as_deref(), Some("Fix the login bug"));
         // A named tab wins over the live title.
-        let named = Tab {
-            id: "2".into(),
-            label: "build".into(),
-            named: true,
-            panes: Vec::new(),
-        };
+        let named = named_tab("2", "build");
         assert_eq!(agent_title(&p, &named).as_deref(), Some("build"));
         // A name given to the pane wins over everything.
-        p.name = "review".into();
+        p.name = Some("review".into());
         assert_eq!(agent_title(&p, &named).as_deref(), Some("review"));
     }
 
@@ -1309,20 +1310,15 @@ mod tests {
         let t = tab("1", Vec::new());
         let mut p = pane("t1", "claude", AgentStatus::Idle, "/w/repo");
         // Only the program's name.
-        p.title = "claude".into();
+        p.title = Some("claude".into());
         assert_eq!(agent_title(&p, &t), None);
         // A folder or a prompt is not a title.
-        p.title = "~/code/herdr".into();
+        p.title = Some("~/code/herdr".into());
         assert_eq!(agent_title(&p, &t), None);
-        p.title = "ray@mac".into();
+        p.title = Some("ray@mac".into());
         assert_eq!(agent_title(&p, &t), None);
         // A tab named after the program says nothing either.
-        let same = Tab {
-            id: "3".into(),
-            label: "Claude".into(),
-            named: true,
-            panes: Vec::new(),
-        };
+        let same = named_tab("3", "Claude");
         assert_eq!(agent_title(&p, &same), None);
     }
 
@@ -1331,19 +1327,14 @@ mod tests {
         let t = tab("1", Vec::new());
         let mut p = pane("t1", "claude", AgentStatus::Idle, "/w/repo");
         // The table's name for the program, as the program often writes it in its title.
-        p.title = "Claude Code".into();
+        p.title = Some("Claude Code".into());
         assert_eq!(agent_title(&p, &t), None);
-        p.title = "Claude Code - Fix the login bug".into();
+        p.title = Some("Claude Code - Fix the login bug".into());
         assert_eq!(agent_title(&p, &t).as_deref(), Some("Fix the login bug"));
         // A tab called after the program (its name or its key) adds nothing either.
         for label in ["Claude Code", "claude"] {
-            let named = Tab {
-                id: "2".into(),
-                label: label.into(),
-                named: true,
-                panes: Vec::new(),
-            };
-            p.title = String::new();
+            let named = named_tab("2", label);
+            p.title = None;
             assert_eq!(agent_title(&p, &named), None, "{label}");
         }
         // The name on screen is the table's, an unknown agent keeps its key.
@@ -1355,7 +1346,7 @@ mod tests {
     fn a_pane_name_beats_everything() {
         let t = tab("1", Vec::new());
         let mut p = pane("t1", "claude", AgentStatus::Idle, "/w/repo");
-        p.title = "Fix".into();
+        p.title = Some("Fix".into());
         assert_eq!(row_title(&p, &t, Some("  mine  ")), "mine");
         // An empty alias is no alias.
         assert_eq!(row_title(&p, &t, Some(" ")), "Fix");
@@ -1375,9 +1366,9 @@ mod tests {
     fn a_shell_shows_its_folder() {
         let t = tab("1", Vec::new());
         let mut p = pane("t1", SHELL_AGENT, AgentStatus::Unknown, "/Users/ray");
-        p.title = "ray@mac: ~".into();
+        p.title = Some("ray@mac: ~".into());
         assert_eq!(row_title(&p, &t, None), "ray");
-        p.name = "logs".into();
+        p.name = Some("logs".into());
         assert_eq!(row_title(&p, &t, None), "logs");
         let home = pane("t2", SHELL_AGENT, AgentStatus::Unknown, "~");
         assert_eq!(row_title(&home, &t, None), "~");
@@ -1569,7 +1560,7 @@ mod tests {
         assert_eq!(cards[1].children.len(), 1);
         // Made from the second card's menu: it hangs there, and the first card has only its own tab.
         let mut store = Store::empty(None);
-        store.set_parent("", "fix", "second", 1);
+        store.set_parent(&mk(), "fix", "second", 1);
         let unseen = Unseen::new();
         let build_with = |store: &Store| {
             build(&Inputs {
@@ -1585,16 +1576,16 @@ mod tests {
         assert_eq!(cards[0].children.len(), 1);
         assert!(matches!(&cards[1].children[1], Child::Worktree(w) if w.id == "fix" && w.nested));
         // A parent that is gone, or is no main checkout of this repository, falls back to the first card.
-        store.set_parent("", "fix", "nowhere", 2);
+        store.set_parent(&mk(), "fix", "nowhere", 2);
         let cards = build_with(&store);
         assert!(matches!(&cards[0].children[1], Child::Worktree(w) if w.id == "fix"));
         // A worktree made from another worktree's menu follows that one's parent.
-        store.set_parent("", "fix", "fix2", 3);
-        store.set_parent("", "fix2", "second", 3);
+        store.set_parent(&mk(), "fix", "fix2", 3);
+        store.set_parent(&mk(), "fix2", "second", 3);
         let cards = build_with(&store);
         assert!(matches!(&cards[1].children[1], Child::Worktree(w) if w.id == "fix"));
         // A loop of parents ends at the first card.
-        store.set_parent("", "fix2", "fix", 4);
+        store.set_parent(&mk(), "fix2", "fix", 4);
         let cards = build_with(&store);
         assert!(matches!(&cards[0].children[1], Child::Worktree(w) if w.id == "fix"));
     }
@@ -1637,7 +1628,7 @@ mod tests {
         ]);
         let mut store = Store::empty(None);
         // The order of the worktree's own tabs is kept under the worktree's space id.
-        store.set_tab_order("", "fix", vec![tab_key("fix-t2"), tab_key("fix-t1")], 1);
+        store.set_tab_order(&mk(), "fix", vec![tab_key("fix-t2"), tab_key("fix-t1")], 1);
         let unseen = Unseen::new();
         let cards = build(&Inputs {
             machine: &m,
@@ -1669,18 +1660,18 @@ mod tests {
         ];
         let mut store = Store::empty(None);
         // No saved order: the core's, so the first row of the first tab group.
-        assert_eq!(first_pane(&two, &store, ""), Some("t1".to_owned()));
+        assert_eq!(first_pane(&two, &store, &mk()), Some(k("t1")));
         // The person moved the second tab group to the top (a worktree key in the same order is not a tab).
         store.set_tab_order(
-            "",
+            &mk(),
             "w",
             vec![tab_key("w-t2"), worktree_key("fix"), tab_key("w-t1")],
             1,
         );
-        assert_eq!(first_pane(&two, &store, ""), Some("t3".to_owned()));
+        assert_eq!(first_pane(&two, &store, &mk()), Some(k("t3")));
         // A workspace with no pane has no first pane.
         assert_eq!(
-            first_pane(&space("e", "/w/e", Vec::new()), &store, ""),
+            first_pane(&space("e", "/w/e", Vec::new()), &store, &mk()),
             None
         );
     }
@@ -1700,49 +1691,60 @@ mod tests {
             ),
             tab("w-t2", vec![pane("t4", "pi", AgentStatus::Idle, "/w/w")]),
         ];
-        let order = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        // The keys of panes given by the core's addresses of their terminals.
+        let order = |names: &[&str]| names.iter().map(|n| k(n)).collect::<Vec<_>>();
         // A child pane (t3 of three in its tab group) hands over to the sibling before it, t2, not to the first, t1.
-        let alive: HashSet<&str> = ["t1", "t2", "t4"].into_iter().collect();
+        let owned = order(&["t1", "t2", "t4"]);
+        let alive: HashSet<&str> = owned.iter().map(String::as_str).collect();
         assert_eq!(
             after_close(
                 &order(&["t1", "t2", "t3"]),
-                "t3",
+                &k("t3"),
                 &alive,
                 Some(&two),
                 &store,
-                ""
+                &mk()
             ),
-            Some("t2".to_owned())
+            Some(k("t2"))
         );
         // The first child pane has none before it: the one after it.
-        let alive: HashSet<&str> = ["t2", "t3", "t4"].into_iter().collect();
+        let owned = order(&["t2", "t3", "t4"]);
+        let alive: HashSet<&str> = owned.iter().map(String::as_str).collect();
         assert_eq!(
             after_close(
                 &order(&["t1", "t2", "t3"]),
-                "t1",
+                &k("t1"),
                 &alive,
                 Some(&two),
                 &store,
-                ""
+                &mk()
             ),
-            Some("t2".to_owned())
+            Some(k("t2"))
         );
         // The pane that was alone in its tab group (t4) hands over to the first pane of the workspace.
-        let alive: HashSet<&str> = ["t1", "t2", "t3"].into_iter().collect();
+        let owned = order(&["t1", "t2", "t3"]);
+        let alive: HashSet<&str> = owned.iter().map(String::as_str).collect();
         assert_eq!(
-            after_close(&order(&["t4"]), "t4", &alive, Some(&two), &store, ""),
-            Some("t1".to_owned())
+            after_close(&order(&["t4"]), &k("t4"), &alive, Some(&two), &store, &mk()),
+            Some(k("t1"))
         );
         // The last pane of a workspace (a worktree's too) leaves nothing to choose.
         let none: HashSet<&str> = HashSet::new();
         assert_eq!(
-            after_close(&order(&["t4"]), "t4", &none, None, &store, ""),
+            after_close(&order(&["t4"]), &k("t4"), &none, None, &store, &mk()),
             None
         );
         // A workspace that is still there but holds no pane leaves nothing to choose either.
         let empty = space("e", "/w/e", Vec::new());
         assert_eq!(
-            after_close(&order(&["t9"]), "t9", &none, Some(&empty), &store, ""),
+            after_close(
+                &order(&["t9"]),
+                &k("t9"),
+                &none,
+                Some(&empty),
+                &store,
+                &mk()
+            ),
             None
         );
     }
@@ -1779,7 +1781,12 @@ mod tests {
             vec![tab_key("repo-t1"), worktree_key("fix")]
         );
         // The worktree moved in front of the tab.
-        store.set_tab_order("", "repo", vec![worktree_key("fix"), tab_key("repo-t1")], 1);
+        store.set_tab_order(
+            &mk(),
+            "repo",
+            vec![worktree_key("fix"), tab_key("repo-t1")],
+            1,
+        );
         assert_eq!(
             keys(&build_now(&store)),
             vec![worktree_key("fix"), tab_key("repo-t1")]
@@ -1790,7 +1797,7 @@ mod tests {
             space("b", "", vec![pane("t2", "pi", AgentStatus::Idle, "")]),
         ]);
         let mut store = Store::empty(None);
-        store.set_space_order("", vec!["b".into(), "a".into()]);
+        store.set_space_order(&mk(), vec!["b".into(), "a".into()]);
         let cards = build(&Inputs {
             machine: &two,
             store: &store,
@@ -1821,8 +1828,8 @@ mod tests {
         ]);
         let cards = cards_of(&m, &|_| None, true);
         assert_eq!(cards.len(), 1);
-        let rows: Vec<&str> = cards[0].rows().iter().map(|r| r.address.as_str()).collect();
-        assert_eq!(rows, vec!["t1"]);
+        let rows: Vec<&str> = cards[0].rows().iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(rows, vec![k("t1").as_str()]);
         // Without the filter everything is there.
         assert_eq!(cards_of(&m, &|_| None, false).len(), 2);
     }
@@ -1830,7 +1837,7 @@ mod tests {
     /// A row for the tests of ranking.
     fn row(address: &str, level: Option<Level>, since_ms: u64) -> PaneRow {
         PaneRow {
-            address: address.into(),
+            key: address.into(),
             agent: if level.is_some() { "pi" } else { SHELL_AGENT },
             program: super::programs::program_of(
                 if level.is_some() { "pi" } else { SHELL_AGENT },
@@ -1903,7 +1910,7 @@ mod tests {
             ],
         );
         // The last child is the most urgent; inside it the first pane of the highest rank.
-        assert_eq!(c.most_urgent().map(|r| r.address.as_str()), Some("t4"));
+        assert_eq!(c.most_urgent().map(|r| r.key.as_str()), Some("t4"));
         // Equal children: the first one wins, and agents beat shells inside it.
         let tie = card(
             "b",
@@ -1912,10 +1919,10 @@ mod tests {
                 vec![row("t3", Some(Level::Working), 0)],
             ],
         );
-        assert_eq!(tie.most_urgent().map(|r| r.address.as_str()), Some("t2"));
+        assert_eq!(tie.most_urgent().map(|r| r.key.as_str()), Some("t2"));
         // Only shells: the first one.
         let shells = card("c", vec![vec![row("t6", None, 0), row("t7", None, 0)]]);
-        assert_eq!(shells.most_urgent().map(|r| r.address.as_str()), Some("t6"));
+        assert_eq!(shells.most_urgent().map(|r| r.key.as_str()), Some("t6"));
         assert_eq!(card("d", Vec::new()).most_urgent(), None);
     }
 
@@ -1930,15 +1937,15 @@ mod tests {
         );
         // Nothing chosen yet: the most urgent pane, and nothing to name under a folded card.
         assert_eq!(c.remembered(), None);
-        assert_eq!(c.target().map(|r| r.address.as_str()), Some("t3"));
+        assert_eq!(c.target().map(|r| r.key.as_str()), Some("t3"));
         // A pane chosen before wins over the most urgent one.
         c.last_pane = Some("t1".into());
-        assert_eq!(c.remembered().map(|r| r.address.as_str()), Some("t1"));
-        assert_eq!(c.target().map(|r| r.address.as_str()), Some("t1"));
+        assert_eq!(c.remembered().map(|r| r.key.as_str()), Some("t1"));
+        assert_eq!(c.target().map(|r| r.key.as_str()), Some("t1"));
         // A pane that is gone (or hidden by a filter) is not found: the most urgent one again.
         c.last_pane = Some("t9".into());
         assert_eq!(c.remembered(), None);
-        assert_eq!(c.target().map(|r| r.address.as_str()), Some("t3"));
+        assert_eq!(c.target().map(|r| r.key.as_str()), Some("t3"));
     }
 
     #[test]
@@ -1957,7 +1964,7 @@ mod tests {
         // The card that hangs the worktree can name the worktree's pane as its own.
         let mut first = cards[0].clone();
         first.last_pane = Some("t2".into());
-        assert_eq!(first.remembered().map(|r| r.address.as_str()), Some("t2"));
+        assert_eq!(first.remembered().map(|r| r.key.as_str()), Some("t2"));
     }
 
     #[test]
@@ -1979,7 +1986,7 @@ mod tests {
                 ]],
             ),
         ];
-        let order = addresses(&urgent(&cards, None));
+        let order = keys(&urgent(&cards, None));
         assert_eq!(order, vec!["need", "ready", "work", "rest", "shell"]);
         // Each row carries its space.
         let rows = urgent(&cards, None);
@@ -1999,7 +2006,7 @@ mod tests {
                 row("new", Some(Level::Recent), 50),
             ]],
         )];
-        assert_eq!(addresses(&urgent(&cards, None)), vec!["new", "old", "none"]);
+        assert_eq!(keys(&urgent(&cards, None)), vec!["new", "old", "none"]);
     }
 
     #[test]
@@ -2014,15 +2021,9 @@ mod tests {
         )];
         // The list was t3, t2, t1 a moment ago: it stays so even though t1 now needs a person.
         let held = vec!["t3".to_owned(), "t2".to_owned(), "t1".to_owned()];
-        assert_eq!(
-            addresses(&urgent(&cards, Some(&held))),
-            vec!["t3", "t2", "t1"]
-        );
+        assert_eq!(keys(&urgent(&cards, Some(&held))), vec!["t3", "t2", "t1"]);
         // A pane the held order does not know goes to the end; one that is gone is skipped.
         let held = vec!["gone".to_owned(), "t2".to_owned()];
-        assert_eq!(
-            addresses(&urgent(&cards, Some(&held))),
-            vec!["t2", "t1", "t3"]
-        );
+        assert_eq!(keys(&urgent(&cards, Some(&held))), vec!["t2", "t1", "t3"]);
     }
 }

@@ -554,15 +554,13 @@ impl DogrApp {
         let Some(machine) = self.model.machine(&place.machine) else {
             return false;
         };
-        let panes: Vec<&str> = machine
-            .spaces
-            .iter()
-            .flat_map(|space| space.panes().map(|pane| pane.address.as_str()))
-            .collect();
+        // The panes are named by their keys, the spaces by the core's own ids.
+        let pane_keys: Vec<String> = machine.panes().map(PaneView::key).collect();
+        let panes: Vec<&str> = pane_keys.iter().map(String::as_str).collect();
         let spaces: Vec<&str> = machine
-            .spaces
+            .workspaces
             .iter()
-            .map(|space| space.id.as_str())
+            .map(WorkspaceView::space_id)
             .collect();
         let Some(target) = goto::resolve(kind, place, &spaces, &panes) else {
             return false;

@@ -8,6 +8,7 @@
 
 use super::*;
 use crate::notify::{Alert, Kind, Seen};
+use dogr_hc::facts::SHELL_AGENT;
 use std::time::Duration;
 
 /// How often the panes are looked at. The shortest wait the rules know is 0 s, and the steps are 5 s, so one second is
@@ -73,15 +74,15 @@ impl DogrApp {
     /// Chooses the pane a message was about, if it still exists, and gives it the keyboard.
     ///
     /// # Parameters
-    /// - `address`: the pane's address (the message's tag).
+    /// - `address`: the pane's key (the message's tag).
     /// - `cx`: the view context.
     fn show_notified_pane(&mut self, address: &str, cx: &mut Context<Self>) {
         let machine = self.model.world.machines.iter().find_map(|m| {
-            m.spaces
+            m.workspaces
                 .iter()
-                .flat_map(Space::panes)
-                .any(|p| p.address == address)
-                .then(|| machine_key(m).to_owned())
+                .flat_map(WorkspaceView::panes)
+                .any(|p| p.key_is(address))
+                .then(|| machine_key(m))
         });
         let Some(machine) = machine else {
             return;
@@ -112,12 +113,14 @@ impl DogrApp {
             .world
             .machines
             .iter()
-            .flat_map(|m| m.spaces.iter())
-            .flat_map(Space::panes)
-            .filter(|p| p.agent != dogr_hc::world::SHELL_AGENT)
-            .map(|p| Seen {
-                address: &p.address,
-                status: p.status,
+            .flat_map(|m| m.workspaces.iter())
+            .flat_map(WorkspaceView::panes)
+            .filter_map(|p| {
+                let facts = p.facts();
+                (facts.agent != SHELL_AGENT).then_some(Seen {
+                    address: facts.address,
+                    status: facts.status,
+                })
             })
             .collect();
         let outcome = self.tracker.update(
@@ -143,9 +146,9 @@ impl DogrApp {
     /// - `cx`: the view context.
     fn post(&self, alert: &Alert, cx: &mut Context<Self>) {
         let found = self.model.world.machines.iter().find_map(|m| {
-            m.spaces.iter().find_map(|s| {
+            m.workspaces.iter().find_map(|s| {
                 s.panes()
-                    .find(|p| p.address == alert.address)
+                    .find(|p| p.key_is(&alert.address))
                     .map(|p| (machine_key(m), s, p))
             })
         });
@@ -155,11 +158,11 @@ impl DogrApp {
         // The tag is the address: a reminder replaces the message before it, and a click names the pane.
         cx.show_system_notification(SystemNotification {
             tag: alert.address.clone().into(),
-            title: title_of(alert.kind, pane.agent),
+            title: title_of(alert.kind, pane.facts().agent),
             // The place is named the way its card is (the person's name, else the first name it had).
             body: tf(
                 "desktop.notify.place",
-                &[&self.store.space_title(machine, space)],
+                &[&self.store.space_title(&machine, space)],
             ),
             actions: Vec::new(),
         });

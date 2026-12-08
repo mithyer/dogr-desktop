@@ -25,9 +25,9 @@ use crate::quick_panel::{QuickEvent, QuickPanel};
 use crate::store::SplitDir;
 use crate::tools::{self, Verdict};
 use dogr_hc::exec;
+use dogr_hc::feed::FLOAT_LABEL;
 use dogr_hc::git;
 use dogr_hc::programs;
-use dogr_hc::world::FLOAT_LABEL;
 use std::time::{Duration, Instant};
 
 /// The space in pixels (at 100 %) between the edge of the terminal area and the floating window.
@@ -104,7 +104,7 @@ pub(super) struct Float {
 // TEST:world::tests[a_floating_terminal_is_kept_out_of_the_spaces]
 fn float_gone(model: &crate::model::Model, float: &mut Float) -> bool {
     let address = float.address.clone();
-    let as_pane = model.addresses().contains(&address.as_str());
+    let as_pane = model.pane_keys().contains(&address);
     match float.kind {
         // A lifted pane stays only while the world lists it.
         FloatKind::Lifted => !as_pane,
@@ -475,10 +475,10 @@ impl DogrApp {
         let Some(entry) = self.settings.quick.get(index).cloned() else {
             return;
         };
-        let (Some(shown), Some(machine), Some(core)) = (
+        let (Some(shown), Some(machine), Some(connection)) = (
             self.shown(),
             self.model.selected_machine(),
-            self.core.clone(),
+            self.connection.clone(),
         ) else {
             return;
         };
@@ -488,15 +488,18 @@ impl DogrApp {
         let cwd = self
             .model
             .selected_pane()
-            .map(|p| p.cwd.clone())
+            .map(|p| p.facts().cwd.to_owned())
             .filter(|c| git::askable(c));
         let machine_key = shown.machine.clone();
-        let on = (!machine_key.is_empty()).then(|| machine_key.clone());
+        // The machine the terminal starts on (a machine that vanished meanwhile starts nothing).
+        let Some(target) = launch_target(&self.model.world, &machine_key) else {
+            return;
+        };
         let argv = session::shell_argv(self.scratch, !machine_key.is_empty());
         // Only the local core has a known OS; an SSH target need not run the same OS as the UI.
         let local_windows = cfg!(windows) && machine_key.is_empty();
         // The label's value is this app's process number: a terminal left behind by an app that is gone is told by it.
-        let labels = json!({ FLOAT_LABEL: std::process::id().to_string() });
+        let labels = vec![(FLOAT_LABEL.to_owned(), std::process::id().to_string())];
         // What is typed, and what is asked of the machine first: a known program is checked unless it is being installed.
         let (line, probe) = match (mode, tools::tool_of(&entry)) {
             (QuickRun::Install, Some(tool)) if !local_windows => {
@@ -528,11 +531,12 @@ impl DogrApp {
         self.close_preview_now();
         cx.spawn(async move |this, cx| {
             if let Some(probe) = probe {
-                let (asked, name) = (core.clone(), machine_key);
+                let (asked, probe_target) = (connection.clone(), target.clone());
                 let found = cx
                     .background_executor()
                     .spawn(async move {
-                        let result = exec::exec(&asked, &name, &probe, None, tools::PROBE_TIMEOUT);
+                        let result =
+                            exec::exec(&asked, &probe_target, &probe, None, tools::PROBE_TIMEOUT);
                         // A call that failed, ran out of time or was ended by a signal gives no verdict.
                         tools::verdict(result.ok().filter(|r| !r.timed_out).and_then(|r| r.code))
                     })
@@ -551,15 +555,11 @@ impl DogrApp {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    core.run(
-                        argv,
-                        cwd,
-                        labels,
-                        on.as_deref(),
-                        Some(session::START_SIZE),
-                        json!({}),
-                    )
-                    .map_err(|e| format!("{e:#}"))
+                    let options = session::run_options(target, argv, cwd, labels);
+                    connection
+                        .run(&options, CallOptions::default())
+                        .map(|pane| identity::pane_key(&pane))
+                        .map_err(|e| format!("{e:#}"))
                 })
                 .await;
             let _ = this.update(cx, |app, cx| app.quick_started(result, line, cx));
@@ -620,7 +620,7 @@ impl DogrApp {
         };
         let where_ = self.machine_title(machine);
         // On Windows, show a command for Windows Terminal rather than running a package manager from Dogr.
-        let windows = cfg!(windows) && machine.name.is_none();
+        let windows = cfg!(windows) && machine.is_this_computer();
         let manual = windows.then_some(tool.windows_install).flatten();
         let body = if windows {
             "desktop.quick.install.windows"
@@ -681,7 +681,7 @@ impl DogrApp {
     /// The core answered the start of a quick terminal.
     ///
     /// # Parameters
-    /// - `result`: its address, or the core's words.
+    /// - `result`: its pane key, or the core's words.
     /// - `line`: what to type into the shell (the command, or the installation and then the command).
     /// - `cx`: the view context.
     fn quick_started(
@@ -740,7 +740,8 @@ impl DogrApp {
             cx.background_executor().timer(TYPE_DELAY).await;
             let _ = this.update(cx, |app, _| {
                 if let Some(pane) = app.panes.get(&address) {
-                    pane.core.input(pane.channel, &line);
+                    // An attachment that ended refuses input; its pane already shows why, so the refusal is dropped.
+                    let _ = pane.handle.send(dogr_shell::Input::Bytes(line));
                 }
             });
         })
@@ -772,14 +773,14 @@ impl DogrApp {
     /// - `cx`: the view context.
     // TEST:split::tests[a_new_pane_can_go_before_the_target, a_new_pane_before_a_leaf_inside_a_tree_keeps_the_rest]
     pub(super) fn add_float_to_tab(&mut self, left: bool, cx: &mut Context<Self>) {
-        let Some(core) = self.core.clone() else {
+        let Some(connection) = self.connection.clone() else {
             return;
         };
         let (Some(shown), Some(space), Some(tab), Some(focus)) = (
             self.shown(),
-            self.model.selected_space().map(|s| s.id.clone()),
-            self.model.selected_tab().map(|t| t.id.clone()),
-            self.model.selected_pane().map(|p| p.address.clone()),
+            self.model.selected_space().map(|s| s.space_id().to_owned()),
+            self.model.selected_tab().map(|t| t.tab_id().to_owned()),
+            self.model.selected_pane().map(PaneView::key),
         ) else {
             return;
         };
@@ -796,21 +797,21 @@ impl DogrApp {
         }
         float.adopting = true;
         let address = float.address.clone();
+        let Some(pane) = identity::parse_pane_key(&address) else {
+            float.adopting = false;
+            return;
+        };
         // An empty value removes a label: the float label goes, the space and the tab come.
         let mut labels = session::labels_in(&space, &tab);
-        labels[FLOAT_LABEL] = json!("");
+        labels.push((FLOAT_LABEL.to_owned(), String::new()));
         let (machine, key) = (shown.machine, shown.key);
         cx.spawn(async move |this, cx| {
-            let target = address.clone();
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    core.call(
-                        "terminal.label",
-                        json!({"terminal": target, "labels": labels}),
-                    )
-                    .map(|_| ())
-                    .map_err(|e| format!("{e:#}"))
+                    connection
+                        .set_labels(&pane, &labels, CallOptions::default())
+                        .map_err(|e| format!("{e:#}"))
                 })
                 .await;
             let _ = this.update(cx, |app, cx| match result {
@@ -857,14 +858,14 @@ impl DogrApp {
             let left: Vec<String> = self
                 .model
                 .world
-                .floats
+                .floats()
                 .iter()
                 .filter(|f| {
                     f.owner
                         .parse::<u32>()
                         .is_ok_and(|pid| !dogr_platform::process::alive(pid))
                 })
-                .map(|f| f.pane.address.clone())
+                .map(|f| f.pane.key())
                 .collect();
             for address in left {
                 self.close_pane(address, cx);
@@ -978,7 +979,7 @@ impl DogrApp {
             && self
                 .model
                 .selected_machine()
-                .is_some_and(MachineWorld::connected)
+                .is_some_and(MachineView::connected)
     }
 
     /// Whether a click on the quick command's button (or its row in the search panel) does something: the window of a
@@ -1232,11 +1233,13 @@ impl DogrApp {
                 .filter(|f| f.kind == FloatKind::Quick && !f.address.is_empty())
                 .map(|f| f.address.clone())
                 .collect();
-            let core = this.core.clone();
+            let connection = this.connection.clone();
             async move {
-                if let Some(core) = core {
-                    for address in targets {
-                        let _ = core.call("terminal.kill", json!({ "terminal": address }));
+                if let Some(connection) = connection {
+                    for key in targets {
+                        if let Some(pane) = identity::parse_pane_key(&key) {
+                            let _ = connection.kill(&pane, CallOptions::default());
+                        }
                     }
                 }
             }

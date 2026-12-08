@@ -9,17 +9,16 @@
 // TEST:add_panel::tests (this file)
 use crate::i18n::t;
 use crate::palette::Palette;
-use dogr_hc::Core;
 use dogr_hc::machines::{
     AddError, AddRequest, SshHost, add_command, add_machine, ssh_hosts_of_file,
 };
+use dogr_shell::herdr::Connection;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 /// What the panel tells the window.
 pub enum AddEvent {
@@ -37,7 +36,7 @@ pub enum AddEvent {
 /// The panel's state.
 pub struct AddPanel {
     /// The connection to the core that adds the machine.
-    core: Arc<Core>,
+    connection: Connection,
     /// The colours of the theme.
     palette: Palette,
     /// How ssh reaches the machine.
@@ -64,12 +63,12 @@ impl AddPanel {
     /// Builds the panel.
     ///
     /// # Parameters
-    /// - `core`: the core that adds the machine.
+    /// - `connection`: the connection to the core that adds the machine.
     /// - `palette`: the colours.
     /// - `window`: the window (the inputs need it).
     /// - `cx`: the panel's context.
     pub fn new(
-        core: Arc<Core>,
+        connection: Connection,
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -97,7 +96,7 @@ impl AddPanel {
         let focus = target.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
         AddPanel {
-            core,
+            connection,
             palette,
             target,
             name,
@@ -135,12 +134,12 @@ impl AddPanel {
         self.busy = true;
         self.error = None;
         cx.notify();
-        let core = self.core.clone();
+        let connection = self.connection.clone();
         self.task = Some(cx.spawn(async move |this, cx| {
             // The call waits on ssh, which may take a while: never on the window's thread.
             let result = cx
                 .background_executor()
-                .spawn(async move { add_machine(&core, &request) })
+                .spawn(async move { add_machine(&connection, &request) })
                 .await;
             let _ = this.update(cx, |panel, cx| {
                 panel.busy = false;

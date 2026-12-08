@@ -8,7 +8,8 @@
 // TEST:hollow::tests, store::tests[a_hollow_card_is_kept_and_written_only_when_it_changes], workspaces::tests[a_main_card_may_hold_only_worktrees]
 use super::*;
 use crate::hollow;
-use dogr_hc::world::folder_name;
+use dogr_hc::facts::folder_name;
+use dogr_shell::{Workspace, WorkspaceId};
 
 impl DogrApp {
     /// Lays the cards that are kept for their worktrees over a world from the core. It must run before the new world
@@ -26,15 +27,15 @@ impl DogrApp {
             if !machine.connected() {
                 continue;
             }
-            let key = machine_key(machine).to_owned();
+            let key = machine_key(machine);
             // The previous world of this machine: which cards held worktrees, which spaces it had, and whether git has
             // answered about all its folders (an absent card is only real then).
             let (mut hosts, old_spaces, settled) = match self.model.machine(&key) {
                 Some(old) => (
                     hollow::hosts(&self.machine_cards(old, false)),
-                    old.spaces
+                    old.workspaces
                         .iter()
-                        .map(|s| s.id.clone())
+                        .map(|s| s.space_id().to_owned())
                         .collect::<HashSet<_>>(),
                     workspaces::folders_on_screen(old)
                         .iter()
@@ -51,9 +52,9 @@ impl DogrApp {
                     return true;
                 }
                 let Some(space) = previous.and_then(|old| {
-                    old.spaces
+                    old.workspaces
                         .iter()
-                        .find(|space| space.id == host.id && !space.tabs.is_empty())
+                        .find(|space| space.space_id() == host.id && !space.tabs.is_empty())
                 }) else {
                     return false;
                 };
@@ -64,10 +65,10 @@ impl DogrApp {
             // A newly connected client already has the explicit links, even before Git has identified the children.
             for (id, folder) in &marked {
                 let children: Vec<_> = machine
-                    .spaces
+                    .workspaces
                     .iter()
-                    .filter(|space| self.store.parent(&key, &space.id) == Some(id.as_str()))
-                    .map(|space| space.id.clone())
+                    .filter(|space| self.store.parent(&key, space.space_id()) == Some(id.as_str()))
+                    .map(|space| space.space_id().to_owned())
                     .collect();
                 if children.is_empty() {
                     continue;
@@ -84,7 +85,11 @@ impl DogrApp {
             }
             let plan = {
                 let old: HashSet<&str> = old_spaces.iter().map(String::as_str).collect();
-                let alive: HashSet<&str> = machine.spaces.iter().map(|s| s.id.as_str()).collect();
+                let alive: HashSet<&str> = machine
+                    .workspaces
+                    .iter()
+                    .map(WorkspaceView::space_id)
+                    .collect();
                 hollow::plan(&hosts, &marked, &old, &alive, settled)
             };
             for id in &plan.clear {
@@ -93,11 +98,13 @@ impl DogrApp {
             for (id, folder) in plan.keep {
                 self.store.set_hollow(&key, &id, Some(&folder), now);
                 // A kept card has no terminal, so the core's world has no space for it: an empty one stands in.
-                machine.spaces.push(Space {
-                    id,
+                // It is named by nobody (`name: None`), so its label is the folder's own name.
+                machine.workspaces.push(Workspace {
+                    id: WorkspaceId::new(machine.id.clone(), id),
+                    name: None,
                     label: folder_name(&folder),
-                    named: false,
-                    folder,
+                    implicit: false,
+                    folder: Some(folder),
                     tabs: Vec::new(),
                 });
             }
@@ -122,7 +129,8 @@ impl DogrApp {
             .iter_mut()
             .filter(|m| machine_key(m) == machine)
         {
-            m.spaces.retain(|s| !(s.id == space && s.tabs.is_empty()));
+            m.workspaces
+                .retain(|s| !(s.space_id() == space && s.tabs.is_empty()));
         }
         // The card is closed for good: its folder goes to the "recently closed" list of the new workspace page.
         self.note_closed(&world);

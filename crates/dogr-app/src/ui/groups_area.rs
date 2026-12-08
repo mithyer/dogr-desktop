@@ -115,12 +115,12 @@ impl DogrApp {
     ///
     /// # Returns
     /// The round element.
-    pub(super) fn machine_badge(&self, machine: &MachineWorld, side: f32) -> Div {
+    pub(super) fn machine_badge(&self, machine: &Machine, side: f32) -> Div {
         let key = machine_key(machine);
         self.badge(
-            key,
+            &key,
             &self.machine_title(machine),
-            self.store.emoji(key),
+            self.store.emoji(&key),
             side,
         )
     }
@@ -135,13 +135,9 @@ impl DogrApp {
     /// # Returns
     /// The grid element.
     // TEST:groups::tests[only_the_listed_pictures_are_kept]
-    pub(super) fn emoji_picker(
-        &self,
-        machine: &MachineWorld,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(super) fn emoji_picker(&self, machine: &Machine, cx: &mut Context<Self>) -> AnyElement {
         let p = &self.palette;
-        let key = machine_key(machine).to_owned();
+        let key = machine_key(machine);
         let name = self.machine_title(machine);
         let chosen = self.rename_emoji;
         let cells = std::iter::once(None).chain(EMOJI.iter().copied().map(Some));
@@ -184,13 +180,7 @@ impl DogrApp {
     /// The groups, in the order of the column.
     // TEST:store::tests[the_built_in_group_comes_first_and_a_group_shows_only_present_machines]
     pub(super) fn visible_groups(&self) -> Vec<Group> {
-        let present: Vec<String> = self
-            .model
-            .world
-            .machines
-            .iter()
-            .map(|m| machine_key(m).to_owned())
-            .collect();
+        let present: Vec<String> = self.model.world.machines.iter().map(machine_key).collect();
         self.store.visible_groups(&present)
     }
 
@@ -217,9 +207,9 @@ impl DogrApp {
     ///
     /// # Returns
     /// The cards.
-    pub(super) fn machine_cards(&self, machine: &MachineWorld, only_needs: bool) -> Vec<Card> {
+    pub(super) fn machine_cards(&self, machine: &Machine, only_needs: bool) -> Vec<Card> {
         let key = machine_key(machine);
-        let facts = |folder: &str| self.git.get(key, folder).cloned();
+        let facts = |folder: &str| self.git.get(&key, folder).cloned();
         workspaces::build(&workspaces::Inputs {
             machine,
             store: &self.store,
@@ -243,7 +233,7 @@ impl DogrApp {
             .iter()
             .filter_map(|key| self.model.machine(key))
             .map(|machine| Source {
-                machine: machine_key(machine).to_owned(),
+                machine: machine_key(machine),
                 cards: self.machine_cards(machine, only_needs),
                 away: groups::is_away(machine),
             })
@@ -272,7 +262,7 @@ impl DogrApp {
             Some(r) => Pick {
                 machine: first.key.machine.clone(),
                 space: r.space.clone(),
-                pane: Some(r.row.address.clone()),
+                pane: Some(r.row.key.clone()),
             },
             None => Pick {
                 machine: first.key.machine.clone(),
@@ -399,8 +389,8 @@ impl DogrApp {
     ///
     /// # Returns
     /// The element.
-    fn group_stack(&self, members: &[&MachineWorld], ring: Hsla) -> Div {
-        let shown: Vec<&&MachineWorld> = members.iter().take(STACK_LIMIT).collect();
+    fn group_stack(&self, members: &[&Machine], ring: Hsla) -> Div {
+        let shown: Vec<&&Machine> = members.iter().take(STACK_LIMIT).collect();
         let step = STACK_MARK * STACK_STEP;
         let full = STACK_MARK + 2.0 * STACK_RING;
         let width = full + step * shown.len().saturating_sub(1) as f32;
@@ -440,7 +430,7 @@ impl DogrApp {
         let p = &self.palette;
         let id = group.id.clone();
         let chosen = self.model.selection.group.as_deref() == Some(id.as_str());
-        let members: Vec<&MachineWorld> = group
+        let members: Vec<&Machine> = group
             .machines
             .iter()
             .filter_map(|key| self.model.machine(key))
@@ -787,7 +777,7 @@ impl DogrApp {
             .iter()
             .enumerate()
             .map(|(index, machine)| {
-                let key = machine_key(machine).to_owned();
+                let key = machine_key(machine);
                 let picked = form.picked.contains(&key);
                 h_flex()
                     .id(("group-pick", index))
@@ -1039,7 +1029,7 @@ impl DogrApp {
             Mode::Urgency => {
                 let held = self.held_order();
                 let rows = groups::merged_urgent(&sources, held.as_deref());
-                *self.held.borrow_mut() = rows.iter().map(|r| r.row.row.address.clone()).collect();
+                *self.held.borrow_mut() = rows.iter().map(|r| r.row.row.key.clone()).collect();
                 let items: Vec<AnyElement> = rows
                     .iter()
                     .filter_map(|r| {
@@ -1082,16 +1072,14 @@ impl DogrApp {
             .machines
             .iter()
             .filter_map(|key| self.model.machine(key))
-            .filter(|m| groups::is_away(m) && m.spaces.is_empty())
+            .filter(|m| groups::is_away(m) && m.workspaces.is_empty())
             .enumerate()
             .map(|(index, machine)| {
-                let name = machine_key(machine).to_owned();
+                let name = machine_key(machine);
                 let (icon, word, tint) = self.machine_state(machine);
                 // A machine that waits for a login cannot be helped by dialling again: the person has to log in.
-                let can_retry = matches!(
-                    machine.info.as_ref().map(|i| &i.connection),
-                    Some(Connection::Unreachable)
-                );
+                let can_retry =
+                    !machine.is_this_computer() && machine.link == LinkState::Unreachable;
                 v_flex()
                     .id(("group-away", index))
                     .w_full()
@@ -1145,23 +1133,28 @@ impl DogrApp {
     /// Asks the core to dial a machine now instead of at its next retry, then reads the machines again.
     ///
     /// # Parameters
-    /// - `name`: the machine's name.
+    /// - `key`: the machine's key.
     /// - `cx`: the view context.
-    fn reconnect_machine(&mut self, name: String, cx: &mut Context<Self>) {
-        let Some(core) = self.core.clone() else {
+    fn reconnect_machine(&mut self, key: String, cx: &mut Context<Self>) {
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        let Some(machine) = identity::parse_machine_key(&key) else {
             return;
         };
         cx.spawn(async move |this, cx| {
             // The call waits for the dial, so it runs on the background executor.
-            let result = cx
-                .background_executor()
-                .spawn(async move { connect_machine(&core, &name).map_err(|e| e.to_string()) })
-                .await;
+            let result =
+                cx.background_executor()
+                    .spawn(async move {
+                        connect_machine(&connection, &machine).map_err(|e| e.to_string())
+                    })
+                    .await;
             let _ = this.update(cx, |app, cx| {
                 match result {
                     Ok(_) => {
-                        if let Some(watch) = &app.watch {
-                            watch.refresh();
+                        if let Some(feed) = &app.feed {
+                            feed.refresh();
                         }
                     }
                     Err(why) => app.status = format!("connect machine: {why}"),
@@ -1182,7 +1175,7 @@ impl DogrApp {
     ///
     /// # Returns
     /// The tag (an absolutely placed element; its card must be `relative`).
-    pub(super) fn corner_tag(&self, machine: &MachineWorld, cx: &mut Context<Self>) -> Div {
+    pub(super) fn corner_tag(&self, machine: &Machine, cx: &mut Context<Self>) -> Div {
         let p = &self.palette;
         h_flex()
             .absolute()
@@ -1264,7 +1257,7 @@ impl DogrApp {
             .filter_map(|key| self.model.machine(key))
             .enumerate()
             .map(|(index, machine)| {
-                let key = machine_key(machine).to_owned();
+                let key = machine_key(machine);
                 let ready = machine.connected();
                 let row = h_flex()
                     .id(("group-machine", index))
