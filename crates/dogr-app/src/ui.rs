@@ -725,6 +725,8 @@ impl DogrApp {
                 // The folders the person gave to workspaces are laid over the first world, as over every later one.
                 // Shared names and retained empty parents belong to the owning core, even on the first frame.
                 app.documents = backend.documents;
+                // The old file's machine names become the machines of this world before anything is read by key.
+                app.resolve_old_names(&backend.first);
                 app.store
                     .receive_layouts(&backend.first, &app.documents, store::now_secs());
                 app.core_world = backend.first.clone();
@@ -802,6 +804,26 @@ impl DogrApp {
         cx.notify();
     }
 
+    /// Turns the names of the old file format into the machines of a world (format 1 named machines by text).
+    ///
+    /// Run it with every world, the first one included, before anything is read or written under the keys of the
+    /// world. A machine that is not in the world yet stays marked and is tried again with the next one (see
+    /// `store/legacy.rs`). The remembered choice moves with the names, so the memory that still waits for it takes
+    /// the new keys too.
+    ///
+    /// # Parameters
+    /// - `world`: the newest world.
+    // TEST:store::legacy::tests[a_marked_machine_moves_to_the_machine_of_the_world_with_everything_it_kept]
+    fn resolve_old_names(&mut self, world: &World) {
+        if self
+            .store
+            .resolve_legacy(&store::legacy::resolver(&world.machines))
+        {
+            self.choices.rekey(self.store.choice());
+            self.flush_store();
+        }
+    }
+
     /// Takes a new world from the feed: keeps the choice while it exists, lets go of terminals whose pane is gone,
     /// attaches the chosen pane.
     ///
@@ -811,17 +833,7 @@ impl DogrApp {
     fn apply_world(&mut self, world: World, cx: &mut Context<Self>) {
         // The core's own world, kept to lay it out again when only the layout documents change.
         self.core_world = world.clone();
-        // Names of the old file format (format 1 named machines by text) become the machines of this world, before
-        // anything is written under the keys of the world. A machine that is not in this world yet stays marked and is
-        // tried again with the next one (see `store/legacy.rs`). The remembered choice moves with them, so the memory
-        // that waits for it takes the new keys too.
-        if self
-            .store
-            .resolve_legacy(&store::legacy::resolver(&world.machines))
-        {
-            self.choices.rekey(self.store.choice());
-            self.flush_store();
-        }
+        self.resolve_old_names(&world);
         self.store
             .receive_layouts(&world, &self.documents, store::now_secs());
         // A main card that holds only worktrees has no terminal, so the core does not list it: it is put back first,
