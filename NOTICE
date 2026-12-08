@@ -42,8 +42,8 @@ herdr-app (https://github.com/herdrdev/herdr-app), Apache License 2.0
       the herdogr-v2 repository, whose results the tests in crates/dogr-theme/tests/parity.rs compare against)
     crates/dogr-app/src/palette.rs `apply_to_toolkit`  <-  the token mapping of `apply_theme` in src/mods.rs (same
       meaning of each token; written for the toolkit's own theme type, not copied)
-    crates/dogr-hc/src/hc.rs  <-  src/hc.rs  (same; `Core::connect` takes a `Launch` instead of calling herdr-app's
-      core installer, the live test uses it; changes marked `DOGR:`)
+    crates/dogr-hc/src/link.rs and src/compat.rs  <-  `Launch` and the core check of src/hc.rs (same clone and commit; the
+      framing, the calls and the terminal streams moved to the dogr-shell library, see its NOTICE; changes marked `DOGR:`)
     crates/dogr-hc/src/core_bin.rs and src/install.rs  <-  `find`, `usual_dirs`, `login_shell_path`, `use_core`, the `--version`
       check and the installer line of src/core_bin.rs (same clone and commit; rewritten as documented functions with tests,
       the places to look and the `hc ` answer are the same; the found program is kept for `Launch` instead of changing
