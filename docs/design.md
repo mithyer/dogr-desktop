@@ -96,10 +96,12 @@ It is an English-language, Apache-2.0 Rust library. It is intended to hold the c
 and separate herdr-core and Rex adapters. The desktop app should keep its UI and native terminal renderer; backend
 selection should not require a separate machine, workspace, tab, or pane view for each protocol.
 
-Only the library scaffold is checked in. It builds and passes the Cargo format, lint, and test commands on its own;
-it is not a desktop workspace member or build dependency. The running app still uses herdr-core. The first backend
-check is a local Rex attachment with snapshot restore, live output, input, and resize alongside Rex's own window.
-No Rex server was run for this change. The protocol research is in `rex-research.md` of the parent repository.
+As of 2026-12-08 the library has the herdr-core adapter (connection, attachment, services, watch) and passes its
+own format, lint and test commands (130 tests, all against a scripted fake core; no live test yet). It is not yet a
+desktop workspace member or build dependency: the running app still uses its own `dogr-hc` code. The steps for moving
+the desktop onto it (milestone M2e) are in `docs/dogr-shell-integration.md`. No Rex adapter exists yet; the first Rex
+check is a local attachment with snapshot restore, live output, input, and resize alongside Rex's own window. No Rex
+server was run so far. The protocol research is in `rex-research.md` of the parent repository.
 
 To work on the library, run `git submodule update --init -- dogr-shell` if it is not checked out, then run Cargo
 inside `dogr-shell/`. Reverting this registration in the desktop repository does not remove the public repository
