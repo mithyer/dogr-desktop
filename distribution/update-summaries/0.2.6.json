@@ -1,0 +1,14 @@
+{
+  "en": "Branch hints float beside cards and rows, including folded cards. Idle dots now have matching borders.",
+  "de": "Branch-Hinweise schweben neben Karten und Zeilen, auch eingeklappten Karten. Gleiche Ränder für inaktive Punkte.",
+  "es": "La rama aparece junto a tarjetas y filas, incluso plegadas. Los puntos inactivos tienen bordes uniformes.",
+  "ko": "접힌 카드를 포함해 카드와 행 옆에 브랜치 힌트가 표시됩니다. 대기 상태 점의 테두리도 통일했습니다.",
+  "ja": "折りたたんだカードも含め、カードや行の横にブランチ情報を表示します。待機中の点の枠線も統一しました。",
+  "zh": "分支提示现在悬浮在卡片和条目旁，折叠卡片也能查看。空闲状态圆点的边框更加一致。",
+  "zh-TW": "分支提示現在懸浮在卡片和項目旁，摺疊卡片也能查看。閒置狀態圓點的邊框更加一致。",
+  "ru": "Ветку видно рядом с карточками и строками, даже у свёрнутых карточек. Границы точек ожидания теперь одинаковы.",
+  "it": "Il ramo appare accanto a schede e righe, anche alle schede chiuse. Bordi uniformi per i punti inattivi.",
+  "fr": "La branche s'affiche près des cartes et lignes, même repliées. Les points inactifs ont des bordures uniformes.",
+  "pt": "A branch aparece ao lado de cartões e linhas, inclusive cartões recolhidos. Bordas iguais nos pontos inativos.",
+  "tr": "Dal ipuçları, daraltılmış kartlar dahil kart ve satırların yanında görünür. Boştaki noktaların kenarları eşitlendi."
+}

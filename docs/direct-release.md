@@ -164,7 +164,7 @@ preview, remove its output directory; the packager does not install or run the e
 For the mb17 Windows VM build and release procedure, see the [parent wiki runbook](https://github.com/mithyer/herdogr/blob/feature/ios-v0.8/dogr-desktop-windows-release.md)
 (`dogr-desktop-windows-release.md` in a local checkout of the parent repository).
 
-### Local macOS release (2026-12-07)
+### Local macOS release (2026-12-08)
 
 When the owner explicitly asks for a local macOS release, this signed, notarized and verified path may be used instead of
 GitHub builds. Public upload still uses `tools/desktop-publish.py`; a manual upload does not replace its checks. The source
@@ -177,9 +177,33 @@ stable feeds were later verified at `33ce90c72d4889e246b5f3703e6313525c7eea17`. 
 its local route uses the existing mb17 Windows x64 VM, the pinned SSH host key and the native offline tools on
 `E:\DogrBuild`. The operational recipe is the parent wiki's `dogr-desktop-windows-release` page; keep new source
 bundles and outputs separate from 0.2.2, check the exact commit and Ghostty revision, and hold the existing native
-build lock before reusing its clean workspace. The 0.2.5 lockfile changes only Dogr's own version from the verified
-Windows 0.2.2 dependency set, so the offline dependency snapshot does not need to change. All three 0.2.5 targets
-must pass package verification before any is published; macOS is stable and Windows remains a preview.
+build lock before reusing its clean workspace. The 0.2.6 lockfile changes only Dogr's own version from the verified
+Windows 0.2.2 dependency set, so the offline dependency snapshot does not need to change. All three 0.2.5 public
+releases and update/download records were verified on 2026-12-08 at `08e033ddb58a2f94a02167ebdfc17945c24d880b`.
+The owner selected the same local three-target route for 0.2.6, with no source push: macOS is stable and Windows
+remains a preview. All three packages passed verification and publication completed at 14:07:37 UTC+8 on
+2026-12-08. An independent check at 14:37 confirmed all three public releases and update/download records at
+`fc4cfe889f4a35b780368322f0a8d9cb0a865a7a`; both stable macOS feeds also match the twelve-language short-note file.
+Both macOS applications and DMGs were accepted by Apple. The publication flow downloaded every uploaded asset
+and compared its bytes before making each draft public. No local installation or source push was performed.
+
+The 0.2.6 ARM wait initially lost its TLS connection after Apple had accepted the job. The continuation checked the
+exact original ZIP checksum and Apple's CodeDirectory hash before adopting that ticket, without a duplicate upload.
+A later verification left a release-owned temporary read-only DMG mounted; it was detached normally, the abandoned
+temporary directory was removed, and all standard package checks were rerun successfully. The final recovery ran
+publication only, with bounded retries for a busy verification-owned mount and no forced detach, relaxed TLS,
+rebuild or new notarization.
+
+The 0.2.5 run exposed two recoverable service failures. An Intel notarization wait disconnected and its first task later
+vanished from Apple's history; the replacement task was submitted only after confirming that absence. For subsequent
+runs, preserve each exact signed ZIP/DMG, save its submission ID and SHA-256 before waiting, and keep separate journal
+keys for each architecture. A wait timeout is not an Apple rejection and is not permission to upload the same code again.
+The GitHub asset upload also returned EOF; a real upload and hash-checked download succeeded with
+`GODEBUG=http2client=0` only in the release process. This is a transport mitigation, not proof of the underlying cause.
+On retry, validate the matching draft and download existing assets to compare their hashes before uploading anything
+missing; never overwrite an asset or skip the publisher's final download/hash checks. Keep TLS and system network
+settings unchanged. Temporary Apple key copies are removed after packaging; saved task records, inputs and partial
+drafts must be inspected before any retry. These safeguards do not install or replace `/Applications/Dogr.app`.
 
 Write optional short update text in `distribution/update-summaries/<version>.json`, separately from the full GitHub
 release notes. Use the app's language codes (English `en` is required) and no more than 120 Unicode characters on

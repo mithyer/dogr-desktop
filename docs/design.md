@@ -89,7 +89,7 @@ Manage terminals and coding agents on a computer: see which one is busy and whic
 - The `core-js` of Collie needs only 9 functions from its host (`fetch`, `cancelFetch`, `setTimer`, `clearTimer`, `storageGet`, `storageSet`, `storageRemove`, `log`, `timeoutScale`), so implementing them in QuickJS is small. This route is **a judgement on paper only**; it has not been run.
 - A machine that is reachable only through Collie (no SSH) has no `hc` channel; its terminal could only be drawn from Collie's web mirror, which belongs to the second phase.
 
-### Shared terminal backend library (2026-12-07)
+### Shared terminal backend library (2026-12-08)
 
 The public [Dogr Shell repository](https://github.com/mithyer/dogr-shell) is checked out as `dogr-shell/`.
 It is an English-language, Apache-2.0 Rust library. It is intended to hold the common terminal backend interface
@@ -104,7 +104,12 @@ added through `sh -c`; none found a library bug). The desktop lists it as the pa
 `herdr` feature) in `[workspace.dependencies]`; the root `Cargo.toml` has `exclude = ["dogr-shell"]` because the library
 has a Cargo workspace of its own and Cargo otherwise stops with "multiple workspace roots found". The
 window itself runs on the library since 2026-12-08 (milestone M2e, below; the plan and its handover are in
-`docs/dogr-shell-integration.md`). No Rex adapter exists yet; the first Rex
+`docs/dogr-shell-integration.md`). An earlier, unfinished checkpoint of this work
+(`a6203038909678d98b3b12b7162fc4c47c4062cf`, library pin `8ef8c2faf760e998f00d71f9ce131066418d93f2`) was merged into
+`main` the same day with the owner's approval and was not buildable as a whole; the migration is finished in the merge
+that follows it. The separate 0.2.6 publication keeps its immutable `fc4cfe889f4a35b780368322f0a8d9cb0a865a7a` source and
+is unaffected. Validation uses this clone's external target under `/Volumes/Disk480/dogr-desktop/targets/`; the old internal
+`target/` is neither moved nor deleted. No Rex adapter exists yet; the first Rex
 check is a local attachment with snapshot restore, live output, input, and resize alongside Rex's own window. No Rex
 server was run so far. The protocol research is in `rex-research.md` of the parent repository.
 
@@ -1119,8 +1124,24 @@ The 0.2.5 release uses `distribution/update-summaries/0.2.5.json` in all twelve 
 idle dots, reduced repeated details and branch information shown on hover. Before packaging, the merged source
 passed Cargo format and Clippy checks and the workspace tests (771 passed, 10 ignored), plus the publisher,
 notarization, Windows packaging and third-party notice tests. Local packaging uses the same clean commit for both
-macOS architectures and the native Windows VM; all packages must verify before publication. This is preparation,
-not a claim that publication or an Intel or Windows runtime check has finished.
+macOS architectures and the native Windows VM; all packages must verify before publication. On 2026-12-08,
+all three public 0.2.5 releases and their update/download records were verified at
+`08e033ddb58a2f94a02167ebdfc17945c24d880b`: both macOS releases are stable and Windows x64 remains a preview.
+This confirms publication, not a new Intel or Windows runtime check.
+
+The 0.2.6 release (2026-12-08) uses `distribution/update-summaries/0.2.6.json` in all twelve languages:
+branch hints float beside workspace cards and rows, including folded cards, and stacked idle dots have consistent
+borders. All three targets were built locally from `fc4cfe889f4a35b780368322f0a8d9cb0a865a7a`, before the later
+in-progress Dogr Shell migration was merged. That release source passed Cargo format, workspace Clippy and tests
+(774 passed, 10 ignored). Both macOS apps and DMGs were signed and accepted by Apple, and all three packages passed
+the standard signature, notarization, notice, checksum and package checks before publication.
+
+The worker completed publication at 14:07:37 UTC+8. An independent check at 14:37 confirmed all three public tags
+(`v0.2.6-macos-arm64`, `v0.2.6-macos-x86_64`, `v0.2.6-windows-x86_64`) and their update/download records match the
+release source commit: both macOS releases are stable, Windows x64 is a preview, and both macOS feeds contain the
+same twelve-language short notes. Every uploaded asset was downloaded and byte-checked by the publication flow.
+No source branch was pushed and no installed app was replaced. Publication is verified; a new Intel or Windows
+runtime check is not claimed.
 
 ### Installing a newer Dogr: download, check, swap (2026-12-07)
 
