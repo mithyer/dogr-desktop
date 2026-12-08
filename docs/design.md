@@ -97,8 +97,13 @@ and separate herdr-core and Rex adapters. The desktop app should keep its UI and
 selection should not require a separate machine, workspace, tab, or pane view for each protocol.
 
 As of 2026-12-08 the library has the herdr-core adapter (connection, attachment, services, watch) and passes its
-own format, lint and test commands (130 tests, all against a scripted fake core; no live test yet). It is not yet a
-desktop workspace member or build dependency: the running app still uses its own `dogr-hc` code. The steps for moving
+own format, lint and test commands (130 tests against a scripted fake core, plus 7 `#[ignore]` live tests in
+`dogr-shell/tests/herdr_live.rs` against an isolated herdr-core 0.1.23: hello, first world, run, typing, resize, detach,
+kill, documents, exec, labels, file put, a 12 MB flood in explicit-acknowledgment mode, a stopped core, and a machine
+added through `sh -c`; none found a library bug). The desktop lists it as the path dependency `dogr-shell` (only the
+`herdr` feature) in `[workspace.dependencies]`; the root `Cargo.toml` has `exclude = ["dogr-shell"]` because the library
+has a Cargo workspace of its own and Cargo otherwise stops with "multiple workspace roots found". `dogr-hc` depends on
+it, but the running app still uses its own `dogr-hc` code. The steps for moving
 the desktop onto it (milestone M2e) are in `docs/dogr-shell-integration.md`. No Rex adapter exists yet; the first Rex
 check is a local attachment with snapshot restore, live output, input, and resize alongside Rex's own window. No Rex
 server was run so far. The protocol research is in `rex-research.md` of the parent repository.

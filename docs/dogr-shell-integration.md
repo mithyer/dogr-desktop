@@ -34,7 +34,7 @@ The gate is the list in `dogr-shell/docs/design.md` section 14, row M2.
 | `NOTICE` in place, no private dependency | Done | Library (only `serde` and `serde_json`) |
 | Every queue bounded, 32 MiB burst test (D12), cancellable connect and calls | Done | Library, `tests/herdr_wire.rs` |
 | Endpoint context and start policy (design section 8) | **Dropped from M2 by the owner's decision of 2026-12-08.** Not implemented (no `EndpointContext`, no `StartPolicy` in `src/`). | The desktop reaches the core through the child process `hc connect`, so it does not need them. They come back with the benchmark tool at M4, with their own live test. Record this in the library's section 14 and in open question Q4 when M2e closes. |
-| A live test on an isolated core passes | **Left** | Step P0 |
+| A live test on an isolated core passes | **Done** (2026-12-08): 7 tests in `dogr-shell/tests/herdr_live.rs`, all pass against herdr-core 0.1.23. | Step P0 |
 | The live tests are split (connection parts move, the rest stay) | **Left** | Step P4 |
 | The desktop behaves as before | **Left** | Steps P1 to P3, checked in P4 |
 | Moved tests pass | **Left** | Step P4 |
@@ -106,8 +106,9 @@ Guard rails (do these before the switch):
    machine record), so expect to fix library bugs here. Fix them in the library first, each with a fixture.
 2. **Dependency.** In the desktop `Cargo.toml` add to `[workspace.dependencies]`:
    `dogr-shell = { path = "dogr-shell", default-features = false, features = ["herdr"] }`, and
-   `dogr-shell.workspace = true` in the crates that use it. The library has its own `[workspace]`, so Cargo accepts it
-   nested in the desktop's workspace without making it a member. Its toolchain (Rust 1.98.1) matches `rust-toolchain.toml`.
+   `dogr-shell.workspace = true` in the crates that use it. The library has its own `[workspace]`; Cargo takes a path
+   dependency inside the workspace folder in as a member and then stops with "multiple workspace roots found", so the root
+   `Cargo.toml` also needs `exclude = ["dogr-shell"]` (found in P0). Its toolchain (Rust 1.98.1) matches `rust-toolchain.toml`.
 3. Run `python3 tools/test-third-party-credits.py` and the credits check; add an entry to `resources/third-party-notices.json`
    if the check asks for one for the new path dependency (it is our own Apache-2.0 crate).
 4. Check: `cargo fmt --check`, `cargo clippy --workspace --all-targets`, `cargo test --workspace`; the live test with

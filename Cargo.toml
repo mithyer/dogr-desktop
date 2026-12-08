@@ -2,12 +2,19 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# The shared terminal backend library is a path dependency that lives inside this folder but has its own Cargo
+# workspace (it is a public repository of its own). Without this line Cargo would take it in as a member and stop with
+# "multiple workspace roots found".
+exclude = ["dogr-shell"]
 
 [workspace.package]
 edition = "2024"
 publish = false
 
 [workspace.dependencies]
+# The shared terminal backend library (public submodule, own Cargo workspace, not a member of this one). The desktop
+# uses its types directly; only the herdr-core adapter is built, with no optional features of the library.
+dogr-shell = { path = "dogr-shell", default-features = false, features = ["herdr"] }
 # UI toolkit on the gpui-fast engine only (the default engine, upstream gpui-pre, is switched off).
 gpui-kit = { version = "0.11", default-features = false, features = ["gpui-fast", "component", "assets"] }
 # Reads the font file's own tables (ascent, descent, line gap) for the terminal cell size.
