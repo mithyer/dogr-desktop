@@ -52,10 +52,16 @@ ROOT = Path(__file__).resolve().parent.parent
 # The version the app is built and tested against, and the oldest core it can talk to.
 RECOMMENDED = ROOT / "crates/dogr-hc/distribution/core-recommended"
 MINIMUM = ROOT / "crates/dogr-hc/distribution/core-version"
-# Where the app's own wire generation is written.
-HC_RS = ROOT / "crates/dogr-hc/src/hc.rs"
-# The sources that name RPC methods.
-SOURCE_DIRS = [ROOT / "crates/dogr-hc/src", ROOT / "crates/dogr-remote/src", ROOT / "crates/dogr-app/src"]
+# Where the app's own wire generation is written (the core check; the connection itself is in the library).
+HC_RS = ROOT / "crates/dogr-hc/src/compat.rs"
+# The sources that name RPC methods: the app's crates and the library's herdr-core adapter (the checkout of the
+# `dogr-shell` submodule; a clone without it is skipped by the `is_dir` test where this list is read).
+SOURCE_DIRS = [
+    ROOT / "crates/dogr-hc/src",
+    ROOT / "crates/dogr-remote/src",
+    ROOT / "crates/dogr-app/src",
+    ROOT / "dogr-shell/src/herdr",
+]
 # Throw-away work (the upstream clone, the downloaded builds).
 WORK = Path("/tmp/dogr-core-check")
 UPSTREAM = os.environ.get("DOGR_CORE_UPSTREAM", "https://github.com/herdrdev/herdr-core.git")
@@ -481,7 +487,7 @@ def main(argv=None):
         results.append(check_methods(upstream, base, target))
         results.append(compare_texts(
             "events", "the event table is unchanged",
-            "the event table changed: check `EventLines::apply` in crates/dogr-hc/src/hc.rs still applies every event as the table says",
+            "the event table changed: check `EventLines` in dogr-shell/src/herdr/events.rs still applies every event as the table says",
             [("schema/README.md", upstream.show(base, "schema/README.md"), upstream.show(target, "schema/README.md"))],
         ))
         results.append(compare_texts(
