@@ -327,9 +327,13 @@ pub struct Hint {
     compact: bool,
     /// A second, smaller line under the text (what a click on the thing does), if any.
     note: Option<SharedString>,
-    /// What the text is, which puts a picture in front of it (a question mark for an explanation, an i for a text
-    /// shown whole); `None` for the plain text of the swap hint.
-    kind: Option<Kind>,
+    /// The asset path of the picture in front of the text (a question mark for an explanation, an i for a text shown whole,
+    /// a branch for the branch bar); `None` for the plain text of the swap hint.
+    picture: Option<&'static str>,
+    /// A smaller, dimmer text after the text, on the same line (the age in the branch bar), if any.
+    tail: Option<SharedString>,
+    /// The side of the anchor the bubble opens on (`Bottom` for a hint; the branch bar opens at the right).
+    side: Placement,
     /// The shortcut of the thing, as a last line with a keyboard picture in front, if it has one.
     shortcut: Option<SharedString>,
 }
@@ -356,7 +360,9 @@ impl Hint {
             text,
             compact: false,
             note: None,
-            kind: None,
+            picture: None,
+            tail: None,
+            side: Placement::Bottom,
             shortcut: None,
         }
     }
@@ -381,7 +387,7 @@ impl Hint {
     /// # Returns
     /// The hint, with the picture.
     pub fn with_kind(mut self, kind: Kind) -> Self {
-        self.kind = Some(kind);
+        self.picture = Some(kind.picture());
         self
     }
 
@@ -418,9 +424,43 @@ impl Hint {
             text,
             compact: true,
             note: None,
-            kind: None,
+            picture: None,
+            tail: None,
+            side: Placement::Bottom,
             shortcut: None,
         }
+    }
+
+    /// Makes the branch bar: the bubble of a card or a pane row in the compact tree, at the right of the thing, over the
+    /// terminal area. It looks like the details window (the popover's fill and edge), is one line, and takes no click.
+    ///
+    /// # Parameters
+    /// - `anchor`: the bounds of the card's header or of the row to point at.
+    /// - `palette`: the theme's colours.
+    /// - `branch`: the branch, shown with the branch picture in front; `None` when there is none.
+    /// - `age`: how long the status has lasted, shown dimmer after the branch (alone when there is no branch).
+    ///
+    /// # Returns
+    /// The hint; it opens at the right of the anchor and flips to the left when there is no room.
+    // TEST:pop_window::tests[the_branch_bar_says_the_branch_then_the_age]
+    pub fn branch(
+        anchor: Bounds<Pixels>,
+        palette: Palette,
+        branch: Option<SharedString>,
+        age: Option<SharedString>,
+    ) -> Self {
+        let mut hint = Hint::new(anchor, palette, SharedString::default());
+        hint.compact = true;
+        hint.side = Placement::Right;
+        match branch {
+            Some(branch) => {
+                hint.text = branch;
+                hint.picture = Some(crate::icons::BRANCH_PATH);
+                hint.tail = age;
+            }
+            None => hint.text = age.unwrap_or_default(),
+        }
+        hint
     }
 }
 
@@ -461,22 +501,31 @@ impl RenderOnce for Hint {
                     .gap(px(HINT_PICTURE_GAP))
                     .items_start()
                     .children(
-                        self.kind
-                            .map(|kind| hint_picture(kind.picture(), HINT_LINE, self.ink)),
+                        self.picture
+                            .map(|path| hint_picture(path, HINT_LINE, self.ink)),
                     )
                     .child(
                         div()
                             .min_w_0()
                             .line_height(rems(HINT_LINE))
                             .child(self.text),
-                    ),
+                    )
+                    .children(self.tail.map(|tail| {
+                        div()
+                            .flex_none()
+                            .ml_1()
+                            .line_height(rems(HINT_LINE))
+                            .text_xs()
+                            .text_color(self.ink.opacity(0.7))
+                            .child(tail)
+                    })),
             )
             // The line that says what a click does: smaller and dimmer than the text it belongs to, and lined up with
             // the text (not under the picture).
             .children(self.note.map(|note| {
                 div()
                     .mt_1()
-                    .pl(rems(if self.kind.is_some() {
+                    .pl(rems(if self.picture.is_some() {
                         HINT_TEXT_INDENT
                     } else {
                         0.0
@@ -506,7 +555,7 @@ impl RenderOnce for Hint {
                     )
             }));
         let positioned = Positioner::side(anchor)
-            .placement(Placement::Bottom)
+            .placement(self.side)
             .align(Align::Center)
             .offset(px(ARROW_HEIGHT))
             .margin(px(WINDOW_MARGIN))
@@ -857,9 +906,11 @@ impl PopWindow {
 mod tests {
     // Named imports, not `super::*`: the glob would bring in gpui's own `test` macro and shadow `#[test]`.
     use super::{
-        ARROW_BASE, ARROW_HEIGHT, ArrowDir, BORDER, CORNER_RADIUS, DIALOG_MARGIN, Placement, Rect,
-        arrow_offset, arrow_points_at_trigger, arrow_triangle, dialog_size, trigger_middle,
+        ARROW_BASE, ARROW_HEIGHT, ArrowDir, BORDER, CORNER_RADIUS, DIALOG_MARGIN, Hint, Placement,
+        Rect, arrow_offset, arrow_points_at_trigger, arrow_triangle, dialog_size, trigger_middle,
     };
+    use crate::palette::Palette;
+    use gpui_kit::{Bounds, SharedString};
 
     /// A panel 300 wide and 200 high whose top-left corner is at (100, 50).
     const PANEL: Rect = Rect {
@@ -1051,5 +1102,32 @@ mod tests {
                 "{dir:?}: the inner tip is still outside the panel"
             );
         }
+    }
+
+    // TEST:pop_window::tests[the_branch_bar_says_the_branch_then_the_age]
+    #[test]
+    fn the_branch_bar_says_the_branch_then_the_age() {
+        let palette = Palette::new(&dogr_theme::default_theme());
+        let say = |branch: Option<&str>, age: Option<&str>| {
+            Hint::branch(
+                Bounds::default(),
+                palette.clone(),
+                branch.map(SharedString::from),
+                age.map(SharedString::from),
+            )
+        };
+        // Both: the branch with its picture, the age after it, at the right of the anchor.
+        let both = say(Some("feat/x"), Some("5m"));
+        assert_eq!(both.text.as_ref(), "feat/x");
+        assert_eq!(both.tail.as_deref(), Some("5m"));
+        assert_eq!(both.picture, Some(crate::icons::BRANCH_PATH));
+        assert_eq!(both.side, Placement::Right);
+        // A branch alone (a card).
+        let card = say(Some("main"), None);
+        assert_eq!((card.text.as_ref(), card.tail.is_none()), ("main", true));
+        // An age without a branch: the age is the text, with no branch picture in front of it.
+        let agent = say(None, Some("<1m"));
+        assert_eq!(agent.text.as_ref(), "<1m");
+        assert_eq!((agent.picture, agent.tail.is_none()), (None, true));
     }
 }

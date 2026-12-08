@@ -18,10 +18,6 @@ use std::time::{Duration, Instant};
 /// How often the git facts are looked at (a fact is only fetched again when it is older than [`git::LIFE`]).
 const GIT_TICK: Duration = Duration::from_secs(2);
 
-/// How long a line takes to grow into place when the pointer comes onto a card or a pane row (a card's branch line, a row's
-/// second line).
-const EXPAND: Duration = Duration::from_millis(160);
-
 /// How often the window is drawn again so that the times on the pane rows (`<1m`, `5m`, `2h`) move on. Same as herdr-app's
 /// agents list (30 s): the times count whole minutes, so half a minute is the most one can be behind.
 const AGE_TICK: Duration = Duration::from_secs(30);
@@ -641,39 +637,38 @@ impl DogrApp {
             .into_any_element()
     }
 
-    /// Wraps a line that appears under the pointer so that it grows into place: its height and its opacity follow the
-    /// animation (`EXPAND`, ease-out), and the card column's gap before it grows with it, so nothing jumps when it appears.
-    /// The animation starts when the element first appears in a draw and stays at its end while the line stays; when the
-    /// line is gone and comes back, it plays again.
+    /// Offers the branch bar of a hovered card or pane row for this frame: it is kept when it is more exact than the one
+    /// offered before (a row beats its card), see `workspaces::Bar::replaces`.
     ///
     /// # Parameters
-    /// - `id`: the animation's element id; unique among what is on screen.
-    /// - `lines`: how many `text_xs` lines (one `rem` each) the line may be high at most; the height is allowed to grow to
-    ///   that and no more, and a line that is shorter is simply shown in full earlier.
-    /// - `animate`: whether to animate; `false` returns the line as it is (the fold switch is off, nothing appears under
-    ///   the pointer, so nothing grows).
-    /// - `line`: the line.
+    /// - `bar`: the bar of the hovered thing, or `None` when it has nothing to say.
+    // TEST:workspaces[the_most_exact_bar_wins]
+    pub(super) fn offer_bar(&self, bar: Option<workspaces::Bar>) {
+        if let Some(bar) = bar {
+            let mut chosen = self.bar.borrow_mut();
+            if bar.replaces(chosen.as_ref()) {
+                *chosen = Some(bar);
+            }
+        }
+    }
+
+    /// The branch bar of the thing the pointer is on in the compact tree: a bubble at the right of the card or row, over
+    /// the terminal area, with the branch picture and the branch, and for a row how long its status has lasted. It takes
+    /// no click (see `pop_window::Hint`), and nothing in the list moves for it.
     ///
     /// # Returns
-    /// The wrapped line.
-    fn expanding(id: String, lines: f32, animate: bool, line: impl IntoElement) -> AnyElement {
-        if !animate {
-            return line.into_any_element();
-        }
-        div()
-            .overflow_hidden()
-            .child(line)
-            .with_animation(
-                SharedString::from(id),
-                Animation::new(EXPAND).with_easing(ease_out_quint()),
-                move |wrap, delta| {
-                    // The column around a card's lines has a gap of a quarter of a `rem`; it comes with the line.
-                    wrap.max_h(rems(lines * delta))
-                        .mt(rems(-0.25 * (1.0 - delta)))
-                        .opacity(delta)
-                },
+    /// The bubble, or `None` when the pointer is on no card or row, or the thing is not on screen.
+    pub(super) fn branch_bar(&self) -> Option<Hint> {
+        let bar = self.bar.borrow().clone()?;
+        let anchor = *self.anchors.borrow().get(&bar.anchor)?;
+        (anchor.size.width > px(0.0)).then(|| {
+            Hint::branch(
+                anchor,
+                self.palette.clone(),
+                bar.branch.map(SharedString::from),
+                bar.age.map(SharedString::from),
             )
-            .into_any_element()
+        })
     }
 
     /// Notes that the pointer came onto or left a card or a pane row, and draws again when that changes what is known.
@@ -852,8 +847,10 @@ impl DogrApp {
     /// One workspace card: its mark and name, its git line, and its tab groups and worktrees (or, folded, one row of
     /// dots).
     ///
-    /// An open first-level card shows its branch (the full branch, with the branch picture) only while the pointer is on
-    /// the card or on a worktree box inside it (`Card::hot`); on the chosen card the line is a button for its details.
+    /// An open first-level card shows its branch (the full branch, with the branch picture) in its own line only while the
+    /// header's fold switch is off; with the switch on the pointer on the card (or on a worktree box inside it) shows the
+    /// branch in a bubble at its right instead (`DogrApp::branch_bar`, owner 2026-12-08). On the chosen card the line is a
+    /// button for its details.
     ///
     /// The name is a button (underlined while the pointer is on it): on a card that is not chosen it chooses the pane that
     /// was chosen last in the card (the most urgent pane when none was), on the chosen card it opens the details; a right click opens the details too. A folded card is
@@ -880,6 +877,10 @@ impl DogrApp {
         // A worktree is drawn inside an open card, so it is always open; a first-level card folds unless it holds the
         // chosen space.
         let open = !context.fold || holds_chosen || card.nested;
+        // With the fold switch on (the compact tree) a card and its rows have a hover state: the pointer on them shows the
+        // branch bubble and nothing in the list changes (owner, 2026-12-08). With it off there is none: every card is open
+        // and the branch lines are always there.
+        let hover_state = context.fold;
         let space = card.id.clone();
         let machine = context.machine.clone();
         // The pane that was chosen last in this card; the most urgent one when none was (or it is gone).
@@ -1065,15 +1066,11 @@ impl DogrApp {
                 .text_color(p.muted),
             );
         }
-        // The branch is shown only while the pointer is on an open card (owner, 2026-12-07), on every first-level card, the
-        // full branch (`main` too), in the place of the old git line; the pointer elsewhere, nothing.
-        // TEST:workspaces[a_card_is_hot_while_the_pointer_is_on_it_or_on_a_worktree_in_it]
-        // With the fold switch off every card is open and there is no hover state: the branch is always there.
-        let hover_state = context.fold;
-        let hot = open && (!hover_state || card.hot(&context.machine, &self.hovered));
-        // No branch line for a worktree's card, nor while the pointer is elsewhere: `None` makes the match fall through to
-        // nothing.
-        let branch = if no_subtitle || !hot {
+        // The branch line of an open first-level card (the full branch, `main` too) is there only with the fold switch off,
+        // where every card is open and nothing hides (owner, 2026-12-07); with it on, the branch is in the bubble at the
+        // right (the branch bar) while the pointer is on the card. No branch line for a worktree's card.
+        // `None` makes the match fall through to nothing.
+        let branch = if no_subtitle || hover_state || !open {
             &None
         } else {
             &card.git_branch
@@ -1090,10 +1087,7 @@ impl DogrApp {
                     page: Page::Details,
                 };
                 let click_key = branch_key.clone();
-                column = column.child(Self::expanding(
-                    format!("expand-card-{}-{}", context.machine, card.id),
-                    2.0,
-                    hover_state,
+                column = column.child(
                     h_flex()
                         .id(SharedString::from(format!("card-branch-{}", card.id)))
                         .gap_1()
@@ -1118,14 +1112,11 @@ impl DogrApp {
                             .text_color(p.muted)
                             .link(),
                         ),
-                ));
+                );
             }
             // Another card the pointer is on shows its branch the same way, as plain text: a click on it is a click on the card.
             (Some(branch), false) => {
-                column = column.child(Self::expanding(
-                    format!("expand-card-{}-{}", context.machine, card.id),
-                    2.0,
-                    hover_state,
+                column = column.child(
                     h_flex()
                         .gap_1()
                         .items_start()
@@ -1142,7 +1133,7 @@ impl DogrApp {
                             .text_xs()
                             .text_color(p.muted),
                         ),
-                ));
+                );
             }
             _ => {}
         }
@@ -1228,8 +1219,23 @@ impl DogrApp {
                 &[p.chrome, if card.nested { p.raised } else { p.popover }],
             ));
         }
-        // The pointer's presence is kept in the app (`DogrApp::hovered`), because it decides the card's height.
+        // The pointer's presence is kept in the app (`DogrApp::hovered`); the card under it offers its branch bar, pointing
+        // at its header (a worktree's card ranks before the card around it, a row before both).
+        // TEST:workspaces[the_most_exact_bar_wins]
         let hover_key = workspaces::card_hover_key(&context.machine, &card.id);
+        if hover_state && open && self.hovered.contains(&hover_key) {
+            let rank = if card.nested {
+                workspaces::BAR_WORKTREE
+            } else {
+                workspaces::BAR_CARD
+            };
+            self.offer_bar(workspaces::Bar::new(
+                rank,
+                format!("card-title:{}:{}", context.machine, card.id),
+                card.git_branch.as_deref().unwrap_or_default(),
+                None,
+            ));
+        }
         let outer = v_flex()
             .id(SharedString::from(format!("card-{}", card.id)))
             .group(card_group)
@@ -1240,7 +1246,7 @@ impl DogrApp {
             .child(column)
             .children(tag.map(|machine| self.corner_tag(machine, cx)));
         // Only the open card of a folded list has a hover state (see `hover_state` above).
-        let outer = if hover_state {
+        let outer = if hover_state && open {
             outer.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 this.set_hover(hover_key.clone(), *hovered, cx);
             }))
@@ -1308,8 +1314,10 @@ impl DogrApp {
     /// One pane's row, in two lines: the program's picture, the title and the status dot (at the right end); then the
     /// second line (from under the picture) and how long ago the status changed (at the right end, under the dot).
     ///
-    /// A row inside a card (`mark` is `None`) shows the second line only while the pointer is on it and is one line high
-    /// otherwise (`DogrApp::hovered`, owner 2026-12-07); a row of the urgency list always has both lines.
+    /// A row inside a card (`mark` is `None`) has its second line (branch icon, branch, age) only while the fold switch
+    /// is off (`full`); with the switch on the row stays one line high and the pointer on it shows the branch and the age
+    /// in a bubble at its right instead (`DogrApp::branch_bar`, owner 2026-12-08). A row of the urgency list always has
+    /// both lines.
     ///
     /// # Parameters
     /// - `row`: the pane.
@@ -1317,8 +1325,9 @@ impl DogrApp {
     /// - `second`: the text of the second line.
     /// - `tag`: the machine of the row in the merged list of a group; `None` otherwise. The machine's round mark then sits
     ///   at the left above the workspace's square mark, and the rest of the row is to their right.
-    /// - `full`: whether a row inside a card shows its second line always, without waiting for the pointer (the header's
-    ///   fold switch is off: every card is open and nothing is hidden); the rows of the urgency list always do.
+    /// - `full`: whether a row inside a card shows its second line (the header's fold switch is off: every card is open
+    ///   and nothing is hidden); the rows of the urgency list always do. With `false` the line is left out and the
+    ///   hovered row offers the bubble instead.
     /// - `cx`: the view context (the click handlers).
     pub(super) fn pane_row(
         &self,
@@ -1360,16 +1369,13 @@ impl DogrApp {
                     .into_any_element(),
             }
         });
-        // A row inside a card has its second line and its age only while the pointer is on it (owner, 2026-12-07), and is
-        // one line high otherwise; a row of the urgency list (it has marks) always has both, and so has every row while the
-        // fold switch is off (`full`: no hover state then, the lines are drawn from the start and do not animate).
-        // TEST:workspaces[a_card_is_hot_while_the_pointer_is_on_it_or_on_a_worktree_in_it]
+        // A row inside a card has its second line only while the fold switch is off (`full`); with the switch on it is one
+        // line high and the pointer on it shows a bubble at its right (owner, 2026-12-08). A row of the urgency list (it has
+        // marks) always has both lines.
+        // TEST:workspaces[hover_names_tell_cards_and_rows_apart, the_most_exact_bar_wins]
         let in_card = marks.is_none();
         let hover_state = in_card && !full;
-        let hot = !hover_state
-            || self
-                .hovered
-                .contains(&workspaces::row_hover_key(&row.address));
+        let hot = !hover_state;
         // Two lines. The first: the program's picture, the title, and the status dot at the right end (only an agent
         // has a status; a plain shell row has no dot). The second: the text starts under the picture and the time
         // sits at the right end, under the dot.
@@ -1405,41 +1411,43 @@ impl DogrApp {
                 })),
         );
         if hot {
-            let line = h_flex()
-                .gap_2()
-                .items_center()
-                .child(
-                    self.clipped(
-                        cx,
-                        format!("pane-second:{}", row.address),
-                        second,
-                        1,
-                        Some(t("desktop.hint.openPane")),
+            // The branch of a row inside a card has its picture in front (owner, 2026-12-08); the "~" of a folder that is
+            // not a repository and a blank text have none. The urgency list keeps its plain text.
+            let picture =
+                in_card && !second.trim().is_empty() && second.trim() != workspaces::NO_BRANCH;
+            let line =
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .items_center()
+                            .children(picture.then(|| {
+                                div().flex_none().child(branch_icon(self.ui(11.0), p.muted))
+                            }))
+                            .child(
+                                self.clipped(
+                                    cx,
+                                    format!("pane-second:{}", row.address),
+                                    second,
+                                    1,
+                                    Some(t("desktop.hint.openPane")),
+                                )
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(p.muted),
+                            ),
                     )
-                    .flex_1()
-                    .text_xs()
-                    .text_color(p.muted),
-                )
-                .children(
-                    row.age
-                        .clone()
-                        .map(|age| div().flex_none().text_xs().text_color(p.dim).child(age)),
-                );
-            text = text.child(if hover_state {
-                // The line grows out of the row (it is one `rem` high: the line height of `text_xs`) and fades in while it
-                // does; the animation starts when the line appears, that is when the pointer comes onto the row.
-                div()
-                    .overflow_hidden()
-                    .child(line)
-                    .with_animation(
-                        SharedString::from(format!("expand-row-{}", row.address)),
-                        Animation::new(EXPAND).with_easing(ease_out_quint()),
-                        |wrap, delta| wrap.h(rems(delta)).opacity(delta),
-                    )
-                    .into_any_element()
-            } else {
-                line.into_any_element()
-            });
+                    .children(
+                        row.age
+                            .clone()
+                            .map(|age| div().flex_none().text_xs().text_color(p.dim).child(age)),
+                    );
+            text = text.child(line);
         }
         let row_box = h_flex()
             .id(SharedString::from(format!("pane-{}", row.address)))
@@ -1465,9 +1473,18 @@ impl DogrApp {
                 }),
             )
             .child(self.track(row_key));
-        // A row inside a card tells the app when the pointer is on it, because that decides its height.
+        // With the fold switch on, a row inside a card tells the app when the pointer is on it: the app then shows the
+        // bubble with the row's branch and age at its right (`offer_bar`, `branch_bar`).
         let row_box = if hover_state {
             let hover_key = workspaces::row_hover_key(&row.address);
+            if self.hovered.contains(&hover_key) {
+                self.offer_bar(workspaces::Bar::new(
+                    workspaces::BAR_ROW,
+                    format!("pane-row:{}", row.address),
+                    &row.branch,
+                    row.age.clone(),
+                ));
+            }
             row_box.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 this.set_hover(hover_key.clone(), *hovered, cx);
             }))

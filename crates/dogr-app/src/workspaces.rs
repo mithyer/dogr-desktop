@@ -141,7 +141,7 @@ pub struct Card {
 /// # Parameters
 /// - `machine`: the machine's key.
 /// - `card`: the card's space id.
-// TEST:workspaces[a_card_is_hot_while_the_pointer_is_on_it_or_on_a_worktree_in_it]
+// TEST:workspaces[hover_names_tell_cards_and_rows_apart]
 pub fn card_hover_key(machine: &str, card: &str) -> String {
     format!("card:{machine}:{card}")
 }
@@ -150,31 +150,77 @@ pub fn card_hover_key(machine: &str, card: &str) -> String {
 ///
 /// # Parameters
 /// - `address`: the pane's address.
-// TEST:workspaces[a_card_is_hot_while_the_pointer_is_on_it_or_on_a_worktree_in_it]
+// TEST:workspaces[hover_names_tell_cards_and_rows_apart]
 pub fn row_hover_key(address: &str) -> String {
     format!("row:{address}")
 }
 
-impl Card {
-    /// Whether the pointer is on this card, a worktree box inside it included (owner, 2026-12-07: a first-level card shows
-    /// its branch only then). A worktree box blocks the pointer from the card around it, so the card itself is no longer
-    /// hovered while the pointer is on the box; the box counts for it.
+/// The rank of the bar of a pane row: the most exact thing the pointer can be on.
+pub const BAR_ROW: u8 = 0;
+
+/// The rank of the bar of a worktree's card.
+pub const BAR_WORKTREE: u8 = 1;
+
+/// The rank of the bar of a first-level card.
+pub const BAR_CARD: u8 = 2;
+
+/// What the branch bar says while the pointer is on a card or a pane row of the compact tree (owner, 2026-12-07): a bubble
+/// at the right of the thing, over the terminal area, with the branch picture, the branch and, for a row, how long the
+/// status has lasted. Nothing in the list grows under the pointer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bar {
+    /// How exact the thing is (`BAR_ROW`, `BAR_WORKTREE`, `BAR_CARD`): when the pointer is on a row it is also on its card,
+    /// and the lowest rank wins.
+    pub rank: u8,
+    /// The name of the place the bubble points at (see `DogrApp::track`).
+    pub anchor: String,
+    /// The branch, `None` when the folder has none.
+    pub branch: Option<String>,
+    /// How long the status has lasted (`5m`); `None` for a card and for a pane that is no agent.
+    pub age: Option<String>,
+}
+
+impl Bar {
+    /// Makes the bar of a thing under the pointer.
     ///
     /// # Parameters
-    /// - `machine`: the card's machine key.
-    /// - `hovered`: what the pointer is on (`DogrApp::hovered`).
+    /// - `rank`: `BAR_ROW`, `BAR_WORKTREE` or `BAR_CARD`.
+    /// - `anchor`: the name of the place the bubble points at.
+    /// - `branch`: the branch as the thing has it (`NO_BRANCH` and a blank text mean none).
+    /// - `age`: the age text of a row, if it has one.
     ///
     /// # Returns
-    /// Whether the card or one of its worktrees is hovered.
-    // TEST:workspaces[a_card_is_hot_while_the_pointer_is_on_it_or_on_a_worktree_in_it]
-    pub fn hot(&self, machine: &str, hovered: &HashSet<String>) -> bool {
-        hovered.contains(&card_hover_key(machine, &self.id))
-            || self.children.iter().any(|child| match child {
-                Child::Worktree(kid) => hovered.contains(&card_hover_key(machine, &kid.id)),
-                Child::Tab(_) => false,
-            })
+    /// The bar; `None` when there is neither a branch nor an age to say.
+    // TEST:workspaces[a_bar_needs_a_branch_or_an_age, the_most_exact_bar_wins]
+    pub fn new(rank: u8, anchor: String, branch: &str, age: Option<String>) -> Option<Bar> {
+        let branch = Some(branch.trim())
+            .filter(|b| !b.is_empty() && *b != NO_BRANCH)
+            .map(str::to_owned);
+        if branch.is_none() && age.is_none() {
+            return None;
+        }
+        Some(Bar {
+            rank,
+            anchor,
+            branch,
+            age,
+        })
     }
 
+    /// Whether this bar should replace the one that is already chosen.
+    ///
+    /// # Parameters
+    /// - `chosen`: the bar chosen so far, if any.
+    ///
+    /// # Returns
+    /// `true` when there is none yet or when this one is more exact (a lower rank); an equal rank keeps the first.
+    // TEST:workspaces[the_most_exact_bar_wins]
+    pub fn replaces(&self, chosen: Option<&Bar>) -> bool {
+        chosen.is_none_or(|c| self.rank < c.rank)
+    }
+}
+
+impl Card {
     /// Every pane row of the card, its worktrees' rows included, in the order they are drawn.
     pub fn rows(&self) -> Vec<&PaneRow> {
         self.children.iter().flat_map(Child::rows).collect()
@@ -1035,10 +1081,10 @@ mod tests {
     use dogr_hc::world::{AgentStatus, MachineWorld, Pane, SHELL_AGENT, Space, Tab};
 
     use super::{
-        Card, Child, Inputs, PaneRow, addresses, after_close, age_text, agent_title, branch_line,
-        build, card_hover_key, cards_holding, exact_age_text, first_pane, folder_tail, git_branch,
-        git_line, initial, program_name, row_hover_key, row_title, space_count, tab_key, urgent,
-        worktree_key,
+        BAR_CARD, BAR_ROW, BAR_WORKTREE, Bar, Card, Child, Inputs, NO_BRANCH, PaneRow, addresses,
+        after_close, age_text, agent_title, branch_line, build, card_hover_key, cards_holding,
+        exact_age_text, first_pane, folder_tail, git_branch, git_line, initial, program_name,
+        row_hover_key, row_title, space_count, tab_key, urgent, worktree_key,
     };
     use crate::agent_dots::Level;
     use crate::store::Store;
@@ -1407,33 +1453,51 @@ mod tests {
     }
 
     #[test]
-    fn a_card_is_hot_while_the_pointer_is_on_it_or_on_a_worktree_in_it() {
-        let m = machine(vec![
-            space(
-                "repo",
-                "/w/repo",
-                vec![pane("t1", "pi", AgentStatus::Idle, "/w/repo")],
-            ),
-            space(
-                "fix",
-                "/w/fix",
-                vec![pane("t3", "pi", AgentStatus::Idle, "/w/fix")],
-            ),
-        ]);
-        let cards = cards_of(&m, &repo_git, false);
-        let mut hovered: HashSet<String> = HashSet::new();
-        assert!(!cards[0].hot("here", &hovered));
-        // The card itself.
-        hovered.insert(card_hover_key("here", "repo"));
-        assert!(cards[0].hot("here", &hovered));
-        // Another machine's card of the same id does not count.
-        assert!(!cards[0].hot("there", &hovered));
-        // The worktree box blocks the pointer from the card, which still counts as hovered.
-        hovered.clear();
-        hovered.insert(card_hover_key("here", "fix"));
-        assert!(cards[0].hot("here", &hovered));
-        // A pane row has its own name.
+    fn hover_names_tell_cards_and_rows_apart() {
+        // Another machine's card of the same id, and a row with the same text, are other things.
+        assert_ne!(
+            card_hover_key("here", "repo"),
+            card_hover_key("there", "repo")
+        );
         assert_ne!(row_hover_key("t1"), card_hover_key("here", "t1"));
+    }
+
+    #[test]
+    fn a_bar_needs_a_branch_or_an_age() {
+        let key = || "anchor".to_owned();
+        // A branch alone (a card), an age alone (an agent in a folder without git), both (a row).
+        let card = Bar::new(BAR_CARD, key(), "main", None).unwrap();
+        assert_eq!(
+            (card.branch.as_deref(), card.age.as_deref()),
+            (Some("main"), None)
+        );
+        let agent = Bar::new(BAR_ROW, key(), NO_BRANCH, Some("5m".into())).unwrap();
+        assert_eq!(
+            (agent.branch.as_deref(), agent.age.as_deref()),
+            (None, Some("5m"))
+        );
+        let row = Bar::new(BAR_ROW, key(), " feat/x ", Some("<1m".into())).unwrap();
+        assert_eq!(
+            (row.branch.as_deref(), row.age.as_deref()),
+            (Some("feat/x"), Some("<1m"))
+        );
+        // Nothing to say: no bar (a plain shell in a folder without git).
+        assert_eq!(Bar::new(BAR_ROW, key(), NO_BRANCH, None), None);
+        assert_eq!(Bar::new(BAR_CARD, key(), "  ", None), None);
+    }
+
+    #[test]
+    fn the_most_exact_bar_wins() {
+        let bar = |rank| Bar::new(rank, format!("a{rank}"), "main", None).unwrap();
+        // The first one drawn is chosen when nothing is chosen yet.
+        assert!(bar(BAR_CARD).replaces(None));
+        // A row beats the worktree card and the card it is in, a worktree card beats its main card.
+        assert!(bar(BAR_ROW).replaces(Some(&bar(BAR_WORKTREE))));
+        assert!(bar(BAR_ROW).replaces(Some(&bar(BAR_CARD))));
+        assert!(bar(BAR_WORKTREE).replaces(Some(&bar(BAR_CARD))));
+        // The other way round, and an equal rank, keep what is chosen.
+        assert!(!bar(BAR_CARD).replaces(Some(&bar(BAR_ROW))));
+        assert!(!bar(BAR_ROW).replaces(Some(&bar(BAR_ROW))));
     }
 
     #[test]
