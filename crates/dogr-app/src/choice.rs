@@ -54,6 +54,24 @@ impl ChoiceMemory {
         self.wanted.as_ref()
     }
 
+    /// Takes the keys the saved file's choice got when its old machine names were resolved to machines of the world
+    /// ([`crate::store::Store::resolve_legacy`]). The memory was made at the start from the choice as the file had it
+    /// then, so without this the choice would keep waiting for a machine key that no world has.
+    ///
+    /// Only a choice that still waits is replaced: after the person chose something, or after the choice came back or
+    /// was given up, the file's choice is not what the window wants any more.
+    ///
+    /// # Parameters
+    /// - `kept`: the choice the file holds now.
+    // TEST:choice::tests[a_waiting_choice_takes_the_keys_the_file_got]
+    pub fn rekey(&mut self, kept: Option<&Remembered>) {
+        if self.wanted.is_some()
+            && let Some(kept) = kept
+        {
+            self.wanted = Some(kept.clone());
+        }
+    }
+
     /// Looks at the selection before the app changes it by itself (once per frame, and at the start of a new world).
     ///
     /// # Parameters
@@ -214,6 +232,26 @@ mod tests {
             memory.restored(Restored::Gone, t0, &first),
             Some(first.remembered())
         );
+        assert!(memory.wanted().is_none());
+    }
+
+    #[test]
+    fn a_waiting_choice_takes_the_keys_the_file_got() {
+        let t0 = Instant::now();
+        // The choice as the old file had it; the world then resolved the machine, and the file holds the new keys.
+        let mut memory = ChoiceMemory::new(Some(kept("legacy|box", "w1", "legacy|box|t3")), t0);
+        let resolved = kept("local-core|m-box", "w1", "local-core|m-box|t3");
+        memory.rekey(Some(&resolved));
+        assert_eq!(memory.wanted(), Some(&resolved));
+        // Nothing in the file: the waiting choice stays as it is.
+        memory.rekey(None);
+        assert_eq!(memory.wanted(), Some(&resolved));
+        // A choice that is not waiting any more (it came back) is not brought back by a later change of the file.
+        assert_eq!(
+            memory.restored(Restored::Done, t0, &on("local-core|m-box", "w1", "x")),
+            None
+        );
+        memory.rekey(Some(&kept("local-core|m-other", "w2", "p")));
         assert!(memory.wanted().is_none());
     }
 

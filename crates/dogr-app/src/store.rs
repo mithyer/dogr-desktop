@@ -24,7 +24,20 @@ use std::path::{Path, PathBuf};
 pub const FILE: &str = "workspace.json";
 
 /// The format version this build writes; a file with a larger one was written by a newer build and is kept aside.
-pub const VERSION: u32 = 1;
+/// Format 2 names machines and panes by the library's ids ([`crate::identity`]); format 1 ([`legacy::FROM`]) named them by
+/// text and is upgraded when it is read ([`legacy::upgrade`]).
+pub const VERSION: u32 = 2;
+
+/// The file name that the file of format 1 is kept under, once, when it is upgraded (the way back; see "Rollback" in
+/// `docs/dogr-shell-integration.md`).
+pub const V1_COPY: &str = "workspace.v1.json";
+
+/// Just the format number of a saved file, read before the rest so that the right reader is chosen.
+#[derive(Deserialize)]
+struct Probe {
+    /// The format version, first in the file.
+    version: u32,
+}
 
 /// The time now in unix seconds (0 when the clock is before 1970), the `now` that the store's functions take.
 pub fn now_secs() -> u64 {
@@ -347,7 +360,7 @@ impl Store {
     /// # Returns
     /// The store, and a problem text when the file could not be read or parsed or was written by a newer build (it is
     /// then copied to `workspace.json.broken` and the store starts empty).
-    // TEST:store::tests[a_missing_file_gives_an_empty_store, a_broken_file_is_kept_and_an_empty_store_is_used, a_newer_file_is_kept_aside, old_entries_are_deleted_when_the_file_is_read]
+    // TEST:store::tests[a_missing_file_gives_an_empty_store, a_broken_file_is_kept_and_an_empty_store_is_used, a_newer_file_is_kept_aside, old_entries_are_deleted_when_the_file_is_read, a_file_of_format_1_is_upgraded_and_the_old_one_is_kept, the_old_copy_is_kept_once]
     pub fn load(dir: Option<&Path>, now: u64) -> Loaded {
         let Some(dir) = dir else {
             return Loaded {
@@ -366,24 +379,49 @@ impl Store {
             }
             Err(e) => return Self::broken(dir, format!("cannot read the file ({e})")),
         };
-        match serde_json::from_str::<Data>(&text) {
-            Ok(data) if data.version > VERSION => Self::broken(
+        // The format number first: a file of the old format is read as the old shape and upgraded, a newer one is left
+        // alone, the rest is read as it is.
+        let version = match serde_json::from_str::<Probe>(&text) {
+            Ok(probe) => probe.version,
+            Err(e) => return Self::broken(dir, e.to_string()),
+        };
+        if version > VERSION {
+            return Self::broken(
                 dir,
-                format!("written by a newer version (format {})", data.version),
-            ),
-            Ok(data) => {
-                let mut store = Store {
-                    data,
-                    dir: Some(dir.to_owned()),
-                    ..Self::default()
-                };
-                store.gc(now);
-                Loaded {
-                    store,
-                    problem: None,
-                }
+                format!("written by a newer version (format {version})"),
+            );
+        }
+        let (data, upgraded) = if version == legacy::FROM {
+            match serde_json::from_str::<legacy::V1>(&text) {
+                Ok(old) => (legacy::upgrade(old), true),
+                Err(e) => return Self::broken(dir, e.to_string()),
             }
-            Err(e) => Self::broken(dir, e.to_string()),
+        } else {
+            match serde_json::from_str::<Data>(&text) {
+                Ok(data) => (data, false),
+                Err(e) => return Self::broken(dir, e.to_string()),
+            }
+        };
+        if upgraded {
+            // The file of format 1 is kept once beside the new one, so that a build from before the migration can still
+            // read it. An existing copy is never replaced (the first one is the one before any upgrade), and a failed copy
+            // does not stop the upgrade: the data is in memory either way.
+            let copy = dir.join(V1_COPY);
+            if !copy.exists() {
+                let _ = std::fs::copy(&path, &copy);
+            }
+        }
+        let mut store = Store {
+            data,
+            dir: Some(dir.to_owned()),
+            // The upgraded content has to be written in the new format at the next flush.
+            dirty: upgraded,
+            ..Self::default()
+        };
+        store.gc(now);
+        Loaded {
+            store,
+            problem: None,
         }
     }
 
@@ -1450,8 +1488,8 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::{
-        ALIAS_LIMIT, CLOSED_KEEP, FILE, LIFE_SECONDS, Mode, SplitDir, SplitNode, Store, VERSION,
-        ordered, splits_key,
+        ALIAS_LIMIT, CLOSED_KEEP, FILE, LIFE_SECONDS, Mode, SplitDir, SplitNode, Store, V1_COPY,
+        VERSION, ordered, splits_key,
     };
     use crate::model::Remembered;
     use crate::testing as t;
@@ -1729,7 +1767,7 @@ mod tests {
         // The file starts with the version and leaves no temporary file behind.
         let text = std::fs::read_to_string(dir.0.join(FILE)).unwrap();
         assert!(
-            text.trim_start().starts_with("{\n  \"version\": 1"),
+            text.trim_start().starts_with("{\n  \"version\": 2"),
             "{text}"
         );
         let leftovers: Vec<_> = std::fs::read_dir(&dir.0)
@@ -1792,13 +1830,75 @@ mod tests {
         let dir = Scratch::new("tolerant");
         std::fs::write(
             dir.0.join(FILE),
-            r#"{"version": 1, "future": true, "machines": {"box": {"alias": "B", "extra": 1}}}"#,
+            r#"{"version": 2, "future": true, "machines": {"box": {"alias": "B", "extra": 1}}}"#,
         )
         .unwrap();
         let loaded = Store::load(Some(&dir.0), 1000);
         assert!(loaded.problem.is_none());
         assert_eq!(loaded.store.machine_alias("box"), Some("B"));
         assert_eq!(loaded.store.mode("box"), Mode::Tree);
+        // A file of the current format is not upgraded, so nothing is copied and nothing is waiting to be written.
+        assert!(!dir.0.join(V1_COPY).exists());
+        assert!(!loaded.store.is_dirty());
+    }
+
+    /// A saved file of format 1, as the old build wrote it: this computer (`""`) and a machine added as `box`.
+    const FORMAT_1: &str = r#"{"version": 1, "machines": {"": {"alias": "Home", "spaces": {"sp-1": {"last_pane": "t7"}}}, "box": {"alias": "Box"}}, "panes": {"t7": {"alias": "seven"}}, "last": {"machine": "", "space": "sp-1", "pane": "t7"}}"#;
+
+    #[test]
+    fn a_file_of_format_1_is_upgraded_and_the_old_one_is_kept() {
+        let dir = Scratch::new("format1");
+        std::fs::write(dir.0.join(FILE), FORMAT_1).unwrap();
+        let loaded = Store::load(Some(&dir.0), 1000);
+        assert!(loaded.problem.is_none());
+        let store = loaded.store;
+        // The new format number, every key marked as not resolved yet, nothing lost.
+        assert_eq!(store.data().version, VERSION);
+        assert_eq!(store.machine_alias(""), None);
+        assert_eq!(
+            store.machine_alias(&crate::identity::legacy_machine_key("")),
+            Some("Home")
+        );
+        assert_eq!(
+            store.machine_alias(&crate::identity::legacy_machine_key("box")),
+            Some("Box")
+        );
+        assert_eq!(
+            store.data().last.as_ref().and_then(|l| l.machine.clone()),
+            Some(crate::identity::legacy_machine_key(""))
+        );
+        // To be written in the new format at the next flush; the old file is beside it, byte for byte.
+        assert!(store.is_dirty());
+        assert_eq!(
+            std::fs::read_to_string(dir.0.join(V1_COPY)).unwrap(),
+            FORMAT_1
+        );
+    }
+
+    #[test]
+    fn the_old_copy_is_kept_once() {
+        let dir = Scratch::new("format1-once");
+        std::fs::write(dir.0.join(FILE), FORMAT_1).unwrap();
+        let mut store = Store::load(Some(&dir.0), 1000).store;
+        store.flush().unwrap();
+        // The file now holds format 2; a second read does not upgrade again and does not touch the copy.
+        let written = std::fs::read_to_string(dir.0.join(FILE)).unwrap();
+        assert!(written.contains("\"version\": 2"));
+        let again = Store::load(Some(&dir.0), 1000);
+        assert!(again.problem.is_none());
+        assert!(!again.store.is_dirty());
+        assert_eq!(
+            std::fs::read_to_string(dir.0.join(V1_COPY)).unwrap(),
+            FORMAT_1
+        );
+        // A format 1 file that appears later (a build from before the migration wrote it) does not replace the first
+        // copy: that one is the state before any upgrade.
+        std::fs::write(dir.0.join(FILE), FORMAT_1.replace("Home", "Home2")).unwrap();
+        let _ = Store::load(Some(&dir.0), 1000);
+        assert_eq!(
+            std::fs::read_to_string(dir.0.join(V1_COPY)).unwrap(),
+            FORMAT_1
+        );
     }
 
     #[test]

@@ -811,6 +811,17 @@ impl DogrApp {
     fn apply_world(&mut self, world: World, cx: &mut Context<Self>) {
         // The core's own world, kept to lay it out again when only the layout documents change.
         self.core_world = world.clone();
+        // Names of the old file format (format 1 named machines by text) become the machines of this world, before
+        // anything is written under the keys of the world. A machine that is not in this world yet stays marked and is
+        // tried again with the next one (see `store/legacy.rs`). The remembered choice moves with them, so the memory
+        // that waits for it takes the new keys too.
+        if self
+            .store
+            .resolve_legacy(&store::legacy::resolver(&world.machines))
+        {
+            self.choices.rekey(self.store.choice());
+            self.flush_store();
+        }
         self.store
             .receive_layouts(&world, &self.documents, store::now_secs());
         // A main card that holds only worktrees has no terminal, so the core does not list it: it is put back first,
