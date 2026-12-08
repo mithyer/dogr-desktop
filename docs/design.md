@@ -110,8 +110,11 @@ window itself runs on the library since 2026-12-08 (milestone M2e, below; the pl
 that follows it. The separate 0.2.6 publication keeps its immutable `fc4cfe889f4a35b780368322f0a8d9cb0a865a7a` source and
 is unaffected. Validation uses this clone's external target under `/Volumes/Disk480/dogr-desktop/targets/`; the old internal
 `target/` is neither moved nor deleted. No Rex adapter exists yet; the first Rex
-check is a local attachment with snapshot restore, live output, input, and resize alongside Rex's own window. No Rex
-server was run so far. The protocol research is in `rex-research.md` of the parent repository.
+check is a local attachment with snapshot restore, live output, input, and resize alongside Rex's own window. A scratch
+Rex Server 1.0.1 (API revision 31) was run on 2026-12-08 in isolation, with nothing installed; what it showed is in
+`dogr-shell/docs/rex-live-research.md` (two real snapshots restore with libghostty-vt 1.0.2; Rex has no binary-safe input;
+the server answers terminal queries itself; the stable machine identity is `host_id`). The protocol research is in
+`rex-research.md` of the parent repository.
 
 To work on the library, run `git submodule update --init -- dogr-shell` if it is not checked out, then run Cargo
 inside `dogr-shell/`. Reverting this registration in the desktop repository does not remove the public repository
