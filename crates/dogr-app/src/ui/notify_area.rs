@@ -39,6 +39,30 @@ fn title_of(kind: Kind, agent: &str) -> SharedString {
     tf(key, &[&program_name(agent)])
 }
 
+/// The agent panes of the machines, each with its key and what its program says it does.
+///
+/// The key is the pane's full key ([`PaneView::key`]: connection, machine and terminal), NOT the terminal's own address
+/// (`t7`): addresses repeat from machine to machine, and the chosen pane, a message's tag and the lookup of a message's
+/// pane are all keys, so the tracker must be given keys too.
+///
+/// # Parameters
+/// - `machines`: the machines of the world.
+///
+/// # Returns
+/// One `(pane key, status)` pair for every pane that runs an agent (a plain shell is left out).
+// TEST:notify_area[the_tracker_is_given_the_panes_keys]
+fn agent_panes(machines: &[Machine]) -> Vec<(String, AgentStatus)> {
+    machines
+        .iter()
+        .flat_map(|m| m.workspaces.iter())
+        .flat_map(WorkspaceView::panes)
+        .filter_map(|p| {
+            let facts = p.facts();
+            (facts.agent != SHELL_AGENT).then(|| (p.key(), facts.status))
+        })
+        .collect()
+}
+
 impl DogrApp {
     /// Starts the clock of the notifications. It runs for as long as the window lives, whether or not the person has
     /// switched notifications on (the rules decide; the memory of what each pane did must not have gaps).
@@ -108,19 +132,13 @@ impl DogrApp {
         } else {
             None
         };
-        let panes: Vec<Seen<'_>> = self
-            .model
-            .world
-            .machines
+        // The keys are built here and lent to the tracker, which keeps them as text (see `agent_panes`).
+        let agents = agent_panes(&self.model.world.machines);
+        let panes: Vec<Seen<'_>> = agents
             .iter()
-            .flat_map(|m| m.workspaces.iter())
-            .flat_map(WorkspaceView::panes)
-            .filter_map(|p| {
-                let facts = p.facts();
-                (facts.agent != SHELL_AGENT).then_some(Seen {
-                    address: facts.address,
-                    status: facts.status,
-                })
+            .map(|(key, status)| Seen {
+                address: key,
+                status: *status,
             })
             .collect();
         let outcome = self.tracker.update(
@@ -131,6 +149,7 @@ impl DogrApp {
             looking.as_deref(),
         );
         drop(panes);
+        drop(agents);
         for address in &outcome.cleared {
             cx.dismiss_system_notification(address).detach();
         }
@@ -172,7 +191,10 @@ impl DogrApp {
 #[cfg(test)]
 mod tests {
     // Explicit imports: `use super::*` would pull in the toolkit's `test` attribute and break `#[test]`.
-    use super::{Kind, title_of};
+    use super::{Kind, agent_panes, title_of};
+    use crate::testing as t;
+    use crate::world_view::{MachineView, PaneView, WorkspaceView};
+    use dogr_hc::facts::AgentStatus;
 
     /// The title names the program with its proper name and the kind of message picks the wording.
     // TEST:notify_area[the_title_names_the_program]
@@ -183,5 +205,59 @@ mod tests {
         assert_eq!(title_of(Kind::Done, "pi"), "Pi is done");
         // An agent that has no entry in the program table is named by its key.
         assert_eq!(title_of(Kind::Done, "nosuch"), "nosuch is done");
+    }
+
+    /// The tracker is given the panes' full keys: the same terminal number on two machines is two panes, a plain shell is
+    /// left out, and every key finds its pane again the way a message's posting and a click on it do.
+    // TEST:notify_area[the_tracker_is_given_the_panes_keys]
+    #[test]
+    fn the_tracker_is_given_the_panes_keys() {
+        let machines = vec![
+            t::machine(
+                "this",
+                vec![t::space(
+                    "sp1",
+                    "/work",
+                    vec![t::tab(
+                        "tb1",
+                        vec![
+                            t::pane("this", "t7", "pi", AgentStatus::Blocked, "/work"),
+                            t::pane("this", "t8", "shell", AgentStatus::Unknown, "/work"),
+                        ],
+                    )],
+                )],
+            ),
+            t::machine_on(
+                "box",
+                vec![t::space(
+                    "sp1",
+                    "/srv",
+                    vec![t::tab(
+                        "tb1",
+                        vec![t::pane("box", "t7", "pi", AgentStatus::Done, "/srv")],
+                    )],
+                )],
+            ),
+        ];
+        let seen = agent_panes(&machines);
+        assert_eq!(
+            seen,
+            vec![
+                (t::pane_key("this", "t7"), AgentStatus::Blocked),
+                (t::pane_key("box", "t7"), AgentStatus::Done),
+            ]
+        );
+        for (key, _) in &seen {
+            // The lookup of `post` and of a click on a message.
+            let found = machines
+                .iter()
+                .flat_map(|m| m.workspaces.iter())
+                .flat_map(WorkspaceView::panes)
+                .filter(|p| p.key_is(key))
+                .count();
+            assert_eq!(found, 1, "{key} must name exactly one pane");
+        }
+        // `MachineView` is used by the builders' machines above.
+        assert!(machines[0].is_this_computer());
     }
 }
