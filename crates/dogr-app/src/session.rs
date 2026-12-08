@@ -12,7 +12,7 @@
 //! This module has no GPUI code, so the rules that do not need a window (labels of a new space, the shell to start) are
 //! unit tested here.
 // TEST:session::tests (this file)
-use dogr_hc::hc::{Mismatch, check};
+use dogr_hc::compat::{Mismatch, check};
 use dogr_hc::scratch::IsolatedSession;
 use dogr_hc::update::{self, Reply};
 use dogr_hc::watch::{Watch, watch};

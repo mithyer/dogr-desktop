@@ -1,3 +1,8 @@
+# A machine's own settings, written by tools/install-external-target.py and ignored by Git: where this clone's
+# `target/` lives (the external build disk) and the compiler cache. A clone without the file builds into its own
+# `target/` as before, so other machines and CI are not affected.
+include = [{ path = "local.toml", optional = true }]
+
 # The Zig that builds libghostty (crates/ghostty-sys) lives in this clone: tools/install-zig.sh installs it into tools/zig.
 # `relative = true` makes the path relative to this folder's parent, and `force = false` lets a ZIG set in the shell win.
 [env]

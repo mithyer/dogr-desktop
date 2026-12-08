@@ -159,6 +159,25 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(host.read_text(encoding="utf-8"), "keep")
         self.assertNotEqual(self.package("--target", "x86_64-unknown-linux-gnu").returncode, 0)
 
+    # TEST:tools/package-macos.sh[target_dir]
+    def test_moved_target_folder_is_found(self):
+        """With a target folder moved off the clone (external build disk), the binary and the bundle use it."""
+        moved = self.base / "external disk" / "targets" / "clone"
+        binary = moved / "release/dogr-app"
+        binary.parent.mkdir(parents=True)
+        binary.write_text(f"synthetic moved binary {self.label}\n", encoding="utf-8")
+        binary.chmod(0o755)
+        # A stand-in for `cargo metadata` that names the moved folder, as cargo does when `.cargo/local.toml` sets it.
+        cargo = self.bin / "cargo"
+        cargo.write_text(f'#!/bin/sh\n[ "$1" = metadata ] || exit 1\necho \'{{"target_directory": "{moved}"}}\'\n',
+                         encoding="utf-8")
+        cargo.chmod(0o755)
+        result = self.package("--no-build", "--commit", self.commit)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        moved_app = moved / "package/Dogr.app/Contents/MacOS/dogr-app"
+        self.assertEqual(moved_app.read_text(encoding="utf-8"), f"synthetic moved binary {self.label}\n")
+        self.assertFalse((self.repo / "target/package").exists())
+
     def test_commit_requires_an_argument(self):
         """A missing commit option value is an error rather than an unpinned build."""
         result = self.package("--commit")

@@ -18,6 +18,7 @@ pub mod hollow;
 pub mod hover_tip;
 pub mod i18n;
 pub mod icons;
+pub mod identity;
 pub mod layout;
 pub mod menu;
 pub mod model;

@@ -3,6 +3,8 @@
 # The entry point for "make a release" is tools/release-macos.py (checks, log, notifications, zip, install into
 # /Applications); call this script directly only to look at the bundle step on its own.
 # Result: target/package/Dogr.app (the build output folder, git-ignored; cleaned by tools/clean-target.sh like the rest).
+# "target" is wherever cargo's target-dir points: with tools/install-external-target.py that is the external build disk.
+# `--no-build` must find the binary in the same place a plain `cargo build` put it.
 # The app is signed ad hoc (no developer account): it runs on the Mac that built it and on others after
 # "Open anyway"; it is not notarised. The version is the one in crates/dogr-app/Cargo.toml (0.2.0 is shown as 0.2);
 # the settings page also shows the git commit the build was made from (label written by crates/dogr-app/build.rs).
@@ -96,9 +98,19 @@ if [ "$build" = 1 ]; then
         cargo build -p dogr-app
     fi
 fi
-binary="target/$profile/dogr-app"
+# The folder cargo writes to. It is `target/` unless this clone's `.cargo/local.toml` moved it to the external build disk
+# (tools/install-external-target.py), so ask cargo instead of assuming. Without a usable cargo or manifest (the
+# packager's own tests use a bare checkout) the historical `target` stays.
+# TEST:tools/test-package-macos.py[PackageTests.test_moved_target_folder_is_found]
+target_dir=target
+if resolved=$(cargo metadata --no-deps --offline --format-version 1 2>/dev/null |
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])' 2>/dev/null) && [ -n "$resolved" ]; then
+    # Keep the short relative spelling for the usual folder, so messages and the queue's paths do not change.
+    [ "$resolved" = "$(pwd -P)/target" ] || target_dir=$resolved
+fi
+binary="$target_dir/$profile/dogr-app"
 if [ -n "$target_triple" ]; then
-    binary="target/$target_triple/$profile/dogr-app"
+    binary="$target_dir/$target_triple/$profile/dogr-app"
 fi
 if [ ! -x "$binary" ]; then
     echo "package-macos: $binary is missing (run without --no-build)" >&2
@@ -110,7 +122,7 @@ if [ -n "$requested_commit" ] && ! LC_ALL=C grep -a -F -q -- "$commit" "$binary"
     exit 1
 fi
 
-out="target/package"
+out="$target_dir/package"
 if [ -n "$target_triple" ]; then
     out="$out/$target_triple"
 fi

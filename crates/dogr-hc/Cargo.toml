@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 dogr-platform = { path = "../dogr-platform" }
+dogr-shell.workspace = true
 anyhow.workspace = true
 async-channel.workspace = true
 base64.workspace = true

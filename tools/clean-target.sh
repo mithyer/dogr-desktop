@@ -16,8 +16,15 @@
 # Safety: a directory is only ever removed when it is named `target`, is not a symlink, holds cargo's own
 # CACHEDIR.TAG and has a `Cargo.toml` next to it. Default mode is a dry run; nothing is deleted without --apply.
 #
+# External targets (tools/install-external-target.py puts a clone's target on the external build disk): such a folder is
+# `<root>/targets/<name>`, so it is neither named `target` nor next to a Cargo.toml. It is accepted instead when it is
+# not a symlink, holds cargo's CACHEDIR.TAG and holds the marker file `.dogr-external-target` that the installer writes.
+# The same rules 1 and 2 apply, with its own size limit (a debug and a release build with tests need more than 12 GB);
+# folders of clones that no longer exist go by rule 1.
+#
 # Usage: tools/clean-target.sh [--apply] [--max-mb N] [--stale-days N] [--scratch-days N]
-#                              [--root WORKSPACE_DIR]... [--scan DIR]... [--no-default-roots]
+#                              [--root WORKSPACE_DIR]... [--scan DIR]... [--external DIR]... [--external-max-mb N]
+#                              [--no-default-roots]
 #   (no option)        dry run: print what would happen
 #   --apply            really delete
 #   --max-mb N         size limit per target in MB (default 12288 = 12 GB)
@@ -25,8 +32,11 @@
 #   --scratch-days N   idle days after which a /tmp/dogr-* scratch target goes (default 3)
 #   --root DIR         one more workspace directory to check (its DIR/target); repeatable
 #   --scan DIR         look for cargo targets up to 4 levels below DIR; repeatable (never done by default)
+#   --external DIR     DIR holds one external target per folder (`<root>/targets`); repeatable
+#   --external-max-mb N size limit per external target in MB (default 30720 = 30 GB)
 #   --no-default-roots check only the folders given with --root / --scan (the tests need this)
-# Default roots: the workspace this script lives in, and every /tmp/dogr-*/ scratch project.
+# Default roots: the workspace this script lives in, every /tmp/dogr-*/ scratch project, and the folder of external
+# targets that this workspace's `.cargo/local.toml` points into (when it has one).
 # Environment: CLEAN_TARGET_BUSY_PROCS = process names that mean "a build is running"
 #              (default "cargo rustc clippy-driver"; the tests change it).
 # TEST:tools/test-clean-target.sh
@@ -38,6 +48,10 @@ SIGNATURE="Signature: 8a477f597d28d172789f06886806bc55"
 STALE_DAYS=14
 SCRATCH_DAYS=3
 MAX_MB=12288
+# The limit of one external target (see the header); the external disk is large, so it is more generous.
+EXTERNAL_MAX_MB=30720
+# The marker the installer writes into every external target folder.
+EXTERNAL_MARKER=".dogr-external-target"
 # A target that changed within this many days is "in use today": rule 2c leaves it alone.
 HOT_DAYS=1
 APPLY=0
@@ -48,6 +62,8 @@ BUSY_PROCS=${CLEAN_TARGET_BUSY_PROCS:-"cargo rustc clippy-driver"}
 # Folders given with --root / --scan, one per line (newline separated, filled by the option loop).
 EXTRA_ROOTS=""
 EXTRA_SCANS=""
+# Folders given with --external (and the one found in .cargo/local.toml), one per line.
+EXTRA_EXTERNALS=""
 
 usage() {
     # Print the comment block at the top of this file (from the title line to the TEST line).
@@ -76,6 +92,9 @@ while [ $# -gt 0 ]; do
 $2"; shift ;;
         --scan) [ $# -ge 2 ] || die "--scan needs a directory"; EXTRA_SCANS="$EXTRA_SCANS
 $2"; shift ;;
+        --external) [ $# -ge 2 ] || die "--external needs a directory"; EXTRA_EXTERNALS="$EXTRA_EXTERNALS
+$2"; shift ;;
+        --external-max-mb) [ $# -ge 2 ] || die "--external-max-mb needs a value"; need_number "$1" "$2"; EXTERNAL_MAX_MB=$2; shift ;;
         --no-default-roots) NO_DEFAULTS=1 ;;
         -h | --help) usage; exit 0 ;;
         *) die "unknown option '$1' (try --help)" ;;
@@ -114,6 +133,16 @@ refusal_reason() {
     [ -f "$(dirname "$_t")/Cargo.toml" ] || { echo "no Cargo.toml next to it"; return; }
 }
 
+# Parameter $1: a path. Prints why it is NOT a removable external target, or nothing when it is one. The conditions
+# replace "named target" and "Cargo.toml next to it" with the installer's marker; the rest of the safety net stays.
+external_refusal_reason() {
+    _t=$1
+    [ -d "$_t" ] || { echo "not a directory"; return; }
+    [ -L "$_t" ] && { echo "is a symlink"; return; }
+    [ -f "$_t/$EXTERNAL_MARKER" ] || { echo "no $EXTERNAL_MARKER marker"; return; }
+    [ "$(head -n 1 "$_t/CACHEDIR.TAG" 2>/dev/null | tr -d '\r')" = "$SIGNATURE" ] || { echo "no cargo CACHEDIR.TAG"; return; }
+}
+
 # Parameters: $1 the validated target, $2 a path inside it. Deletes it (only with --apply), refusing any path
 # that is not the target itself or below it.
 remove_inside() {
@@ -128,8 +157,8 @@ remove_inside() {
 # Total kilobytes that were (or, in a dry run, would be) freed by this run.
 FREED_KB=0
 
-# Parameters: $1 target directory (already validated), $2 "workspace" or "scratch".
-# Applies rules 1 and 2 to one target and prints one line per decision.
+# Parameters: $1 target directory (already validated), $2 "workspace", "scratch" or "external", $3 the size limit
+# in MB (default: MAX_MB). Applies rules 1 and 2 to one target and prints one line per decision.
 process_target() {
     _t=$1
     _kind=$2
@@ -137,7 +166,7 @@ process_target() {
     _days=$STALE_DAYS
     [ "$_kind" = "scratch" ] && _days=$SCRATCH_DAYS
     _size=$(kb_of "$_t")
-    _cap=$((MAX_MB * 1024))
+    _cap=$((${3:-$MAX_MB} * 1024))
 
     # Rule 1: stale target, remove it whole.
     if ! changed_within "$_t" "$_days"; then
@@ -196,8 +225,9 @@ process_target() {
 # Targets already handled in this run (physical paths, newline separated), so one path is never done twice.
 SEEN=""
 
-# Parameters: $1 a candidate target path, $2 "workspace" or "scratch", $3 "explicit" when it was named by hand
-# (a refusal is then reported; for a scan it stays silent).
+# Parameters: $1 a candidate target path, $2 "workspace", "scratch" or "external", $3 "explicit" when it was named by
+# hand (a refusal is then reported; for a scan it stays silent). The "external" kind is checked by
+# external_refusal_reason and has its own size limit.
 consider() {
     _path=$(cd -P "$1" 2>/dev/null && pwd -P) || {
         [ "$3" = "explicit" ] && echo "[skip] $1  does not exist"
@@ -216,12 +246,20 @@ $_path
         [ "$3" = "explicit" ] && echo "[skip] $1  is a symlink"
         return
     fi
-    _why=$(refusal_reason "$_path")
+    if [ "$2" = "external" ]; then
+        _why=$(external_refusal_reason "$_path")
+    else
+        _why=$(refusal_reason "$_path")
+    fi
     if [ -n "$_why" ]; then
         [ "$3" = "explicit" ] && echo "[skip] $_path  $_why"
         return
     fi
-    process_target "$_path" "$2"
+    if [ "$2" = "external" ]; then
+        process_target "$_path" "$2" "$EXTERNAL_MAX_MB"
+    else
+        process_target "$_path" "$2"
+    fi
 }
 
 # Scratch spikes live under /tmp/dogr-<name>/ (on macOS /tmp is /private/tmp); only that spelling gets the short limit.
@@ -255,9 +293,19 @@ if [ "$NO_DEFAULTS" -eq 0 ]; then
         [ -e "$_d" ] || continue
         consider "$_d" scratch implicit
     done
+
+    # 3. the external targets beside the one this workspace's `.cargo/local.toml` names (every clone's folder is
+    #    `<root>/targets/<name>`, so the parent of `target-dir` is the folder to look through)
+    if [ -f "$_here/.cargo/local.toml" ]; then
+        _td=$(sed -n 's/^target-dir *= *"\(.*\)"$/\1/p' "$_here/.cargo/local.toml" | head -n 1)
+        if [ -n "$_td" ]; then
+            EXTRA_EXTERNALS="$EXTRA_EXTERNALS
+$(dirname "$_td")"
+        fi
+    fi
 fi
 
-# 3. folders named by hand
+# 4. folders named by hand
 _oldifs=$IFS
 IFS='
 '
@@ -274,6 +322,14 @@ for _s in $EXTRA_SCANS; do
     for _c in $(find "$_s" -maxdepth 4 -type d -name target -prune 2>/dev/null); do
         _abs=$(cd -P "$_c/.." 2>/dev/null && pwd -P) || _abs=$_c
         consider "$_c" "$(kind_of "$_abs")" scan
+    done
+done
+for _x in $EXTRA_EXTERNALS; do
+    [ -n "$_x" ] || continue
+    [ -d "$_x" ] || { echo "[skip] $_x  does not exist"; continue; }
+    for _e in "$_x"/*; do
+        [ -e "$_e" ] || continue
+        consider "$_e" external implicit
     done
 done
 IFS=$_oldifs

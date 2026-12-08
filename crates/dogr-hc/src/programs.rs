@@ -8,7 +8,7 @@
 //! DOGR: the table is Rust data here instead of JSON, and the lookup rule is herdr-app's `programs.rs::find` (a key
 //! first, then an alias, in any case) with the three generic entries kept apart.
 
-use crate::world::SHELL_AGENT;
+use crate::facts::SHELL_AGENT;
 
 /// One program.
 #[derive(Debug, PartialEq, Eq)]
@@ -266,7 +266,7 @@ pub fn program_of(agent: &str, command: &str) -> &'static Program {
 mod tests {
     use super::{GENERIC_AGENT, GENERIC_PROGRAM, GENERIC_SHELL, PROGRAMS, program_for, program_of};
     use crate::agents::AGENTS;
-    use crate::world::{SHELL_AGENT, agent_for_app};
+    use crate::facts::{SHELL_AGENT, agent_for_app};
     use std::collections::HashSet;
 
     #[test]

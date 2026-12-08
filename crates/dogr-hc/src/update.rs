@@ -1,7 +1,7 @@
 //! Keeping herdr-core at the version this app was made for: which version is recommended, whether a core is older than
 //! that, and the `hc update` call that brings it up (terminals keep running, the core restarts).
 //!
-//! Two versions are kept apart on purpose. [`crate::hc::core_min`] is the oldest core the app can talk to at all (the
+//! Two versions are kept apart on purpose. [`crate::compat::core_min`] is the oldest core the app can talk to at all (the
 //! check of the first message); [`core_recommended`] is the one the app was built and tested against, and the one the
 //! window updates an older core to by itself when it starts. Everything that needs no `hc` process is plain data and is
 //! unit tested here; [`update_core`] is the one function that runs `hc`.
@@ -160,7 +160,7 @@ mod tests {
 
     #[test]
     fn the_recommended_version_is_not_older_than_the_minimum() {
-        assert!(!is_older(core_recommended(), crate::hc::core_min()));
+        assert!(!is_older(core_recommended(), crate::compat::core_min()));
         assert!(core_recommended().split('.').count() == 3);
     }
 

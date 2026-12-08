@@ -154,6 +154,49 @@ run --apply --scan "$WORK/many"
 check "--scan removes the stale one" "$([ -e "$WORK/many/one/target" ] && echo no || echo yes)"
 check "--scan keeps the fresh one" "$(exists "$WORK/many/two/inner/target")"
 
+# --- 8b. external targets (tools/install-external-target.py) ---------------------------------------------------
+# Parameters: $1 folder, $2 age in days, $3 MB of deps, $4 "marked" for the installer's marker. A fake external target.
+make_external() {
+    mkdir -p "$1/debug/deps" "$1/debug/incremental"
+    printf '%s\n# fake\n' "$SIGNATURE" >"$1/CACHEDIR.TAG"
+    [ "$3" -gt 0 ] && dd if=/dev/zero of="$1/debug/deps/blob" bs=1048576 count="$3" 2>/dev/null
+    [ "$4" = "marked" ] && printf '/somewhere/clone\n' >"$1/.dogr-external-target"
+    find "$1" -exec touch -t "$(stamp_days_ago "$2")" {} +
+}
+mkdir -p "$WORK/ext"
+make_external "$WORK/ext/old-clone" 40 2 marked
+make_external "$WORK/ext/busy-clone" 1 2 marked
+make_external "$WORK/ext/unmarked" 40 2 plain
+run --apply --external "$WORK/ext"
+check "an external target idle for 40 days is removed" "$([ -e "$WORK/ext/old-clone" ] && echo no || echo yes)"
+check "a recent external target is kept" "$(exists "$WORK/ext/busy-clone")"
+check "a folder without the installer's marker is never touched" "$(exists "$WORK/ext/unmarked/debug/deps/blob")"
+
+make_external "$WORK/ext/link-target" 40 1 marked
+mkdir -p "$WORK/extlinks"
+ln -s "$WORK/ext/link-target" "$WORK/extlinks/clone"
+run --apply --external "$WORK/extlinks"
+check "a symlinked external target is refused" "$(exists "$WORK/ext/link-target/debug/deps/blob")"
+
+# The external limit is its own: 3 MB of deps + 3 MB of incremental is under 12 GB but over a 4 MB external limit.
+make_external "$WORK/ext/big" 2 3 marked
+dd if=/dev/zero of="$WORK/ext/big/debug/incremental/blob" bs=1048576 count=3 2>/dev/null
+find "$WORK/ext/big" -exec touch -t "$(stamp_days_ago 2)" {} +
+run --apply --external "$WORK/ext" --external-max-mb 4
+check "over the external limit: incremental goes first" "$([ -e "$WORK/ext/big/debug/incremental" ] && echo no || echo yes)"
+check "over the external limit: deps stay once it fits" "$(exists "$WORK/ext/big/debug/deps/blob")"
+
+# The default run finds the folder through the workspace's own `.cargo/local.toml` (a copy of the script in a fake
+# workspace, so the real workspace is not looked at).
+mkdir -p "$WORK/fakews/tools" "$WORK/fakews/.cargo" "$WORK/extdefault"
+cp "$SCRIPT" "$WORK/fakews/tools/clean-target.sh"
+printf '[build]\ntarget-dir = "%s/extdefault/fakews-abc123"\n' "$WORK" >"$WORK/fakews/.cargo/local.toml"
+make_external "$WORK/extdefault/fakews-abc123" 1 1 marked
+make_external "$WORK/extdefault/gone-clone-def456" 40 1 marked
+CLEAN_TARGET_BUSY_PROCS=dogr-no-such-process sh "$WORK/fakews/tools/clean-target.sh" --apply >"$WORK/out" 2>&1
+check "by default the folder named in .cargo/local.toml is looked through (orphan removed)" "$([ -e "$WORK/extdefault/gone-clone-def456" ] && echo no || echo yes)"
+check "by default the current clone's external target is kept" "$(exists "$WORK/extdefault/fakews-abc123")"
+
 # --- 9. option errors -------------------------------------------------------------------------------------------
 sh "$SCRIPT" --no-default-roots --max-mb abc >/dev/null 2>&1
 check "a non-number for --max-mb is a usage error (exit 2)" "$([ $? -eq 2 ] && echo yes || echo no)"

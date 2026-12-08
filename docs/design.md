@@ -15,7 +15,7 @@
 | Platform | macOS first (Apple silicon); the code leaves room for Linux and Windows from the start |
 | Scope of version 1 | This computer and SSH machines, native terminal; **the chat view is only reserved, not built** (no web content, no Collie code) |
 | Build tool | **`cargo` only, no more `blaze`** (the owner's decision of 2026-11-27; the findings of the `blaze` investigation are kept below as a record). The toolchain is pinned to Rust 1.98.1 (verified to build `gpui-kit` with `gpui-fast`) |
-| Build output | `target/` stays inside its workspace and is ignored by Git. On the owner's Mac, committed revisions can be built in a dedicated worktree on `Disk480` to reuse its `target/` (see "External build worktree"). `tools/clean-target.sh` cleans targets (a dry run by default); the post-commit hook runs it in the background at most once every 12 hours, not on a timer. The limits are 12 GB per `target`, 14 days idle, and 3 days for scratch projects (see "Build output and cleanup rules") |
+| Build output | `target/` is ignored by Git. On the owner's Mac each clone builds into its own folder on `Disk480` (`tools/install-external-target.py`, with a shared compiler cache and a shared Zig cache, see "External target per clone"), and committed revisions can also be built in a dedicated worktree there (see "External build worktree"). Without the installer the target stays in the workspace. `tools/clean-target.sh` cleans targets (a dry run by default); the post-commit hook runs it in the background at most once every 12 hours, not on a timer. The limits are 12 GB per `target`, 14 days idle, and 3 days for scratch projects (see "Build output and cleanup rules") |
 
 ## Linux build and startup probe (2026-12-03)
 
@@ -89,7 +89,7 @@ Manage terminals and coding agents on a computer: see which one is busy and whic
 - The `core-js` of Collie needs only 9 functions from its host (`fetch`, `cancelFetch`, `setTimer`, `clearTimer`, `storageGet`, `storageSet`, `storageRemove`, `log`, `timeoutScale`), so implementing them in QuickJS is small. This route is **a judgement on paper only**; it has not been run.
 - A machine that is reachable only through Collie (no SSH) has no `hc` channel; its terminal could only be drawn from Collie's web mirror, which belongs to the second phase.
 
-### Shared terminal backend library (2026-12-07)
+### Shared terminal backend library (2026-12-08)
 
 The public [Dogr Shell repository](https://github.com/mithyer/dogr-shell) is checked out as `dogr-shell/`.
 It is an English-language, Apache-2.0 Rust library. It is intended to hold the common terminal backend interface
@@ -97,9 +97,27 @@ and separate herdr-core and Rex adapters. The desktop app should keep its UI and
 selection should not require a separate machine, workspace, tab, or pane view for each protocol.
 
 As of 2026-12-08 the library has the herdr-core adapter (connection, attachment, services, watch) and passes its
-own format, lint and test commands (130 tests, all against a scripted fake core; no live test yet). It is not yet a
-desktop workspace member or build dependency: the running app still uses its own `dogr-hc` code. The steps for moving
-the desktop onto it (milestone M2e) are in `docs/dogr-shell-integration.md`. No Rex adapter exists yet; the first Rex
+own format, lint and test commands (130 tests against a scripted fake core, plus 7 `#[ignore]` live tests in
+`dogr-shell/tests/herdr_live.rs` against an isolated herdr-core 0.1.23: hello, first world, run, typing, resize, detach,
+kill, documents, exec, labels, file put, a 12 MB flood in explicit-acknowledgment mode, a stopped core, and a machine
+added through `sh -c`; none found a library bug). The desktop lists it as the path dependency `dogr-shell` (only the
+`herdr` feature) in `[workspace.dependencies]`; the root `Cargo.toml` has `exclude = ["dogr-shell"]` because the library
+has a Cargo workspace of its own and Cargo otherwise stops with "multiple workspace roots found". `dogr-hc` depends on
+it. On 2026-12-08 the owner explicitly approved merging the in-progress `dogr-shell-migration` checkpoint
+`a6203038909678d98b3b12b7162fc4c47c4062cf`, with library pin `8ef8c2faf760e998f00d71f9ce131066418d93f2`,
+before the UI and test callers finish migrating. The old `Core`, `Stream`, `watch` and `world` interfaces have been
+removed; callers still import them or pass string identifiers where the library now requires scoped identifiers.
+Cargo format passes, but workspace Clippy and test compilation are blocked by those callers. The third-party
+notice gate also reports stale `Cargo.lock` fingerprints, which must be reviewed before a future publication.
+External-target installation, target cleanup, macOS packaging and publisher tests, shell lint, English and whitespace
+checks pass. This checkpoint is not a releasable app. Uncommitted UI adaptation in the migration worktree was not included. The separate 0.2.6
+publication keeps its immutable `fc4cfe889f4a35b780368322f0a8d9cb0a865a7a` source and is unaffected.
+Validation uses this clone's external target under `/Volumes/Disk480/dogr-desktop/targets/`; the old internal
+`target/` is neither moved nor deleted. To recover a buildable source, select the pre-merge commit or revert this
+merge explicitly rather than copying unfinished files from the other worktree.
+
+The remaining steps for moving the desktop onto the library (milestone M2e) are in `docs/dogr-shell-integration.md`.
+No Rex adapter exists yet; the first Rex
 check is a local attachment with snapshot restore, live output, input, and resize alongside Rex's own window. No Rex
 server was run so far. The protocol research is in `rex-research.md` of the parent repository.
 
@@ -1536,7 +1554,7 @@ dogr-desktop/                       # submodule: mithyer/dogr-desktop (private)
   AGENTS.md, CLAUDE.md, README.md   # entirely English
   NOTICE                            # origin and license of copied code, one entry per copied file
   rust-toolchain.toml, Cargo.toml   # one workspace, Rust 1.98.1
-  tools/                            # build-external-macos.py (queued builds), dogr_config.py (shared local config), package-macos.sh, release-macos.py (zip and install through the queue), their tests, clean-target.sh and its test, check-english.py and hooks, compare/ (scripts that compare pixels and resource use with herdr-app)
+  tools/                            # build-external-macos.py (queued builds), dogr_config.py (shared local config), install-external-target.py (per-clone target folder and caches on the external disk), package-macos.sh, release-macos.py (zip and install through the queue), their tests, clean-target.sh and its test, check-english.py and hooks, compare/ (scripts that compare pixels and resource use with herdr-app)
   crates/dogr-app/                  # the executable `dogr-app`: the three-column UI (`ui.rs`), column width, limits and folding logic (`layout.rs`; the wiring is `ui/columns_area.rs`), machine / space / pane data and selection rules (`model.rs`), the mapping from theme to UI colours (`palette.rs`), texts from the master table (`i18n.rs`; `build.rs` copies `strings.csv`), the live terminal of this computer (`local.rs`), `core_io.rs` (connects a `TerminalView` to an `hc` connection); examples/live.rs is still a single live terminal on its own
   crates/dogr-theme/                # themes: herdr-app's colour code (no UI library dependency), the built-in default theme `dogr`, loading by name or by file; `tests/parity.rs` compares with the results herdr-app works out itself
   vendor/ghostty/                   # submodule: the Ghostty source (shallow clone, tag vt-1.0.2, MIT); clone this repository with `--recursive`, and building needs Zig 0.17.1 (`tools/install-zig.sh`)
@@ -1588,7 +1606,7 @@ Build output can be recreated at any time (a cold debug build of this workspace 
 | Clause | Content | Why |
 | --- | --- | --- |
 | Only `cargo` | No `blaze`; before a commit run `cargo fmt --check`, `cargo clippy --workspace --all-targets` and `cargo test --workspace` | `blaze` can neither build, run nor test this project (see "blaze investigation") |
-| Location of `target/` | Stays in the workspace and is ignored by `.gitignore`; not moved away with `CARGO_TARGET_DIR`, and not shared with a second project | The cleanup script finds its way by "`Cargo.toml` next to `target`"; sharing would let the cleanup of one project hurt another |
+| Location of `target/` | Ignored by `.gitignore`. Either in the workspace, or (owner's Mac, since 2026-12-08) in the clone's own folder `<build.root>/targets/<name>` made by `tools/install-external-target.py`; never moved with `CARGO_TARGET_DIR`, never shared between two clones or projects | The cleanup script finds its way by "`Cargo.toml` next to `target`" or by the installer's marker file; sharing would let the cleanup of one project hurt another, and cargo reports another clone's stale binary as fresh (see "External target per clone") |
 | Location of scratch experiments | Always in `/tmp/dogr-<name>/`, never inside the repository and never inside the reference clones | The script finds them by this name and cleans them with a shorter period |
 | Extra toolchains | Do not install one "just to try" and leave it; uninstall it with `rustup toolchain uninstall` when done | Each toolchain takes 0.5 to 1.8 GB |
 | The only entry point for cleaning | `tools/clean-target.sh`, a dry run by default, and it deletes only with `--apply` | Avoids deleting the wrong folder with a manual `rm -rf` |
@@ -1619,7 +1637,7 @@ first, while no build runs, and do not delete or overwrite an existing setup wit
 | Inputs on the internal disk | The Git worktree still relies on the original repository's Git data; Rust and the usual Cargo source/download caches remain on the internal disk. New commits carry their own text, themes and icon. Old commits use a desktop `build-inputs/` snapshot at the configured root; the earlier `app-ios` link is a compatibility fallback for installations without that snapshot. |
 | Safety | For `/Volumes/<name>/...` the controller checks the named mount with `diskutil`, refuses linked volume-path components and never knowingly falls back when unmounted. A path alone cannot distinguish a different disk mounted at the same name; no volume UUID is stored. Local roots are allowed. It also rejects a dirty build worktree, unsafe result paths and a Cargo executable outside the expected host path. `.build.lock` covers checkout through bundle copy. The lock coordinates these helpers only; do not run direct builds or Git checkouts in the build worktree concurrently. |
 | What gets built | Only files committed in the chosen revision. Changes left uncommitted in a different worktree are **not** included. To test those on the external disk, arrange an explicit, safe copy into the build worktree without overwriting anyone's changes; do not run the helper at the same time. |
-| Other worktrees | A direct `cargo build`, `cargo clippy`, or `cargo test` in a different worktree still uses that worktree's own configured target. The helper does not intercept those commands. There is no `sccache` or parallel multi-worktree cache in this setup. |
+| Other worktrees | A direct `cargo build`, `cargo clippy`, or `cargo test` in a different worktree still uses that worktree's own configured target (its own `target/`, or the folder that `tools/install-external-target.py` set up, see "External target per clone"). The helper does not intercept those commands. |
 
 The installed launcher is `/Volumes/Disk480/dogr-desktop/build.sh`; it supplies the primary worktree's absolute
 `DOGR_LOCAL_CONFIG` unless explicitly overridden. Its controller is `build-queue.py`, with sibling `dogr_config.py`
@@ -1663,6 +1681,51 @@ deleted automatically; they take disk space until the owner explicitly chooses o
 queue is idle. Remove the machine-local launcher, controller, packager, config module, compatibility inputs and `app-ios` link only when no longer needed. If Git refuses a worktree with
 initialized submodules, inspect the reason before proceeding; never delete the parent checkout or its `app-ios` source.
 Unmounting the disk stops these builds; it does not move their output to another disk.
+
+### External target per clone (owner's decision and verification, 2026-12-08)
+
+The owner wants no `target/` inside any clone and as little repeated compilation as possible. A clone runs
+`python3 tools/install-external-target.py` once (`--status` shows the setup, `--remove` undoes it, `--no-sccache` leaves the compiler cache
+out). It reads `build.root` of `.dogr-local.json`, the same setting as the build queue, and writes two Git-ignored files:
+
+| File | Content |
+| --- | --- |
+| `.cargo/local.toml` | `build.target-dir` = `<root>/targets/<clone folder>-<6 hex of its real path>`; `build.rustc-wrapper` = the absolute path of `sccache`; `[env]` entries `DOGR_ZIG_CACHE_DIR` = `<root>/zig-cache`, `SCCACHE_DIR` = `<root>/sccache`, `SCCACHE_CACHE_SIZE` = `30G` and `SCCACHE_SERVER_PORT` = `4261` (all with `force = false`, so a person's own environment wins). The tracked `.cargo/config.toml` includes it with `include = [{ path = "local.toml", optional = true }]`, so a clone without the file builds into its own `target/` exactly as before (other machines, CI, the build queue's worktree) |
+| `dogr-shell/.cargo/config.toml` | Its own `target-dir` (`...-dogr-shell`) for the nested library checkout, which is a separate cargo workspace; the file is hidden from that checkout's Git through its `info/exclude` |
+
+Each target folder gets a marker file `.dogr-external-target` that names the clone; the installer refuses a folder claimed by another clone and
+never overwrites a cargo file that it did not write (the first line of its files says so). A root on an unmounted disk is refused by the
+installer and makes cargo fail with `failed to create directory ... Permission denied`; there is no quiet fall back to the internal disk.
+`tools/package-macos.sh` asks `cargo metadata` where the target is, so `--no-build` finds a binary built this way.
+`tools/clean-target.sh` also looks through `<root>/targets` (found through `.cargo/local.toml`, or `--external DIR`): a folder there is accepted
+when it is not a symlink and holds cargo's `CACHEDIR.TAG` and the marker; the idle rule is the same (14 days), the size limit is its own,
+30 GB (`--external-max-mb`, my choice, not yet confirmed by the owner), and the folders of clones that no longer exist age out by the idle rule. The two
+caches are not cleaned by the script: `sccache` keeps itself under 30 GB, and the Zig cache (about 150 to 230 MB per clone path) can be deleted
+at any time and costs one rebuild of libghostty-vt.
+
+**Verified on this Mac, 2026-12-08** (cargo 1.98.1, sccache 0.20.1 installed with Homebrew, `cargo test --workspace --no-run`, debug, a fresh target folder for each
+run, revision `5143861` plus the changes of this section; one run each, so differences of about 10 % are noise):
+
+| Setup | Wall time | Note |
+| --- | --- | --- |
+| Internal disk, no cache | 123 s | reference |
+| `Disk480`, no cache | 135 s | the external USB disk writes at about 280 MB/s against 1250 MB/s inside, which costs about 10 % here |
+| `Disk480`, `sccache` filling (0 hits, 427 misses) | 138 s | the first build of a new machine; about 2 % slower than no cache |
+| `Disk480`, `sccache` full (351 hits, 82 %) | 112 s | Zig still builds libghostty-vt in this run |
+| `Disk480`, `sccache` full and the Zig cache filled by this run | 103 s | |
+| `Disk480`, `sccache` full and Zig cache full (a new target folder of the same clone) | 71 s | 47 % less than without caches |
+
+| Finding | Detail |
+| --- | --- |
+| What remains in the 71 s | Registry crates still take time because `sccache` cannot return a crate's metadata early (no pipelining) and the big GPUI crates are on the critical path; the workspace crates compile incrementally and are never cached (22 incremental, 64 binaries and 30 procedural macros were counted as not cacheable); linking is never cached |
+| Why Zig has its own cache | The build script of `ghostty-sys` runs `zig build` (about 67 s of a warm `sccache` run) and `sccache` only sees compiler calls. `crates/ghostty-sys/build.rs` now passes `DOGR_ZIG_CACHE_DIR` as Zig's `--cache-dir` when it is set; unset, nothing changes. A repeat on the same source path took 0.3 s; the same commit of `vendor/ghostty` in **another clone path** took 41 s and added 146 MB, so Zig's key contains the source path: the cache is shared by all targets and profiles of one clone, but each clone path builds libghostty-vt once |
+| A stray `sccache` command | `sccache` keeps one background server per port and fixes the cache folder from the environment of the process that started it. A plain `sccache --show-stats` started a server on the default port, and the next builds silently filled `~/Library/Caches/Mozilla.sccache` (10 GB limit) instead of `Disk480`. So cargo is pointed at the port 4261, which only a cargo build with the environment above starts; `--status` prints the statistics command (`SCCACHE_SERVER_PORT=4261 sccache --show-stats`). A check after the fix showed the only server running with `SCCACHE_DIR` on `Disk480` and size 30 GiB |
+| One target for two clones | Not possible: with one `target-dir` for two checkouts of the same layout, the second `cargo build` reported `Fresh` and left the first clone's binary (checked with scratch crates). Copying a target folder to another path is not safe either (the old `OUT_DIR` stays in `build/*/output`). A per-clone folder plus `sccache` is what shares the work safely |
+| `target-dir` templates | Cargo 1.98.1 has none: `{workspace-path-hash}` in `target-dir` makes a literal folder (only `build-dir` expands it, and the final binaries still land in `target/`), so the installer writes the full path |
+| Tests | `python3 tools/test-install-external-target.py` (7 tests, including a real cargo build of two scratch crates that leaves no `target/` in the clone), `tools/test-package-macos.py` (7), `sh tools/test-clean-target.sh` (41 checks, 8 new for external targets) |
+
+**Rollback:** `python3 tools/install-external-target.py --remove` deletes the two generated files (a file that is not ours is kept) and the clone builds into `target/` again.
+The folders on the disk stay and age out by the idle rule, or are deleted by hand. The first cold build after a rollback takes about 2 minutes.
 
 ### Cleanup rules (`tools/clean-target.sh`)
 

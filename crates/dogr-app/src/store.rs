@@ -108,6 +108,9 @@ pub struct TabSplits {
 /// Synchronization of the subset of workspace fields that belongs to the owning core.
 pub(crate) mod layout;
 
+/// Reading the saved file of format 1 (machines and panes named by text) and giving its keys the ids of the library.
+pub mod legacy;
+
 /// What is kept about one space.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SpaceData {

@@ -298,7 +298,7 @@ fn the_watch_follows_terminals_and_documents() {
     // The installed core must serve this app: the window refuses a core of a newer generation or one that lacks a method
     // it calls (`session::connect`), so a core that fails here would keep every person out.
     assert_eq!(
-        dogr_hc::hc::check(&core.hello),
+        dogr_hc::compat::check(&core.hello),
         Ok(()),
         "the installed core fits this app"
     );

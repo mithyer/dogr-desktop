@@ -1344,6 +1344,7 @@ dependencies = [
  "csv",
  "dogr-hc",
  "dogr-platform",
+ "dogr-shell",
  "dogr-term",
  "dogr-theme",
  "find-msvc-tools",
@@ -1362,6 +1363,7 @@ dependencies = [
  "async-channel",
  "base64 0.22.1",
  "dogr-platform",
+ "dogr-shell",
  "dogr-term",
  "serde_json",
 ]
@@ -1380,6 +1382,14 @@ dependencies = [
 [[package]]
 name = "dogr-remote"
 version = "0.0.0"
+
+[[package]]
+name = "dogr-shell"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "dogr-term"

@@ -19,9 +19,10 @@
 //!
 //! Closing a space never removes the folder, and nothing here deletes anything.
 // TEST:worktree::tests (this file), live[a_worktree_is_added_on_the_machine_that_owns_the_repository] (crates/dogr-hc/tests/live.rs)
-use crate::Core;
 use crate::exec::{ExecResult, exec};
 use crate::git::{Worktree, list_worktrees};
+use dogr_shell::ScopedMachineId;
+use dogr_shell::herdr::Connection;
 use std::time::Duration;
 
 /// How long the add may run (a big repository needs time to check out its files).
@@ -49,7 +50,7 @@ pub const DEFAULT_PARENTS: &str = "~/.dogr/worktrees";
 /// `~/.dogr/worktrees/<name of the repository folder>`; only the first part when the folder has no name.
 // TEST:worktree::tests[the_default_parent_is_shown_as_the_script_makes_it]
 pub fn default_parent(top: &str) -> String {
-    let name = crate::world::folder_name(top);
+    let name = crate::facts::folder_name(top);
     if name.is_empty() {
         DEFAULT_PARENTS.to_owned()
     } else {
@@ -363,8 +364,8 @@ pub fn read_outcome(result: &ExecResult) -> Result<String, AddError> {
 /// finished and the folder is returned as a success.
 ///
 /// # Parameters
-/// - `core`: the connection to herdr-core.
-/// - `machine`: the machine's name; empty for this computer.
+/// - `connection`: the connection to herdr-core.
+/// - `machine`: the machine that owns the repository.
 /// - `top`: the main checkout of the repository (never a worktree folder).
 /// - `branch`: the branch's name (to make, or the existing one to use).
 /// - `from`: a new branch with its base (empty: the repository's current commit), or an existing branch.
@@ -376,8 +377,8 @@ pub fn read_outcome(result: &ExecResult) -> Result<String, AddError> {
 /// The worktree's folder as the machine spells it, or why it was not made.
 // TEST:worktree::tests[a_missing_parent_is_made_only_when_asked], live[a_worktree_is_added_on_the_machine_that_owns_the_repository]
 pub fn add(
-    core: &Core,
-    machine: &str,
+    connection: &Connection,
+    machine: &ScopedMachineId,
     top: &str,
     branch: &str,
     from: Source<'_>,
@@ -398,12 +399,12 @@ pub fn add(
         return Err(AddError::NoFolderName);
     }
     let argv = script_argv(top, branch, &name, from, parent, create_parent);
-    let result = exec(core, machine, &argv, None, ADD_LIMIT)
+    let result = exec(connection, machine, &argv, None, ADD_LIMIT)
         .map_err(|e| AddError::Unknown(format!("{e:#}")))?;
     match read_outcome(&result) {
         Err(AddError::TargetExists(folder)) => {
             // The folder is there: our own earlier try may have finished before its answer was lost.
-            let ours = list_worktrees(core, machine, top).is_ok_and(|trees| {
+            let ours = list_worktrees(connection, machine, top).is_ok_and(|trees| {
                 trees
                     .iter()
                     .any(|t| t.path == folder && t.branch.as_deref() == Some(branch))
@@ -550,6 +551,7 @@ mod tests {
                 stdout: out.stdout,
                 stderr: out.stderr,
                 timed_out: false,
+                ..ExecResult::default()
             };
             let outcome = read_outcome(&result);
             (result, outcome)
@@ -643,6 +645,7 @@ mod tests {
             stdout: out.as_bytes().to_vec(),
             stderr: err.as_bytes().to_vec(),
             timed_out: false,
+            ..ExecResult::default()
         };
         assert_eq!(
             read_outcome(&ended(0, "dogr-worktree:/w/x\n", "")),
