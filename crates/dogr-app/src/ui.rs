@@ -480,6 +480,24 @@ fn launch_target(world: &World, key: &str) -> Option<ScopedMachineId> {
     world.machine(key).map(|m| m.id.clone())
 }
 
+/// Whether a terminal started on a machine is for ANOTHER machine than the one the window runs on.
+///
+/// A key says nothing about it: every machine's key names its connection and machine (the computer's own key is not
+/// empty), so the answer comes from the machine itself. It decides the shell to start ([`session::shell_argv`]: another
+/// machine knows its own shell) and whether the quick commands use the window's own OS ([`DogrApp::run_quick`]).
+///
+/// # Parameters
+/// - `world`: the machines the window knows.
+/// - `key`: the machine's key; empty means the computer the window runs on.
+///
+/// # Returns
+/// `false` for this computer; `true` for any other machine, and also for one that is not known (nothing is started on
+/// it, and a launch must not assume its shell).
+// TEST:ui::tests[a_launch_is_remote_unless_it_is_for_this_computer]
+fn launch_is_remote(world: &World, key: &str) -> bool {
+    !(key.is_empty() || world.machine(key).is_some_and(|m| m.is_this_computer()))
+}
+
 /// What to start in a new terminal ([`DogrApp::launch_terminal`]).
 struct Launch {
     /// The machine's key (empty for the one the core runs on).
@@ -2962,7 +2980,7 @@ impl Render for DogrApp {
 #[cfg(test)]
 mod tests {
     // Named imports, not `super::*`: the glob would bring in gpui's own `test` macro and shadow `#[test]`.
-    use super::{InfoPop, MenuPage, Page, info_pop_is_centered, launch_target};
+    use super::{InfoPop, MenuPage, Page, info_pop_is_centered, launch_is_remote, launch_target};
     use crate::testing as t;
 
     #[test]
@@ -3043,6 +3061,23 @@ mod tests {
             launch_target(&world, &t::machine_key("box")),
             Some(t::machine_id("box"))
         );
+    }
+
+    /// The shell and the OS of a launch follow the machine, not whether its key is empty (the computer's key is not).
+    // TEST:ui::tests[a_launch_is_remote_unless_it_is_for_this_computer]
+    #[test]
+    fn a_launch_is_remote_unless_it_is_for_this_computer() {
+        let world = t::world(vec![
+            t::machine("this", vec![]),
+            t::machine_on("box", vec![]),
+        ]);
+        // The computer's own key is not empty, and it is still this computer.
+        assert_ne!(t::machine_key("this"), "");
+        assert!(!launch_is_remote(&world, &t::machine_key("this")));
+        assert!(!launch_is_remote(&world, ""));
+        assert!(launch_is_remote(&world, &t::machine_key("box")));
+        // A machine that is not known is not assumed to have this computer's shell.
+        assert!(launch_is_remote(&world, &t::machine_key("gone")));
     }
 
     #[test]

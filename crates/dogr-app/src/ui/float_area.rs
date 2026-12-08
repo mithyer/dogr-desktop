@@ -495,9 +495,10 @@ impl DogrApp {
         let Some(target) = launch_target(&self.model.world, &machine_key) else {
             return;
         };
-        let argv = session::shell_argv(self.scratch, !machine_key.is_empty());
+        let remote = launch_is_remote(&self.model.world, &machine_key);
+        let argv = session::shell_argv(self.scratch, remote);
         // Only the local core has a known OS; an SSH target need not run the same OS as the UI.
-        let local_windows = cfg!(windows) && machine_key.is_empty();
+        let local_windows = cfg!(windows) && !remote;
         // The label's value is this app's process number: a terminal left behind by an app that is gone is told by it.
         let labels = vec![(FLOAT_LABEL.to_owned(), std::process::id().to_string())];
         // What is typed, and what is asked of the machine first: a known program is checked unless it is being installed.

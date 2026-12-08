@@ -562,7 +562,8 @@ impl DogrApp {
     /// # Parameters
     /// - `machine`: the machine's key.
     fn shell_for(&self, machine: &str) -> Vec<String> {
-        session::shell_argv(self.scratch, !machine.is_empty())
+        // Whether it is another machine comes from the machine, not from its key (this computer's key is not empty).
+        session::shell_argv(self.scratch, launch_is_remote(&self.model.world, machine))
     }
 
     /// The header page's button: opens a shell in the typed folder (the machine's home when it is empty) as a new

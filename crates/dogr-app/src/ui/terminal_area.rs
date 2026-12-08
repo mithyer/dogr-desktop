@@ -495,7 +495,10 @@ impl DogrApp {
             return;
         };
         let launch = Launch {
-            argv: session::shell_argv(self.scratch, !machine_key.is_empty()),
+            argv: session::shell_argv(
+                self.scratch,
+                launch_is_remote(&self.model.world, &machine_key),
+            ),
             machine: machine_key.clone(),
             cwd,
             // The focused pane's own space and tab: the core then lists the new terminal in the same tab group.
