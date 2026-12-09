@@ -1776,13 +1776,18 @@ impl DogrApp {
         self.info_pop = None;
         self.pop_anchor = anchor;
         let palette = self.palette.clone();
-        let panel = cx.new(|cx| AddPanel::new(connection, palette, window, cx));
+        let rex_hosts = self.store.rex_hosts().to_vec();
+        let panel = cx.new(|cx| AddPanel::new(connection, rex_hosts, palette, window, cx));
         cx.subscribe(&panel, |this, _, event: &AddEvent, cx| match event {
             AddEvent::Added => {
                 this.close_add(cx);
                 if let Some(feed) = &this.feed {
                     feed.refresh();
                 }
+            }
+            AddEvent::AddedRex { host } => {
+                this.close_add(cx);
+                this.add_rex_host(host.clone(), cx);
             }
             AddEvent::Cancelled => this.close_add(cx),
             AddEvent::RunInTerminal { argv } => {

@@ -1,7 +1,12 @@
 //! The "add a machine" panel: an ssh name or `user@host[:port]`, an optional name and session, and the hosts of the
 //! person's `~/.ssh/config` to pick from.
 //!
-//! The core does the work (`machine.add` runs the system `ssh`, as herdr-app does). Whatever needs a person, such as a
+//! The panel adds two kinds of machine. A machine of herdr-core is added through the core (below). A Rex server is
+//! added here and now, with no call: the panel checks the endpoint and the name ([`crate::rex_hosts::new_host`]) and
+//! hands the finished record to the window ([`AddEvent::AddedRex`]), which keeps it and connects. Dogr never starts a
+//! Rex server (library decision D25), so there is nothing to wait for and nothing that needs a terminal.
+//!
+//! For herdr-core the core does the work (`machine.add` runs the system `ssh`, as herdr-app does). Whatever needs a person, such as a
 //! password, a new host key or installing `hc` on the other machine, cannot be answered through a call, so the panel
 //! offers to run `hc machine add ...` in a terminal pane instead ([`AddEvent::RunInTerminal`]).
 //!
@@ -9,6 +14,7 @@
 // TEST:add_panel::tests (this file)
 use crate::i18n::t;
 use crate::palette::Palette;
+use crate::rex_hosts::{EndpointError, EndpointKind, NewHostError, RexHost, new_host};
 use dogr_hc::machines::{
     AddError, AddRequest, SshHost, add_command, add_machine, ssh_hosts_of_file,
 };
@@ -24,6 +30,11 @@ use std::path::PathBuf;
 pub enum AddEvent {
     /// The machine was added; the window closes the panel and reads the machines again.
     Added,
+    /// A Rex server was added; the window keeps the record, closes the panel and connects to the server.
+    AddedRex {
+        /// The new record (its id is new and its identity is not known yet).
+        host: RexHost,
+    },
     /// The person closed the panel.
     Cancelled,
     /// Run this program in a terminal on this machine, so the person can answer what ssh asks.
@@ -33,13 +44,36 @@ pub enum AddEvent {
     },
 }
 
+/// Which kind of machine the panel adds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Base {
+    /// A machine that herdr-core reaches over ssh (the first choice, as before Rex).
+    Core,
+    /// A Rex server, on this computer or on another one.
+    Rex,
+}
+
+/// Why a Rex server was not added, as the page says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RexError(NewHostError);
+
 /// The panel's state.
 pub struct AddPanel {
     /// The connection to the core that adds the machine.
     connection: Connection,
     /// The colours of the theme.
     palette: Palette,
-    /// How ssh reaches the machine.
+    /// Which kind of machine is being added.
+    base: Base,
+    /// For a Rex server: whether it is on this computer or on another one.
+    rex_kind: EndpointKind,
+    /// The Rex servers that are kept already (a second record of the same endpoint is refused).
+    rex_hosts: Vec<RexHost>,
+    /// Why the last Rex try failed.
+    rex_error: Option<RexError>,
+    /// The path of a Rex server's socket on this computer.
+    socket: Entity<InputState>,
+    /// How ssh reaches the machine (herdr-core, or a Rex server on another computer).
     target: Entity<InputState>,
     /// What to call it here (optional).
     name: Entity<InputState>,
@@ -64,11 +98,13 @@ impl AddPanel {
     ///
     /// # Parameters
     /// - `connection`: the connection to the core that adds the machine.
+    /// - `rex_hosts`: the Rex servers that are kept already.
     /// - `palette`: the colours.
     /// - `window`: the window (the inputs need it).
     /// - `cx`: the panel's context.
     pub fn new(
         connection: Connection,
+        rex_hosts: Vec<RexHost>,
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -78,10 +114,11 @@ impl AddPanel {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
         };
         let target = field("desktop.add.target", window, cx);
+        let socket = field("desktop.add.rex.socket", window, cx);
         let name = field("add.field.name", window, cx);
         let session = field("desktop.add.session", window, cx);
         // Enter in any field tries to add the machine.
-        for input in [&target, &name, &session] {
+        for input in [&target, &socket, &name, &session] {
             cx.subscribe_in(input, window, |this, _, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     this.submit(cx);
@@ -98,6 +135,11 @@ impl AddPanel {
         AddPanel {
             connection,
             palette,
+            base: Base::Core,
+            rex_kind: EndpointKind::Local,
+            rex_hosts,
+            rex_error: None,
+            socket,
             target,
             name,
             session,
@@ -127,6 +169,10 @@ impl AddPanel {
     /// # Parameters
     /// - `cx`: the panel's context.
     fn submit(&mut self, cx: &mut Context<Self>) {
+        if self.base == Base::Rex {
+            self.submit_rex(cx);
+            return;
+        }
         let request = self.request(cx);
         if self.busy || request.target.trim().is_empty() {
             return;
@@ -150,6 +196,75 @@ impl AddPanel {
                 cx.notify();
             });
         }));
+    }
+
+    /// Makes the record of a Rex server out of the inputs; the window keeps it and connects. Nothing is called, so the
+    /// answer is at once: the event, or the words under the inputs.
+    ///
+    /// # Parameters
+    /// - `cx`: the panel's context.
+    // TEST:rex_hosts::tests[a_new_host_is_named_and_checked_against_the_list]
+    fn submit_rex(&mut self, cx: &mut Context<Self>) {
+        let endpoint = match self.rex_kind {
+            EndpointKind::Local => self.socket.read(cx).value().to_string(),
+            EndpointKind::Ssh => self.target.read(cx).value().to_string(),
+        };
+        let name = self.name.read(cx).value().to_string();
+        // An empty field is not an error to shout about: it does nothing, as the herdr-core form does.
+        if endpoint.trim().is_empty() {
+            return;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos());
+        match new_host(self.rex_kind, &endpoint, &name, &self.rex_hosts, now) {
+            Ok(host) => cx.emit(AddEvent::AddedRex { host }),
+            Err(error) => {
+                self.rex_error = Some(RexError(error));
+                cx.notify();
+            }
+        }
+    }
+
+    /// Chooses the kind of machine to add and puts the cursor in the field that kind needs first.
+    ///
+    /// # Parameters
+    /// - `base`: the kind chosen.
+    /// - `window`: the window (focus needs it).
+    /// - `cx`: the panel's context.
+    fn choose_base(&mut self, base: Base, window: &mut Window, cx: &mut Context<Self>) {
+        self.base = base;
+        self.rex_error = None;
+        self.focus_first(window, cx);
+        cx.notify();
+    }
+
+    /// Chooses where a Rex server is and puts the cursor in the field that needs the text.
+    ///
+    /// # Parameters
+    /// - `kind`: this computer or another one.
+    /// - `window`: the window (focus needs it).
+    /// - `cx`: the panel's context.
+    fn choose_rex_kind(&mut self, kind: EndpointKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.rex_kind = kind;
+        self.rex_error = None;
+        self.focus_first(window, cx);
+        cx.notify();
+    }
+
+    /// Puts the cursor in the first field of what is being added.
+    ///
+    /// # Parameters
+    /// - `window`: the window.
+    /// - `cx`: the panel's context.
+    fn focus_first(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = if self.base == Base::Rex && self.rex_kind == EndpointKind::Local {
+            &self.socket
+        } else {
+            &self.target
+        };
+        let focus = input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
     }
 
     /// Asks the window to run `hc machine add ...` in a terminal.
@@ -176,6 +291,7 @@ impl AddPanel {
         self.target
             .update(cx, |input, cx| input.set_value(alias, window, cx));
         self.error = None;
+        self.rex_error = None;
         cx.notify();
     }
 }
@@ -183,8 +299,21 @@ impl AddPanel {
 impl Render for AddPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette.clone();
-        let (words, verbatim) = self.error.as_ref().map_or((None, None), error_words);
-        let needs_person = self.error.as_ref().is_some_and(AddError::needs_person);
+        let rex = self.base == Base::Rex;
+        // What is said under the inputs: the core's answer for a machine of herdr-core, our own sentence for Rex.
+        let (words, verbatim) = if rex {
+            (self.rex_error.map(rex_error_key), None)
+        } else {
+            self.error.as_ref().map_or((None, None), error_words)
+        };
+        let needs_person = !rex && self.error.as_ref().is_some_and(AddError::needs_person);
+        // The ssh config helps wherever an ssh target is typed: herdr-core, and a Rex server on another computer.
+        let wants_target = !rex || self.rex_kind == EndpointKind::Ssh;
+        let first_input = if wants_target {
+            &self.target
+        } else {
+            &self.socket
+        };
         let hosts: Vec<_> = self
             .hosts
             .iter()
@@ -222,7 +351,52 @@ impl Render for AddPanel {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(t("add.title")),
             )
-            .children((!hosts.is_empty()).then(|| {
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(
+                        chip("add-base-core", t("desktop.add.base.core"), !rex, &p).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.choose_base(Base::Core, window, cx);
+                            }),
+                        ),
+                    )
+                    .child(
+                        chip("add-base-rex", t("desktop.add.base.rex"), rex, &p).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.choose_base(Base::Rex, window, cx);
+                            }),
+                        ),
+                    ),
+            )
+            .children(rex.then(|| {
+                let ssh = self.rex_kind == EndpointKind::Ssh;
+                v_flex()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .child(
+                                chip("add-rex-local", t("desktop.add.rex.local"), !ssh, &p)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.choose_rex_kind(EndpointKind::Local, window, cx);
+                                    })),
+                            )
+                            .child(
+                                chip("add-rex-ssh", t("desktop.add.rex.ssh"), ssh, &p).on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.choose_rex_kind(EndpointKind::Ssh, window, cx);
+                                    }),
+                                ),
+                            ),
+                    )
+                    .child(div().text_xs().text_color(p.muted).child(t(if ssh {
+                        "desktop.add.rex.hint.ssh"
+                    } else {
+                        "desktop.add.rex.hint.local"
+                    })))
+            }))
+            .children((wants_target && !hosts.is_empty()).then(|| {
                 v_flex()
                     .gap_1()
                     .child(
@@ -241,9 +415,10 @@ impl Render for AddPanel {
                             .children(hosts),
                     )
             }))
-            .child(Input::new(&self.target))
+            .child(Input::new(first_input))
             .child(Input::new(&self.name))
-            .child(Input::new(&self.session))
+            // A Rex server has no session to name here: the server's own sessions are what its card lists.
+            .children((!rex).then(|| Input::new(&self.session)))
             .children(words.map(|key| div().text_xs().text_color(p.blocked).child(t(key))))
             .children(verbatim.map(|text| {
                 div()
@@ -282,15 +457,62 @@ impl Render for AddPanel {
                     .child(
                         Button::new("add-submit")
                             .primary()
-                            .label(if self.busy {
+                            .label(if self.busy && !rex {
                                 t("common.working")
                             } else {
                                 t("common.add")
                             })
-                            .loading(self.busy)
+                            .loading(self.busy && !rex)
                             .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
                     ),
             )
+    }
+}
+
+/// One choice of a row of choices: a small box, filled when it is the chosen one. The caller adds the click.
+///
+/// # Parameters
+/// - `id`: the element id (unique in the panel).
+/// - `label`: the words in the box.
+/// - `chosen`: whether this is the chosen one.
+/// - `p`: the colours.
+fn chip(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    chosen: bool,
+    p: &Palette,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .px_2()
+        .py_1()
+        .rounded_sm()
+        .border_1()
+        .border_color(if chosen { p.accent } else { p.border })
+        .bg(if chosen { p.selected } else { p.raised })
+        .hover(|s| s.bg(p.hover))
+        .cursor_pointer()
+        .text_xs()
+        .child(label.into())
+}
+
+/// The key of the sentence that says why a Rex server was not added.
+///
+/// # Parameters
+/// - `error`: what [`new_host`] answered.
+///
+/// # Returns
+/// The key of our own sentence.
+// TEST:add_panel::tests[every_rex_failure_has_a_sentence]
+fn rex_error_key(error: RexError) -> &'static str {
+    match error.0 {
+        NewHostError::AlreadyAdded => "desktop.add.error.alreadyAdded",
+        NewHostError::Endpoint(EndpointError::NotAbsolute) => "desktop.add.rex.error.notAbsolute",
+        // An empty text never gets here (the page does nothing then); it is said like the other bad paths all the same.
+        NewHostError::Endpoint(
+            EndpointError::Empty | EndpointError::ControlCharacter | EndpointError::TooLong,
+        ) => "desktop.add.rex.error.badSocket",
+        NewHostError::Endpoint(EndpointError::BadTarget) => "desktop.add.rex.error.badTarget",
     }
 }
 
@@ -347,8 +569,29 @@ pub fn terminal_command(request: &AddRequest, install: bool, press_enter: &str) 
 #[cfg(test)]
 mod tests {
     // Named imports on purpose: `use super::*` would pull GPUI's `test` macro in and break `#[test]`.
-    use super::{error_words, shell_quote, terminal_command};
+    use super::{RexError, error_words, rex_error_key, shell_quote, terminal_command};
+    use crate::rex_hosts::{EndpointError, NewHostError};
     use dogr_hc::machines::{AddError, AddRequest};
+
+    #[test]
+    fn every_rex_failure_has_a_sentence() {
+        for error in [
+            NewHostError::AlreadyAdded,
+            NewHostError::Endpoint(EndpointError::Empty),
+            NewHostError::Endpoint(EndpointError::NotAbsolute),
+            NewHostError::Endpoint(EndpointError::ControlCharacter),
+            NewHostError::Endpoint(EndpointError::TooLong),
+            NewHostError::Endpoint(EndpointError::BadTarget),
+        ] {
+            let key = rex_error_key(RexError(error));
+            // A key that is missing from the table would be shown as the key itself.
+            crate::i18n::twelve_texts(key).unwrap_or_else(|why| panic!("{error:?}: {why}"));
+        }
+        // The two hints are chosen in an `if`, which the scan of literal calls does not see.
+        for key in ["desktop.add.rex.hint.local", "desktop.add.rex.hint.ssh"] {
+            crate::i18n::twelve_texts(key).unwrap();
+        }
+    }
 
     #[test]
     fn words_of_the_core_are_shown_as_they_are() {

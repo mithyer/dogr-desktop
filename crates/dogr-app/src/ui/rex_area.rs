@@ -366,6 +366,22 @@ impl DogrApp {
         true
     }
 
+    /// Keeps a Rex server the person just added and connects to it (the add page made the record, and checked that its
+    /// endpoint is new).
+    ///
+    /// # Parameters
+    /// - `host`: the new record.
+    /// - `cx`: the view context.
+    // TEST:rex_hosts::tests[a_new_host_is_named_and_checked_against_the_list]; the wiring is checked against a scratch Rex server
+    pub(super) fn add_rex_host(&mut self, host: RexHost, cx: &mut Context<Self>) {
+        let id = host.id.clone();
+        if !self.store.add_rex_host(host) {
+            return;
+        }
+        self.flush_store();
+        self.connect_rex_host(&id, cx);
+    }
+
     /// Removes a Rex server from the list: its record, its connection and everything the window kept for its machine.
     /// The terminals keep running on the server.
     ///

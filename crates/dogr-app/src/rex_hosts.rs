@@ -144,6 +144,8 @@ pub fn parse_endpoint(kind: EndpointKind, text: &str) -> Result<Endpoint, Endpoi
     }
     match kind {
         EndpointKind::Local => {
+            // `rex server status` prints the socket as `unix:///path`; taking that form saves the person a cut and paste.
+            let text = text.strip_prefix("unix://").unwrap_or(text);
             if text.chars().any(char::is_control) {
                 return Err(EndpointError::ControlCharacter);
             }
@@ -226,9 +228,95 @@ pub fn new_id(existing: &[RexHost], now_nanos: u128) -> String {
     }
 }
 
+/// Why the add page cannot make a record of what the person typed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NewHostError {
+    /// The endpoint text is not one (see [`parse_endpoint`]).
+    Endpoint(EndpointError),
+    /// A record with the same endpoint is kept already.
+    AlreadyAdded,
+}
+
+/// Makes the record of a server the person is adding.
+///
+/// # Parameters
+/// - `kind`: which kind of endpoint the person chose.
+/// - `endpoint_text`: what was typed for the endpoint.
+/// - `name_text`: what was typed for the name; empty means "name it after its host".
+/// - `existing`: the records that are kept (the new record is not one of them, and is not a second one of the same
+///   endpoint).
+/// - `now_nanos`: the time now in nanoseconds since 1970, for the id ([`new_id`]).
+///
+/// # Returns
+/// The new record (no `host_id` yet: the first connection learns it), or why there is none.
+// TEST:rex_hosts::tests[a_new_host_is_named_and_checked_against_the_list]
+pub fn new_host(
+    kind: EndpointKind,
+    endpoint_text: &str,
+    name_text: &str,
+    existing: &[RexHost],
+    now_nanos: u128,
+) -> Result<RexHost, NewHostError> {
+    let endpoint = parse_endpoint(kind, endpoint_text).map_err(NewHostError::Endpoint)?;
+    // The same endpoint twice would open two connections to one server and show its terminals twice.
+    if existing.iter().any(|host| host.endpoint == endpoint) {
+        return Err(NewHostError::AlreadyAdded);
+    }
+    let name = clean_name(name_text).unwrap_or_else(|| default_name(&endpoint));
+    Ok(RexHost {
+        id: new_id(existing, now_nanos),
+        name,
+        endpoint,
+        host_id: None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_host_is_named_and_checked_against_the_list() {
+        let kept = RexHost {
+            id: "1".to_owned(),
+            name: "box".to_owned(),
+            endpoint: Endpoint::Ssh {
+                target: "me@box".to_owned(),
+            },
+            host_id: Some("h".to_owned()),
+        };
+        // No name typed: the host of the target names it; the id is new and the identity is not known yet.
+        let made = new_host(
+            EndpointKind::Ssh,
+            " me@lab:2222 ",
+            "  ",
+            std::slice::from_ref(&kept),
+            1,
+        )
+        .unwrap();
+        assert_eq!(made.name, "lab");
+        assert_eq!(made.id, "2");
+        assert_eq!(made.host_id, None);
+        // A typed name wins.
+        let made = new_host(EndpointKind::Local, "/tmp/rex.sock", " Mine ", &[], 255).unwrap();
+        assert_eq!((made.name.as_str(), made.id.as_str()), ("Mine", "ff"));
+        // The same endpoint is not added twice, however it was typed.
+        assert_eq!(
+            new_host(
+                EndpointKind::Ssh,
+                "me@box",
+                "",
+                std::slice::from_ref(&kept),
+                9
+            ),
+            Err(NewHostError::AlreadyAdded)
+        );
+        // A text that is not an endpoint says why.
+        assert_eq!(
+            new_host(EndpointKind::Local, "rex.sock", "", &[kept], 9),
+            Err(NewHostError::Endpoint(EndpointError::NotAbsolute))
+        );
+    }
 
     fn host(id: &str, endpoint: Endpoint) -> RexHost {
         RexHost {
@@ -250,6 +338,13 @@ mod tests {
         assert_eq!(
             parse_endpoint(EndpointKind::Local, "  "),
             Err(EndpointError::Empty)
+        );
+        // The `unix://` form that `rex server status` prints gives the same path.
+        assert_eq!(
+            parse_endpoint(EndpointKind::Local, "unix:///tmp/rex.sock"),
+            Ok(Endpoint::Local {
+                socket: "/tmp/rex.sock".to_owned()
+            })
         );
         assert_eq!(
             parse_endpoint(EndpointKind::Local, "rex.sock"),
