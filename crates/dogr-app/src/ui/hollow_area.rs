@@ -32,9 +32,10 @@ impl DogrApp {
             let key = machine_key(machine);
             let marked = self.store.hollow_spaces(&key);
             // The spaces of the previous world that had a terminal: the ones that may have just lost their last one. A
-            // private folder override is only a display preference, so the core's own folder is what is remembered. A
-            // space with no folder cannot start anything, and an implicit space (a terminal with no workspace label)
-            // is no card the person can start again, so neither is kept.
+            // private folder override is only a display preference, so the core's own folder is what is remembered; a
+            // space the core gave no folder (made by a terminal with labels only) falls back to its first pane's folder,
+            // as the card's git line does. A space with no folder cannot start anything, and an implicit space (a
+            // terminal with no workspace label) is no card the person can start again, so neither is kept.
             let hosts: Vec<hollow::Host> = self
                 .model
                 .machine(&key)
@@ -44,7 +45,10 @@ impl DogrApp {
                         .filter(|space| !space.tabs.is_empty() && !space.implicit)
                         .map(|space| hollow::Host {
                             id: space.space_id().to_owned(),
-                            folder: self.original_folder(&key, space),
+                            folder: workspaces::folder_or_pane(
+                                &self.original_folder(&key, space),
+                                space,
+                            ),
                         })
                         .filter(|host| !host.folder.is_empty())
                         .collect()
