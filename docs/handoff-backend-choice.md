@@ -52,7 +52,7 @@ are D27 (the library's D25 is now Rex over SSH).
 | Rex connection and world watch | `dogr-shell/src/rex/` (`RexConnection`, `OpenOptions`, `Watch`, `open_over_ssh`, `SshTunnel`, `RemoteSocket`). Mapping of a Rex session, window and block to `World`: `src/rex/mapping.rs`. |
 | Terminal stream items | `dogr-shell/src/stream.rs`: `StreamItem::{Restore, Output, Resize, Theme, InputFailed, Exited, Ended}`; `Restore` is a libghostty snapshot (`RestoreFormat::GhosttySnapshot { version }`). Attachments, input, resize, size ownership: `src/attachment.rs`. |
 | Capabilities | `BackendInfo` and `Capability` in `src/model/`. The rule is the same as in Collie: **decide what the UI may do from capabilities, never from the backend's name.** |
-| What the library says about Rex | `dogr-shell/docs/design.md` sections 6.2 (snapshot and APC), 6.3 (input, UTF-8 only), 6.4 (resize and ownership), 8 (transports), 10 (verified Rex facts); decisions D11, D22 to D25; open questions Q1, Q2, Q6, Q7, Q11 to Q14. |
+| What the library says about Rex | `dogr-shell/docs/design.md` sections 6.2 (snapshot and APC), 6.3 (input, UTF-8 only), 6.4 (resize and ownership), 8 (transports), 10 (verified Rex facts); decisions D11, D22 to D27; open questions Q1, Q2, Q6, Q7, Q11 to Q14. |
 | Scratch instances for tests | `dogr-shell/cli/src/instance.rs` (`Scratch::start_herdr`, `start_rex`, `shutdown`) and the live tests in `dogr-shell/tests/` and `cli/tests/`. |
 
 ### Desktop (what the change touches)
