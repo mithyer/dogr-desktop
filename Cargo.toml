@@ -13,8 +13,9 @@ publish = false
 
 [workspace.dependencies]
 # The shared terminal backend library (public submodule, own Cargo workspace, not a member of this one). The desktop
-# uses its types directly; only the herdr-core adapter is built, with no optional features of the library.
-dogr-shell = { path = "dogr-shell", default-features = false, features = ["herdr"] }
+# uses its types directly. The herdr-core adapter and the Rex adapter are built (Rex adds the `tungstenite` WebSocket
+# frame reader and its dependencies, see docs/design.md, "Backend choice when a machine is created").
+dogr-shell = { path = "dogr-shell", default-features = false, features = ["herdr", "rex"] }
 # UI toolkit on the gpui-fast engine only (the default engine, upstream gpui-pre, is switched off).
 gpui-kit = { version = "0.11", default-features = false, features = ["gpui-fast", "component", "assets"] }
 # Reads the font file's own tables (ascent, descent, line gap) for the terminal cell size.
