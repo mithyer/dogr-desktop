@@ -114,7 +114,7 @@ check is a local attachment with snapshot restore, live output, input, and resiz
 Rex Server 1.0.1 (API revision 31) was run on 2026-12-08 in isolation, with nothing installed; what it showed is in
 `dogr-shell/docs/rex-live-research.md` (real snapshots restore with libghostty-vt 1.0.2, including a stopped parser, kitty images and
 16 MB of history, and the end of a snapshot is found by walking its records; Rex has no binary-safe input;
-the server answers terminal queries itself; the stable machine identity is `host_id`). The owner chose the Rex snapshot limits on 2026-12-08 (64 MiB for a whole snapshot, one record at most the image storage limit plus 64 KiB; decision D25 in the library's `docs/design.md`). The protocol research is in
+the server answers terminal queries itself; the stable machine identity is `host_id`). The owner chose the Rex snapshot limits on 2026-12-08 (64 MiB for a whole snapshot, one record at most the image storage limit plus 64 KiB; decision D27 in the library's `docs/design.md`). The protocol research is in
 `rex-research.md` of the parent repository.
 
 To work on the library, run `git submodule update --init -- dogr-shell` if it is not checked out, then run Cargo

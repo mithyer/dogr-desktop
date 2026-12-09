@@ -2,7 +2,7 @@
 
 Written 2026-12-09 for the next agent. It says what is finished, what is not, where the code is, what the owner still has
 to decide, and how to work safely. Read it with `AGENTS.md`, `docs/dogr-shell-integration.md` (how the desktop came to
-use the library) and `dogr-shell/docs/design.md` (sections 6 to 8, 11, 12 and 14; decisions D9 to D26).
+use the library) and `dogr-shell/docs/design.md` (sections 6 to 8, 11, 12 and 14; decisions D9 to D27).
 
 ## 1. The goal
 
@@ -29,15 +29,18 @@ the `Restore` item that Rex sends before live output.
 
 | Fact | Detail |
 |---|---|
-| The desktop pins the library at | `337beb6` ("Merge branch 'rex-adapter' into desktop-integration"), branch `desktop-integration` of `dogr-shell`. |
-| The library work of M4 is on | branch `rex-adapter`, tip `962d131`. It does **not** contain `337beb6` (the two branches diverged: `desktop-integration` holds one docs commit and the merge). The desktop's `git status` shows `dogr-shell` as modified because the checkout is at `962d131`, not at the pin. |
-| What `origin` (GitHub) has | `main` at `ac8141e` and `rex-adapter` at `9c3a538`. **Neither `337beb6`, nor `cdb42fe`, nor the 11 newest `rex-adapter` commits are on GitHub.** |
+| The desktop pins the library at | `ed4acd8` ("Merge branch 'rex-adapter' into desktop-integration"), branch `desktop-integration` of `dogr-shell`; it contains `rex-adapter` up to `962d131` (M4 finished). Updated on 2026-12-09 at the owner's request; the earlier pin was `337beb6`. |
+| The library work of M4 is on | branch `rex-adapter`, tip `962d131`, which `ed4acd8` contains. A later commit on `rex-adapter` is not in the pin until the next merge (a merge commit, never a rebase). The desktop's `git status` shows `dogr-shell` as modified while the library checkout is on `rex-adapter` and not at the pin. |
+| What `origin` (GitHub) has | `main` at `ac8141e` and `rex-adapter` at `9c3a538`. **Neither `ed4acd8`, nor `337beb6`, nor `cdb42fe`, nor the 11 newest `rex-adapter` commits are on GitHub.** |
 | Consequence | A fresh clone, or a `git worktree` of the desktop followed by `git submodule update --init`, **cannot fetch the pinned library commit**. Work in the main checkout, or fetch from it by path: `git -C dogr-shell fetch <main checkout>/dogr-shell rex-adapter desktop-integration`. Pushing is the owner's decision (rule 2); ask before pushing anything, and never force-push. |
 | Desktop branch | `main` at `9547680`. An old worktree `~/.herdr/worktrees/dogr-desktop/dogr-shell-migration` exists from M2e; do not reuse it. |
 
-First step for M5: merge `rex-adapter` into `desktop-integration` inside `dogr-shell/` (a merge commit, never a rebase,
-so the pinned commit stays valid), run the library's checks, and move the desktop's pointer with
-`chore(repo): update dogr-shell`. Ask the owner before doing it; it changes what the desktop builds.
+The first step for M5, merging `rex-adapter` into `desktop-integration` and moving the desktop's pointer, was done on
+2026-12-09 at the owner's request: the library's checks and this repository's checks passed, and the desktop's `Cargo.lock`
+did not change, because the desktop still turns the `rex` feature off. The owner's rule for later updates: when
+`rex-adapter` has new commits, merge them again (a merge commit, never a rebase, so a pinned commit stays valid), then move
+the pointer with `chore(repo): update dogr-shell`. Library decision numbers moved with this merge: the Rex snapshot limits
+are D27 (the library's D25 is now Rex over SSH).
 
 ## 3. Where things are
 
