@@ -1,5 +1,11 @@
 # Handoff: choosing a backend when a machine is created (milestone M5)
 
+> **Status, 2026-12-09: done, kept as a record.** The owner's decisions A to D (section 5) were made the same day, and the
+> work of sections 4 and 6 was built and checked: the results are in `docs/design.md`, "Backend choice when a machine is
+> created". Sections 2 and 3 describe the state before the work (no Rex code in the desktop, the library branches not
+> pushed, the pin on a diverged branch); that state no longer exists: the library branches are merged into its `main`
+> and pushed. Sections 7 to 9 (safety, facts, rollback) still hold. What is still open is in the design page, not here.
+
 Written 2026-12-09 for the next agent. It says what is finished, what is not, where the code is, what the owner still has
 to decide, and how to work safely. Read it with `AGENTS.md`, `docs/dogr-shell-integration.md` (how the desktop came to
 use the library) and `dogr-shell/docs/design.md` (sections 6 to 8, 11, 12 and 14; decisions D9 to D27).
