@@ -98,6 +98,15 @@ Ask with one `ask_user_question` call (the owner's rule: every option with its r
 | C | Where are Rex machines stored? | **1. `workspace.json` version 3** (the desktop's own file). *For:* one place, works without Rex's own configuration. *Against:* a format bump (with a v2 reader and a backup, as in M2e). **2. Rex's own host list as the source** (import only, library Q2 note). *For:* nothing new to store. *Against:* not every Rex install has one, and it is not the client's data. Recommended: 1, with the host list as a later import. |
 | D | How are the library commits published? | **1. The owner pushes `rex-adapter` and `desktop-integration`** (or merges to `main`). *For:* worktrees and CI can fetch the pin. *Against:* it publishes work in progress of a public repository. **2. Keep it local and work in the main checkout only.** *For:* nothing published. *Against:* no worktree isolation, and any other clone fails to build. |
 
+### Owner's answers, 2026-12-09
+
+| # | Answer | Note for the next step |
+|---|---|---|
+| A | 1: promote the small trait into the library. | Keep it to the six calls; herdr-only services stay behind capabilities. |
+| B | **2: full parity with herdr-core layout editing** (the recommended option was 1). | Q1 (who owns the layout) is still open and the Rex layout calls were only read in M1 to M4. Do the layout work last, behind a capability, after trying the calls on a scratch Rex and answering Q1 with the owner. |
+| C | 1: `workspace.json` version 3. | Keep the version 2 reader; back the file up first. |
+| D | 1: the owner pushes `rex-adapter` and `desktop-integration`, or merges to `main`. | Never push from here. |
+
 ## 6. Suggested order
 
 1. Owner decisions A to D. Merge and move the pointer (section 2). Run the library's checks and this repository's

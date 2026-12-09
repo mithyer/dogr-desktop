@@ -121,6 +121,25 @@ To work on the library, run `git submodule update --init -- dogr-shell` if it is
 inside `dogr-shell/`. Reverting this registration in the desktop repository does not remove the public repository
 or change any running terminal sessions.
 
+### Backend choice when a machine is created (M5, decisions of 2026-12-09)
+
+The goal is that a person who creates a machine can choose the base, herdr-core or Rex, with the same UI above the choice.
+The handoff with the facts and the traps is `docs/handoff-backend-choice.md`. Nothing of M5 is built yet; the owner chose:
+
+| Question | Decision (owner, 2026-12-09) | What follows from it |
+|---|---|---|
+| A. Where the shared terminal calls live | Promote a small trait from `dogr-shell/cli/src/live.rs` into the library (kind, watch, start a shell, attach, stop, close); the herdr-only services stay behind capabilities. | The benchmark and the desktop run the same calls. A public API before the first tag; D20 allows breaking changes before 1.0. |
+| B. How much of a Rex machine version 1 does | **Full parity with herdr-core layout editing** (not the recommended option, which was view, attach, type, resize, start and close). | Needs library question Q1 (who owns the layout) answered, and the Rex layout calls tried on a scratch Rex, before the editing is built: so the order of work puts layout editing last, behind a capability, and Rex layout stays read-only until then. Larger and less verified than the recommended option. |
+| C. Where Rex machines are stored | `workspace.json` version 3, with the version 2 reader kept and a backup first, as in M2e. | A machine of Rex is an endpoint the desktop remembers (backend, address, name), its id is the server's `host_id`. |
+| D. How the library commits are published | The owner pushes `rex-adapter` and `desktop-integration` (or merges to `main`). | Until then a fresh clone cannot fetch the pinned library commit; work happens in a checkout that already has it. This repository never pushes. |
+
+| Item | State |
+|---|---|
+| Library pin | `ed4acd8` (`desktop-integration`, a merge of `rex-adapter` up to `962d131`, the finished benchmark), moved on 2026-12-09. The desktop still builds the library with `default-features = false, features = ["herdr"]`, so `Cargo.lock` has no WebSocket crate. |
+| Checks at the pin | Library: fmt, clippy `-D warnings`, 307 tests passed, 22 ignored. Desktop: fmt, clippy, 792 tests passed, 14 ignored. |
+| Order of work | (1) the trait in the library, (2) the offline `Restore` spike in `dogr-term`, (3) the Rex connection beside the core's, the merged world, `workspace.json` version 3, the add page and the terminal on `Restore`, (4) a live check with a scratch Rex and a scratch herdr-core in one window, (5) Rex layout editing after Q1. |
+| Rollback | Nothing is changed for the owner until version 3 is written. Put the old pointer `337beb6` back (or a build from before the merge) to restore the previous behaviour. |
+
 ### The window runs on the library (M2e, 2026-12-08)
 
 | Item | What was done |
