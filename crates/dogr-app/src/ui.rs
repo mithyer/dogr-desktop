@@ -1296,7 +1296,7 @@ impl DogrApp {
                     return;
                 };
                 // Rex starts its own shell: the program, folder and labels of the launch are not sent.
-                Box::new(move || rex_area::start_rex(live.as_ref(), &target))
+                Box::new(move || crate::rex_io::start_terminal(live.as_ref(), &target))
             } else {
                 let Some(connection) = self.connection.clone() else {
                     done(self, Err("no connection to the core".into()), cx);

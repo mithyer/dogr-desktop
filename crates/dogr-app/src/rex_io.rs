@@ -8,10 +8,21 @@
 //!   when the person clicks the screen to take the size back;
 //! - a file pasted into a Rex terminal cannot be sent beside it (the call is herdr-core's), so the view's uploader is
 //!   left empty and the paste says why.
-use crate::core_io::cell_px;
-use dogr_shell::{AttachmentHandle, DisplayFacts, Input, SizeClaim};
+use crate::core_io::{self, cell_px};
+use crate::i18n::t;
+use crate::{identity, pump};
+use dogr_shell::live::{Live, StartOptions, Terminal};
+use dogr_shell::rex::RexLive;
+use dogr_shell::{
+    AttachmentHandle, CallOptions, DisplayFacts, Input, PaneId, ScopedMachineId, Size, SizeClaim,
+    StreamItem,
+};
 use dogr_term::view::TerminalIo;
 use std::cell::Cell;
+use std::time::Duration;
+
+/// How long a new attachment may take to send the state of its terminal (the first thing a Rex terminal sends).
+const STATE_WAIT: Duration = Duration::from_secs(20);
 
 /// One attached Rex terminal, as the terminal view sees it.
 pub struct RexIo {
@@ -88,5 +99,71 @@ impl TerminalIo for RexIo {
             cell_px: Some(cell_px),
             ..DisplayFacts::default()
         });
+    }
+}
+
+/// Starts a terminal on a Rex server: a session of its own with one shell. Rex starts its own shell, so no program,
+/// folder or labels are sent.
+///
+/// # Parameters
+/// - `live`: the server's connection.
+/// - `machine`: the server's machine.
+///
+/// # Returns
+/// The new pane's key, or the server's words.
+// TEST:tests/rex_live.rs (needs a scratch Rex server, run with --ignored)
+pub fn start_terminal(live: &RexLive, machine: &ScopedMachineId) -> Result<String, String> {
+    let mut options = StartOptions::new();
+    options.machine = Some(machine.clone());
+    match live.start(&options, CallOptions::default()) {
+        Ok(Terminal::Rex { block, .. }) => {
+            Ok(identity::pane_key(&PaneId::new(machine.clone(), block)))
+        }
+        Ok(_) => Err("the server started another kind of terminal".to_owned()),
+        // The whole chain of reasons: the outer words alone are only the name of the call.
+        Err(why) => Err(format!("{why:#}")),
+    }
+}
+
+/// Attaches to a Rex terminal and reads the state the server sends first.
+///
+/// This window takes the size at once (the person is looking at it, as with the core, where the window that was active
+/// last decides); the answer is dropped, because an attachment that cannot own the size still shows the terminal.
+///
+/// # Parameters
+/// - `live`: the server's connection.
+/// - `terminal`: the terminal (session and block).
+/// - `size`: the grid the attach asks for, as (columns, rows).
+///
+/// # Returns
+/// The attachment (its first item, the state, already taken) and that state; or why not, in words that may be shown.
+// TEST:tests/rex_live.rs (needs a scratch Rex server, run with --ignored)
+pub fn attach(
+    live: &RexLive,
+    terminal: &Terminal,
+    size: (u16, u16),
+) -> Result<(dogr_shell::Attachment, dogr_shell::Restore), String> {
+    let size = Size {
+        cols: size.0,
+        rows: size.1,
+    };
+    let mut attachment = live
+        .attach(
+            terminal,
+            size,
+            &core_io::attach_options(),
+            CallOptions::default(),
+        )
+        .map_err(|e| e.to_string())?;
+    let _ = attachment.handle().claim_size(SizeClaim::Take);
+    match attachment.recv_timeout(STATE_WAIT) {
+        Ok(StreamItem::Restore(state)) => Ok((attachment, state)),
+        Ok(StreamItem::Ended(reason)) => Err(pump::problem_text(
+            &reason,
+            attachment.end_note().as_deref(),
+        )
+        .unwrap_or_else(|| t("desktop.rex.noState").to_string())),
+        // Anything else first, a silence, or a closed stream: the server did not start the way it should.
+        Ok(_) | Err(_) => Err(t("desktop.rex.noState").to_string()),
     }
 }
