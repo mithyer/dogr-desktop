@@ -27,7 +27,8 @@ use dogr_app::rex_world::{self, Slot};
 use dogr_shell::live::Terminal;
 use dogr_shell::rex::RexLive;
 use dogr_shell::{
-    CallOptions, Input, MachineId, PaneId, ResizeOutcome, ScopedMachineId, StreamItem, World,
+    CallOptions, Input, LinkState, MachineId, PaneId, ResizeOutcome, ScopedMachineId, StreamItem,
+    World,
 };
 use dogr_term::restore::RestoreLimits;
 use dogr_term::vt::Vt;
@@ -130,6 +131,9 @@ fn a_rex_server_is_connected_started_attached_typed_into_and_closed() {
     let machines = rex_world::machines_of(&host, &Slot::Live(first));
     assert_eq!(machines.len(), 1, "one card for one server");
     let machine: ScopedMachineId = machines[0].id.clone();
+    // The card says the server is connected, so the header plus and the "New space" command are offered for it.
+    assert_eq!(machines[0].link, LinkState::Connected);
+    println!("LIVE card: {:?} {:?}", machines[0].name, machines[0].link);
     assert_eq!(
         machine,
         ScopedMachineId::new(host.connection_id(), MachineId::new(host_id.clone())),
