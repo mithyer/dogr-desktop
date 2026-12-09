@@ -14,6 +14,7 @@
 // TEST:store::tests (this file)
 use crate::groups::{ALL_ID, Group, GroupListing, normalized_emoji};
 use crate::model::Remembered;
+use crate::rex_hosts::{RexHost, Seen};
 use crate::world_view::{MachineView, PaneView, TabView, WorkspaceView};
 use dogr_shell::{Machine, Workspace};
 use serde::{Deserialize, Serialize};
@@ -23,10 +24,20 @@ use std::path::{Path, PathBuf};
 /// The file name inside the settings folder.
 pub const FILE: &str = "workspace.json";
 
-/// The format version this build writes; a file with a larger one was written by a newer build and is kept aside.
+/// The format version this build writes while the person has no Rex server; a file with a version above
+/// [`REX_VERSION`] was written by a newer build and is kept aside.
 /// Format 2 names machines and panes by the library's ids ([`crate::identity`]); format 1 ([`legacy::FROM`]) named them by
 /// text and is upgraded when it is read ([`legacy::upgrade`]).
 pub const VERSION: u32 = 2;
+
+/// The format version this build writes while the file holds Rex servers ([`Data::rex_hosts`]). Format 3 is format 2 with
+/// that one list added. It is written ONLY then: a person who never adds a Rex server keeps a format 2 file that an
+/// older build still reads, and one who removes the last Rex server gets a format 2 file again.
+pub const REX_VERSION: u32 = 3;
+
+/// The file name that the file of format 2 is kept under, once, when it is first replaced by one of format 3 (the way
+/// back to a build from before Rex servers; see "Rollback" in `docs/design.md`).
+pub const V2_COPY: &str = "workspace.v2.json";
 
 /// The file name that the file of format 1 is kept under, once, when it is upgraded (the way back; see "Rollback" in
 /// `docs/dogr-shell-integration.md`).
@@ -235,6 +246,9 @@ pub struct Data {
     /// Unsent workspace edits indexed by permanent core/session ID, not by the editable machine name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     layout_outbox: BTreeMap<String, layout::Outbox>,
+    /// The Rex servers the person added, in the order they were added. Present only in format 3 (see [`REX_VERSION`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rex_hosts: Vec<RexHost>,
 }
 
 /// Serde helper: a listing nobody changed is left out of the file.
@@ -252,6 +266,7 @@ impl Default for Data {
             all_listing: GroupListing::default(),
             last: None,
             layout_outbox: BTreeMap::new(),
+            rex_hosts: Vec::new(),
         }
     }
 }
@@ -297,8 +312,23 @@ pub struct Store {
 /// (a half-written copy is removed, so a later try is not mistaken for a finished one).
 // TEST:store::tests[an_existing_copy_is_never_overwritten, a_failed_copy_holds_back_the_new_file_until_it_works, the_old_copy_is_kept_once]
 fn keep_original(dir: &Path, text: &str) -> std::io::Result<()> {
+    keep_copy(dir, V1_COPY, text)
+}
+
+/// Keeps the text of a file under another name, once, the way [`keep_original`] does (a copy that exists stays, a
+/// half-written one is removed).
+///
+/// # Parameters
+/// - `dir`: the settings folder.
+/// - `name`: the file name of the copy ([`V1_COPY`] or [`V2_COPY`]).
+/// - `text`: the file as it was read.
+///
+/// # Returns
+/// `Ok(())` when the copy exists afterwards; an error when it could not be written.
+// TEST:store::tests[an_existing_copy_is_never_overwritten, the_first_rex_host_makes_format_3_and_keeps_the_format_2_file_once]
+fn keep_copy(dir: &Path, name: &str, text: &str) -> std::io::Result<()> {
     use std::io::Write;
-    let copy = dir.join(V1_COPY);
+    let copy = dir.join(name);
     let mut file = match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -426,7 +456,7 @@ impl Store {
             Ok(probe) => probe.version,
             Err(e) => return Self::broken(dir, e.to_string()),
         };
-        if version > VERSION {
+        if version > REX_VERSION {
             return Self::broken(
                 dir,
                 format!("written by a newer version (format {version})"),
@@ -512,6 +542,21 @@ impl Store {
             keep_original(dir, original)?;
             self.original_to_keep = None;
         }
+        // The format follows what the file holds: 3 only while there are Rex servers, so that nobody who does not use
+        // them is moved to a format an older build cannot read.
+        self.data.version = if self.data.rex_hosts.is_empty() {
+            VERSION
+        } else {
+            REX_VERSION
+        };
+        // A file of format 2 that is about to be replaced by format 3 is kept once first, for the same reason as the copy
+        // of format 1: it is the only record of the state before. The flush does not go on without it.
+        if self.data.version == REX_VERSION
+            && let Ok(on_disk) = std::fs::read_to_string(dir.join(FILE))
+            && serde_json::from_str::<Probe>(&on_disk).is_ok_and(|probe| probe.version == VERSION)
+        {
+            keep_copy(dir, V2_COPY, &on_disk)?;
+        }
         let mut text = serde_json::to_string_pretty(&self.data).map_err(std::io::Error::other)?;
         text.push('\n');
         let target = dir.join(FILE);
@@ -535,6 +580,71 @@ impl Store {
             .spaces
             .entry(space.to_owned())
             .or_default()
+    }
+
+    // ----- Rex servers ---------------------------------------------------------------------------------------------
+
+    /// The Rex servers the person added, in the order they were added.
+    pub fn rex_hosts(&self) -> &[RexHost] {
+        &self.data.rex_hosts
+    }
+
+    /// Adds a Rex server to the list; the file becomes format 3 at the next flush.
+    ///
+    /// # Parameters
+    /// - `host`: the record; its id must be new (see `rex_hosts::new_id`).
+    ///
+    /// # Returns
+    /// `false` and nothing changed when a record with that id is kept already.
+    // TEST:store::tests[the_first_rex_host_makes_format_3_and_keeps_the_format_2_file_once]
+    pub fn add_rex_host(&mut self, host: RexHost) -> bool {
+        if self.data.rex_hosts.iter().any(|kept| kept.id == host.id) {
+            return false;
+        }
+        self.data.rex_hosts.push(host);
+        self.dirty = true;
+        true
+    }
+
+    /// Removes a Rex server from the list. What the person saved under its machine's key (names, colours, the order of
+    /// its cards) is left to the ordinary ageing of entries, so that adding the same server again within a week finds it
+    /// as it was.
+    ///
+    /// # Parameters
+    /// - `id`: the record's id.
+    ///
+    /// # Returns
+    /// `true` when a record was removed. Removing the last one makes the file format 2 again at the next flush.
+    // TEST:store::tests[the_last_rex_host_going_away_returns_the_file_to_format_2]
+    pub fn remove_rex_host(&mut self, id: &str) -> bool {
+        let before = self.data.rex_hosts.len();
+        self.data.rex_hosts.retain(|host| host.id != id);
+        let removed = self.data.rex_hosts.len() != before;
+        self.dirty |= removed;
+        removed
+    }
+
+    /// Notes the identity a server gave at a connection: kept the first time, compared after that.
+    ///
+    /// # Parameters
+    /// - `id`: the record's id.
+    /// - `host_id`: the server's own `host_id` from the handshake.
+    ///
+    /// # Returns
+    /// `None` when there is no such record; otherwise [`Seen::First`] (kept now), [`Seen::Same`] or [`Seen::Other`]
+    /// (another server answers at this address: nothing is changed, and the caller says so).
+    // TEST:store::tests[a_server_identity_is_kept_once_and_a_different_one_is_reported]
+    pub fn note_rex_host_id(&mut self, id: &str, host_id: &str) -> Option<Seen> {
+        let host = self.data.rex_hosts.iter_mut().find(|host| host.id == id)?;
+        match host.host_id.as_deref() {
+            None => {
+                host.host_id = Some(host_id.to_owned());
+                self.dirty = true;
+                Some(Seen::First)
+            }
+            Some(kept) if kept == host_id => Some(Seen::Same),
+            Some(_) => Some(Seen::Other),
+        }
     }
 
     // ----- aliases -------------------------------------------------------------------------------------------------
@@ -1535,10 +1645,11 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::{
-        ALIAS_LIMIT, CLOSED_KEEP, FILE, LIFE_SECONDS, Mode, SplitDir, SplitNode, Store, V1_COPY,
-        VERSION, ordered, splits_key,
+        ALIAS_LIMIT, CLOSED_KEEP, FILE, LIFE_SECONDS, Mode, REX_VERSION, SplitDir, SplitNode,
+        Store, V1_COPY, V2_COPY, VERSION, ordered, splits_key,
     };
     use crate::model::Remembered;
+    use crate::rex_hosts::{Endpoint, RexHost, Seen};
     use crate::testing as t;
     use dogr_hc::facts::AgentStatus;
     use dogr_shell::{Machine, Pane};
@@ -2009,6 +2120,164 @@ mod tests {
                 .unwrap()
                 .contains("\"version\": 2")
         );
+        assert!(!store.is_dirty());
+    }
+
+    /// A file of format 2 with one thing in it the person made, as every build before Rex servers wrote it.
+    const FORMAT_2: &str = r#"{"version": 2, "machines": {"local-core|c1": {"alias": "Home"}}}"#;
+
+    /// A Rex server record for the tests.
+    ///
+    /// # Parameters
+    /// - `id`: the record's id.
+    fn rex_host(id: &str) -> RexHost {
+        RexHost {
+            id: id.to_owned(),
+            name: "box".to_owned(),
+            endpoint: Endpoint::Ssh {
+                target: "box".to_owned(),
+            },
+            host_id: None,
+        }
+    }
+
+    /// The text of a file of a scratch folder.
+    fn read(dir: &Scratch, name: &str) -> String {
+        std::fs::read_to_string(dir.0.join(name)).unwrap()
+    }
+
+    /// A person who never adds a Rex server keeps format 2 and is not touched; the first Rex server makes format 3, and
+    /// the file from before is kept once beside it.
+    // TEST:store::tests[the_first_rex_host_makes_format_3_and_keeps_the_format_2_file_once]
+    #[test]
+    fn the_first_rex_host_makes_format_3_and_keeps_the_format_2_file_once() {
+        let dir = Scratch::new("rex-first");
+        std::fs::write(dir.0.join(FILE), FORMAT_2).unwrap();
+        let mut store = Store::load(Some(&dir.0), 1000).store;
+        assert!(!store.is_dirty(), "reading a format 2 file changes nothing");
+        store.flush().unwrap();
+        assert_eq!(
+            read(&dir, FILE),
+            FORMAT_2,
+            "nor does a flush without a change"
+        );
+        assert!(!dir.0.join(V2_COPY).exists());
+
+        assert!(store.add_rex_host(rex_host("a1")));
+        assert!(!store.add_rex_host(rex_host("a1")), "the same id twice");
+        store.flush().unwrap();
+        assert_eq!(read(&dir, V2_COPY), FORMAT_2);
+        assert!(
+            read(&dir, FILE)
+                .trim_start()
+                .starts_with("{\n  \"version\": 3")
+        );
+
+        // Read back: format 3, the server and what the person had made before.
+        let again = Store::load(Some(&dir.0), 1000);
+        assert!(again.problem.is_none());
+        assert_eq!(again.store.data().version, REX_VERSION);
+        assert_eq!(again.store.rex_hosts(), [rex_host("a1")]);
+        assert_eq!(
+            again.store.data().machines["local-core|c1"]
+                .alias
+                .as_deref(),
+            Some("Home")
+        );
+
+        // The copy is made only when the file that is replaced is format 2. Take it away, add a second server and
+        // write again: the file on disk is format 3 now, so no copy may come back.
+        std::fs::remove_file(dir.0.join(V2_COPY)).unwrap();
+        let mut store = again.store;
+        assert!(store.add_rex_host(rex_host("b2")));
+        store.flush().unwrap();
+        assert!(!dir.0.join(V2_COPY).exists());
+        assert_eq!(Store::load(Some(&dir.0), 1000).store.rex_hosts().len(), 2);
+    }
+
+    /// Removing the last Rex server gives the file back to older builds.
+    // TEST:store::tests[the_last_rex_host_going_away_returns_the_file_to_format_2]
+    #[test]
+    fn the_last_rex_host_going_away_returns_the_file_to_format_2() {
+        let dir = Scratch::new("rex-last");
+        std::fs::write(dir.0.join(FILE), FORMAT_2).unwrap();
+        let mut store = Store::load(Some(&dir.0), 1000).store;
+        store.add_rex_host(rex_host("a1"));
+        store.flush().unwrap();
+        assert!(!store.remove_rex_host("nobody"));
+        assert!(store.remove_rex_host("a1"));
+        assert!(store.is_dirty());
+        store.flush().unwrap();
+        let text = read(&dir, FILE);
+        assert!(
+            text.trim_start().starts_with("{\n  \"version\": 2"),
+            "{text}"
+        );
+        assert!(!text.contains("rex_hosts"));
+        let again = Store::load(Some(&dir.0), 1000);
+        assert!(again.problem.is_none());
+        assert_eq!(again.store.data().version, VERSION);
+        assert!(again.store.rex_hosts().is_empty());
+    }
+
+    /// A server's identity is kept the first time and compared after that.
+    // TEST:store::tests[a_server_identity_is_kept_once_and_a_different_one_is_reported]
+    #[test]
+    fn a_server_identity_is_kept_once_and_a_different_one_is_reported() {
+        let mut store = Store::empty(None);
+        store.add_rex_host(rex_host("a1"));
+        assert_eq!(store.note_rex_host_id("nobody", "h"), None);
+        assert_eq!(store.note_rex_host_id("a1", "host-1"), Some(Seen::First));
+        assert_eq!(store.rex_hosts()[0].host_id.as_deref(), Some("host-1"));
+        assert_eq!(store.note_rex_host_id("a1", "host-1"), Some(Seen::Same));
+        // Another server answers at the address: nothing is overwritten.
+        assert_eq!(store.note_rex_host_id("a1", "host-2"), Some(Seen::Other));
+        assert_eq!(store.rex_hosts()[0].host_id.as_deref(), Some("host-1"));
+    }
+
+    /// A file of a format newer than this build knows is set aside, and format 3 is not mistaken for one.
+    // TEST:store::tests[a_format_4_file_is_set_aside_and_a_format_3_file_is_read]
+    #[test]
+    fn a_format_4_file_is_set_aside_and_a_format_3_file_is_read() {
+        let dir = Scratch::new("rex-format4");
+        std::fs::write(dir.0.join(FILE), r#"{"version": 4, "machines": {}}"#).unwrap();
+        assert!(Store::load(Some(&dir.0), 1000).problem.is_some());
+        assert!(dir.0.join(format!("{FILE}.broken")).exists());
+        std::fs::write(dir.0.join(FILE), r#"{"version": 3, "machines": {}}"#).unwrap();
+        assert!(Store::load(Some(&dir.0), 1000).problem.is_none());
+    }
+
+    /// When the copy of the format 2 file cannot be written, the file is not replaced; the flush says so and tries the
+    /// copy again, and format 3 is written only after the copy exists.
+    // TEST:store::tests[a_failed_format_2_copy_holds_back_the_format_3_file]
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_format_2_copy_holds_back_the_format_3_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = Scratch::new("rex-held");
+        std::fs::write(dir.0.join(FILE), FORMAT_2).unwrap();
+        let mut store = Store::load(Some(&dir.0), 1000).store;
+        store.add_rex_host(rex_host("a1"));
+        // A folder nobody can add files to makes the copy fail (the replacement of the file would fail too, so the test
+        // checks the error, not only the bytes).
+        std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let held = store.flush();
+        let kept = read(&dir, FILE);
+        let copy_made = dir.0.join(V2_COPY).exists();
+        std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if copy_made {
+            // The account can write into a read-only folder (root): the case cannot be made here.
+            return;
+        }
+        assert!(
+            held.is_err(),
+            "the flush must not pass over the missing copy"
+        );
+        assert_eq!(kept, FORMAT_2, "the file must stay as it was");
+        assert!(store.is_dirty(), "the change is still to be written");
+        store.flush().unwrap();
+        assert_eq!(read(&dir, V2_COPY), FORMAT_2);
+        assert!(read(&dir, FILE).contains("\"version\": 3"));
         assert!(!store.is_dirty());
     }
 

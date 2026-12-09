@@ -29,6 +29,7 @@ pub mod pump;
 pub mod quick;
 pub mod quick_panel;
 pub mod reorder;
+pub mod rex_hosts;
 pub mod session;
 pub mod settings;
 pub mod settings_panel;
