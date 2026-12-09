@@ -373,6 +373,10 @@ pub struct DogrApp {
     /// The folders the core gave to the workspaces that have a folder of the person's own (key: machine key and space id),
     /// so that going back to the core's folder is possible. Rebuilt with every world.
     core_folders: HashMap<(String, String), String>,
+    /// The workspaces (machine key and space id) whose card the person is removing: every terminal of the card is being
+    /// ended, and the card must go with them instead of being kept empty (see `ui/hollow_area.rs`). An entry is dropped
+    /// once the space has left the world.
+    leaving: HashSet<(String, String)>,
     /// The mark picked on the rename page while it is open (`None` is the automatic mark); the Save button keeps it.
     rename_emoji: Option<&'static str>,
     /// The settings panel while it is open.
@@ -706,6 +710,7 @@ impl DogrApp {
             folder_form: None,
             setup: None,
             core_folders: HashMap::new(),
+            leaving: HashSet::new(),
             rename_emoji: None,
             settings_panel: None,
             pop_anchor: Bounds::default(),

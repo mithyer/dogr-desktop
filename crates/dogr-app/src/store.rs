@@ -157,10 +157,10 @@ pub struct SpaceData {
     /// hold the same repository (see `workspaces::build`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
-    /// The folder of a main checkout's card that holds only worktrees: set while the card's own terminals are all closed
-    /// and worktree cards still hang in it (a "hollow" card, see `hollow.rs`). The core knows a space only through its
-    /// live terminals, so Dogr remembers the card here and puts it back into every world that arrives. None for a space
-    /// that has terminals or never held worktrees.
+    /// The folder of a card that has no terminal: set when the card's last terminal was closed (a "hollow" card, see
+    /// `hollow.rs`; before 2026-12-09 only a main checkout that still had worktrees was kept). The core knows a space only
+    /// through its live terminals, so Dogr remembers the card here and puts it back into every world that arrives. None
+    /// for a space that has terminals.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hollow: Option<String>,
     /// The folder the person gave the workspace in Dogr, instead of the one the core's layout document says (the
@@ -1320,7 +1320,24 @@ impl Store {
         true
     }
 
-    /// The cards of a machine that are kept only for the worktrees inside them (see [`SpaceData::hollow`]).
+    /// Whether a card of a machine is kept without a terminal (see [`SpaceData::hollow`]).
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's key.
+    /// - `space`: the card's space id.
+    ///
+    /// # Returns
+    /// `true` when the card is remembered as kept.
+    // TEST:store::tests[a_hollow_card_is_kept_and_written_only_when_it_changes]
+    pub fn is_hollow(&self, machine: &str, space: &str) -> bool {
+        self.data
+            .machines
+            .get(machine)
+            .and_then(|m| m.spaces.get(space))
+            .is_some_and(|s| s.hollow.is_some())
+    }
+
+    /// The cards of a machine that are kept without a terminal (see [`SpaceData::hollow`]).
     ///
     /// # Parameters
     /// - `machine`: the machine's key.
@@ -1338,7 +1355,7 @@ impl Store {
             .collect()
     }
 
-    /// Remembers that a main checkout's card is kept for its worktrees, or forgets it.
+    /// Remembers that a card is kept without a terminal, or forgets it.
     ///
     /// # Parameters
     /// - `machine`: the machine's key.
@@ -1758,7 +1775,13 @@ mod tests {
         // Forgetting what was never kept changes nothing and makes no entry.
         assert!(!store.set_hollow("", "sp1", None, 1000));
         assert!(!store.is_dirty());
+        assert!(!store.is_hollow("", "sp1"));
         assert!(store.set_hollow("", "sp1", Some("/repo"), 1000));
+        assert!(
+            store.is_hollow("", "sp1")
+                && !store.is_hollow("", "sp2")
+                && !store.is_hollow("box", "sp1")
+        );
         store.flush().unwrap();
         // The same folder again and an empty one for a card that is not kept change nothing.
         assert!(!store.set_hollow("", "sp1", Some("/repo"), 1000));

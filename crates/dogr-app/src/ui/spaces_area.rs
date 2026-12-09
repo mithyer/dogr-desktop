@@ -1640,8 +1640,9 @@ impl DogrApp {
         }
     }
 
-    /// Ends every program of a workspace (the core kills the terminals; the world then loses the space). A card that is
-    /// kept only for its worktrees has no program: it is let go instead (see `ui/hollow_area.rs`).
+    /// Ends every program of a workspace (the core kills the terminals; the world then loses the space, and the card with
+    /// it: the space is noted in `leaving` so that it is not kept empty). A card that is kept without a terminal has no
+    /// program: it is let go instead (see `ui/hollow_area.rs`).
     ///
     /// # Parameters
     /// - `machine`: the machine's key.
@@ -1663,6 +1664,11 @@ impl DogrApp {
             .and_then(|m| m.workspace(space))
             .map(|s| s.panes().map(PaneView::key).collect())
             .unwrap_or_default();
+        // The person removes the whole card: its last terminal going must not leave an empty card behind (see
+        // `ui/hollow_area.rs`). A Rex session is not kept by Dogr, so it needs no note.
+        if identity::parse_machine_key(machine).is_some_and(|id| !crate::rex_hosts::is_rex(&id)) {
+            self.leaving.insert((machine.to_owned(), space.to_owned()));
+        }
         for key in keys {
             self.close_pane(key, cx);
         }

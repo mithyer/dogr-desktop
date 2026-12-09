@@ -492,18 +492,6 @@ impl GitBook {
             .and_then(|e| e.facts.as_ref())
     }
 
-    /// Whether the folder has been asked and answered (the answer may be "not a repository"). A folder that was never
-    /// asked, or whose call failed, is not answered, so "no facts" can be told from "not known yet".
-    ///
-    /// # Parameters
-    /// - `machine`: the machine's name; empty for this computer.
-    /// - `folder`: the folder as a pane reports it.
-    // TEST:git::tests[an_answer_is_told_from_not_knowing_yet]
-    pub fn answered(&self, machine: &str, folder: &str) -> bool {
-        self.entries
-            .contains_key(&(machine.to_owned(), folder.to_owned()))
-    }
-
     /// Drops what is kept for folders of a machine that are no longer on screen, so the book does not grow.
     ///
     /// # Parameters
@@ -768,19 +756,6 @@ mod tests {
             book.due("m", &folders(&["/plain"]), t0 + Duration::from_secs(1))
                 .is_empty()
         );
-    }
-
-    #[test]
-    fn an_answer_is_told_from_not_knowing_yet() {
-        let t0 = Instant::now();
-        let mut book = GitBook::new();
-        assert!(!book.answered("m", "/plain"));
-        book.begin("m");
-        book.finish("m", &folders(&["/plain"]), Some(Vec::new()), t0);
-        // "Not a repository" is an answer; another folder and another machine were not asked.
-        assert!(book.answered("m", "/plain"));
-        assert!(!book.answered("m", "/other"));
-        assert!(!book.answered("n", "/plain"));
     }
 
     #[test]

@@ -939,7 +939,10 @@ pub fn build(inputs: &Inputs) -> Vec<Card> {
         }
         // Tab groups and worktrees share one saved order.
         sort_children(&mut card, &key, inputs);
-        if !card.children.is_empty() {
+        // A card with nothing in it is drawn only when it is kept on purpose (its last terminal was closed, see
+        // `hollow.rs`), and not under the filter that shows only what needs a person.
+        let kept_empty = !inputs.only_needs && inputs.store.is_hollow(&key, space.space_id());
+        if !card.children.is_empty() || kept_empty {
             cards.push(card);
         }
     }
@@ -1525,13 +1528,42 @@ mod tests {
         assert!(
             matches!(main.children.as_slice(), [Child::Worktree(w)] if w.id == "fix" && w.nested)
         );
-        // Without any worktree an empty main card is not drawn at all.
+        // Without any worktree an empty main card is not drawn at all...
         let alone = machine(vec![{
             let mut main = space("repo", "/w/repo", Vec::new());
             main.tabs.clear();
             main
         }]);
         assert!(cards_of(&alone, &repo_git, false).is_empty());
+    }
+
+    // TEST:hollow::tests (the rules of what is kept)
+    #[test]
+    fn a_card_kept_without_a_terminal_is_drawn_empty() {
+        // ...unless it is kept on purpose (its last terminal was closed): then it stands there with nothing in it.
+        let alone = machine(vec![{
+            let mut main = space("repo", "/w/repo", Vec::new());
+            main.tabs.clear();
+            main
+        }]);
+        let mut store = Store::empty(None);
+        store.set_hollow(&mk(), "repo", Some("/w/repo"), 1);
+        let unseen = Unseen::new();
+        let build_with = |only_needs| {
+            build(&Inputs {
+                machine: &alone,
+                store: &store,
+                unseen: &unseen,
+                git: &repo_git,
+                now_ms: 100_000,
+                only_needs,
+            })
+        };
+        let cards = build_with(false);
+        assert_eq!(cards.len(), 1);
+        assert!(cards[0].children.is_empty() && cards[0].id == "repo");
+        // The filter that shows only what needs a person has nothing to show for it.
+        assert!(build_with(true).is_empty());
     }
 
     #[test]
