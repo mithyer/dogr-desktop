@@ -85,6 +85,7 @@ mod new_area;
 mod notify_area;
 mod preview_area;
 mod rex_area;
+mod rex_edit_area;
 mod search_area;
 mod setup_area;
 mod spaces_area;
@@ -295,6 +296,8 @@ pub struct DogrApp {
     _world: Option<Task<()>>,
     /// The Rex servers of the person's list: their connections and what is known about each (`ui/rex_area.rs`).
     rex: rex_area::RexState,
+    /// What the window expects while it edits the layout of Rex tabs (`ui/rex_edit_area.rs`).
+    rex_edit: rex_edit_area::RexEdit,
     /// The terminals that are attached, by pane key.
     panes: HashMap<String, PaneTerminal>,
     /// Pane keys whose attach is running.
@@ -668,6 +671,7 @@ impl DogrApp {
             core_update: session::CoreUpdate::default(),
             _world: None,
             rex: rex_area::RexState::new(),
+            rex_edit: rex_edit_area::RexEdit::default(),
             panes: HashMap::new(),
             attaching: HashSet::new(),
             pending_select: None,
@@ -2930,7 +2934,7 @@ impl Render for DogrApp {
         }
         // A divider that was dragged is written once the pointer is let go.
         if !cx.has_active_drag() {
-            self.finish_divider_drag();
+            self.finish_divider_drag(cx);
         }
         let columns = layout::columns(
             f32::from(window.viewport_size().width),

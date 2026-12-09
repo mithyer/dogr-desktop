@@ -274,7 +274,7 @@ impl DogrApp {
     /// # Returns
     /// `None` while the server is not connected, or when the pane is in no workspace (a block no window shows).
     // TEST:the wiring is checked against a scratch Rex server
-    fn rex_terminal(&self, pane: &PaneId) -> Option<(Arc<RexLive>, Terminal)> {
+    pub(super) fn rex_terminal(&self, pane: &PaneId) -> Option<(Arc<RexLive>, Terminal)> {
         let host = rex_hosts::host_of(&pane.0.machine)?;
         let linked = self.rex.links.get(host)?.linked.as_ref()?;
         let machine = self

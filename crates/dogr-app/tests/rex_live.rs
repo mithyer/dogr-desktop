@@ -11,7 +11,7 @@
 //! ```
 //!
 //! Clear `HC_SESSION` and `HC_SOCKET` first (nothing here uses herdr-core, but the rule is the project's).
-// TEST:rex_io::{start_terminal, attach}, rex_link::start
+// TEST:rex_io::{start_terminal, attach, split_terminal, new_window_terminal, resize_split, swap_terminals}, rex_link::start, rex_layout::{tree_of, border_at}
 #![cfg(unix)]
 
 // The helper has more than this test needs (a scratch `sshd`, size-limited connections), so unused items are fine.
@@ -22,8 +22,11 @@ mod isolated;
 use dogr_app::identity;
 use dogr_app::rex_hosts::{Endpoint, RexHost};
 use dogr_app::rex_io;
+use dogr_app::rex_layout;
 use dogr_app::rex_link::{self, LinkEvent, Linked};
 use dogr_app::rex_world::{self, Slot};
+use dogr_app::split::{self, Side};
+use dogr_app::store::{SplitDir, SplitNode};
 use dogr_shell::live::Terminal;
 use dogr_shell::rex::RexLive;
 use dogr_shell::{
@@ -233,6 +236,175 @@ fn a_rex_server_is_connected_started_attached_typed_into_and_closed() {
 
     // 8. Dropping the attempt closes the connection; nothing of the scratch server may be left after the stop.
     drop(attachment);
+    drop(attempt);
+    drop(linked);
+    let left = rex.shutdown();
+    assert!(left.is_empty(), "processes left behind: {left:?}");
+}
+
+/// The window's tree of the tab that holds a pane, as `settle_splits` copies it from a world; `None` when the world has
+/// no such pane or the tab has no tiled tree.
+///
+/// # Parameters
+/// - `world`: a world of the server.
+/// - `pane`: the pane's id.
+fn tree_in(world: &World, pane: &PaneId) -> Option<SplitNode> {
+    world
+        .machines
+        .iter()
+        .flat_map(|machine| &machine.workspaces)
+        .flat_map(|workspace| &workspace.tabs)
+        .find(|tab| tab.panes.iter().any(|candidate| candidate.id == *pane))
+        .and_then(rex_layout::tree_of)
+}
+
+/// How many tabs the workspace (session) of a pane has in a world.
+///
+/// # Parameters
+/// - `world`: a world of the server.
+/// - `pane`: a pane of the session.
+fn tabs_around(world: &World, pane: &PaneId) -> Option<usize> {
+    world
+        .machines
+        .iter()
+        .flat_map(|machine| &machine.workspaces)
+        .find(|workspace| {
+            workspace
+                .tabs
+                .iter()
+                .any(|tab| tab.panes.iter().any(|candidate| candidate.id == *pane))
+        })
+        .map(|workspace| workspace.tabs.len())
+}
+
+#[test]
+#[ignore = "needs a scratch Rex server: set DOGR_SHELL_REX to the rex program"]
+fn rex_layout_edits_go_through_the_window_calls() {
+    let mut rex = isolated::IsolatedRex::start();
+    let host = RexHost {
+        id: "live2".to_owned(),
+        name: "scratch".to_owned(),
+        endpoint: Endpoint::Local {
+            socket: rex.socket.display().to_string(),
+        },
+        host_id: None,
+    };
+    let (out, events) = async_channel::unbounded();
+    let attempt = rex_link::start(host.clone(), 1, out);
+    let (linked, first): (Linked, World) =
+        wait_for(&events, "the connection", |event| match event {
+            LinkEvent::Linked {
+                host: id,
+                attempt: 1,
+                linked,
+                world,
+            } if id == "live2" => Some((linked, world)),
+            LinkEvent::Failed { why, .. } => panic!("the connection failed: {why}"),
+            _ => None,
+        });
+    let machine: ScopedMachineId = rex_world::machines_of(&host, &Slot::Live(first))[0]
+        .id
+        .clone();
+    let live: &RexLive = linked.live.as_ref();
+
+    // The header plus: a session with one terminal, a tree that is just that pane.
+    let a_key = rex_io::start_terminal(live, &machine).expect("the server starts a terminal");
+    let a = identity::parse_pane_key(&a_key).expect("a key");
+    let (session, _) = wait_for(&events, "the terminal in the world", |event| match event {
+        LinkEvent::World { world, .. } => session_of(&world, &a).map(|s| (s, world)),
+        _ => None,
+    });
+
+    // Split right: the server starts the terminal and lays it out; the world shows the pair side by side.
+    let b_key = rex_io::split_terminal(live, &machine, &session, &a.0.native, SplitDir::Right)
+        .expect("the server splits");
+    let b = identity::parse_pane_key(&b_key).expect("a key");
+    let tree = wait_for(&events, "the split in the world", |event| match event {
+        LinkEvent::World { world, .. } => {
+            tree_in(&world, &a).filter(|tree| split::leaves(tree).contains(&b_key.as_str()))
+        }
+        _ => None,
+    });
+    let SplitNode::Split { dir, ratio, .. } = &tree else {
+        panic!("a split, got {tree:?}");
+    };
+    assert_eq!(*dir, SplitDir::Right);
+    assert!((ratio - 0.5).abs() < 0.01, "an even split, got {ratio}");
+    println!("LIVE split: {a_key} | {b_key}");
+
+    // Move the divider the way the window does: name the border by one pane on each side, ask for 70 %.
+    let border = rex_layout::border_at(&tree, &[]).expect("the root split has a border");
+    assert!(border.is_in(&tree));
+    rex_io::resize_split(live, &session, &border, 0.7).expect("the server resizes");
+    let tree = wait_for(&events, "the new share in the world", |event| match event {
+        LinkEvent::World { world, .. } => tree_in(&world, &a).filter(
+            |tree| matches!(tree, SplitNode::Split { ratio, .. } if (ratio - 0.7).abs() < 0.01),
+        ),
+        _ => None,
+    });
+    println!("LIVE resized: {tree:?}");
+
+    // Swap places: the panes change sides and the share stays with the place.
+    rex_io::swap_terminals(live, &session, &a_key, &b_key).expect("the server swaps");
+    let swapped = wait_for(&events, "the swap in the world", |event| match event {
+        LinkEvent::World { world, .. } => {
+            tree_in(&world, &a).filter(|tree| split::leaves(tree).first() == Some(&b_key.as_str()))
+        }
+        _ => None,
+    });
+    let SplitNode::Split { ratio, .. } = &swapped else {
+        panic!("a split, got {swapped:?}");
+    };
+    assert!((ratio - 0.7).abs() < 0.01, "the share stays with the place");
+    // The window's own swap gives the same picture, so its wait for the server ends at once.
+    let mut local = tree.clone();
+    assert!(split::swap_leaves(&mut local, &a_key, &b_key));
+    assert!(
+        rex_layout::same_shape(&local, &swapped),
+        "the window's prediction {local:?} and the server's {swapped:?} must be the same layout"
+    );
+
+    // Split the first pane down: three panes in one tab; the new one is in the lower half of the first place.
+    let c_key = rex_io::split_terminal(live, &machine, &session, &b.0.native, SplitDir::Down)
+        .expect("the server splits again");
+    let three = wait_for(
+        &events,
+        "the second split in the world",
+        |event| match event {
+            LinkEvent::World { world, .. } => {
+                tree_in(&world, &a).filter(|tree| split::leaves(tree).contains(&c_key.as_str()))
+            }
+            _ => None,
+        },
+    );
+    assert_eq!(split::leaves(&three).len(), 3);
+    // The border of the inner split is found by the first pane of each side, as the window names it.
+    let inner =
+        rex_layout::border_at(&three, &[Side::First]).expect("the inner split has a border");
+    assert_eq!(inner.before, b_key);
+    assert_eq!(inner.after, c_key);
+    println!("LIVE three panes: {three:?}");
+
+    // A plus on the card: a second window in the session, with its own terminal.
+    let d_key =
+        rex_io::new_window_terminal(live, &machine, &session).expect("the server opens a window");
+    let d = identity::parse_pane_key(&d_key).expect("a key");
+    wait_for(
+        &events,
+        "the second window in the world",
+        |event| match event {
+            LinkEvent::World { world, .. } => (tabs_around(&world, &d) == Some(2)).then_some(()),
+            _ => None,
+        },
+    );
+    println!("LIVE new window: {d_key}");
+
+    // Refused input comes back as words, and nothing changes.
+    let refused = rex_io::swap_terminals(live, &session, &a_key, &a_key);
+    assert!(refused.is_err(), "a pane cannot swap with itself");
+    let nobody = rex_io::swap_terminals(live, &session, &a_key, "not a key");
+    assert!(nobody.is_err(), "a pane key that cannot be read is refused");
+
     drop(attempt);
     drop(linked);
     let left = rex.shutdown();

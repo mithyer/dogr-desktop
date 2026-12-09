@@ -987,12 +987,16 @@ impl DogrApp {
         // is on screen only on the chosen card, on a card the pointer is on, and on the card whose plus menu is open (so
         // the menu's arrow keeps its button); it keeps its room when hidden, so nothing moves. On a worktree the menu's
         // two worktree rows say why they are off.
-        // A Rex session offers no plus: the library starts a terminal as a session of its own, so the header plus of the
-        // machine is the one place that makes a new terminal there.
+        // A Rex session has no menu to open: its plus opens a new window in the session with one terminal (the header plus
+        // of the machine starts a session of its own).
+        let rex_card = self
+            .model
+            .machine(&context.machine)
+            .is_some_and(MachineView::is_rex);
         if self
             .model
             .machine(&context.machine)
-            .is_some_and(|m| m.connected() && !m.is_rex())
+            .is_some_and(MachineView::connected)
         {
             let plus_key = format!("{CARD_PLUS_KEY}:{}:{}", context.machine, card.id);
             let (plus_machine, plus_space, key) =
@@ -1006,8 +1010,16 @@ impl DogrApp {
                 .icon_button(
                     SharedString::from(format!("card-plus-{}", card.id)),
                     IconName::Plus,
-                    t("manage.workspaceMenu.title"),
+                    if rex_card {
+                        t("manage.workspaceMenu.terminal")
+                    } else {
+                        t("manage.workspaceMenu.title")
+                    },
                     move |this, window, cx| {
+                        if rex_card {
+                            this.rex_new_window(plus_machine.clone(), &plus_space, cx);
+                            return;
+                        }
                         let anchor = this.trigger(&key, window);
                         this.open_card_menu(
                             plus_machine.clone(),

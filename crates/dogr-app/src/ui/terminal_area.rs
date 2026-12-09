@@ -12,6 +12,7 @@
 // TEST:split::tests (the rules); drawing and dragging are checked in a window (see docs/design.md, "As built in G8")
 use super::float_area::FloatKind;
 use super::*;
+use crate::rex_layout;
 use crate::split::{self, DIVIDER, Path, Side};
 use crate::store::{SplitDir, SplitNode};
 use dogr_hc::git;
@@ -437,11 +438,15 @@ impl DogrApp {
         // Every tab follows its panes. A machine that does not answer lists nothing, and that is not a reason to
         // forget its layouts.
         let mut changes = Vec::new();
+        let at = Instant::now();
         for machine in &self.model.world.machines {
             if !machine.connected() || machine.workspaces.is_empty() {
                 continue;
             }
             let key = machine_key(machine);
+            // A Rex server owns the layout of its windows: its own tree is the one drawn, except while the window waits
+            // for the server to show a layout the person just asked for (see `ui/rex_edit_area.rs`).
+            let rex = machine.is_rex();
             for (space, tab) in machine
                 .workspaces
                 .iter()
@@ -449,7 +454,15 @@ impl DogrApp {
             {
                 let tab_key = store::splits_key(space.space_id(), tab.tab_id());
                 let panes: Vec<String> = tab.panes.iter().map(PaneView::key).collect();
-                let fitted = split::fit(self.store.splits(&key, &tab_key), &panes);
+                let kept = split::fit(self.store.splits(&key, &tab_key), &panes);
+                let fitted = if rex {
+                    let server =
+                        rex_layout::tree_of(tab).and_then(|tree| split::fit(Some(&tree), &panes));
+                    let waiting = self.rex_edit.waiting(&key, &tab_key, server.as_ref(), at);
+                    rex_layout::drawn(kept, server, waiting)
+                } else {
+                    kept
+                };
                 if fitted.as_ref() != self.store.splits(&key, &tab_key) {
                     changes.push((key.clone(), tab_key, fitted));
                 }
@@ -461,11 +474,16 @@ impl DogrApp {
         self.flush_store();
     }
 
-    /// Saves a layout a divider drag changed, once the drag is over (called from the frame).
-    pub(super) fn finish_divider_drag(&mut self) {
+    /// Saves a layout a divider drag changed, once the drag is over (called from the frame). A divider of a Rex tab
+    /// also tells its server the share it ended with.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    pub(super) fn finish_divider_drag(&mut self, cx: &mut Context<Self>) {
         if self.divider_dirty {
             self.divider_dirty = false;
             self.flush_store();
+            self.rex_finish_divider(cx);
         }
     }
 
@@ -482,8 +500,13 @@ impl DogrApp {
         ) else {
             return;
         };
-        // A Rex terminal cannot be started into a tab group, so a Rex pane has no split.
-        if !machine.connected() || machine.is_rex() {
+        if !machine.connected() {
+            return;
+        }
+        // A Rex server starts the terminal and puts it in the layout in one call.
+        if machine.is_rex() {
+            let focus = focus.key();
+            self.rex_split(&focus, dir, cx);
             return;
         }
         let machine_key = shown.machine.clone();
@@ -569,6 +592,8 @@ impl DogrApp {
         let wanted = split::ratio_at(f32::from(at), f32::from(origin), total);
         let ratio = split::clamp_ratio(wanted, total, first_min, second_min);
         if split::set_ratio(&mut tree, &drag.path, ratio) {
+            // A Rex server is asked for the share when the drag is over; until it shows it, this picture stands.
+            self.rex_divider_moved(&drag.machine, &drag.tab, &drag.path, &tree);
             // Kept in memory while the divider moves; written when the drag is over.
             self.store
                 .set_splits(&drag.machine, &drag.tab, Some(tree), store::now_secs());
@@ -605,7 +630,7 @@ impl DogrApp {
             connected: self
                 .model
                 .selected_machine()
-                .is_some_and(|m| m.connected() && !m.is_rex()),
+                .is_some_and(MachineView::connected),
             adopting: self.float.as_ref().is_some_and(|f| f.adopting),
         }
     }
@@ -1042,6 +1067,17 @@ impl DogrApp {
                 split::fit(self.store.splits(&shown.machine, &shown.key), &shown.panes)
             && split::swap_leaves(&mut tree, &source, target)
         {
+            // A Rex server swaps the places itself; the window shows the swap at once and waits for the server's.
+            if self.is_rex_machine(&shown.machine) {
+                self.rex_swap(
+                    &shown.machine,
+                    &shown.key,
+                    &source,
+                    target,
+                    tree.clone(),
+                    cx,
+                );
+            }
             self.store
                 .set_splits(&shown.machine, &shown.key, Some(tree), store::now_secs());
             self.flush_store();
