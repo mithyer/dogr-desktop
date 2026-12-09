@@ -91,7 +91,7 @@ pub fn put_file(
 /// # Parameters
 /// - `width`, `height`: the cell in device pixels.
 // TEST:core_io::tests[a_cell_size_that_does_not_fit_is_left_out]
-fn cell_px(width: u32, height: u32) -> Option<(u16, u16)> {
+pub(crate) fn cell_px(width: u32, height: u32) -> Option<(u16, u16)> {
     Some((u16::try_from(width).ok()?, u16::try_from(height).ok()?))
 }
 

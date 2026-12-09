@@ -79,6 +79,18 @@ pub fn is_rex(id: &dogr_shell::ScopedMachineId) -> bool {
     id.connection.as_str().starts_with(CONNECTION_PREFIX)
 }
 
+/// The id of the record a Rex machine was read from.
+///
+/// # Parameters
+/// - `id`: the machine's scoped id.
+///
+/// # Returns
+/// The record's id ([`RexHost::id`]), or `None` for a machine that is not a Rex server's.
+// TEST:rex_hosts::tests[a_machine_is_told_by_its_connection]
+pub fn host_of(id: &dogr_shell::ScopedMachineId) -> Option<&str> {
+    id.connection.as_str().strip_prefix(CONNECTION_PREFIX)
+}
+
 /// What a connection found out about a server's identity, compared with what the record kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Seen {
@@ -348,6 +360,8 @@ mod tests {
         let core = ScopedMachineId::new(dogr_hc::link::connection_id(), MachineId::new("h"));
         assert!(is_rex(&rex));
         assert!(!is_rex(&core));
+        assert_eq!(host_of(&rex), Some("abc"));
+        assert_eq!(host_of(&core), None);
     }
 
     #[test]

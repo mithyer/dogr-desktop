@@ -74,6 +74,11 @@ pub trait TerminalIo {
     fn focus(&self, focused: bool) {
         let _ = focused;
     }
+    /// The person asks for this view's size to be the program's (a click on the screen, or the note that says another
+    /// window has it): a program whose size has an explicit owner (Rex) makes this view the owner here. The view calls it
+    /// right before it tells the grid with [`TerminalIo::resize`]. The default does nothing (herdr-core follows the
+    /// window that was active last and has no owner to claim).
+    fn claim_size(&self) {}
     /// One cell is now this many device pixels. The view calls it before [`TerminalIo::resize`] whenever the cell
     /// changes (first paint, font size, moving to a screen with another scale), so a program that asks how big a
     /// cell is (to size a picture) gets the answer of this screen. The default does nothing.
@@ -657,6 +662,8 @@ impl TerminalView {
     /// window has set the size).
     // TEST: none; checked in a real window (docs/design.md, "Several windows on one terminal")
     pub fn take_size(&mut self) {
+        // A program with an explicit owner of its size (Rex) must be made the owner first; for herdr-core this is nothing.
+        self.io.claim_size();
         self.io.resize(self.vt.cols, self.vt.rows);
         self.size.told_now((self.vt.cols, self.vt.rows));
     }

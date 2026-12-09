@@ -10,13 +10,19 @@
 //! never changes the core's machines. A server that answers with another identity than the record kept is not used at
 //! all and is not retried: someone has to look at it.
 use super::*;
-use crate::rex_hosts::{RexHost, Seen};
+use crate::rex_hosts::{self, RexHost, Seen};
 use crate::rex_link::{self, Attempt, LinkEvent, Linked};
 use crate::rex_world::{self, Slot};
+use dogr_shell::live::{Live, Terminal};
+use dogr_shell::rex::RexLive;
+use dogr_shell::{Size, SizeClaim};
 use std::time::Duration;
 
 /// How long the window waits before it opens a lost or failed connection again.
 const RETRY_AFTER: Duration = Duration::from_secs(15);
+
+/// How long a new attachment may take to send the state of its terminal (the first thing a Rex terminal sends).
+const STATE_WAIT: Duration = Duration::from_secs(20);
 
 /// What the window keeps for one server of the list.
 pub(super) struct HostLink {
@@ -105,6 +111,8 @@ impl DogrApp {
         };
         let attempt = self.rex.next_attempt;
         self.rex.next_attempt += 1;
+        // The terminals attached through the old connection end with it; they are attached again through the new one.
+        self.forget_rex_terminals(id);
         let running = rex_link::start(host, attempt, self.rex.sender.clone());
         // Replacing the link drops the old attempt and the old timer: its connection closes and its events go stale.
         self.rex.links.insert(
@@ -156,6 +164,7 @@ impl DogrApp {
                         link.slot =
                             Slot::Other(tf("desktop.rex.otherServer", &[&name]).to_string());
                     }
+                    self.forget_rex_terminals(&host);
                 } else if let Some(link) = self.rex.links.get_mut(&host) {
                     link.slot = Slot::Live(world);
                     link.linked = Some(linked);
@@ -172,6 +181,7 @@ impl DogrApp {
                     link.linked = None;
                     link.slot = Slot::Failed(why);
                 }
+                self.forget_rex_terminals(&host);
                 self.retry_rex_later(&host, attempt, cx);
             }
         }
@@ -253,5 +263,131 @@ impl DogrApp {
             })
             .collect();
         rex_world::merged(&world, &servers)
+    }
+}
+
+impl DogrApp {
+    /// The connection and the terminal to attach for a pane of a Rex server.
+    ///
+    /// A Rex terminal is a block of a session, and every call on it needs the session too: the session is the workspace
+    /// the pane is in (`dogr_shell::rex::mapping`: a workspace is a session, a pane is a block).
+    ///
+    /// # Parameters
+    /// - `pane`: the pane's id.
+    ///
+    /// # Returns
+    /// `None` while the server is not connected, or when the pane is in no workspace (a block no window shows).
+    // TEST:the wiring is checked against a scratch Rex server
+    fn rex_terminal(&self, pane: &PaneId) -> Option<(Arc<RexLive>, Terminal)> {
+        let host = rex_hosts::host_of(&pane.0.machine)?;
+        let linked = self.rex.links.get(host)?.linked.as_ref()?;
+        let machine = self
+            .model
+            .world
+            .machines
+            .iter()
+            .find(|m| m.id == pane.0.machine)?;
+        let workspace = machine
+            .workspaces
+            .iter()
+            .find(|w| w.tabs.iter().any(|t| t.panes.iter().any(|p| p.id == *pane)))?;
+        Some((
+            linked.live.clone(),
+            Terminal::Rex {
+                session: workspace.id.0.native.clone(),
+                block: pane.0.native.clone(),
+            },
+        ))
+    }
+
+    /// Attaches a pane of a Rex server (the job `ensure_attached` does for the core's panes, through the server's own
+    /// connection).
+    ///
+    /// # Parameters
+    /// - `key`: the pane's key (it is already in `attaching`).
+    /// - `pane`: the pane's id.
+    /// - `cx`: the view context.
+    pub(super) fn attach_rex_pane(&mut self, key: String, pane: PaneId, cx: &mut Context<Self>) {
+        let Some((live, terminal)) = self.rex_terminal(&pane) else {
+            // The server is not connected now: the next world, after it is, asks again.
+            self.attaching.remove(&key);
+            return;
+        };
+        // Asked for the size the server already gives the terminal, as for the core's terminals.
+        let start = session::start_grid(self.core_grid(&key));
+        cx.spawn(async move |this, cx| {
+            // The calls wait on the server, so they run on the background executor.
+            let result = cx
+                .background_executor()
+                .spawn(async move { attach_rex(live.as_ref(), &terminal, start) })
+                .await;
+            let _ = this.update(cx, |app, cx| match result {
+                Ok((attachment, restore)) => {
+                    app.attached(key, Through::Rex(restore), Ok(attachment), start, cx)
+                }
+                Err(why) => {
+                    app.attaching.remove(&key);
+                    app.set_status(format!("attach: {why}"), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Lets go of the terminals that were attached through a server's connection (it was replaced or lost): dropping a
+    /// pane leaves its terminal, and the next `ensure_attached` attaches the panes again through the new connection.
+    ///
+    /// # Parameters
+    /// - `host`: the server record's id.
+    fn forget_rex_terminals(&mut self, host: &str) {
+        let of_host = |key: &String| {
+            identity::parse_pane_key(key)
+                .is_some_and(|pane| rex_hosts::host_of(&pane.0.machine) == Some(host))
+        };
+        self.panes.retain(|key, _| !of_host(key));
+        self.attaching.retain(|key| !of_host(key));
+    }
+}
+
+/// Attaches to a Rex terminal and reads the state the server sends first.
+///
+/// This window takes the size at once (the person is looking at it, as with the core, where the window that was active
+/// last decides); the answer is dropped, because an attachment that cannot own the size still shows the terminal.
+///
+/// # Parameters
+/// - `live`: the server's connection.
+/// - `terminal`: the terminal (session and block).
+/// - `size`: the grid the attach asks for, as (columns, rows).
+///
+/// # Returns
+/// The attachment (its first item, the state, already taken) and that state; or why not, in words that may be shown.
+// TEST:the wiring is checked against a scratch Rex server
+fn attach_rex(
+    live: &RexLive,
+    terminal: &Terminal,
+    size: (u16, u16),
+) -> Result<(dogr_shell::Attachment, dogr_shell::Restore), String> {
+    let size = Size {
+        cols: size.0,
+        rows: size.1,
+    };
+    let mut attachment = live
+        .attach(
+            terminal,
+            size,
+            &core_io::attach_options(),
+            CallOptions::default(),
+        )
+        .map_err(|e| e.to_string())?;
+    let _ = attachment.handle().claim_size(SizeClaim::Take);
+    match attachment.recv_timeout(STATE_WAIT) {
+        Ok(StreamItem::Restore(state)) => Ok((attachment, state)),
+        Ok(StreamItem::Ended(reason)) => Err(pump::problem_text(
+            &reason,
+            attachment.end_note().as_deref(),
+        )
+        .unwrap_or_else(|| t("desktop.rex.noState").to_string())),
+        // Anything else first, a silence, or a closed stream: the server did not start the way it should.
+        Ok(_) | Err(_) => Err(t("desktop.rex.noState").to_string()),
     }
 }
