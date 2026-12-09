@@ -526,9 +526,6 @@ struct Launch {
     labels: Vec<(String, String)>,
 }
 
-/// The terminal program every machine of this build runs (the core). The capsule on a card and the details show it.
-const MUX_NAME: &str = "herdr-core";
-
 /// The small pop windows that belong to a machine card.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum InfoPop {
@@ -1286,27 +1283,36 @@ impl DogrApp {
         cx: &mut Context<Self>,
         done: impl FnOnce(&mut Self, Result<String, String>, &mut Context<Self>) + 'static,
     ) {
-        let Some(connection) = self.connection.clone() else {
-            done(self, Err("no connection to the core".into()), cx);
-            return;
-        };
         let Some(target) = launch_target(&self.model.world, &launch.machine) else {
             done(self, Err("the machine is not known".into()), cx);
             return;
         };
         let machine = identity::machine_key(&target);
-        let options = session::run_options(target, launch.argv, launch.cwd, launch.labels);
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
+        // What runs on the background executor: the start through the core, or through a Rex server's own connection.
+        let start: Box<dyn FnOnce() -> Result<String, String> + Send> =
+            if crate::rex_hosts::is_rex(&target) {
+                let Some(live) = self.rex_live(&target) else {
+                    done(self, Err(t("desktop.rex.notConnected").to_string()), cx);
+                    return;
+                };
+                // Rex starts its own shell: the program, folder and labels of the launch are not sent.
+                Box::new(move || rex_area::start_rex(live.as_ref(), &target))
+            } else {
+                let Some(connection) = self.connection.clone() else {
+                    done(self, Err("no connection to the core".into()), cx);
+                    return;
+                };
+                let options = session::run_options(target, launch.argv, launch.cwd, launch.labels);
+                Box::new(move || {
                     connection
                         .run(&options, CallOptions::default())
                         .map(|pane| identity::pane_key(&pane))
                         // The whole chain of reasons: the outer words alone are only the name of the call.
                         .map_err(|e| format!("{e:#}"))
                 })
-                .await;
+            };
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { start() }).await;
             let _ = this.update(cx, |app, cx| {
                 if let Ok(pane) = &result {
                     app.pending_select = Some((machine, pane.clone()));
@@ -1325,10 +1331,15 @@ impl DogrApp {
     /// - `key`: the pane's key.
     /// - `cx`: the view context.
     fn close_pane(&mut self, key: String, cx: &mut Context<Self>) {
-        let Some(connection) = self.connection.clone() else {
+        let Some(pane) = identity::parse_pane_key(&key) else {
             return;
         };
-        let Some(pane) = identity::parse_pane_key(&key) else {
+        // A Rex terminal closes through its own server.
+        if crate::rex_hosts::is_rex(&pane.0.machine) {
+            self.close_rex_pane(&pane, cx);
+            return;
+        }
+        let Some(connection) = self.connection.clone() else {
             return;
         };
         cx.background_executor()
@@ -1450,10 +1461,14 @@ impl DogrApp {
     /// - `key`: the machine's key.
     /// - `cx`: the view context.
     fn remove_machine(&mut self, key: String, cx: &mut Context<Self>) {
-        let Some(connection) = self.connection.clone() else {
+        let Some(machine) = identity::parse_machine_key(&key) else {
             return;
         };
-        let Some(machine) = identity::parse_machine_key(&key) else {
+        // A Rex server is a record of this window's own, not a machine of the core.
+        if self.remove_rex_machine(&machine, cx) {
+            return;
+        }
+        let Some(connection) = self.connection.clone() else {
             return;
         };
         let forgotten = key;
@@ -2534,7 +2549,7 @@ impl DogrApp {
                             .border_color(p.border)
                             .text_size(self.ui(10.0))
                             .text_color(p.muted)
-                            .child(MUX_NAME)
+                            .child(machine.mux_name())
                     })),
             )
             .child(
@@ -2700,11 +2715,11 @@ impl DogrApp {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(t("machines.forget.confirm.title")),
                     )
-                    .child(
-                        div()
-                            .text_color(p.muted)
-                            .child(t("desktop.machines.forget.message")),
-                    )
+                    .child(div().text_color(p.muted).child(if machine.is_rex() {
+                        t("desktop.rex.forget.message")
+                    } else {
+                        t("desktop.machines.forget.message")
+                    }))
                     .child(
                         h_flex()
                             .gap_2()
@@ -2743,8 +2758,8 @@ impl DogrApp {
                     .child(Icon::new(state_icon).size_4())
                     .child(state_text);
                 let mux = match info.map(|m| m.version_text()).filter(|v| !v.is_empty()) {
-                    Some(version) => format!("{MUX_NAME} {version}"),
-                    None => MUX_NAME.to_owned(),
+                    Some(version) => format!("{} {version}", machine.mux_name()),
+                    None => machine.mux_name().to_owned(),
                 };
                 let counts = tf(
                     "machines.counts %lld %lld",

@@ -78,13 +78,18 @@ impl DogrApp {
     }
 
     /// Whether the folder of a workspace can be changed: the machine answers (the folder is checked there) and the space
-    /// is a real one (the implicit space of terminals without labels has no folder of its own).
+    /// is a real one (the implicit space of terminals without labels has no folder of its own). A Rex session has no
+    /// folder, and Dogr runs nothing on a Rex server to check one.
     ///
     /// # Parameters
     /// - `machine`: the machine's key.
     /// - `space`: the workspace.
     pub(super) fn can_change_folder(&self, machine: &str, space: &Workspace) -> bool {
-        !space.implicit && self.model.machine(machine).is_some_and(|m| m.connected())
+        !space.implicit
+            && self
+                .model
+                .machine(machine)
+                .is_some_and(|m| m.connected() && !m.is_rex())
     }
 
     /// The note under the folder of a workspace that has its own folder: where the core's one is.

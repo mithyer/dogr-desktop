@@ -314,7 +314,8 @@ struct ToolFacts {
     float_blocks_lift: bool,
     /// How many panes the tab group on show has.
     tab_panes: usize,
-    /// Whether the machine of the panes answers (a split starts a new terminal there).
+    /// Whether a split can start a new terminal on the machine of the panes: it answers, and it is not a Rex server
+    /// (the library starts a Rex terminal as a session of its own, so it cannot join a tab).
     connected: bool,
     /// Whether a quick terminal is already being made a pane.
     adopting: bool,
@@ -481,7 +482,8 @@ impl DogrApp {
         ) else {
             return;
         };
-        if !machine.connected() {
+        // A Rex terminal cannot be started into a tab group, so a Rex pane has no split.
+        if !machine.connected() || machine.is_rex() {
             return;
         }
         let machine_key = shown.machine.clone();
@@ -603,7 +605,7 @@ impl DogrApp {
             connected: self
                 .model
                 .selected_machine()
-                .is_some_and(MachineView::connected),
+                .is_some_and(|m| m.connected() && !m.is_rex()),
             adopting: self.float.as_ref().is_some_and(|f| f.adopting),
         }
     }

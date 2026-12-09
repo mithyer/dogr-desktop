@@ -13,7 +13,7 @@ use super::*;
 use crate::rex_hosts::{self, RexHost, Seen};
 use crate::rex_link::{self, Attempt, LinkEvent, Linked};
 use crate::rex_world::{self, Slot};
-use dogr_shell::live::{Live, Terminal};
+use dogr_shell::live::{Live, StartOptions, Terminal};
 use dogr_shell::rex::RexLive;
 use dogr_shell::{Size, SizeClaim};
 use std::time::Duration;
@@ -334,6 +334,85 @@ impl DogrApp {
         .detach();
     }
 
+    /// The open connection of the server a Rex machine belongs to.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's id.
+    ///
+    /// # Returns
+    /// `None` for a machine that is not a Rex server's, or while its server is not connected.
+    pub(super) fn rex_live(&self, machine: &ScopedMachineId) -> Option<Arc<RexLive>> {
+        let host = rex_hosts::host_of(machine)?;
+        Some(self.rex.links.get(host)?.linked.as_ref()?.live.clone())
+    }
+
+    /// Opens a Rex machine's connection again now: the person's retry, instead of the timer's.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's id.
+    /// - `cx`: the view context.
+    ///
+    /// # Returns
+    /// `true` when the machine is a Rex server's and the work is done here; `false` for any other machine.
+    pub(super) fn reconnect_rex_machine(
+        &mut self,
+        machine: &ScopedMachineId,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(host) = rex_hosts::host_of(machine).map(str::to_owned) else {
+            return false;
+        };
+        self.connect_rex_host(&host, cx);
+        true
+    }
+
+    /// Removes a Rex server from the list: its record, its connection and everything the window kept for its machine.
+    /// The terminals keep running on the server.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's id.
+    /// - `cx`: the view context.
+    ///
+    /// # Returns
+    /// `true` when the machine is a Rex server's and the work is done here; `false` for any other machine.
+    pub(super) fn remove_rex_machine(
+        &mut self,
+        machine: &ScopedMachineId,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(host) = rex_hosts::host_of(machine).map(str::to_owned) else {
+            return false;
+        };
+        self.forget_rex_terminals(&host);
+        // Dropping the link ends the attempt: the connection closes (and the `ssh` under it) and its events go stale.
+        self.rex.links.remove(&host);
+        self.store.remove_rex_host(&host);
+        let key = identity::machine_key(machine);
+        self.store.forget_machine(&key);
+        self.git.forget_machine(&key);
+        self.flush_store();
+        self.rex_changed(cx);
+        true
+    }
+
+    /// Closes one terminal of a Rex server (the job `close_pane` does for the core's panes). Only that block closes:
+    /// the session and the other blocks in it stay as they are.
+    ///
+    /// # Parameters
+    /// - `pane`: the pane's id.
+    /// - `cx`: the view context.
+    pub(super) fn close_rex_pane(&mut self, pane: &PaneId, cx: &mut Context<Self>) {
+        let Some((live, Terminal::Rex { session, block })) = self.rex_terminal(pane) else {
+            return;
+        };
+        cx.background_executor()
+            .spawn(async move {
+                // A block that is already gone needs no closing; the world drops its pane when the server says so.
+                let _ = live.close_block(&session, &block, CallOptions::default());
+            })
+            .detach();
+    }
+
     /// Lets go of the terminals that were attached through a server's connection (it was replaced or lost): dropping a
     /// pane leaves its terminal, and the next `ensure_attached` attaches the panes again through the new connection.
     ///
@@ -346,6 +425,29 @@ impl DogrApp {
         };
         self.panes.retain(|key, _| !of_host(key));
         self.attaching.retain(|key| !of_host(key));
+    }
+}
+
+/// Starts a terminal on a Rex server: a session of its own with one shell. Rex starts its own shell, so no program,
+/// folder or labels are sent.
+///
+/// # Parameters
+/// - `live`: the server's connection.
+/// - `machine`: the server's machine.
+///
+/// # Returns
+/// The new pane's key, or the server's words.
+// TEST:the wiring is checked against a scratch Rex server
+pub(super) fn start_rex(live: &RexLive, machine: &ScopedMachineId) -> Result<String, String> {
+    let mut options = StartOptions::new();
+    options.machine = Some(machine.clone());
+    match live.start(&options, CallOptions::default()) {
+        Ok(Terminal::Rex { block, .. }) => {
+            Ok(identity::pane_key(&PaneId::new(machine.clone(), block)))
+        }
+        Ok(_) => Err("the server started another kind of terminal".to_owned()),
+        // The whole chain of reasons: the outer words alone are only the name of the call.
+        Err(why) => Err(format!("{why:#}")),
     }
 }
 

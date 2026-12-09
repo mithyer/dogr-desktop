@@ -116,7 +116,8 @@ enum Field {
 }
 
 impl DogrApp {
-    /// Opens the header page "new workspace" for a machine.
+    /// Opens the header page "new workspace" for a machine. A Rex server has no page: it starts its own shell and takes
+    /// no folder, so the plus starts a terminal at once.
     ///
     /// # Parameters
     /// - `machine`: the machine's key (see [`machine_key`]).
@@ -130,6 +131,14 @@ impl DogrApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .model
+            .machine(&machine)
+            .is_some_and(MachineView::is_rex)
+        {
+            self.start_terminal(machine, Vec::new(), cx);
+            return;
+        }
         // The same button closes the page again.
         if matches!(&self.info_pop, Some(InfoPop::NewSpace { machine: m }) if *m == machine) {
             self.close_pop(cx);
@@ -193,6 +202,10 @@ impl DogrApp {
         let Some(asked) = identity::parse_machine_key(machine) else {
             return;
         };
+        // A Rex server cannot run the check, and its menu does not offer agents.
+        if crate::rex_hosts::is_rex(&asked) {
+            return;
+        }
         if !self.agents.begin(machine, Instant::now()) {
             return;
         }

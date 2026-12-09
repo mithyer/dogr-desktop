@@ -35,6 +35,14 @@ pub trait MachineView {
     /// Whether the machine answers; this computer always does.
     fn connected(&self) -> bool;
 
+    /// Whether the machine belongs to a Rex server (told by its connection, not by its origin: the library gives it the
+    /// same origin as the core's own machine). Its terminals have no folders, programs, git facts or agents, and it is
+    /// asked through the server's own connection.
+    fn is_rex(&self) -> bool;
+
+    /// The name of the terminal service behind the machine, for the label on its card and in its details.
+    fn mux_name(&self) -> &'static str;
+
     /// How many panes the machine's spaces hold (floating terminals are in no space and are not counted).
     fn pane_count(&self) -> usize;
 
@@ -81,6 +89,14 @@ impl MachineView for Machine {
 
     fn connected(&self) -> bool {
         self.is_this_computer() || self.link == LinkState::Connected
+    }
+
+    fn is_rex(&self) -> bool {
+        crate::rex_hosts::is_rex(&self.id)
+    }
+
+    fn mux_name(&self) -> &'static str {
+        if self.is_rex() { "Rex" } else { "herdr-core" }
     }
 
     fn pane_count(&self) -> usize {
@@ -368,6 +384,10 @@ mod tests {
         // Its origin is the host of its own connection, as the library's Rex adapter reports it.
         assert_eq!(rex.origin, Origin::Host);
         assert!(!rex.is_this_computer());
+        assert!(rex.is_rex());
+        assert_eq!(rex.mux_name(), "Rex");
+        assert!(!t::machine("this", vec![]).is_rex());
+        assert_eq!(t::machine("this", vec![]).mux_name(), "herdr-core");
         rex.link = LinkState::Connected;
         assert!(rex.connected());
         rex.link = LinkState::Unreachable;

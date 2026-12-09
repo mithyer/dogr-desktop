@@ -210,7 +210,8 @@ impl DogrApp {
         };
         let now = Instant::now();
         for machine in &self.model.world.machines {
-            if !machine.connected() {
+            // A Rex server runs no commands for us: it has no folders to ask git about.
+            if !machine.connected() || machine.is_rex() {
                 continue;
             }
             let key = machine_key(machine).to_owned();
@@ -986,10 +987,12 @@ impl DogrApp {
         // is on screen only on the chosen card, on a card the pointer is on, and on the card whose plus menu is open (so
         // the menu's arrow keeps its button); it keeps its room when hidden, so nothing moves. On a worktree the menu's
         // two worktree rows say why they are off.
+        // A Rex session offers no plus: the library starts a terminal as a session of its own, so the header plus of the
+        // machine is the one place that makes a new terminal there.
         if self
             .model
             .machine(&context.machine)
-            .is_some_and(MachineView::connected)
+            .is_some_and(|m| m.connected() && !m.is_rex())
         {
             let plus_key = format!("{CARD_PLUS_KEY}:{}:{}", context.machine, card.id);
             let (plus_machine, plus_space, key) =

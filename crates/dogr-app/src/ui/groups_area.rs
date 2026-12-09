@@ -1136,10 +1136,14 @@ impl DogrApp {
     /// - `key`: the machine's key.
     /// - `cx`: the view context.
     fn reconnect_machine(&mut self, key: String, cx: &mut Context<Self>) {
-        let Some(connection) = self.connection.clone() else {
+        let Some(machine) = identity::parse_machine_key(&key) else {
             return;
         };
-        let Some(machine) = identity::parse_machine_key(&key) else {
+        // A Rex server is dialled again by this window, not by the core.
+        if self.reconnect_rex_machine(&machine, cx) {
+            return;
+        }
+        let Some(connection) = self.connection.clone() else {
             return;
         };
         cx.spawn(async move |this, cx| {
