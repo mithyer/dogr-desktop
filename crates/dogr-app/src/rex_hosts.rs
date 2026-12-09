@@ -63,6 +63,22 @@ pub enum EndpointError {
     BadTarget,
 }
 
+/// The start of the connection id of every Rex server (the rest is the record's id). The window tells a Rex machine from
+/// one of the herdr-core by it, because a machine's own fields cannot say so.
+pub const CONNECTION_PREFIX: &str = "rex-";
+
+/// Whether a machine was read from a Rex server of the list.
+///
+/// # Parameters
+/// - `id`: the machine's scoped id.
+///
+/// # Returns
+/// `true` when its connection is one of a Rex server ([`RexHost::connection_id`]).
+// TEST:rex_hosts::tests[a_machine_is_told_by_its_connection]
+pub fn is_rex(id: &dogr_shell::ScopedMachineId) -> bool {
+    id.connection.as_str().starts_with(CONNECTION_PREFIX)
+}
+
 /// What a connection found out about a server's identity, compared with what the record kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Seen {
@@ -96,7 +112,7 @@ impl RexHost {
     /// `rex-<id>`: not equal to the id of the herdr-core connection, and the same for as long as the record lives.
     // TEST:rex_hosts::tests[the_connection_id_follows_the_record_and_not_the_address]
     pub fn connection_id(&self) -> ConnectionId {
-        ConnectionId::new(format!("rex-{}", self.id))
+        ConnectionId::new(format!("{CONNECTION_PREFIX}{}", self.id))
     }
 }
 
@@ -317,6 +333,21 @@ mod tests {
         assert_eq!(one.connection_id(), before, "the key must survive an edit");
         assert_eq!(before.as_str(), "rex-abc");
         assert_ne!(before.as_str(), dogr_hc::link::CONNECTION);
+    }
+
+    #[test]
+    fn a_machine_is_told_by_its_connection() {
+        use dogr_shell::{MachineId, ScopedMachineId};
+        let one = host(
+            "abc",
+            Endpoint::Local {
+                socket: "/tmp/rex.sock".to_owned(),
+            },
+        );
+        let rex = ScopedMachineId::new(one.connection_id(), MachineId::new("h"));
+        let core = ScopedMachineId::new(dogr_hc::link::connection_id(), MachineId::new("h"));
+        assert!(is_rex(&rex));
+        assert!(!is_rex(&core));
     }
 
     #[test]

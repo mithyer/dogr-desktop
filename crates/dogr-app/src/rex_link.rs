@@ -1,0 +1,339 @@
+//! The connection to one Rex server and the thread that follows its world.
+//!
+//! One server of the person's list ([`RexHost`]) is reached either on a socket of this computer or through one `ssh`
+//! forward (the library runs the system `ssh` itself). Opening a connection can take many seconds, so everything here
+//! runs on a thread of its own and tells the window by [`LinkEvent`]s. The window decides what to do with them (see
+//! `ui/rex_area.rs`); this module never touches a screen.
+//!
+//! Only Unix can open the connection: the library's socket and forward code is Unix-only. Elsewhere [`start`] answers
+//! at once that the server cannot be reached on this system, so the same list works everywhere and nothing is
+//! compiled out of the shared code (rule 6 of `AGENTS.md`: the difference sits in this one module).
+// TEST:rex_link::tests (this file)
+use crate::rex_hosts::RexHost;
+use dogr_shell::live::Live;
+use dogr_shell::rex::{RexLive, ServerFacts};
+use dogr_shell::watch::{WatchState, WorldWatch};
+use dogr_shell::{Error, World};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+/// How long a follower waits for a newer world before it looks at the stop flag and at the state of the watch.
+const WAIT: Duration = Duration::from_millis(500);
+
+/// The name this app gives itself in the hello of a Rex connection (the server lists it among its clients).
+const CLIENT_NAME: &str = "dogr-desktop";
+
+/// An open connection to a Rex server and what the window needs to use it.
+#[derive(Clone)]
+pub struct Linked {
+    /// The connection with the calls both backends share; closing it also ends the forward under it.
+    pub live: Arc<RexLive>,
+    /// The follow-up of the server's world (the newest world is read from it, a refresh is asked of it).
+    pub watch: Arc<dyn WorldWatch>,
+    /// What the server said about itself in the handshake (its version and the identity of its host).
+    pub facts: ServerFacts,
+}
+
+/// What a connection attempt and the follow-up that comes after it tell the window.
+///
+/// Every event carries the number of the attempt it belongs to, so the window can drop what a replaced attempt still
+/// sends (an attempt is replaced when the person retries or the server is removed).
+pub enum LinkEvent {
+    /// The connection is open and the first world is in `world`.
+    Linked {
+        /// The id of the server's record ([`RexHost::id`]).
+        host: String,
+        /// The attempt this belongs to.
+        attempt: u64,
+        /// The connection.
+        linked: Linked,
+        /// The first world of the server.
+        world: World,
+    },
+    /// The connection could not be opened; `why` is the library's own words and may be shown as they are.
+    Failed {
+        /// The id of the server's record.
+        host: String,
+        /// The attempt this belongs to.
+        attempt: u64,
+        /// Why not.
+        why: String,
+    },
+    /// A newer world of an open connection.
+    World {
+        /// The id of the server's record.
+        host: String,
+        /// The attempt this belongs to.
+        attempt: u64,
+        /// The newest world.
+        world: World,
+    },
+    /// An open connection ended (the server went away, the line broke or the watch was closed).
+    Lost {
+        /// The id of the server's record.
+        host: String,
+        /// The attempt this belongs to.
+        attempt: u64,
+        /// Why, in the library's words.
+        why: String,
+    },
+}
+
+/// A running attempt: ending it (by dropping it) stops the thread at its next look and closes the connection.
+pub struct Attempt {
+    /// Set by `Drop`; the thread ends at its next look.
+    stop: Arc<AtomicBool>,
+    /// The connection once it is open, so that dropping the attempt can close it (and the forward under it).
+    linked: Arc<std::sync::Mutex<Option<Linked>>>,
+}
+
+impl Drop for Attempt {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // A poisoned lock only means a thread died while holding it: the connection is closed all the same.
+        let linked = self
+            .linked
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(linked) = linked {
+            linked.live.close();
+        }
+    }
+}
+
+/// Starts opening a server's connection on a thread of its own and following its world after that.
+///
+/// # Parameters
+/// - `host`: the server's record (a copy is kept by the thread).
+/// - `attempt`: the number of this attempt; a retry uses a higher one. It is also the epoch of the world's watch.
+/// - `out`: where the events go; the thread ends when every receiver is gone.
+///
+/// # Returns
+/// The running attempt. Keep it for as long as the connection is wanted; dropping it ends everything.
+// TEST:rex_link::tests[an_unreachable_socket_is_a_failed_attempt]
+pub fn start(host: RexHost, attempt: u64, out: async_channel::Sender<LinkEvent>) -> Attempt {
+    let failure_out = out.clone();
+    let failure_host = host.id.clone();
+    let stop = Arc::new(AtomicBool::new(false));
+    let linked_slot: Arc<std::sync::Mutex<Option<Linked>>> = Arc::new(std::sync::Mutex::new(None));
+    let thread_stop = stop.clone();
+    let thread_slot = linked_slot.clone();
+    let spawned = std::thread::Builder::new()
+        .name("dogr-rex-link".to_owned())
+        .spawn(move || {
+            let id = host.id.clone();
+            match connect(&host, attempt) {
+                Err(error) => {
+                    let _ = out.send_blocking(LinkEvent::Failed {
+                        host: id,
+                        attempt,
+                        why: error.message,
+                    });
+                }
+                Ok(linked) => {
+                    // The attempt may have been dropped while the connection was opening: close it at once.
+                    if thread_stop.load(Ordering::SeqCst) {
+                        linked.live.close();
+                        return;
+                    }
+                    let world = linked.watch.world();
+                    // Keep a copy where `Attempt::drop` can reach it before anything else can fail.
+                    *thread_slot
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(linked.clone());
+                    let watch = linked.watch.clone();
+                    if out
+                        .send_blocking(LinkEvent::Linked {
+                            host: id.clone(),
+                            attempt,
+                            linked,
+                            world: world.clone(),
+                        })
+                        .is_err()
+                    {
+                        return;
+                    }
+                    follow(&id, attempt, watch.as_ref(), &world, &thread_stop, &out);
+                }
+            }
+        });
+    if let Err(error) = spawned {
+        // Without the thread nothing could ever be heard of this server: say so the way a failed attempt does.
+        let _ = failure_out.send_blocking(LinkEvent::Failed {
+            host: failure_host,
+            attempt,
+            why: error.to_string(),
+        });
+    }
+    Attempt {
+        stop,
+        linked: linked_slot,
+    }
+}
+
+/// Waits for newer worlds and forwards them until the watch ends, the screens are gone or the attempt is dropped.
+///
+/// # Parameters
+/// - `host`: the id of the server's record.
+/// - `attempt`: the attempt's number.
+/// - `watch`: the follow-up of the server's world.
+/// - `first`: the world that was already sent with [`LinkEvent::Linked`].
+/// - `stop`: set when the attempt is dropped.
+/// - `out`: where the events go.
+fn follow(
+    host: &str,
+    attempt: u64,
+    watch: &dyn WorldWatch,
+    first: &World,
+    stop: &AtomicBool,
+    out: &async_channel::Sender<LinkEvent>,
+) {
+    let mut seen = Some((first.epoch, first.seq));
+    while !stop.load(Ordering::SeqCst) {
+        match watch.wait_newer(seen, WAIT) {
+            Some(world) => {
+                seen = Some((world.epoch, world.seq));
+                let event = LinkEvent::World {
+                    host: host.to_owned(),
+                    attempt,
+                    world,
+                };
+                // A closed channel means the screens are gone: nothing is left to tell.
+                if out.send_blocking(event).is_err() {
+                    return;
+                }
+            }
+            // Nothing newer within the wait: the connection is over only when the watch says so.
+            None => {
+                if let WatchState::Ended(error) = watch.state() {
+                    if !stop.load(Ordering::SeqCst) {
+                        let _ = out.send_blocking(LinkEvent::Lost {
+                            host: host.to_owned(),
+                            attempt,
+                            why: error.message,
+                        });
+                    }
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Opens the connection to a server and starts the follow-up of its world. Blocks, so only a thread of its own calls it.
+///
+/// # Parameters
+/// - `host`: the server's record.
+/// - `epoch`: the epoch the world's watch carries.
+///
+/// # Returns
+/// The open connection, its watch and what the server said about itself.
+///
+/// # Errors
+/// The library's errors: the address could not be used, `ssh` could not log in (an unknown or changed host key
+/// included), no Rex server answers there, or the server is of a revision this app does not speak.
+#[cfg(unix)]
+fn connect(host: &RexHost, epoch: u64) -> Result<Linked, Error> {
+    use crate::rex_hosts::Endpoint;
+    use dogr_shell::rex::{self, RemoteSocket, RexConnection, TunnelOptions, UnixDialer};
+    use dogr_shell::ssh::SshTarget;
+    let options = rex::OpenOptions {
+        client_name: CLIENT_NAME.to_owned(),
+        client_version: env!("CARGO_PKG_VERSION").to_owned(),
+        ..rex::OpenOptions::default()
+    };
+    let id = host.connection_id();
+    let live = match &host.endpoint {
+        Endpoint::Local { socket } => {
+            let connection = RexConnection::open(Arc::new(UnixDialer::new(socket)), options)?;
+            RexLive::new(connection, id)
+        }
+        Endpoint::Ssh { target } => {
+            let target = SshTarget::parse(target)?;
+            // The user's own `ssh` configuration and keys; the remote socket is found by asking the server's own tool.
+            let tunnel = TunnelOptions {
+                remote: RemoteSocket::Discover,
+                ..TunnelOptions::default()
+            };
+            RexLive::over_ssh(rex::open_over_ssh(&target, tunnel, options)?, id)
+        }
+    }
+    .with_machine_name(host.name.clone());
+    let facts = live.connection().facts().clone();
+    let watch: Arc<dyn WorldWatch> = match live.watch(epoch) {
+        Ok(watch) => Arc::from(watch),
+        Err(error) => {
+            // Do not leave the forward running behind a connection nobody follows.
+            live.close();
+            return Err(error);
+        }
+    };
+    Ok(Linked {
+        live: Arc::new(live),
+        watch,
+        facts,
+    })
+}
+
+/// The system cannot open a Rex connection (the library's socket and forward code is Unix-only).
+///
+/// # Errors
+/// Always, with a text that says so.
+#[cfg(not(unix))]
+fn connect(_host: &RexHost, _epoch: u64) -> Result<Linked, Error> {
+    Err(Error::new(
+        dogr_shell::ErrorKind::Unsupported,
+        crate::i18n::t("desktop.rex.unavailable").to_string(),
+    ))
+}
+
+/// Whether this system can open a Rex connection at all (the add page offers the choice only where it can).
+pub const fn available() -> bool {
+    cfg!(unix)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rex_hosts::Endpoint;
+
+    /// A server that cannot be reached is a failed attempt with the library's words, not a hang or a panic, and the
+    /// attempt can be dropped afterwards.
+    // TEST:rex_link::tests[an_unreachable_socket_is_a_failed_attempt]
+    #[test]
+    fn an_unreachable_socket_is_a_failed_attempt() {
+        let (out, events) = async_channel::unbounded();
+        let host = RexHost {
+            id: "t1".to_owned(),
+            name: "none".to_owned(),
+            endpoint: Endpoint::Local {
+                socket: "/tmp/dogr-no-such-rex-socket".to_owned(),
+            },
+            host_id: None,
+        };
+        let attempt = start(host, 7, out);
+        let event = events
+            .recv_blocking()
+            .expect("the thread must tell what happened");
+        match event {
+            LinkEvent::Failed {
+                host,
+                attempt: number,
+                why,
+            } => {
+                assert_eq!(host, "t1");
+                assert_eq!(number, 7);
+                assert!(!why.is_empty());
+            }
+            _ => panic!("expected a failed attempt"),
+        }
+        drop(attempt);
+    }
+
+    #[test]
+    fn availability_follows_the_platform() {
+        assert_eq!(available(), cfg!(unix));
+    }
+}

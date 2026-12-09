@@ -66,8 +66,9 @@ pub fn avatar_slot(machine: &str, slots: usize) -> usize {
 // TEST:groups::tests[only_an_offline_or_unpaired_machine_is_away]
 pub fn is_away(machine: &Machine) -> bool {
     // The machine the core runs on has no link to lose: only a machine reached through the core can be away. A link state
-    // this library does not know (`LinkState::Other`) is neither away nor broken.
-    machine.origin != Origin::Host
+    // this library does not know (`LinkState::Other`) is neither away nor broken. A Rex server's machine is the host of its
+    // own connection, but it is another computer: it can be away (the same test as `MachineView::is_this_computer`).
+    (machine.origin != Origin::Host || crate::rex_hosts::is_rex(&machine.id))
         && matches!(machine.link, LinkState::Unreachable | LinkState::NeedsLogin)
 }
 
@@ -509,6 +510,17 @@ mod tests {
         )))));
         assert!(is_away(&machine_in(Some(LinkState::Unreachable))));
         assert!(is_away(&machine_in(Some(LinkState::NeedsLogin))));
+    }
+
+    #[test]
+    // TEST:rex_hosts::tests[a_machine_is_told_by_its_connection]
+    fn a_rex_server_that_does_not_answer_is_away() {
+        let mut rex = machine_in(Some(LinkState::Unreachable));
+        rex.origin = dogr_shell::Origin::Host;
+        rex.id.connection = dogr_shell::ConnectionId::new("rex-abc");
+        assert!(is_away(&rex));
+        rex.link = LinkState::Connected;
+        assert!(!is_away(&rex));
     }
 
     #[test]

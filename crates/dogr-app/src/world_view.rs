@@ -73,7 +73,10 @@ impl MachineView for Machine {
     }
 
     fn is_this_computer(&self) -> bool {
-        self.origin == Origin::Host
+        // A Rex server's own machine is also the host of its connection, but it is another computer than this one:
+        // it is told by its connection, and it is connected only while its server answers (even on a socket of this
+        // computer, so that a lost server never shows as a machine that is always there).
+        self.origin == Origin::Host && !crate::rex_hosts::is_rex(&self.id)
     }
 
     fn connected(&self) -> bool {
@@ -355,6 +358,20 @@ mod tests {
         assert!(!away.connected());
         assert_eq!(away.why(), "password");
         assert_eq!(away.target(), "");
+    }
+
+    #[test]
+    // TEST:rex_hosts::tests[a_machine_is_told_by_its_connection]
+    fn a_rex_server_is_another_computer_that_connects_when_it_answers() {
+        let mut rex = t::machine("rex", vec![]);
+        rex.id.connection = dogr_shell::ConnectionId::new("rex-abc");
+        // Its origin is the host of its own connection, as the library's Rex adapter reports it.
+        assert_eq!(rex.origin, Origin::Host);
+        assert!(!rex.is_this_computer());
+        rex.link = LinkState::Connected;
+        assert!(rex.connected());
+        rex.link = LinkState::Unreachable;
+        assert!(!rex.connected());
     }
 
     #[test]

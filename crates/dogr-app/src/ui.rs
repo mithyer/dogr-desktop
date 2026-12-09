@@ -82,6 +82,7 @@ mod layout_sync_area;
 mod new_area;
 mod notify_area;
 mod preview_area;
+mod rex_area;
 mod search_area;
 mod setup_area;
 mod spaces_area;
@@ -279,6 +280,8 @@ pub struct DogrApp {
     core_update: session::CoreUpdate,
     /// Keeps the task that applies the feed's worlds alive.
     _world: Option<Task<()>>,
+    /// The Rex servers of the person's list: their connections and what is known about each (`ui/rex_area.rs`).
+    rex: rex_area::RexState,
     /// The terminals that are attached, by pane key.
     panes: HashMap<String, PaneTerminal>,
     /// Pane keys whose attach is running.
@@ -654,6 +657,7 @@ impl DogrApp {
             core_versions: session::CoreVersions::default(),
             core_update: session::CoreUpdate::default(),
             _world: None,
+            rex: rex_area::RexState::new(),
             panes: HashMap::new(),
             attaching: HashSet::new(),
             pending_select: None,
@@ -750,6 +754,8 @@ impl DogrApp {
                 app.core_world = backend.first.clone();
                 let first = app.with_hollow(backend.first);
                 let first = app.with_folders(first);
+                // The servers of the Rex list are shown from the first frame, as connecting.
+                let first = app.with_rex(first);
                 app.model = Model::new(first);
                 app.model.select_first_pane();
                 // The pane that was chosen when the window was closed comes back (when it is there already).
@@ -797,6 +803,7 @@ impl DogrApp {
                 app.start_layout_retry(cx);
                 app.start_blink_timer(cx);
                 app.start_age_timer(cx);
+                app.start_rex(cx);
                 // A scratch core starts empty: give the window a first shell so it never opens blank. The owner's own
                 // core is never given a terminal unasked.
                 if app.scratch && app.model.world.machines.iter().all(|m| m.pane_count() == 0) {
@@ -859,6 +866,8 @@ impl DogrApp {
         let world = self.with_hollow(world);
         // The folders the person gave to workspaces replace the core's (see `ui/folder_area.rs`).
         let world = self.with_folders(world);
+        // The machines of the Rex servers follow the core's (see `ui/rex_area.rs`).
+        let world = self.with_rex(world);
         // The folders of workspaces that left are kept for the "new workspace" page, while the old world is still there
         // to say what left (see `note_closed` in `ui/new_area.rs`).
         self.note_closed(&world);
@@ -1008,6 +1017,11 @@ impl DogrApp {
                 self.attaching.remove(&key);
                 continue;
             };
+            // A pane of a Rex server is not the core's to attach: its own connection does that (`ui/rex_area.rs`).
+            if crate::rex_hosts::is_rex(&pane.0.machine) {
+                self.attaching.remove(&key);
+                continue;
+            }
             // A terminal of a machine reached through the core's own link takes a pasted file by `terminal.put`.
             let remote = self
                 .model
