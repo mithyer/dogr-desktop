@@ -837,6 +837,17 @@ impl Vt {
         unsafe {
             let mut term = std::ptr::null_mut();
             ok(ghostty_terminal_new(std::ptr::null(), &mut term, cols.max(1), rows.max(1)), "terminal_new");
+            Vt::from_terminal(term, cols, rows)
+        }
+    }
+
+    /// DOGR: everything `new` does after the terminal exists, so a terminal that a snapshot decoder made (`restore.rs`)
+    /// gets the same callbacks, limits, render state and theme as one made by `new`.
+    ///
+    /// # Safety
+    /// `term` must be a live terminal that nothing else owns; the returned `Vt` frees it.
+    pub(crate) unsafe fn from_terminal(term: GhosttyTerminal, cols: u16, rows: u16) -> Vt {
+        unsafe {
             let cluster = GhosttyTerminalModeConfig { mode: GRAPHEME_CLUSTER, value: true };
             ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_MODE_DEFAULT, &cluster as *const _ as *const c_void);
             let mut state = std::ptr::null_mut();
@@ -2598,6 +2609,14 @@ impl Vt {
             self.last_mouse_report.extend_from_slice(&buf[..len]);
             report
         }
+    }
+}
+
+impl Vt {
+    /// DOGR: the raw terminal, for tests that encode a snapshot of it (`restore.rs`).
+    #[cfg(test)]
+    pub(crate) fn raw_terminal(&self) -> GhosttyTerminal {
+        self.term
     }
 }
 
