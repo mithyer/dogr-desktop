@@ -117,6 +117,8 @@ Rex Server 1.0.1 (API revision 31) was run on 2026-12-08 in isolation, with noth
 the server answers terminal queries itself; the stable machine identity is `host_id`). The owner chose the Rex snapshot limits on 2026-12-08 (64 MiB for a whole snapshot, one record at most the image storage limit plus 64 KiB; decision D27 in the library's `docs/design.md`). The protocol research is in
 `rex-research.md` of the parent repository.
 
+The plan for moving every remaining call of the window onto the library's whole command surface (`Live` and `Terminals`, the same calls as `dgr`), and for taking the "newer core available" reminder from `dogr_shell::tested`, is `docs/dogr-shell-adoption.md` (written 2026-12-10; nothing in it is built yet).
+
 To work on the library, run `git submodule update --init -- dogr-shell` if it is not checked out, then run Cargo
 inside `dogr-shell/`. Reverting this registration in the desktop repository does not remove the public repository
 or change any running terminal sessions.

@@ -1,0 +1,254 @@
+# Adopting the whole dogr-shell command surface in the desktop
+
+Written 2026-12-10, for whoever does the work in `dogr-desktop/`. Checked against `dogr-desktop` `main` at `4c09154` and
+`dogr-shell` `main` at `785b020`. **Status: a plan; nothing in it is built yet.** The library's design is
+`dogr-shell/docs/design.md` (decisions are quoted as D-numbers); the earlier move onto the library (herdr-core only) is
+`docs/dogr-shell-integration.md`, and the backend choice at machine creation is "Backend choice when a machine is created
+(M5)" in `docs/design.md`. Rule 11 of `AGENTS.md` applies: when a phase lands, update `docs/design.md` in the same series.
+
+## 1. Goal
+
+The window runs on the library's types since M2e, but it still talks to the two backends through two different paths. The
+owner's wish (2026-12-10) is to use the latest `dgr` surface for **all** operations, and to take the "is a newer core
+available" reminder from the library's tested versions (`dogr_shell::tested`).
+
+"The `dgr` surface" means the library that `dgr` is built on, **not** the `dgr` program. The desktop never starts `dgr`.
+
+| Way to use it | What it is | Verdict |
+|---|---|---|
+| A. Call the library traits (`Live`, `Terminals`) in process | One object per connection, `Arc<dyn Terminals>`; every command of `dgr` is a method of it | **Chosen.** One code path for both backends; `dgr` and the window run the same calls, so a problem seen in the window can be repeated with `dgr` on the same session |
+| B. Start `dgr` for each operation and read its JSON | One process per call | Rejected. A terminal stream at keyboard speed, a long-lived watch and the pool of connections do not fit one process per call; each call would also pay a start-up and a new connection |
+
+What stays outside the library on purpose (it is not an operation on a backend):
+
+| Desktop part | Why it stays |
+|---|---|
+| `dogr_hc::link` (starts `hc connect`), `core_bin`, `install`, `update` (`hc update`), `scratch` | Starting, finding, installing and updating herdr-core are process management of this computer. The library never starts a core (D25 for Rex, D51 for the finding of one) |
+| `workspace.json` (Dogr's own names, order and splits), themes, notifications, the GPUI views, `dogr-term` drawing | Product state and drawing; no backend owns them |
+| The list of Rex servers (`rex_hosts.rs`, format 3) | It is the list of **servers** Dogr connects to. Do not confuse it with the machine list inside one server (`Terminals::machines`, Rex `hosts.list`) |
+
+## 2. What the library gives now
+
+| Piece | What the desktop can rely on |
+|---|---|
+| `Live` (`src/live.rs`) | `kind`, `route`, `watch(epoch)`, `start(&StartOptions)`, `attach(&Terminal, Size, &AttachOptions)`, `stop`, `close`. Implemented by `HerdrLive` and `RexLive` |
+| `Terminals: Live` (`src/commands/mod.rs:81`) | `info`, `supports(CommandName)`, `terminal(text)`, `list`, `get`, `run`, `kill`, `rm`, `label`, `keep`, `send`, `keys`, `interrupt`, `read`, `wait`, `layout`, `machines`, `machine_add`, `machine_rm`, `machine_connect`, `machine_rename`, `exec`, `read_file`, `document`, `document_set`, `edit_file`, `write_file`, `put`, and `execute(&Command)` for a whole request. Object safe (`Box<dyn Terminals>` is what `dgr` holds) |
+| `Terminal` | `Terminal::Herdr(PaneId)` or `Terminal::Rex{session, block}`; one address type for both |
+| `StreamItem` (`src/stream.rs:74`) | `Restore` (Rex only, first and at most once), `Output`, `Resize`, `Theme`, `InputFailed`, `Exited`, `Ended`. One item type for both backends |
+| `ErrorKind`, `ActionRequired` | `ErrorKind`: `Closed`, `Timeout`, `Unsupported`, `NotFound`, `Conflict`, `Protocol`, `LimitExceeded`, `OutcomeUnknown`, `Transport`, `Cancelled`. `ActionRequired` (what a person must do about a machine failure; `non_exhaustive`, so keep a catch-all arm): `NameTaken`, `AlreadyAdded`, `BackendMissing`, `Incompatible`, `InvalidInput`, `FileExists`, `LoginNeeded`, `AuthFailed`, `HostKey`, `Unreachable`, `Other(text)` |
+| `tested` (`src/tested.rs`) | `tested_for(kind)`, `TESTED`, `relation(running, tested)`, `Tested::relation_to(&BackendInfo)`. The highest version each backend was tested with: herdr-core `0.1.23` (generation 1), Rex `1.0.1` (revision 31) |
+| `herdr::endpoint`, `rex::local` (D51) | Finding a core by session name and finding the local Rex server's socket, without starting anything |
+
+## 3. Where the desktop stands (verified 2026-12-10)
+
+Two parallel paths, joined only in the window's merged world.
+
+| Concern | herdr-core path today | Rex path today |
+|---|---|---|
+| Connection | `session.rs` `Backend{connection: herdr::Connection, feed, first, documents, versions}`, built by `dogr_hc::link::connect` | `rex_link.rs` `Linked{live: Arc<RexLive>, watch, facts}` |
+| World updates | `dogr_hc::feed::Feed` (world plus documents) | `watch` from `RexLive`, merged by `rex_world.rs` |
+| Attach | `ui.rs` (about line 1066): `connection.attach(...)`, then `Through::Core(connection, pane, remote)` | `ui/rex_area.rs:322`: `Through::Rex(restore)` |
+| Terminal I/O object | `core_io.rs` `CoreIo` (has `put_file`) | `rex_io.rs` `RexIo` (claims the size, no uploader) |
+| Start a terminal | `TerminalAdmin::run` (`ui.rs:1317`, `ui/float_area.rs:561`), labels from `dogr_hc::feed` | `RexIo::start_terminal`, `RexLive::split_block` |
+| End a terminal | `connection.kill` (`ui.rs:1357`, `ui/float_area.rs:1242`) | `RexLive::close_block` |
+| Layout | A document `compare_set` (`store/layout.rs:188`, trait `Documents`) | `rex_layout.rs`, `ui/rex_edit_area.rs` (`split_block`, `resize_split`, `swap_blocks`) |
+| Facts from the machine (git, agents, worktrees, folders) | `dogr_hc::exec` -> `MachineExec`, used by `git.rs`, `agents.rs`, `worktree.rs`, `folder.rs` | None (Rex cannot run a program beside its terminals) |
+| Machines | `dogr_hc::machines` -> `MachineAdmin` (`add_machine`, `remove_machine`, `connect_machine`) | `rex_hosts.rs` and the add panel keep the server list; `hosts.put` is not used |
+| Pasted files | `core_io::put_file` -> `FileTransfer` (60 s) | Not offered |
+| Version | `compat.rs` (`core_min`, `semver`), `update.rs` (`core_recommended`, `parts`, `is_older`), `session.rs` (`CoreVersions`, `plan`, `version_of`) | None |
+| Which backend is it | `crate::rex_hosts::is_rex(&machine)` in several places | the same test |
+
+The last row is the one to remove most carefully: the UI decides what to offer from the backend's name in several places.
+Collie's rule (parent `AGENTS.md`) is the right one here too: **decide from what the connection can do, never from its
+kind.** The library answers that with `Terminals::supports(CommandName)` and `BackendInfo::supports(Capability)`.
+
+## 4. Target shape
+
+```text
+                 +-------------------------------------+
+   GPUI views -> |  one handle per connection          |
+   store, notes  |  Arc<dyn Terminals>  (= Live too)   |
+                 +--------+----------------+-----------+
+                          |                |
+                    HerdrLive          RexLive
+                  (hc connect child)  (socket, or ssh forward)
+```
+
+| Rule | Meaning |
+|---|---|
+| One handle | The window holds `Arc<dyn Terminals>` per connection and calls only its methods for anything that reaches a backend. `herdr::Connection` and `RexConnection` are held only by the code that builds the handle, and by the link code that restarts it |
+| One terminal address | Panes are `Terminal` values; no `Through`, no `is_rex` branch in the views |
+| One I/O object | `CoreIo` and `RexIo` become one `AttachedIo` over `AttachmentHandle`; what differs (a file upload) is a field that is `Some` only when `supports(CommandName::Put)` |
+| One first-item rule | The screen state starts from `StreamItem::Restore` when the first item is one, else blank. That is decided from the stream, never from the backend kind |
+| Capability-driven UI | A button or a menu entry exists when `supports(...)` says so. A missing feature is explained with the backend's reason, not hidden by a name check |
+| Errors | Map `ErrorKind` to the text keys once, in one function; views never print a library error string |
+
+## 5. Operation by operation
+
+| Operation | Today | Target call | herdr-core | Rex | UI rule |
+|---|---|---|---|---|---|
+| Watch the world | `Feed` / `RexLive` watch | `Live::watch(epoch)` | yes | yes | one watch per connection; epoch rises per restart of the watch |
+| Start a terminal | `TerminalAdmin::run`, `start_terminal` | `Live::start(&StartOptions)` | program, folder, labels, keep, size | **its own shell only**: a program, folder, labels or keep give `Unsupported` | Offer "run a program" and "choose a folder" only when the backend can honor them. The nearest capability is `Capability::TerminalAdmin`; confirm in phase 3 what Rex reports for it. If it reports it, the library needs a finer one (section 8). Never decide by kind |
+| Attach | `connection.attach` / Rex attach | `Live::attach(&Terminal, Size, &AttachOptions)` | replays output | snapshot first, then changes | see the first-item rule |
+| End a terminal | `kill` / `close_block` | `Terminals::kill` | ends the program | closes the block; the session stays, empty (`rm` removes it, and refuses a session that still holds terminals) | One "close" gesture; the backend decides what happens to the empty session |
+| Name a terminal (labels) | `terminal.label` | `Terminals::label` | yes | **no** | Dogr's own names stay in `workspace.json` for Rex (they already do) |
+| Keep a lost program | `terminal.keep` | `Terminals::keep` | yes | **no** | Hide the option when `supports(Keep)` is false |
+| Interrupt | keys | `Terminals::interrupt` | yes | **no** (send the key bytes through the attachment) | |
+| Send text / keys, read, wait | not used by the window | `send`, `keys`, `read`, `wait` | yes | yes | Available for features that want them (agent help, scripted checks) |
+| Layout edit | document write / Rex calls | `Terminals::layout(&LayoutAction)` for Rex; `document` / `document_set` for herdr-core | `layout` is **not** supported (D29: the layout is a document the client writes) | server-owned layout: `Split`, `Move`, `Swap`, `Resize`, `NewWindow` | One `LayoutEditor` in the app picks by `supports(Layout)` or `supports(DocGet)`; the views call it |
+| Documents | `Documents::compare_set` | `Terminals::document`, `document_set` | yes (compare-and-set) | **no** (D34) | A backend with no documents keeps Dogr's layout in `workspace.json` only |
+| Run a program beside terminals (git, agents, worktrees, folder check, home folder) | `dogr_hc::exec` | `Terminals::exec` | yes | **no** (D38) | The whole git line, agent check, worktree and folder pages are gated by `supports(Exec)`. A Rex machine shows plain cards, as today |
+| Read / write / edit a file on a machine | not used | `read_file`, `write_file`, `edit_file` | yes | **no** (D34, D41, D42) | Not needed by the window yet |
+| Put a pasted file beside a terminal | `core_io::put_file` | `Terminals::put` | yes (60 s limit stays the caller's) | **no** (D40) | The paste handler takes the uploader from `supports(Put)` |
+| List machines | world machines | `Terminals::machines` | yes | its address book (`hosts.list`, D35) | Same list view |
+| Add a machine | `dogr_hc::machines::add_machine` | `Terminals::machine_add(&MachineAdd)` (both backends' fields in one request; each refuses the other's) | needs an ssh target or a via machine (one of the two); answers after the dial, so allow 90 s | needs at least one endpoint; stores the address only | The add panel builds one `MachineAdd`; the field set shown follows `supports(MachineAdd)` and the backend |
+| Remove a machine | `remove_machine` | `machine_rm` | yes | yes (not the server's own machine) | |
+| Dial again | `connect_machine` | `machine_connect` | yes | **no** (D36); the client dials | Hide "Connect now" when unsupported |
+| Rename a machine | A local alias only (`store.set_machine_alias`, `ui.rs:1438`); the backend is not told | `machine_rename` | yes | yes | Keep the alias; offer "rename on the machine" as a separate choice only when the owner wants the name shared |
+| Compatibility and versions | `compat::check`, `update`, `session.rs` | `Terminals::info`, `supports`, `tested` | see section 6 | see section 6 | |
+
+## 6. Version handling: use `dogr_shell::tested`
+
+### 6.1 Three version numbers today
+
+| Number | Where | Used for | Replaced by `tested`? |
+|---|---|---|---|
+| Oldest core the app works with | `crates/dogr-hc/distribution/core-version`, `compat::core_min()` | Refuses a core that is too old (`Mismatch::TooOld`) | No: the library never refuses by version. The gate stays in the desktop (see 6.3) |
+| Recommended core | `crates/dogr-hc/distribution/core-recommended` (`0.1.23`), `update::core_recommended()` | The target of the automatic `hc update` at start, and the "update available" text | **Yes, this is what the reminder should read from the library** |
+| Highest tested version | `dogr_shell::tested::TESTED` (herdr-core `0.1.23`, Rex `1.0.1`) | Nothing in the desktop yet | It is the new source |
+
+Two duplicate copies of the same version parser also exist: `update.rs` (`parts`, `is_older`) and `compat.rs` (`semver`). The
+library's `tested::relation` replaces both comparisons.
+
+### 6.2 The API the desktop calls
+
+```rust
+use dogr_shell::tested::{tested_for, Relation};
+
+/// What the version of a connected backend means for a reminder.
+enum Reminder {
+    /// Nothing to say: same as tested, newer than tested, or no readable version.
+    None,
+    /// The backend is older than the highest tested version; offer the newer one.
+    Older { running: String, tested: &'static str },
+}
+
+/// Reads the connection's own report and compares it with the highest tested version.
+fn reminder_for(terminals: &dyn Terminals) -> Reminder {
+    // `info()` is the backend's own report from the handshake (kind, version, generation or revision, capabilities).
+    let info = terminals.info();
+    match tested_for(info.kind) {
+        Some(tested) if tested.relation_to(&info) == Relation::Older => Reminder::Older {
+            running: info.version.clone(),
+            tested: tested.version,
+        },
+        // Same, Newer (untried, not a reason to ask for an update) and Unknown (no number) never remind.
+        _ => Reminder::None,
+    }
+}
+```
+
+| Rule | Reason |
+|---|---|
+| Remind only on `Relation::Older` | `Newer` means "newer than anything tried": it may work, so asking to update would send people backwards. `Unknown` means the version text has no number |
+| Compare three numbers only; a prefix (`hc `, `v`) and a suffix (`-rc1`) are ignored | The library's rule; it matches what `update::parts` did for these inputs |
+| Never refuse a backend because of the relation | The library's own rule (`src/tested.rs` header, D50). Whether it can be used is decided by the handshake: protocol generation or revision and the method list |
+| The text is a localisation key with the two versions as arguments | Rule 5 of `AGENTS.md` |
+
+### 6.3 What to do with the three files (decision for the owner)
+
+| Option | What changes | Advantages | Disadvantages |
+|---|---|---|---|
+| **A. One source: delete `core-recommended`, read `tested_for(Herdr).version`** (recommended) | `update::core_recommended()` returns `tested_for(BackendKind::Herdr)`'s version. `tools/check-core-update.py` moves its edit from the file to `dogr-shell/src/tested.rs` (plus a library commit and a pointer update). `core-version` stays as the oldest accepted | No second number to forget; the reminder and the auto-update agree by construction; Rex and herdr-core are handled by one rule; matches the owner's wish ("the highest tested version") | A new core version now needs a commit in the public library first, so the desktop cannot move its recommendation alone; the update tool's edit target changes |
+| B. Keep `core-recommended`, add a test that it equals `tested_for(Herdr).version` | One new test; no tool change | Smallest change; the desktop keeps control of its auto-update target | Two places stay; the reminder for Rex still needs `tested`; the test only catches a mismatch after the fact |
+| C. Keep everything and add the reminder from `tested` | New code only | Nothing existing is touched | The reminder and the auto-update can disagree for as long as the files differ; the opposite of what the owner asked |
+
+Two behaviours differ between the old parser and the library's, and each needs one test in the desktop:
+
+| Input | Old (`update::is_older`, `compat::semver`) | `tested::relation` | What to do |
+|---|---|---|---|
+| A version text with no number | Counts as `0.0.0`, so "older than anything" | `Unknown` | For the **gate** (`TooOld`) keep refusing a core that reports no version at all: treat a missing `version` as too old, in `compat::check`, before calling `relation`. For the **reminder** never remind |
+| `0.1.23-rc1` against `0.1.23` | Equal (suffix dropped) | `Same` | No change |
+
+The gate itself (`core-version`, `compat::check`, and its `USES` method list) should move to what the library reports once
+the window holds a handle: `terminals.supports(...)` for each method the window calls, and `info().generation` against
+`GENERATION`. That is phase 7; until then `compat.rs` keeps its own check and only its `semver` is replaced.
+
+### 6.4 Where the reminder shows
+
+| Place | Content |
+|---|---|
+| Settings, the herdr-core section (exists: `ui/core_update_area.rs`) | Current version, highest tested version, the existing "Update now" (herdr-core only: `hc update` is Dogr's to run) |
+| A machine card or the connection's row | A quiet mark when `Reminder::Older`; the text names both versions |
+| Rex | The same reminder text, **no update button**: Dogr never installs or starts Rex (D25). The text says to update the server where it runs |
+| Timing | Evaluate once per connection when the handshake finishes (and after an update), not on every frame. `info()` is a read of what the handshake stored |
+
+## 7. Phases
+
+Each phase is a series of small commits that compile and pass the checks of rule 8 of `AGENTS.md`. Nothing here changes what
+the person sees except where the table says so.
+
+| Phase | Content | Files (main ones) | Visible change |
+|---|---|---|---|
+| 0. Baseline | Measure the flood of output and the process memory on a scratch session from the current `main`, so that phase 2 can be compared (the way M2e did, `docs/design.md`, "The window runs on the library") | none | none |
+| 1. One handle | Add `backend.rs` in `dogr-app`: `Handle{terminals: Arc<dyn Terminals>}`, built for herdr-core with `HerdrLive::new(connection, id, route, wait)` and for Rex with the existing `RexLive`. Keep the `Connection` for the link only. Check whether `Connection` is a cheap handle (the window already clones it) before `HerdrLive::new` takes ownership | `session.rs`, `rex_link.rs`, new `backend.rs` | none |
+| 2. One attach and one I/O object | `Live::attach` everywhere; remove `Through`; merge `CoreIo` and `RexIo` into `AttachedIo`; build the screen from the first stream item | `ui.rs`, `ui/rex_area.rs`, `core_io.rs`, `rex_io.rs`, `pump.rs` | none; compare speed with phase 0 |
+| 3. Start and end through the handle | `Live::start` and `Terminals::kill` replace `TerminalAdmin::run`, `connection.kill`, `RexIo::start_terminal`; one place builds `StartOptions` from `session::run_options`; floats use the same call | `ui.rs`, `ui/float_area.rs`, `session.rs`, `rex_io.rs` | A start that Rex cannot honor now fails with a library reason instead of an earlier name check |
+| 4. Facts through `exec` | `dogr_hc::{git, agents, worktree, folder}` take `&dyn Terminals` and call `Terminals::exec`; `dogr_hc::exec` is deleted. Gate the pages by `supports(CommandName::Exec)` | `dogr-hc/src/{exec,git,agents,worktree,folder}.rs`, `ui/spaces_area.rs`, `ui/new_area.rs`, `ui/folder_area.rs` | none on herdr-core; on Rex the same gating, now from one rule |
+| 5. Layout and documents | One `LayoutEditor` in the app: herdr-core writes the layout document through `document_set`, Rex goes through `layout(&LayoutAction)`; replace `RexLive::{split_block, resize_split, swap_blocks, move_block}` and `store/layout.rs`'s direct `compare_set` | `store/layout.rs`, `rex_layout.rs`, `ui/rex_edit_area.rs`, `split.rs` | none |
+| 6. Machines and files | The add panel builds one `MachineAdd`; remove and connect call the handle; the paste uploader comes from `supports(Put)`. `dogr_hc::machines` keeps only the pure parts (`parse_ssh_config`, `SshHost`) | `add_panel.rs`, `dogr-hc/src/machines.rs`, `core_io.rs` | "Connect now" is hidden where `supports(MachineConnect)` is false (Rex) |
+| 7. Versions | Section 6: `tested` for the reminder, option A or B for the files, the gate moves to `supports` plus the generation, `update::is_older` and `compat::semver` removed | `session.rs`, `dogr-hc/src/{update,compat}.rs`, `ui/core_update_area.rs`, `tools/check-core-update.py` | A reminder for an older Rex server; otherwise none |
+| 8. Remove the name checks | Replace every `is_rex(...)` in the views with a `supports(...)` or a layout-editor question; keep it only in `workspace.json` migration code | `rex_hosts.rs`, `ui/*.rs`, `model.rs` | none |
+| 9. Tests and documents | Move the tests that check a library behavior to the library; keep the desktop's own. Update `docs/design.md`, this page's status, and `dogr-shell/README.md` if the library gained anything | | none |
+
+Order matters in two places. Phase 2 must come before 3 (the start call hands back a `Terminal` that phase 2's attach takes).
+Phase 4 must not start before phase 1 (the facts need the handle). Phases 5 and 6 are independent of each other.
+
+## 8. Limits to accept, or to ask the library for
+
+| Gap | Cause | Consequence for the desktop | Library request if wanted |
+|---|---|---|---|
+| A Rex machine has no git facts, agent check, worktrees or folder change | Rex runs programs only inside its terminals (D38) | Cards of a Rex machine stay plain | A Rex-side exec would have to exist in Rex first; do not emulate it with a hidden terminal |
+| Rex has no documents | D34 | Dogr's names, order and splits stay in `workspace.json`, keyed by Rex ids | None |
+| Rex terminals start as the server's shell only | `Live::start` refuses `argv`, `cwd`, labels and `keep` | "Run a program here" is not offered on Rex | None |
+| herdr-core has no layout edit call | D29: the layout is a document | Dogr keeps writing the layout document itself | None |
+| One Rex session per started terminal | `Live::stop` ends a whole session | Only terminals that `Live::start` made in a session of their own are stopped by `stop`; use `kill` for a block in a shared session | None |
+| No capability says "can start a program or choose a folder" | `Live::start` refuses those fields on Rex with `Unsupported`, but `supports(Run)` is true for both | The views cannot decide before asking | A capability (or a `StartOptions` check such as `Live::can_start(&StartOptions)`) so the UI can hide the option before the call |
+| `Live::watch` and the old `Feed` carry documents differently | The desktop's `feed.rs` also carries the documents snapshot | Confirm in phase 1 that the library's watch carries the named documents the window needs; if not, keep `Feed` for them and note it here | Maybe a documents stream on `Live` |
+
+## 9. Checks and safety
+
+All of rule "Safety when testing" in `AGENTS.md` applies. The points that matter most for this work:
+
+- Run every check against an isolated session: `dogr_hc::scratch::IsolatedSession` for herdr-core, a scratch Rex server for
+  Rex (`DOGR_SHELL_REX`), the window with `DOGR_SESSION=scratch` and `DOGR_CONFIG_DIR=<scratch>`. Compare `ps` before and after.
+- A live test builds its environment from a clean map; an inherited `HC_SOCKET` or `HC_SESSION` would reach the owner's core.
+- A test of an SSH machine uses a scratch `sshd` and backs up and restores `~/.ssh/known_hosts` and `known_hosts.old`.
+- Never type into a shell with the real `HOME`.
+
+Checklist for each phase:
+
+| Check | Command or action |
+|---|---|
+| Format, lint, tests | `cargo fmt --check`, `cargo clippy --workspace --all-targets`, `cargo test --workspace` |
+| English only | `python3 tools/check-english.py --worktree` (the hooks run it) |
+| Both backends | A herdr-core terminal and a Rex terminal in the same window, attached, typing, resize, close |
+| A machine added and removed through the add panel, on both backends | on isolated sessions |
+| Speed | The flood of output of phase 0, compared with its numbers |
+| Reminder (phase 7) | A scratch core older than the tested one shows the reminder and the update button; a Rex server older than the tested one shows the reminder and no button; a newer one shows nothing |
+
+## 10. Rollback
+
+Each phase is its own commits on one branch, so a phase is reverted with `git revert` of its range. Only one phase
+touches a tracked data file: phase 7 removes `distribution/core-recommended` under option A. No phase writes a new saved
+format, so reverting restores the previous reading. The
+library is a path dependency, so moving back to an earlier library commit is a pointer change in the desktop repository.
+
+## 11. Open decisions for the owner
+
+| Question | Options | Recommendation |
+|---|---|---|
+| Where the recommended core version lives | A (one source in the library), B (keep the file plus a test), C | **A**, see section 6.3 |
+| Should the machine rename also change the name stored by the backend | Yes (both backends support `machine_rename`), or keep Dogr's local alias only | Keep the alias; add the shared name as a separate change after phase 6, because a shared name is seen by every client of that backend |
+| Should a Rex server older than the tested one raise a reminder | Yes (no button), or only herdr-core | Yes: it costs nothing and the text tells where to update |
+| Does the window keep `Feed` for documents | Depends on the check in phase 1 | Decide at the end of phase 1 |
