@@ -1,5 +1,5 @@
 //! Live check of the way a pasted file reaches the machine of a terminal: `terminal.put` on a real `hc`
-//! (herdr-core), through [`dogr_app::core_io::put_file`].
+//! (herdr-core), through [`dogr_app::attached_io::put_file`].
 //!
 //! Run by hand (it starts a core, so it is ignored by default):
 //! `cargo test -p dogr-app --test put_file -- --ignored --nocapture`
@@ -9,10 +9,12 @@
 //! session and Dogr are never touched, and the folder is removed when the test ends. The terminal is on this
 //! computer, so the file lands on the same disk; what a terminal on another machine adds is only the transfer,
 //! which the core does behind the same call.
-use dogr_app::core_io::put_file;
+use dogr_app::attached_io::put_file;
 use dogr_app::session::run_options;
 use dogr_hc::link;
 use dogr_hc::scratch::IsolatedSession;
+use dogr_shell::herdr::HerdrLive;
+use dogr_shell::live::{Route, Terminal};
 use dogr_shell::{CallOptions, MachineAdmin, Origin, PaneId, TerminalAdmin};
 
 #[test]
@@ -32,6 +34,13 @@ fn a_file_put_beside_a_terminal_lands_with_its_bytes() {
         .iter()
         .find(|m| m.origin == Origin::Host)
         .expect("the core lists its own machine");
+    // The window's own handle of this connection: the file goes through the library's `Terminals::put`.
+    let live = HerdrLive::with_host(
+        connection.clone(),
+        link::connection_id(),
+        this.id.clone(),
+        Route::UNIX_SOCKET,
+    );
     let options = run_options(
         this.id.clone(),
         vec!["/bin/sh".to_owned(), "-c".to_owned(), "sleep 60".to_owned()],
@@ -47,7 +56,7 @@ fn a_file_put_beside_a_terminal_lands_with_its_bytes() {
     let bytes: Vec<u8> = (0..=255u8).cycle().take(5000).collect();
     std::fs::write(&local, &bytes).unwrap();
 
-    let there = put_file(&connection, &pane, &local).expect("terminal.put");
+    let there = put_file(&live, &Terminal::Herdr(pane.clone()), &local).expect("terminal.put");
     eprintln!("landed at {there}");
     // The core cleans the name (a space and a non-ASCII letter become `_`) and keeps the extension, so `.png`
     // stays `.png`; the path it returns is the one to paste, never the local name.
@@ -58,12 +67,13 @@ fn a_file_put_beside_a_terminal_lands_with_its_bytes() {
     assert_eq!(std::fs::read(&there).unwrap(), bytes);
 
     // The same name again never replaces the first file.
-    let again = put_file(&connection, &pane, &local).expect("terminal.put again");
+    let again =
+        put_file(&live, &Terminal::Herdr(pane.clone()), &local).expect("terminal.put again");
     assert_ne!(again, there);
     assert_eq!(std::fs::read(&there).unwrap(), bytes);
 
     // A terminal that does not exist is an error, not a path.
     let missing = PaneId::new(this.id.clone(), "t99999");
-    assert!(put_file(&connection, &missing, &local).is_err());
+    assert!(put_file(&live, &Terminal::Herdr(missing), &local).is_err());
     connection.close();
 }

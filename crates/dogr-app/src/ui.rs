@@ -16,9 +16,9 @@
 // TEST:model::tests, session::tests, add_panel::tests (the logic here is thin; the behaviour was checked live)
 use crate::add_panel::{AddEvent, AddPanel};
 use crate::agent_dots::{self, DotPlan, Level, MAX_ROWS};
+use crate::attached_io::{self, AttachedIo, Opened};
 use crate::backend;
 use crate::choice::ChoiceMemory;
-use crate::core_io::{self, CoreIo};
 use crate::i18n::{t, tf};
 use crate::icons::{ROW_SIDE, branch_icon, fork_icon, pencil_icon, program_icon, swap_icon};
 use crate::identity;
@@ -29,7 +29,6 @@ use crate::pop_window::{self, ArrowDir, Hint, PopWindow};
 use crate::pump::{self, Pumped};
 use crate::quick_panel::QuickPanel;
 use crate::reorder::{Carried, Over};
-use crate::rex_io::RexIo;
 use crate::session::{self, Backend};
 use crate::settings::{self, SessionKind, Settings};
 use crate::settings_panel::{PanelState, SettingsEvent, SettingsPanel, ThemeRow};
@@ -47,8 +46,8 @@ use dogr_hc::git::GitBook;
 use dogr_hc::machines::{connect_machine, remove_machine};
 use dogr_shell::herdr::{Connection, DocumentSnapshot};
 use dogr_shell::{
-    Attachment, AttachmentHandle, CallOptions, LinkState, Machine, Origin, Pane, PaneId, Restore,
-    ScopedMachineId, StreamItem, TerminalAdmin, World,
+    AttachmentHandle, CallOptions, LinkState, Machine, Origin, Pane, PaneId, ScopedMachineId,
+    StreamItem, TerminalAdmin, World,
 };
 use dogr_term::fonts;
 use dogr_term::paint::GridFont;
@@ -234,17 +233,6 @@ struct PaneTerminal {
     _find_asked: Subscription,
     /// Listens for a change of the terminal's search (a match found, one chosen), to draw the find page's count again.
     _find_changed: Subscription,
-}
-
-/// What an attach hands to [`DogrApp::attached`]: which backend the terminal is of, and what that backend needs to build
-/// the terminal's screen and its way to the program.
-enum Through {
-    /// A terminal of the core: the connection (for sending a file beside it), the terminal's id, and whether it runs on
-    /// another machine.
-    Core(Connection, PaneId, bool),
-    /// A terminal of a Rex server: the state the server sent first (a Rex terminal does not replay its output, it sends
-    /// its screen once and then the changes).
-    Rex(Restore),
 }
 
 impl Drop for PaneTerminal {
@@ -1011,9 +999,10 @@ impl DogrApp {
     /// # Parameters
     /// - `cx`: the view context.
     fn ensure_attached(&mut self, cx: &mut Context<Self>) {
-        let Some(connection) = self.connection.clone() else {
+        // No connection is open yet: the next world, after one is, asks again.
+        if self.handles.is_empty() {
             return;
-        };
+        }
         let mut wanted = self.shown_panes();
         // The floating window needs its screen too (a quick terminal is in no tab).
         let shown = self.shown();
@@ -1044,50 +1033,29 @@ impl DogrApp {
                 self.attaching.remove(&key);
                 continue;
             };
-            // A pane of a Rex server is not the core's to attach: its own connection does that (`ui/rex_area.rs`).
-            if crate::rex_hosts::is_rex(&pane.0.machine) {
-                self.attach_rex_pane(key, pane, cx);
+            // The pane's own connection and its address on that backend, the same way for every backend. Without them (the
+            // connection is not open now, or a Rex block no window shows) the next world asks again.
+            let Some((handle, terminal)) = self.handles.terminal(&self.model.world, &pane) else {
+                self.attaching.remove(&key);
                 continue;
-            }
-            // A terminal of a machine reached through the core's own link takes a pasted file by `terminal.put`.
+            };
+            // A terminal of a machine reached through the core's own link takes a pasted file by `terminal.put` (the
+            // sender is built only when the backend has that call, see `attached_io::open`).
             let remote = self
                 .model
                 .world
                 .machine(&identity::machine_key(&pane.0.machine))
                 .is_some_and(|m| m.origin == Origin::Proxied);
-            // Asked for the size the core already gives the terminal, so that it is not shrunk to the default and grown
+            // Asked for the size the backend already gives the terminal, so that it is not shrunk to the default and grown
             // again when the view measures its pane (see `session::start_grid`).
             let start = session::start_grid(self.core_grid(&key));
-            let connection = connection.clone();
             cx.spawn(async move |this, cx| {
-                let (attach_through, target) = (connection.clone(), pane.clone());
-                // The call waits on the core, so it runs on the background executor.
+                // The call waits on the backend, so it runs on the background executor.
                 let result = cx
                     .background_executor()
-                    .spawn(async move {
-                        let size = dogr_shell::Size {
-                            cols: start.0,
-                            rows: start.1,
-                        };
-                        attach_through
-                            .attach(
-                                &target,
-                                size,
-                                &core_io::attach_options(),
-                                CallOptions::default(),
-                            )
-                            .map_err(|e| e.to_string())
-                    })
+                    .spawn(async move { attached_io::open(handle, terminal, start, remote) })
                     .await;
-                let _ = this.update(cx, |app, cx| {
-                    app.attached(
-                        key,
-                        Through::Core(connection, pane, remote),
-                        result,
-                        start,
-                        cx,
-                    )
-                });
+                let _ = this.update(cx, |app, cx| app.attached(key, result, start, cx));
             })
             .detach();
         }
@@ -1097,21 +1065,25 @@ impl DogrApp {
     ///
     /// # Parameters
     /// - `key`: the pane's key.
-    /// - `through`: the backend the terminal is of and what it brings (see [`Through`]).
-    /// - `result`: the attachment, or why it failed.
+    /// - `result`: what the attach brought (the attachment, the state a snapshot backend sent first, who owns the size and
+    ///   the sender of pasted files), or why it failed.
     /// - `start`: the grid the attach asked for; the screen state starts with the same one.
     /// - `cx`: the view context.
     fn attached(
         &mut self,
         key: String,
-        through: Through,
-        result: Result<Attachment, String>,
+        result: Result<Opened, String>,
         start: (u16, u16),
         cx: &mut Context<Self>,
     ) {
         self.attaching.remove(&key);
-        let attachment = match result {
-            Ok(attachment) => attachment,
+        let Opened {
+            attachment,
+            restore,
+            explicit_size,
+            upload,
+        } = match result {
+            Ok(opened) => opened,
             Err(why) => {
                 self.set_status(format!("attach: {why}"), cx);
                 return;
@@ -1122,25 +1094,17 @@ impl DogrApp {
             return;
         }
         let handle = attachment.handle().clone();
-        // One thread reads the attachment and hands its items to the reader task below; credit goes back to the core only
-        // when the view has fed its screen (`core_io::CoreIo::credit`), so the thread never runs ahead.
+        // One thread reads the attachment and hands its items to the reader task below; credit goes back to the backend only
+        // when the view has fed its screen (`attached_io::AttachedIo::credit`), so the thread never runs ahead.
         let items = pump::forward(attachment);
         let (cols, rows) = start;
-        // The screen state and the way to the program. A core terminal starts blank and is filled by the output the core
-        // replays; a Rex terminal starts from the snapshot the server sent (it has the server's size, and the view gives it
-        // the window's at the first paint, as for any terminal).
-        let (mut vt, io): (Vt, Rc<dyn TerminalIo>) = match through {
-            Through::Core(connection, pane, remote) => (
-                Vt::new(cols, rows),
-                Rc::new(CoreIo {
-                    handle: handle.clone(),
-                    connection,
-                    pane,
-                    remote,
-                }),
-            ),
-            Through::Rex(restore) => match Vt::restore(&restore.bytes, &RestoreLimits::default()) {
-                Ok(vt) => (vt, Rc::new(RexIo::new(handle.clone()))),
+        // The screen state. A backend that replays output (herdr-core) starts blank and is filled by the replay; one that
+        // sends its state first (Rex) starts from that snapshot (it has the server's size, and the view gives it the
+        // window's at the first paint, as for any terminal).
+        let mut vt = match restore {
+            None => Vt::new(cols, rows),
+            Some(restore) => match Vt::restore(&restore.bytes, &RestoreLimits::default()) {
+                Ok(vt) => vt,
                 Err(why) => {
                     // The attachment is dropped here, which leaves the terminal again.
                     self.set_status(format!("attach: {why}"), cx);
@@ -1148,6 +1112,9 @@ impl DogrApp {
                 }
             },
         };
+        // The way to the program: the same object for every backend; what differs is what the backend said at attach.
+        let io: Rc<dyn TerminalIo> =
+            Rc::new(AttachedIo::new(handle.clone(), explicit_size, upload));
         // The Mac default composes characters with Option; a shell user wants Alt (word jumps), so both Option keys send Alt.
         vt.option_as_alt = OptionAsAlt::Both;
         // Big pictures a program draws are kept on disk and libghostty holds a blank stand-in (dogr_term::pictures);

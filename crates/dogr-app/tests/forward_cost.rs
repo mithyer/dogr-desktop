@@ -12,7 +12,7 @@
 //!
 //! Isolation (AGENTS.md "Safety when testing"): the core is an `IsolatedSession` (its own session, `XDG_*`, `HOME` and
 //! `ZDOTDIR` under `/tmp/dogr-hc-test-<pid>`); the owner's `default` session and Dogr are never touched.
-use dogr_app::core_io::attach_options;
+use dogr_app::attached_io::attach_options;
 use dogr_app::pump::{Pumped, forward};
 use dogr_app::session::run_options;
 use dogr_hc::link;

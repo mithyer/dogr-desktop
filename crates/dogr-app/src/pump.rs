@@ -4,7 +4,7 @@
 //! The library's [`Attachment`] is read with a blocking `recv`. The window reads on its own executor, so one small thread
 //! per attachment forwards each item into an `async_channel`, and the pane's reader task awaits that. The forwarder does
 //! NOT acknowledge anything: credit goes back to the core only after the view has fed the bytes to its screen
-//! ([`crate::core_io::CoreIo`]'s `credit`), so a slow screen holds the output back and the queue between the thread and
+//! ([`crate::attached_io::AttachedIo`]'s `credit`), so a slow screen holds the output back and the queue between the thread and
 //! the task is bounded by the library's in-flight budget.
 // TEST:pump::tests (this file)
 use dogr_shell::{Attachment, EndReason, LimitKind, StreamItem};

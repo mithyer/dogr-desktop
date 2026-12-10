@@ -1,5 +1,5 @@
 //! Live check of the app's Rex wiring against a scratch Rex server: the connection thread (`rex_link`), the start of
-//! a terminal and the attach (`rex_io`), the first state a Rex terminal sends and the terminal screen built from it
+//! a terminal (`rex_io`) and the attach (`attached_io::open`), the first state a Rex terminal sends and the terminal screen built from it
 //! (`dogr_term::vt::Vt::restore`), typing and reading output, the size, and closing one terminal.
 //!
 //! It is everything the window does for a Rex machine except drawing, which only a window can show. The scratch server
@@ -11,7 +11,7 @@
 //! ```
 //!
 //! Clear `HC_SESSION` and `HC_SOCKET` first (nothing here uses herdr-core, but the rule is the project's).
-// TEST:rex_io::{start_terminal, attach, split_terminal, new_window_terminal, resize_split, swap_terminals}, rex_link::start, rex_layout::{tree_of, border_at}
+// TEST:rex_io::{start_terminal, split_terminal, new_window_terminal, resize_split, swap_terminals}, rex_link::start, rex_layout::{tree_of, border_at}
 #![cfg(unix)]
 
 // The helper has more than this test needs (a scratch `sshd`, size-limited connections), so unused items are fine.
@@ -19,6 +19,7 @@
 #[path = "../../../dogr-shell/tests/rexcommon/isolated.rs"]
 mod isolated;
 
+use dogr_app::attached_io;
 use dogr_app::identity;
 use dogr_app::rex_hosts::{Endpoint, RexHost};
 use dogr_app::rex_io;
@@ -170,8 +171,18 @@ fn a_rex_server_is_connected_started_attached_typed_into_and_closed() {
         session: session.clone(),
         block: pane.0.native.clone(),
     };
-    let (mut attachment, restore) =
-        rex_io::attach(live, &terminal, (100, 30)).expect("the terminal attaches with its state");
+    // The window's own attach: a Rex terminal sends its state first and has an explicit owner of its size.
+    let opened = attached_io::open(linked.live.clone(), terminal, (100, 30), false)
+        .expect("the terminal attaches with its state");
+    assert!(opened.explicit_size, "a Rex terminal's size has an owner");
+    assert!(
+        opened.upload.is_none(),
+        "a Rex terminal takes no pasted file"
+    );
+    let restore = opened
+        .restore
+        .expect("a Rex terminal sends its state first");
+    let mut attachment = opened.attachment;
     let mut vt = Vt::restore(&restore.bytes, &RestoreLimits::default())
         .expect("the state of a Rex terminal can be read");
     let handle = attachment.handle().clone();

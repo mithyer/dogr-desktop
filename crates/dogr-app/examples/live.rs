@@ -12,11 +12,12 @@
 //! Safety: it only ever uses an isolated herdr-core session (`dogr_hc::scratch::IsolatedSession`: its own session
 //! name, `XDG_*`, `HOME` and `ZDOTDIR` under /tmp). It never connects to the owner's `default` session, and the
 //! session and its folder are removed when the window closes.
-use dogr_app::core_io::{self, CoreIo};
+use dogr_app::attached_io::{self, AttachedIo};
 use dogr_app::pump::{self, Pumped};
 use dogr_app::session::run_options;
 use dogr_hc::link;
 use dogr_hc::scratch::IsolatedSession;
+use dogr_shell::herdr::Connection;
 use dogr_shell::{CallOptions, MachineAdmin, Origin, Size, StreamItem, TerminalAdmin};
 use dogr_term::fonts;
 use dogr_term::paint::GridFont;
@@ -44,6 +45,9 @@ struct Live {
     dump: Option<std::path::PathBuf>,
     /// What the window should say about the connection ("" while fine).
     status: String,
+    /// Keeps the connection to the scratch core open for as long as the window shows its terminal (the attachment's
+    /// handle does not keep it).
+    _connection: Connection,
     /// Keeps the reader alive; dropped with the view.
     _reader: gpui_kit::Task<()>,
     /// The once-a-second printer of `DOGR_STATS`; dropped with the view.
@@ -171,7 +175,7 @@ fn start(
         .attach(
             &pane,
             Size { cols: 80, rows: 24 },
-            &core_io::attach_options(),
+            &attached_io::attach_options(),
             CallOptions::default(),
         )
         .map_err(|e| format!("attach: {e}"))?;
@@ -181,12 +185,8 @@ fn start(
     let mut vt = Vt::new(80, 24);
     // The Mac default composes characters with Option; a shell user wants Alt (word jumps), so both Option keys send Alt.
     vt.option_as_alt = OptionAsAlt::Both;
-    let io = Rc::new(CoreIo {
-        handle,
-        connection,
-        pane,
-        remote: false,
-    });
+    // The scratch core runs on this computer: no explicit owner of the size (herdr-core) and no file to send.
+    let io = Rc::new(AttachedIo::new(handle, false, None));
     let font = GridFont {
         family: fonts::FAMILY,
         size: FONT_SIZE,
@@ -243,6 +243,7 @@ fn start(
         bytes: 0,
         window: window.window_handle(),
         status: String::new(),
+        _connection: connection,
         _reader: reader,
         _stats: stats,
     })

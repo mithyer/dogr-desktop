@@ -289,40 +289,6 @@ impl DogrApp {
         Some((linked.live.clone(), terminal))
     }
 
-    /// Attaches a pane of a Rex server (the job `ensure_attached` does for the core's panes, through the server's own
-    /// connection).
-    ///
-    /// # Parameters
-    /// - `key`: the pane's key (it is already in `attaching`).
-    /// - `pane`: the pane's id.
-    /// - `cx`: the view context.
-    pub(super) fn attach_rex_pane(&mut self, key: String, pane: PaneId, cx: &mut Context<Self>) {
-        let Some((live, terminal)) = self.rex_terminal(&pane) else {
-            // The server is not connected now: the next world, after it is, asks again.
-            self.attaching.remove(&key);
-            return;
-        };
-        // Asked for the size the server already gives the terminal, as for the core's terminals.
-        let start = session::start_grid(self.core_grid(&key));
-        cx.spawn(async move |this, cx| {
-            // The calls wait on the server, so they run on the background executor.
-            let result = cx
-                .background_executor()
-                .spawn(async move { crate::rex_io::attach(live.as_ref(), &terminal, start) })
-                .await;
-            let _ = this.update(cx, |app, cx| match result {
-                Ok((attachment, restore)) => {
-                    app.attached(key, Through::Rex(restore), Ok(attachment), start, cx)
-                }
-                Err(why) => {
-                    app.attaching.remove(&key);
-                    app.set_status(format!("attach: {why}"), cx);
-                }
-            });
-        })
-        .detach();
-    }
-
     /// The open connection of the server a Rex machine belongs to.
     ///
     /// # Parameters
