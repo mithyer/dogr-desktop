@@ -17,10 +17,11 @@ use dogr_hc::facts::{AgentStatus, PaneFacts, SHELL_AGENT};
 use dogr_hc::feed::{DOCUMENT, Feed, Update};
 use dogr_hc::git::{fetch, list_worktrees};
 use dogr_hc::link;
-use dogr_hc::machines::{AddRequest, add_machine, remove_machine};
+use dogr_hc::machines::{AddRequest, add_machine};
 use dogr_hc::scratch::IsolatedSession;
 use dogr_hc::worktree::Source;
 use dogr_hc::{agents, worktree};
+use dogr_shell::commands::Terminals;
 use dogr_shell::herdr::{Connection, HerdrLive};
 use dogr_shell::live::Route;
 use dogr_shell::{
@@ -154,6 +155,14 @@ fn handle_of(connection: &Connection, host: &ScopedMachineId) -> HerdrLive {
         host.clone(),
         Route::UNIX_SOCKET,
     )
+}
+
+/// The machine the core lists for an added machine's entry, as the window addresses it.
+///
+/// # Parameters
+/// - `entry`: what `Terminals::machine_add` returned.
+fn scoped_of(entry: &dogr_shell::commands::MachineEntry) -> ScopedMachineId {
+    ScopedMachineId::new(link::connection_id(), dogr_shell::MachineId::new(&entry.id))
 }
 
 /// How many terminals a machine shows in its spaces (terminals in no space are not counted).
@@ -594,9 +603,10 @@ fn a_machine_is_added_listed_used_and_removed() {
         via: "sh -c".into(),
         ..Default::default()
     };
-    let added = add_machine(&connection, &request).expect("machine.add through sh -c");
+    let handle = handle_of(&connection, &host);
+    let added = add_machine(&handle, &request).expect("machine.add through sh -c");
     assert_eq!(added.name, "loop");
-    let looped = added.id.clone();
+    let looped = scoped_of(&added);
     follow.feed.refresh();
     let world = follow.world_until(
         |w| {
@@ -709,7 +719,7 @@ fn a_machine_is_added_listed_used_and_removed() {
     drop(direct_follow);
     direct.close();
     // The same name again, and a target that cannot be reached, answer with words the screen can act on.
-    let again = add_machine(&connection, &request).expect_err("the name is taken");
+    let again = add_machine(&handle, &request).expect_err("the name is taken");
     assert!(
         matches!(
             again,
@@ -722,12 +732,14 @@ fn a_machine_is_added_listed_used_and_removed() {
         name: "nowhere".into(),
         ..Default::default()
     };
-    let refused = add_machine(&connection, &nowhere).expect_err("nothing listens on port 1");
+    let refused = add_machine(&handle, &nowhere).expect_err("nothing listens on port 1");
     eprintln!("a refused target answers: {refused:?}");
     connection
         .kill(&pane, CallOptions::default())
         .expect("terminal.kill");
-    remove_machine(&connection, &looped).expect("machine.rm");
+    handle
+        .machine_rm(looped.machine.as_str(), CallOptions::default())
+        .expect("machine.rm");
     follow.feed.refresh();
     follow.world_until(|w| w.machines.len() == 1, "the machine to be forgotten");
     drop(follow);
@@ -790,9 +802,7 @@ fn git_facts_come_from_the_machine_that_owns_the_folders() {
         via: "sh -c".into(),
         ..Default::default()
     };
-    let looped = add_machine(&connection, &request)
-        .expect("machine.add through sh -c")
-        .id;
+    let looped = scoped_of(&add_machine(&handle, &request).expect("machine.add through sh -c"));
     // `canonicalize`: on macOS /tmp is a link and git prints the real folder.
     let base = std::env::temp_dir().join(format!("dogr-git-live-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
@@ -854,7 +864,9 @@ fn git_facts_come_from_the_machine_that_owns_the_folders() {
         unknown.downcast_ref::<dogr_shell::Error>().map(|e| e.kind),
         Some(ErrorKind::NotFound)
     );
-    remove_machine(&connection, &looped).expect("machine.rm");
+    handle
+        .machine_rm(looped.machine.as_str(), CallOptions::default())
+        .expect("machine.rm");
     connection.close();
     assert!(
         hc_in_session(&scratch, &other, &["server", "stop"]),
@@ -888,9 +900,7 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
         via: "sh -c".into(),
         ..Default::default()
     };
-    let looped = add_machine(&connection, &request)
-        .expect("machine.add through sh -c")
-        .id;
+    let looped = scoped_of(&add_machine(&handle, &request).expect("machine.add through sh -c"));
     let base = std::env::temp_dir().join(format!("dogr-worktree-live-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
@@ -1042,7 +1052,9 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
         );
         assert!(dogr_hc::folder::is_directory(&handle, machine, "relative").is_err());
     }
-    remove_machine(&connection, &looped).expect("machine.rm");
+    handle
+        .machine_rm(looped.machine.as_str(), CallOptions::default())
+        .expect("machine.rm");
     connection.close();
     assert!(
         hc_in_session(&scratch, &other, &["server", "stop"]),

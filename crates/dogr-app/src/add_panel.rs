@@ -12,13 +12,13 @@
 //!
 //! Every text is a key of the shared table; words that come from the core or from ssh are shown as they are.
 // TEST:add_panel::tests (this file)
+use crate::backend::Handle;
 use crate::i18n::t;
 use crate::palette::Palette;
 use crate::rex_hosts::{EndpointError, EndpointKind, NewHostError, RexHost, new_host};
 use dogr_hc::machines::{
     AddError, AddRequest, SshHost, add_command, add_machine, ssh_hosts_of_file,
 };
-use dogr_shell::herdr::Connection;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -59,8 +59,8 @@ pub struct RexError(NewHostError);
 
 /// The panel's state.
 pub struct AddPanel {
-    /// The connection to the core that adds the machine.
-    connection: Connection,
+    /// The handle of the core's connection, which adds the machine.
+    connection: Handle,
     /// The colours of the theme.
     palette: Palette,
     /// Which kind of machine is being added.
@@ -97,13 +97,13 @@ impl AddPanel {
     /// Builds the panel.
     ///
     /// # Parameters
-    /// - `connection`: the connection to the core that adds the machine.
+    /// - `connection`: the handle of the core's connection, which adds the machine.
     /// - `rex_hosts`: the Rex servers that are kept already.
     /// - `palette`: the colours.
     /// - `window`: the window (the inputs need it).
     /// - `cx`: the panel's context.
     pub fn new(
-        connection: Connection,
+        connection: Handle,
         rex_hosts: Vec<RexHost>,
         palette: Palette,
         window: &mut Window,
@@ -185,7 +185,7 @@ impl AddPanel {
             // The call waits on ssh, which may take a while: never on the window's thread.
             let result = cx
                 .background_executor()
-                .spawn(async move { add_machine(&connection, &request) })
+                .spawn(async move { add_machine(connection.as_ref(), &request) })
                 .await;
             let _ = this.update(cx, |panel, cx| {
                 panel.busy = false;

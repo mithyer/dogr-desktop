@@ -43,7 +43,6 @@ use dogr_hc::agents::AgentBook;
 use dogr_hc::facts::AgentStatus;
 use dogr_hc::feed::{Feed, Update};
 use dogr_hc::git::GitBook;
-use dogr_hc::machines::{connect_machine, remove_machine};
 use dogr_shell::herdr::{Connection, DocumentSnapshot};
 use dogr_shell::{
     AttachmentHandle, CallOptions, LinkState, Machine, Origin, Pane, ScopedMachineId, StreamItem,
@@ -1485,16 +1484,18 @@ impl DogrApp {
         if self.remove_rex_machine(&machine, cx) {
             return;
         }
-        let Some(connection) = self.connection.clone() else {
+        let Some(handle) = self.handles.of_machine(&machine) else {
             return;
         };
         let forgotten = key;
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(
-                    async move { remove_machine(&connection, &machine).map_err(|e| e.to_string()) },
-                )
+                .spawn(async move {
+                    handle
+                        .machine_rm(machine.machine.as_str(), CallOptions::default())
+                        .map_err(|e| e.to_string())
+                })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 match result {
@@ -1782,7 +1783,8 @@ impl DogrApp {
     /// - `window`: the window (the panel's inputs need it).
     /// - `cx`: the view context.
     fn open_add(&mut self, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(connection) = self.connection.clone() else {
+        // The core adds the machine; its handle is the one under the core's own connection id.
+        let Some(connection) = self.handles.get(&dogr_hc::link::connection_id()) else {
             return;
         };
         if self.add.is_some() {

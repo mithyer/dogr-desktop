@@ -1,13 +1,14 @@
-//! Adding, removing and dialling machines through the core (`machine.add`, `machine.rm`, `machine.connect`).
+//! Adding machines through the core (`machine.add`), and the pure parts around it: the words of a failure, the command a
+//! person runs when the core cannot answer, and the hosts of `~/.ssh/config`. Removing and dialling a machine are one call
+//! of the connection's handle (`Terminals::machine_rm`, `machine_connect`), made where the window needs them.
 //!
 //! The core does the work (it runs the system `ssh` and checks that `hc` answers there); this module only turns its
 //! answers into words a screen can act on. What needs a person (a password, a new host key, installing `hc` on the other
 //! machine) cannot be answered through a JSON call: the caller offers to run `hc machine add` in a terminal instead
 //! ([`AddError::needs_person`], [`add_command`]).
 // TEST:machines::tests (this file), live[a_machine_is_added_listed_used_and_removed] (crates/dogr-hc/tests/live.rs)
-use crate::link::connection_id;
-use dogr_shell::herdr::Connection;
-use dogr_shell::{AddMachine, CallOptions, Machine, MachineAdmin, ScopedMachineId};
+use dogr_shell::CallOptions;
+use dogr_shell::commands::{MachineAdd, MachineEntry, Terminals};
 
 /// What to add.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -28,14 +29,16 @@ pub struct AddRequest {
 impl AddRequest {
     /// The library's request; empty fields are left out so the core's defaults apply.
     // TEST:machines::tests[a_request_leaves_out_empty_fields]
-    pub fn to_shell(&self) -> AddMachine {
+    pub fn to_shell(&self) -> MachineAdd {
         let text = |field: &str| Some(field.trim().to_owned()).filter(|t| !t.is_empty());
-        AddMachine {
+        MachineAdd {
             target: text(&self.target),
             via: text(&self.via),
             name: text(&self.name),
             session: text(&self.session),
             temporary: self.temporary,
+            // Only a Rex host has endpoints; the window keeps those in its own list.
+            endpoints: Vec::new(),
         }
     }
 }
@@ -78,7 +81,7 @@ impl AddError {
     /// than the core's message alone.
     ///
     /// # Parameters
-    /// - `error`: what the library's `AddMachine::add` returned.
+    /// - `error`: what `Terminals::machine_add` returned.
     ///
     /// # Returns
     /// The failure in this module's words.
@@ -115,56 +118,26 @@ fn asks_a_person(message: &str) -> bool {
     .any(|w| lower.contains(w))
 }
 
-/// Adds a machine.
+/// Adds a machine through a connection's handle.
 ///
 /// The library sends the call as one that changes something and never repeats it: a lost answer is reported as an error
 /// whose outcome is unknown, and the caller looks at the machine list before trying again.
 ///
 /// # Parameters
-/// - `connection`: the connection to herdr-core.
+/// - `terminals`: the handle of the connection that adds the machine (herdr-core's).
 /// - `request`: what to add.
 ///
 /// # Returns
-/// The machine as the core now lists it, or why not.
-pub fn add_machine(connection: &Connection, request: &AddRequest) -> Result<Machine, AddError> {
+/// The machine as the backend now lists it, or why not.
+// TEST:live[a_machine_is_added_listed_used_and_removed] (crates/dogr-hc/tests/live.rs)
+pub fn add_machine(
+    terminals: &dyn Terminals,
+    request: &AddRequest,
+) -> Result<MachineEntry, AddError> {
     // The call waits for the machine (the library's default for adding is 90 s).
-    connection
-        .add(
-            &connection_id(),
-            &request.to_shell(),
-            CallOptions::default(),
-        )
+    terminals
+        .machine_add(&request.to_shell(), CallOptions::default())
         .map_err(|e| AddError::from_shell(&e))
-}
-
-/// Forgets a machine; its terminals keep running there.
-///
-/// # Parameters
-/// - `connection`: the connection to herdr-core.
-/// - `machine`: the machine to forget.
-///
-/// # Returns
-/// `Ok` when the core forgot it.
-pub fn remove_machine(
-    connection: &Connection,
-    machine: &ScopedMachineId,
-) -> Result<(), dogr_shell::Error> {
-    connection.remove(machine, CallOptions::default())
-}
-
-/// Dials a machine now instead of at its next retry (after a login).
-///
-/// # Parameters
-/// - `connection`: the connection to herdr-core.
-/// - `machine`: the machine to dial.
-///
-/// # Returns
-/// The machine with its line now.
-pub fn connect_machine(
-    connection: &Connection,
-    machine: &ScopedMachineId,
-) -> Result<Machine, dogr_shell::Error> {
-    connection.connect(machine, CallOptions::default())
 }
 
 /// The command a person runs in a terminal to add a machine that needs answers (`hc machine add ...`).
@@ -433,7 +406,7 @@ mod tests {
         };
         assert_eq!(
             r.to_shell(),
-            AddMachine {
+            MachineAdd {
                 target: Some("me@box".into()),
                 name: Some("box".into()),
                 ..Default::default()
@@ -447,7 +420,7 @@ mod tests {
         };
         assert_eq!(
             temp.to_shell(),
-            AddMachine {
+            MachineAdd {
                 via: Some("ssh x".into()),
                 name: Some("n".into()),
                 temporary: true,

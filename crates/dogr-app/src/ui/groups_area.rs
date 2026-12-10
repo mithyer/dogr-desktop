@@ -1143,17 +1143,19 @@ impl DogrApp {
         if self.reconnect_rex_machine(&machine, cx) {
             return;
         }
-        let Some(connection) = self.connection.clone() else {
+        let Some(handle) = self.handles.of_machine(&machine) else {
             return;
         };
         cx.spawn(async move |this, cx| {
             // The call waits for the dial, so it runs on the background executor.
-            let result =
-                cx.background_executor()
-                    .spawn(async move {
-                        connect_machine(&connection, &machine).map_err(|e| e.to_string())
-                    })
-                    .await;
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    handle
+                        .machine_connect(machine.machine.as_str(), CallOptions::default())
+                        .map_err(|e| e.to_string())
+                })
+                .await;
             let _ = this.update(cx, |app, cx| {
                 match result {
                     Ok(_) => {
