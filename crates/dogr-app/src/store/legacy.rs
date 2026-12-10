@@ -70,6 +70,9 @@ pub fn resolver(machines: &[Machine]) -> impl Fn(&str) -> Option<String> + '_ {
         let mut found = machines.iter().filter(|m| match m.origin {
             Origin::Host => name.is_empty(),
             Origin::Proxied => !name.is_empty() && m.name == name,
+            // An address-book entry (a Rex host the server only lists) has no terminals and is never in a world,
+            // and an old file never named one, so it cannot be what an old name meant.
+            Origin::AddressBook => false,
         });
         let first = found.next()?;
         // Two machines with one name: the old file cannot tell which one it meant.
@@ -527,6 +530,12 @@ mod tests {
             world_machine("m-box", "box", Origin::Proxied, LinkState::Unreachable),
             world_machine("m-a", "twin", Origin::Proxied, LinkState::Connected),
             world_machine("m-b", "twin", Origin::Proxied, LinkState::Connected),
+            world_machine(
+                "m-book",
+                "listed",
+                Origin::AddressBook,
+                LinkState::Connected,
+            ),
         ];
         let resolve = resolver(&world);
         // This computer is the host, whatever its name is now.
@@ -538,6 +547,8 @@ mod tests {
         // Two machines with one name cannot be told apart.
         assert_eq!(resolve("twin"), None);
         assert_eq!(resolve("gone"), None);
+        // An address-book entry never answers an old name, even with the same name.
+        assert_eq!(resolve("listed"), None);
     }
 
     #[test]
