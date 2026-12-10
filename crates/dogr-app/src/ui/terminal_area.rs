@@ -446,7 +446,7 @@ impl DogrApp {
             let key = machine_key(machine);
             // A Rex server owns the layout of its windows: its own tree is the one drawn, except while the window waits
             // for the server to show a layout the person just asked for (see `ui/rex_edit_area.rs`).
-            let rex = machine.is_rex();
+            let arranged_by_backend = self.handles.arranges(&machine.id);
             for (space, tab) in machine
                 .workspaces
                 .iter()
@@ -455,7 +455,7 @@ impl DogrApp {
                 let tab_key = store::splits_key(space.space_id(), tab.tab_id());
                 let panes: Vec<String> = tab.panes.iter().map(PaneView::key).collect();
                 let kept = split::fit(self.store.splits(&key, &tab_key), &panes);
-                let fitted = if rex {
+                let fitted = if arranged_by_backend {
                     let server =
                         rex_layout::tree_of(tab).and_then(|tree| split::fit(Some(&tree), &panes));
                     let waiting = self.rex_edit.waiting(&key, &tab_key, server.as_ref(), at);
@@ -504,7 +504,7 @@ impl DogrApp {
             return;
         }
         // A Rex server starts the terminal and puts it in the layout in one call.
-        if machine.is_rex() {
+        if self.handles.arranges(&machine.id) {
             let focus = focus.key();
             self.rex_split(&focus, dir, cx);
             return;
@@ -1068,7 +1068,7 @@ impl DogrApp {
             && split::swap_leaves(&mut tree, &source, target)
         {
             // A Rex server swaps the places itself; the window shows the swap at once and waits for the server's.
-            if self.is_rex_machine(&shown.machine) {
+            if self.backend_arranges(&shown.machine) {
                 self.rex_swap(
                     &shown.machine,
                     &shown.key,

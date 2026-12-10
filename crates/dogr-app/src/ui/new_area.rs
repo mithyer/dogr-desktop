@@ -116,8 +116,8 @@ enum Field {
 }
 
 impl DogrApp {
-    /// Opens the header page "new workspace" for a machine. A Rex server has no page: it starts its own shell and takes
-    /// no folder, so the plus starts a terminal at once.
+    /// Opens the header page "new workspace" for a machine. A backend that applies no folder (a Rex server) has no page:
+    /// it starts its own shell, so the plus starts a terminal at once.
     ///
     /// # Parameters
     /// - `machine`: the machine's key (see [`machine_key`]).
@@ -131,11 +131,12 @@ impl DogrApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self
-            .model
-            .machine(&machine)
-            .is_some_and(MachineView::is_rex)
-        {
+        // The page asks for a folder; a backend that applies none has nothing to ask (its answer comes from the open
+        // connection, never from its name).
+        let takes_folder = launch_target(&self.model.world, &machine)
+            .and_then(|id| self.handles.start_support(&id))
+            .is_none_or(|support| support.folder);
+        if !takes_folder {
             self.start_terminal(machine, Vec::new(), cx);
             return;
         }

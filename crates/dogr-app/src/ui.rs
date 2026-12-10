@@ -45,8 +45,8 @@ use dogr_hc::feed::{Feed, Update};
 use dogr_hc::git::GitBook;
 use dogr_shell::herdr::{Connection, DocumentSnapshot};
 use dogr_shell::{
-    AttachmentHandle, CallOptions, LinkState, Machine, Origin, Pane, ScopedMachineId, StreamItem,
-    TerminalAdmin, World,
+    AttachmentHandle, BackendKind, CallOptions, LinkState, Machine, Origin, Pane, ScopedMachineId,
+    StreamItem, TerminalAdmin, World,
 };
 use dogr_term::fonts;
 use dogr_term::paint::GridFont;
@@ -2740,11 +2740,14 @@ impl DogrApp {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(t("machines.forget.confirm.title")),
                     )
-                    .child(div().text_color(p.muted).child(if machine.is_rex() {
-                        t("desktop.rex.forget.message")
-                    } else {
-                        t("desktop.machines.forget.message")
-                    }))
+                    // The sentence says who keeps the record: Dogr for a Rex server, the core for any other machine.
+                    .child(div().text_color(p.muted).child(
+                        if backend::kind_of(&machine.id) == BackendKind::Rex {
+                            t("desktop.rex.forget.message")
+                        } else {
+                            t("desktop.machines.forget.message")
+                        },
+                    ))
                     .child(
                         h_flex()
                             .gap_2()

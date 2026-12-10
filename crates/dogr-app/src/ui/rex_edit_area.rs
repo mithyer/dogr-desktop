@@ -67,12 +67,19 @@ impl RexEdit {
 }
 
 impl DogrApp {
-    /// Whether a machine (by key) is a Rex server's.
+    /// Whether the backend of a machine (by key) arranges its terminals itself, so that a split, a swap or a divider is a
+    /// call to it and the layout drawn is the one it reports (a Rex server). Asked of the open connection, not of the
+    /// backend's name (see [`backend::Handles::arranges`]).
     ///
     /// # Parameters
     /// - `machine`: the machine's key.
-    pub(super) fn is_rex_machine(&self, machine: &str) -> bool {
-        self.model.machine(machine).is_some_and(MachineView::is_rex)
+    ///
+    /// # Returns
+    /// `false` for an unknown machine and while its connection is not open.
+    pub(super) fn backend_arranges(&self, machine: &str) -> bool {
+        self.model
+            .machine(machine)
+            .is_some_and(|m| self.handles.arranges(&m.id))
     }
 
     /// The server's own tree of a tab (the tiled layer the watch listed), not fitted to anything.
@@ -130,7 +137,7 @@ impl DogrApp {
         path: &split::Path,
         tree: &SplitNode,
     ) {
-        if !self.is_rex_machine(machine) {
+        if !self.backend_arranges(machine) {
             return;
         }
         self.rex_expect(machine, tab, tree.clone());

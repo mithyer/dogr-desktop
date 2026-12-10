@@ -35,11 +35,21 @@ fn a_file_put_beside_a_terminal_lands_with_its_bytes() {
         .find(|m| m.origin == Origin::Host)
         .expect("the core lists its own machine");
     // The window's own handle of this connection: the file goes through the library's `Terminals::put`.
-    let live = HerdrLive::with_host(
+    let live = std::sync::Arc::new(HerdrLive::with_host(
         connection.clone(),
         link::connection_id(),
         this.id.clone(),
         Route::UNIX_SOCKET,
+    ));
+    // What the views ask instead of the backend's name: herdr-core keeps its layout as a document the window writes and
+    // applies every field of a start.
+    let mut handles = dogr_app::backend::Handles::new();
+    handles.insert(link::connection_id(), live.clone());
+    assert!(!handles.arranges(&this.id));
+    assert!(handles.start_support(&this.id).expect("open").folder);
+    assert_eq!(
+        dogr_app::backend::kind_of(&this.id),
+        dogr_shell::BackendKind::Herdr
     );
     let options = start_options(
         live.start_support(),
@@ -60,7 +70,8 @@ fn a_file_put_beside_a_terminal_lands_with_its_bytes() {
     let bytes: Vec<u8> = (0..=255u8).cycle().take(5000).collect();
     std::fs::write(&local, &bytes).unwrap();
 
-    let there = put_file(&live, &Terminal::Herdr(pane.clone()), &local).expect("terminal.put");
+    let there =
+        put_file(live.as_ref(), &Terminal::Herdr(pane.clone()), &local).expect("terminal.put");
     eprintln!("landed at {there}");
     // The core cleans the name (a space and a non-ASCII letter become `_`) and keeps the extension, so `.png`
     // stays `.png`; the path it returns is the one to paste, never the local name.
@@ -71,13 +82,13 @@ fn a_file_put_beside_a_terminal_lands_with_its_bytes() {
     assert_eq!(std::fs::read(&there).unwrap(), bytes);
 
     // The same name again never replaces the first file.
-    let again =
-        put_file(&live, &Terminal::Herdr(pane.clone()), &local).expect("terminal.put again");
+    let again = put_file(live.as_ref(), &Terminal::Herdr(pane.clone()), &local)
+        .expect("terminal.put again");
     assert_ne!(again, there);
     assert_eq!(std::fs::read(&there).unwrap(), bytes);
 
     // A terminal that does not exist is an error, not a path.
     let missing = PaneId::new(this.id.clone(), "t99999");
-    assert!(put_file(&live, &Terminal::Herdr(missing), &local).is_err());
+    assert!(put_file(live.as_ref(), &Terminal::Herdr(missing), &local).is_err());
     connection.close();
 }

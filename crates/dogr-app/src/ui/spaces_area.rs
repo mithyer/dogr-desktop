@@ -986,12 +986,9 @@ impl DogrApp {
         // is on screen only on the chosen card, on a card the pointer is on, and on the card whose plus menu is open (so
         // the menu's arrow keeps its button); it keeps its room when hidden, so nothing moves. On a worktree the menu's
         // two worktree rows say why they are off.
-        // A Rex session has no menu to open: its plus opens a new window in the session with one terminal (the header plus
-        // of the machine starts a session of its own).
-        let rex_card = self
-            .model
-            .machine(&context.machine)
-            .is_some_and(MachineView::is_rex);
+        // A backend that arranges its own windows (a Rex session) has no menu to open: its plus opens a new window in the
+        // session with one terminal (the header plus of the machine starts a session of its own).
+        let new_window_card = self.backend_arranges(&context.machine);
         if self
             .model
             .machine(&context.machine)
@@ -1009,13 +1006,13 @@ impl DogrApp {
                 .icon_button(
                     SharedString::from(format!("card-plus-{}", card.id)),
                     IconName::Plus,
-                    if rex_card {
+                    if new_window_card {
                         t("manage.workspaceMenu.terminal")
                     } else {
                         t("manage.workspaceMenu.title")
                     },
                     move |this, window, cx| {
-                        if rex_card {
+                        if new_window_card {
                             this.rex_new_window(plus_machine.clone(), &plus_space, cx);
                             return;
                         }
@@ -1664,8 +1661,9 @@ impl DogrApp {
             .map(|s| s.panes().map(PaneView::key).collect())
             .unwrap_or_default();
         // The person removes the whole card: its last terminal going must not leave an empty card behind (see
-        // `ui/hollow_area.rs`). A Rex session is not kept by Dogr, so it needs no note.
-        if identity::parse_machine_key(machine).is_some_and(|id| !crate::rex_hosts::is_rex(&id)) {
+        // `ui/hollow_area.rs`). A session of a backend that arranges its own windows is not kept by Dogr, so it needs no
+        // note.
+        if !self.backend_arranges(machine) {
             self.leaving.insert((machine.to_owned(), space.to_owned()));
         }
         for key in keys {

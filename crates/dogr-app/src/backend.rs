@@ -16,7 +16,7 @@ use std::sync::Arc;
 use dogr_hc::link;
 use dogr_shell::commands::Terminals;
 use dogr_shell::herdr::{Connection, HerdrLive};
-use dogr_shell::live::{Route, Terminal};
+use dogr_shell::live::{Route, StartSupport, Terminal};
 use dogr_shell::{BackendKind, ConnectionId, Origin, PaneId, ScopedMachineId, World};
 
 /// What the window holds for one connection: the calls both backends answer, as the library's trait object.
@@ -126,6 +126,52 @@ impl Registry<Handle> {
         let handle = self.of_pane(pane)?;
         let terminal = terminal_of(handle.kind(), world, pane)?;
         Some((handle, terminal))
+    }
+
+    /// Whether the backend of a machine's connection arranges its terminals itself (a Rex server): a split, a swap or a
+    /// divider is then a call to it, and the backend decides which windows exist. It is the library's `layout` command, asked
+    /// of the connection (never of its name).
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's id.
+    ///
+    /// # Returns
+    /// `false` while the connection is not open, and for a backend whose layout is a document the window writes itself.
+    // TEST:tests/rex_live.rs[rex_layout_edits_go_through_the_window_calls] (a scratch Rex server; run with --ignored)
+    pub fn arranges(&self, machine: &ScopedMachineId) -> bool {
+        self.of_machine(machine)
+            .is_some_and(|handle| crate::layout_io::can_edit(handle.as_ref()))
+    }
+
+    /// Which fields of a start the backend of a machine's connection applies (a program, a folder, labels, an environment,
+    /// keep).
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's id.
+    ///
+    /// # Returns
+    /// `None` while the connection is not open.
+    pub fn start_support(&self, machine: &ScopedMachineId) -> Option<StartSupport> {
+        self.of_machine(machine)
+            .map(|handle| handle.start_support())
+    }
+}
+
+/// Which backend a machine belongs to, told by the id the window gave its connection when it opened it (a Rex server's
+/// connection carries the prefix of [`crate::rex_hosts`]; every other machine is read through the herdr-core connection).
+///
+/// This is for what the person reads: the program's name on a machine card and the sentence that says who forgets a
+/// machine. What a backend can do is asked with `Terminals::supports` or `StartSupport`, never with this: the answer is
+/// there before the connection is open and after it is lost, which is when a card is still drawn.
+///
+/// # Parameters
+/// - `machine`: the machine's id.
+// TEST:backend::tests[a_machine_belongs_to_the_backend_of_its_connection]
+pub fn kind_of(machine: &ScopedMachineId) -> BackendKind {
+    if crate::rex_hosts::is_rex(machine) {
+        BackendKind::Rex
+    } else {
+        BackendKind::Herdr
     }
 }
 
@@ -263,6 +309,13 @@ mod tests {
         assert_eq!(terminal_of(BackendKind::Rex, &empty, &pane), None);
         // A herdr-core terminal needs no space: the pane is its whole address.
         assert!(terminal_of(BackendKind::Herdr, &empty, &pane).is_some());
+    }
+
+    #[test]
+    fn a_machine_belongs_to_the_backend_of_its_connection() {
+        assert_eq!(kind_of(&t::machine_id("box")), BackendKind::Herdr);
+        let rex = ScopedMachineId::new(ConnectionId::new("rex-abc"), MachineId::new("studio"));
+        assert_eq!(kind_of(&rex), BackendKind::Rex);
     }
 
     #[test]

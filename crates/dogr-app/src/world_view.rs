@@ -16,6 +16,7 @@ use dogr_shell::{
     BackendInfo, BackendKind, LinkState, Machine, Origin, Pane, RouteKind, Tab, Workspace, World,
 };
 
+use crate::backend;
 use crate::identity;
 
 /// What the window reads off a machine of the library's world.
@@ -35,12 +36,8 @@ pub trait MachineView {
     /// Whether the machine answers; this computer always does.
     fn connected(&self) -> bool;
 
-    /// Whether the machine belongs to a Rex server (told by its connection, not by its origin: the library gives it the
-    /// same origin as the core's own machine). Its terminals have no folders, programs, git facts or agents, and it is
-    /// asked through the server's own connection.
-    fn is_rex(&self) -> bool;
-
-    /// The name of the terminal service behind the machine, for the label on its card and in its details.
+    /// The name of the terminal service behind the machine, for the label on its card and in its details (what the
+    /// person reads; what the service can do is asked of its handle, see [`crate::backend`]).
     fn mux_name(&self) -> &'static str;
 
     /// How many panes the machine's spaces hold (floating terminals are in no space and are not counted).
@@ -82,21 +79,21 @@ impl MachineView for Machine {
 
     fn is_this_computer(&self) -> bool {
         // A Rex server's own machine is also the host of its connection, but it is another computer than this one:
-        // it is told by its connection, and it is connected only while its server answers (even on a socket of this
-        // computer, so that a lost server never shows as a machine that is always there).
-        self.origin == Origin::Host && !crate::rex_hosts::is_rex(&self.id)
+        // only the host of the window's own herdr-core connection is this computer, and any other connection's host
+        // is connected only while its server answers (even on a socket of this computer, so that a lost server never
+        // shows as a machine that is always there).
+        self.origin == Origin::Host && self.id.connection == identity::connection_id()
     }
 
     fn connected(&self) -> bool {
         self.is_this_computer() || self.link == LinkState::Connected
     }
 
-    fn is_rex(&self) -> bool {
-        crate::rex_hosts::is_rex(&self.id)
-    }
-
     fn mux_name(&self) -> &'static str {
-        if self.is_rex() { "Rex" } else { "herdr-core" }
+        match backend::kind_of(&self.id) {
+            BackendKind::Rex => "Rex",
+            _ => "herdr-core",
+        }
     }
 
     fn pane_count(&self) -> usize {
@@ -384,9 +381,7 @@ mod tests {
         // Its origin is the host of its own connection, as the library's Rex adapter reports it.
         assert_eq!(rex.origin, Origin::Host);
         assert!(!rex.is_this_computer());
-        assert!(rex.is_rex());
         assert_eq!(rex.mux_name(), "Rex");
-        assert!(!t::machine("this", vec![]).is_rex());
         assert_eq!(t::machine("this", vec![]).mux_name(), "herdr-core");
         rex.link = LinkState::Connected;
         assert!(rex.connected());

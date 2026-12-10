@@ -358,6 +358,14 @@ fn rex_layout_edits_go_through_the_window_calls() {
         .clone();
     let live: &RexLive = linked.live.as_ref();
 
+    // What the views ask instead of the backend's name: the server arranges its own windows and applies no folder.
+    let mut handles = backend::Handles::new();
+    let handle: backend::Handle = linked.live.clone();
+    handles.insert(dogr_app::rex_hosts::connection_of("live2"), handle);
+    assert!(handles.arranges(&machine));
+    assert!(!handles.start_support(&machine).expect("open").folder);
+    assert_eq!(backend::kind_of(&machine), dogr_shell::BackendKind::Rex);
+
     // The header plus: a session with one terminal, a tree that is just that pane.
     let a_key = start_terminal(live, &machine).expect("the server starts a terminal");
     let a = identity::parse_pane_key(&a_key).expect("a key");
