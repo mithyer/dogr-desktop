@@ -1536,6 +1536,7 @@ impl DogrApp {
             session_name_in_use: self.session_name_in_use.clone(),
             core: self.core_versions.clone(),
             core_update: self.core_update.clone(),
+            servers: self.older_servers(),
             app_update: self.app_update.clone(),
             app_install: self.app_install.clone(),
             can_install: self.can_install,

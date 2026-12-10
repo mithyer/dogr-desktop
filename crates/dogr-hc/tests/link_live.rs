@@ -23,13 +23,16 @@ fn the_window_connects_and_the_core_answers() {
     let session = IsolatedSession::new();
     let connection = link::connect(&session.launch()).expect("connect to the scratch core");
     assert_eq!(
-        compat::check(connection.hello()),
+        compat::check(&connection.info()),
         Ok(()),
         "the core must fit this app"
     );
     assert_eq!(connection.state(), ConnectionState::Ready);
-    for method in compat::USES {
-        assert!(connection.has_method(method), "the core lacks {method}");
+    for capability in compat::NEEDS {
+        assert!(
+            connection.info().supports(*capability),
+            "the core lacks {capability:?}"
+        );
     }
     // One real call: the list of terminals of a fresh core is empty.
     let reply = connection

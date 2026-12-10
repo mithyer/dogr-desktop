@@ -266,7 +266,7 @@ fn connect(launch: &Launch, scratch: bool) -> Result<Backend, String> {
         },
     }
     // After the update step, so a core that was too old and has just been updated is judged by what it is now.
-    if let Some(why) = check(connection.hello()).err().as_ref().and_then(refusal) {
+    if let Some(why) = check(&connection.info()).err().as_ref().and_then(refusal) {
         return Err(why);
     }
     // Epoch 1: the first feed of this window. A caller that follows a new connection after this one was lost uses a higher

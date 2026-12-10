@@ -2,12 +2,15 @@
 //! that, and the `hc update` call that brings it up (terminals keep running, the core restarts).
 //!
 //! Two versions are kept apart on purpose. [`crate::compat::core_min`] is the oldest core the app can talk to at all (the
-//! check of the first message); [`core_recommended`] is the one the app was built and tested against, and the one the
-//! window updates an older core to by itself when it starts. Everything that needs no `hc` process is plain data and is
+//! check of the first message); [`core_recommended`] is the one the library was tested against (its table
+//! `dogr_shell::tested::TESTED`, the one source of that number), and the one the window updates an older core to by
+//! itself when it starts. Versions are compared by the library's `tested::relation`, the only parser of version text. Everything that needs no `hc` process is plain data and is
 //! unit tested here; [`update_core`] is the one function that runs `hc`.
 // TEST:update::tests (this file)
 
 use crate::Launch;
+use dogr_shell::BackendKind;
+use dogr_shell::tested::{Relation, relation, tested_for};
 use serde_json::Value;
 use std::io::Read;
 use std::process::Stdio;
@@ -16,40 +19,33 @@ use std::time::{Duration, Instant};
 /// How long `hc update` may take (it downloads a release) before it is given up on.
 pub const UPDATE_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// The herdr-core version the app is built and tested against (`distribution/core-recommended`).
+/// The herdr-core version the app is built and tested against: the one the library was tested with
+/// (`dogr_shell::tested::TESTED`), so there is no second number to forget when a new core is checked.
 ///
 /// # Returns
-/// The version text, for example `0.1.22`.
+/// The version text, for example `0.1.23`; `0.0.0` (which nothing is older than) if the library lists no herdr-core.
 // TEST:update::tests[the_recommended_version_is_not_older_than_the_minimum]
 pub fn core_recommended() -> &'static str {
-    include_str!("../distribution/core-recommended").trim()
+    tested_for(BackendKind::Herdr).map_or("0.0.0", |tested| tested.version)
 }
 
-/// The three numbers of a version text (`0.1.22`, `hc 0.1.22` and `0.1.22-rc1` all read).
+/// Whether a version is older than another, for the decisions that act on it (update a core, refuse a core).
 ///
-/// # Parameters
-/// - `text`: the version text; a missing or unreadable part counts as 0.
-fn parts(text: &str) -> (u64, u64, u64) {
-    let mut numbers = text
-        .trim()
-        .trim_start_matches("hc ")
-        .split(['.', '-'])
-        .map(|n| n.parse::<u64>().unwrap_or(0));
-    (
-        numbers.next().unwrap_or(0),
-        numbers.next().unwrap_or(0),
-        numbers.next().unwrap_or(0),
-    )
-}
-
-/// Whether a version is older than another.
+/// The library's `relation` says `Unknown` for a text with no number; here such a `have` counts as the oldest version, as
+/// the app always read it (a core that cannot say what it is gets the update). A `need` with no number is never ahead of
+/// anything. A reminder that only informs must not use this: it reads `relation` itself and stays silent on `Unknown`.
 ///
 /// # Parameters
 /// - `have`: the version that runs.
 /// - `need`: the version wanted.
 // TEST:update::tests[versions_compare_by_their_three_numbers]
 pub fn is_older(have: &str, need: &str) -> bool {
-    parts(have) < parts(need)
+    let reads = |text: &str| relation(text, "0") != Relation::Unknown;
+    match relation(have, need) {
+        Relation::Older => true,
+        Relation::Unknown => !reads(have) && reads(need),
+        _ => false,
+    }
 }
 
 /// What `hc update` answered when it succeeded.
@@ -162,6 +158,8 @@ mod tests {
     fn the_recommended_version_is_not_older_than_the_minimum() {
         assert!(!is_older(core_recommended(), crate::compat::core_min()));
         assert!(core_recommended().split('.').count() == 3);
+        // The one source is the library's table: it names a herdr-core, and the number is one the library can read.
+        assert_ne!(core_recommended(), "0.0.0");
     }
 
     #[test]

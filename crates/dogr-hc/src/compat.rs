@@ -1,25 +1,26 @@
-//! Whether a running herdr-core can serve this app: the protocol generation, the oldest version and the methods the
-//! app calls, read from the core's hello (`dogr_shell::herdr::Connection::hello`).
+//! Whether a running herdr-core can serve this app: the protocol generation, the oldest version and the abilities the
+//! app uses, read from what the connection reports about itself (`dogr_shell::herdr::Connection::info`).
 //!
 //! DOGR: the check of herdr-app's `src/hc.rs` (copied at 2d1464e, Apache-2.0, see NOTICE), moved here when the
-//! connection code moved to the library. The rules are unchanged.
+//! connection code moved to the library. The rules are the same; the vocabulary is the library's (a generation, a version
+//! and [`Capability`] values, not the names of wire methods).
 // TEST:compat::tests (this file), link_live[the_window_connects_and_the_core_answers] (crates/dogr-hc/tests/link_live.rs)
-use serde_json::Value;
+use dogr_shell::tested::{Relation, relation};
+use dogr_shell::{BackendInfo, Capability};
 
 /// The supported core API generation; a generation change requires a matching app update.
 pub const GENERATION: u64 = 1;
 
-/// What the app calls on the core: a core without one of them can't run it.
-pub const USES: &[&str] = &[
-    "terminal.run",
-    "terminal.list",
-    "terminal.kill",
-    "terminal.label",
-    "terminal.attach",
-    "terminal.keep",
-    "doc.get",
-    "doc.set",
-    "events.subscribe",
+/// What the app uses of a core: a core that lacks one of them can't run it. Each is a connection-wide ability the library
+/// names; `Connection::info` derives it from the methods the core's hello lists (attach, `run`, documents and events).
+///
+/// The calls that always come with these in a generation 1 core (`terminal.list`, `kill`, `label`, `keep`, `doc.set`) are no
+/// longer listed one by one: the generation and the oldest version stand for them.
+pub const NEEDS: &[Capability] = &[
+    Capability::TerminalAttach,
+    Capability::TerminalAdmin,
+    Capability::Documents,
+    Capability::AgentStatus,
 ];
 
 /// Why a running core can't serve this app.
@@ -37,7 +38,7 @@ pub enum Mismatch {
         /// The generation the core speaks.
         generation: u64,
     },
-    /// It lacks methods the app calls (an unusual build): update the core.
+    /// It lacks abilities the app uses (an unusual build): update the core. The texts are the abilities' names.
     Missing(Vec<String>),
 }
 
@@ -46,55 +47,34 @@ pub fn core_min() -> &'static str {
     include_str!("../distribution/core-version").trim()
 }
 
-/// The three numbers of a version text (`hc 0.1.22`, `0.1.22-rc1`); a part that is not a number counts as 0.
-fn semver(v: &str) -> (u64, u64, u64) {
-    let mut p = v
-        .trim()
-        .trim_start_matches("hc ")
-        .split(['.', '-'])
-        .map(|n| n.parse::<u64>().unwrap_or(0));
-    (
-        p.next().unwrap_or(0),
-        p.next().unwrap_or(0),
-        p.next().unwrap_or(0),
-    )
-}
-
-/// Whether a core's hello says it can serve this app.
+/// Whether a core's report says it can serve this app.
+///
+/// A version with no number at all (a core that did not say what it is) counts as too old: the library compares such a text
+/// as `Relation::Unknown` and never refuses by it, so the refusal is made here, before the comparison.
 ///
 /// # Parameters
-/// - `hello`: the `result` of the core's hello (`Connection::hello()`): `generation`, `version`, `methods`.
+/// - `info`: what the connection says about the core (`Connection::info()`): generation, version, abilities.
 ///
 /// # Returns
 /// `Ok` when the core fits, else what is wrong with it.
-// TEST:compat::tests[a_core_that_fits_passes, an_older_or_newer_core_is_told_apart, a_missing_method_is_named]
-pub fn check(hello: &Value) -> Result<(), Mismatch> {
-    let generation = hello.get("generation").and_then(Value::as_u64).unwrap_or(0);
+// TEST:compat::tests[a_core_that_fits_passes, an_older_or_newer_core_is_told_apart, a_core_with_no_readable_version_is_too_old, a_missing_ability_is_named]
+pub fn check(info: &BackendInfo) -> Result<(), Mismatch> {
+    let generation = info.generation.map_or(0, u64::from);
     if generation > GENERATION {
         return Err(Mismatch::Newer { generation });
     }
-    let have = hello
-        .get("version")
-        .and_then(Value::as_str)
-        .unwrap_or("0.0.0")
-        .to_owned();
-    if generation < GENERATION || semver(&have) < semver(core_min()) {
+    let have = info.version.clone();
+    let readable = relation(&have, "0") != Relation::Unknown;
+    if generation < GENERATION || !readable || relation(&have, core_min()) == Relation::Older {
         return Err(Mismatch::TooOld {
             have,
             need: core_min().to_owned(),
         });
     }
-    let methods: Vec<&str> = hello
-        .get("methods")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
-    let missing: Vec<String> = USES
+    let missing: Vec<String> = NEEDS
         .iter()
-        .filter(|m| !methods.contains(m))
-        .map(|m| m.to_string())
+        .filter(|capability| !info.supports(**capability))
+        .map(|capability| format!("{capability:?}"))
         .collect();
     if missing.is_empty() {
         Ok(())
@@ -106,11 +86,28 @@ pub fn check(hello: &Value) -> Result<(), Mismatch> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use dogr_shell::{BackendKind, CapabilityScope, ScopedCapability};
 
-    /// A hello of a core that fits.
-    fn fitting() -> Value {
-        json!({"generation": GENERATION, "version": core_min(), "methods": USES})
+    /// What a core of this generation and the given version reports, with the abilities in `with`.
+    fn report(generation: Option<u32>, version: &str, with: &[Capability]) -> BackendInfo {
+        BackendInfo {
+            kind: BackendKind::Herdr,
+            version: version.to_owned(),
+            generation,
+            revision: None,
+            capabilities: with
+                .iter()
+                .map(|capability| ScopedCapability {
+                    capability: *capability,
+                    scope: CapabilityScope::Connection,
+                })
+                .collect(),
+        }
+    }
+
+    /// The report of a core that fits.
+    fn fitting() -> BackendInfo {
+        report(Some(GENERATION as u32), core_min(), NEEDS)
     }
 
     #[test]
@@ -118,14 +115,18 @@ mod tests {
         assert_eq!(check(&fitting()), Ok(()));
         // A newer version of the same generation is fine.
         let mut newer = fitting();
-        newer["version"] = json!("99.0.0");
+        newer.version = "99.0.0".into();
         assert_eq!(check(&newer), Ok(()));
+        // The words around the number do not matter (`hc ` and a suffix).
+        let mut worded = fitting();
+        worded.version = format!("hc {}-rc1", core_min());
+        assert_eq!(check(&worded), Ok(()));
     }
 
     #[test]
     fn an_older_or_newer_core_is_told_apart() {
         let mut old = fitting();
-        old["version"] = json!("0.0.1");
+        old.version = "0.0.1".into();
         assert_eq!(
             check(&old),
             Err(Mismatch::TooOld {
@@ -134,7 +135,7 @@ mod tests {
             })
         );
         let mut next = fitting();
-        next["generation"] = json!(GENERATION + 1);
+        next.generation = Some(GENERATION as u32 + 1);
         assert_eq!(
             check(&next),
             Err(Mismatch::Newer {
@@ -142,21 +143,36 @@ mod tests {
             })
         );
         // No generation at all is an old core.
-        assert!(matches!(
-            check(&json!({"version": core_min()})),
-            Err(Mismatch::TooOld { .. })
-        ));
+        let mut none = fitting();
+        none.generation = None;
+        assert!(matches!(check(&none), Err(Mismatch::TooOld { .. })));
+    }
+
+    /// The library compares a text with no number as `Unknown` and never refuses; the window still does, as it did when
+    /// such a version counted as 0.0.0.
+    #[test]
+    fn a_core_with_no_readable_version_is_too_old() {
+        for have in ["unknown", "", "none"] {
+            let mut hello = fitting();
+            hello.version = have.into();
+            assert!(
+                matches!(check(&hello), Err(Mismatch::TooOld { .. })),
+                "{have:?}"
+            );
+        }
     }
 
     #[test]
-    fn a_missing_method_is_named() {
-        let mut hello = fitting();
-        hello["methods"] = json!(["terminal.run", "terminal.list"]);
+    fn a_missing_ability_is_named() {
+        let hello = report(
+            Some(GENERATION as u32),
+            core_min(),
+            &[Capability::TerminalAdmin, Capability::TerminalAttach],
+        );
         let Err(Mismatch::Missing(missing)) = check(&hello) else {
-            panic!("methods are missing");
+            panic!("abilities are missing");
         };
-        assert!(missing.contains(&"doc.get".to_owned()));
-        assert!(!missing.contains(&"terminal.run".to_owned()));
+        assert_eq!(missing, ["Documents", "AgentStatus"]);
     }
 
     /// The core's child lifetime default arrived with `core_min()`: older cores need an update.
@@ -164,29 +180,21 @@ mod tests {
     fn cores_without_the_new_child_lifetime_default_require_an_update() {
         for have in ["0.1.11", "0.1.12"] {
             let mut hello = fitting();
-            hello["version"] = json!(have);
+            hello.version = have.into();
             assert!(matches!(check(&hello), Err(Mismatch::TooOld { .. })));
         }
         assert_eq!(check(&fitting()), Ok(()));
     }
 
-    /// With one method present, the list of missing ones is the rest of `USES`, in order.
+    /// With one ability present, the list of missing ones is the rest of `NEEDS`, in order.
     #[test]
-    fn the_missing_methods_are_the_rest_of_the_list() {
-        let mut hello = fitting();
-        hello["methods"] = json!(["terminal.run"]);
+    fn the_missing_abilities_are_the_rest_of_the_list() {
+        let hello = report(Some(GENERATION as u32), core_min(), &NEEDS[..1]);
         assert_eq!(
             check(&hello),
             Err(Mismatch::Missing(
-                USES[1..].iter().map(|m| m.to_string()).collect()
+                NEEDS[1..].iter().map(|c| format!("{c:?}")).collect()
             ))
         );
-    }
-
-    #[test]
-    fn versions_are_read_by_their_numbers() {
-        assert!(semver("hc 0.1.22") > semver("0.1.9"));
-        assert_eq!(semver("0.1.22-rc1"), (0, 1, 22));
-        assert_eq!(semver("junk"), (0, 0, 0));
     }
 }

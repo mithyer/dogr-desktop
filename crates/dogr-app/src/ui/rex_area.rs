@@ -13,6 +13,7 @@ use super::*;
 use crate::rex_hosts::{self, RexHost, Seen};
 use crate::rex_link::{self, Attempt, LinkEvent, Linked};
 use crate::rex_world::{self, Slot};
+use crate::version_note::{self, ServerNote};
 use std::time::Duration;
 
 /// How long the window waits before it opens a lost or failed connection again.
@@ -263,6 +264,26 @@ impl DogrApp {
             })
             .collect();
         rex_world::merged(&world, &servers)
+    }
+}
+
+impl DogrApp {
+    /// The Rex servers whose open connection says they are older than the version the library was tested with, for the
+    /// settings page. A server that is not connected has no version to compare and is not listed.
+    ///
+    /// # Returns
+    /// One note for each older server, in the order of the person's list.
+    pub(super) fn older_servers(&self) -> Vec<ServerNote> {
+        let open: Vec<(String, dogr_shell::BackendInfo)> = self
+            .store
+            .rex_hosts()
+            .iter()
+            .filter_map(|host| {
+                let handle = self.handles.get(&host.connection_id())?;
+                Some((host.name.clone(), handle.info()))
+            })
+            .collect();
+        version_note::notes_for(&open)
     }
 }
 

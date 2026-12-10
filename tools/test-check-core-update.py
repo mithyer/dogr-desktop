@@ -34,6 +34,33 @@ class Versions(unittest.TestCase):
         self.assertIsNone(core.read_generation("nothing here"))
 
 
+class Recommended(unittest.TestCase):
+    """The herdr-core entry of the library's `TESTED` table is the one place the recommended version lives."""
+
+    TABLE = (
+        "pub const TESTED: [Tested; 2] = [\n"
+        "    Tested {\n        kind: BackendKind::Herdr,\n        version: \"0.1.23\",\n        generation: Some(1),\n"
+        "        revision: None,\n    },\n"
+        "    Tested {\n        kind: BackendKind::Rex,\n        version: \"1.0.1\",\n        generation: None,\n"
+        "        revision: Some(REX_API_REVISION),\n    },\n];\n"
+    )
+
+    def test_the_herdr_version_is_read_and_not_the_rex_one(self):
+        self.assertEqual(core.read_recommended(self.TABLE), "0.1.23")
+        self.assertIsNone(core.read_recommended("nothing here"))
+
+    def test_only_the_herdr_entry_is_moved(self):
+        moved = core.with_recommended(self.TABLE, "0.1.24")
+        self.assertEqual(core.read_recommended(moved), "0.1.24")
+        self.assertIn('version: "1.0.1"', moved)
+        self.assertEqual(moved.count("0.1.24"), 1)
+        self.assertIsNone(core.with_recommended("nothing here", "0.1.24"))
+
+    def test_the_real_table_can_be_read_when_the_submodule_is_there(self):
+        if core.TESTED_RS.is_file():
+            self.assertRegex(core.read_recommended(core.TESTED_RS.read_text(encoding="utf-8")), r"^\d+\.\d+\.\d+$")
+
+
 class Changelog(unittest.TestCase):
     TEXT = (
         "# Changelog\n"

@@ -51,5 +51,6 @@ pub mod tools;
 pub mod ui;
 pub mod unseen;
 pub mod update_toast;
+pub mod version_note;
 pub mod workspaces;
 pub mod world_view;

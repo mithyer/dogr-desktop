@@ -1,0 +1,160 @@
+//! The reminder that a connected backend is older than the version the library was tested with.
+//!
+//! The library keeps one table of what it was tested against (`dogr_shell::tested::TESTED`) and one way to compare a
+//! running version with it (`Tested::relation_to`). This module is the window's use of both: it turns what a connection
+//! says about itself into a plain value the settings page draws, and it is the only place that decides when to remind.
+//!
+//! The rule is the library's own: remind only when the answer is `Relation::Older`. A newer version may work and was not
+//! tried, and a version with no number cannot be compared; neither is worth a warning, so the window stays silent on
+//! both (unlike the gate of `dogr_hc::compat`, which refuses a core it cannot read, because it protects calls).
+//!
+//! This module has no GPUI code, so the rules are unit tested without a window.
+// TEST:version_note::tests (this file)
+use dogr_shell::BackendInfo;
+use dogr_shell::tested::{Relation, tested_for};
+
+/// What to say about a connected backend's version.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reminder {
+    /// Nothing to say: the version is the tested one or newer, or it cannot be compared.
+    None,
+    /// The backend runs an older version than the one the library was tested with.
+    Older {
+        /// The version the backend says it runs.
+        running: String,
+        /// The version the library was tested with.
+        tested: String,
+    },
+}
+
+/// Decides what to say about one connection.
+///
+/// # Parameters
+/// - `info`: what the connection says about its backend (`Terminals::info()`).
+///
+/// # Returns
+/// [`Reminder::Older`] when the library was tested with a higher version of that kind of backend; otherwise
+/// [`Reminder::None`] (also for a kind the library's table does not list).
+// TEST:version_note::tests[an_older_backend_is_reminded_and_the_rest_are_not, a_kind_of_backend_is_compared_with_its_own_entry]
+pub fn reminder_for(info: &BackendInfo) -> Reminder {
+    let Some(tested) = tested_for(info.kind) else {
+        return Reminder::None;
+    };
+    match tested.relation_to(info) {
+        Relation::Older => Reminder::Older {
+            running: info.version.clone(),
+            tested: tested.version.to_owned(),
+        },
+        _ => Reminder::None,
+    }
+}
+
+/// A server the settings page tells the person about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerNote {
+    /// The name the person sees for the server (its machine's name).
+    pub name: String,
+    /// The version the server says it runs.
+    pub running: String,
+    /// The version the library was tested with.
+    pub tested: String,
+}
+
+/// The notes for a list of named connections: one for each that is older than tested.
+///
+/// # Parameters
+/// - `servers`: the connections that are open, each with the name to show and what it says about itself. A connection
+///   that is not open is not in the list (it has no version to compare).
+///
+/// # Returns
+/// The notes, in the order of the list.
+// TEST:version_note::tests[only_the_older_servers_get_a_note]
+pub fn notes_for(servers: &[(String, BackendInfo)]) -> Vec<ServerNote> {
+    servers
+        .iter()
+        .filter_map(|(name, info)| match reminder_for(info) {
+            Reminder::Older { running, tested } => Some(ServerNote {
+                name: name.clone(),
+                running,
+                tested,
+            }),
+            Reminder::None => None,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dogr_shell::BackendKind;
+
+    /// What a connection of a kind and a version says about itself (no abilities: the reminder reads only the version).
+    fn info(kind: BackendKind, version: &str) -> BackendInfo {
+        BackendInfo {
+            kind,
+            version: version.to_owned(),
+            generation: None,
+            revision: None,
+            capabilities: Vec::new(),
+        }
+    }
+
+    /// The version the library was tested with for a kind.
+    fn tested(kind: BackendKind) -> &'static str {
+        tested_for(kind).expect("the table lists the kind").version
+    }
+
+    #[test]
+    fn an_older_backend_is_reminded_and_the_rest_are_not() {
+        let rex = tested(BackendKind::Rex);
+        assert_eq!(
+            reminder_for(&info(BackendKind::Rex, "0.0.1")),
+            Reminder::Older {
+                running: "0.0.1".into(),
+                tested: rex.into()
+            }
+        );
+        // The tested version, a newer one and one with no number say nothing.
+        assert_eq!(reminder_for(&info(BackendKind::Rex, rex)), Reminder::None);
+        assert_eq!(
+            reminder_for(&info(BackendKind::Rex, "99.0.0")),
+            Reminder::None
+        );
+        assert_eq!(
+            reminder_for(&info(BackendKind::Rex, "unknown")),
+            Reminder::None
+        );
+        assert_eq!(reminder_for(&info(BackendKind::Rex, "")), Reminder::None);
+    }
+
+    #[test]
+    fn a_kind_of_backend_is_compared_with_its_own_entry() {
+        // A herdr-core number is judged by herdr-core's entry, not by Rex's: 0.1.23-era numbers are far below Rex's.
+        let herdr = tested(BackendKind::Herdr);
+        assert_eq!(
+            reminder_for(&info(BackendKind::Herdr, herdr)),
+            Reminder::None
+        );
+        assert!(matches!(
+            reminder_for(&info(BackendKind::Herdr, "0.0.1")),
+            Reminder::Older { .. }
+        ));
+    }
+
+    #[test]
+    fn only_the_older_servers_get_a_note() {
+        let servers = vec![
+            ("studio".to_owned(), info(BackendKind::Rex, "0.0.1")),
+            ("laptop".to_owned(), info(BackendKind::Rex, "99.0.0")),
+            ("nas".to_owned(), info(BackendKind::Rex, "0.0.2")),
+        ];
+        let notes = notes_for(&servers);
+        assert_eq!(
+            notes.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(),
+            ["studio", "nas"]
+        );
+        assert_eq!(notes[0].running, "0.0.1");
+        assert_eq!(notes[0].tested, tested(BackendKind::Rex));
+        assert!(notes_for(&[]).is_empty());
+    }
+}

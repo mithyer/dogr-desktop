@@ -19,6 +19,7 @@ use crate::settings::{
     MIN_UI_SCALE, SYSTEM_LANGUAGE, SessionKind, Settings, UI_SCALE_STEP, clean_session_name,
 };
 use crate::theme_picker::{ThemePicker, ThemePickerEvent};
+use crate::version_note::ServerNote;
 use dogr_theme::catalog::Problem;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -84,6 +85,9 @@ pub struct PanelState {
     pub core: CoreVersions,
     /// What the "Update now" button is doing.
     pub core_update: CoreUpdate,
+    /// The Rex servers that run an older version than the one the library was tested with (`version_note`); empty when
+    /// none is. The page only tells; a Rex server is updated where it runs.
+    pub servers: Vec<ServerNote>,
     /// What the app knows about a newer Dogr (`crate::app_update`); `None` on a system that has no update file, where
     /// the section is left out.
     pub app_update: Option<AppUpdate>,
@@ -1044,6 +1048,14 @@ impl Render for SettingsPanel {
                 .children(update_row)
                 .children(failure)
                 .children(manual_row)
+                // One quiet line for each Rex server that is older than tested; there is no button, the update is made
+                // on the computer where the server runs (`version_note`).
+                .children(state.servers.iter().map(|server| {
+                    self.hint(tf(
+                        "desktop.settings.server.older",
+                        &[&server.name, &server.running, &server.tested],
+                    ))
+                }))
         };
         // Updates of Dogr itself: what the look at the small update file found, and what the install does. The buttons: look
         // now, install (download, check, keep ready), restart to finish, and the release page for doing it by hand.
@@ -1226,6 +1238,7 @@ mod tests {
             session_name_in_use: name_in_use.to_owned(),
             core: CoreVersions::default(),
             core_update: CoreUpdate::default(),
+            servers: Vec::new(),
             app_update: None,
             app_install: None,
             can_install: false,

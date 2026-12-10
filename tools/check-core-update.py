@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Checks a new herdr-core release before the app's recommended version points at it.
 
-The app is built and tested against one herdr-core version, kept in
-`crates/dogr-hc/distribution/core-recommended`; at start it updates an older core to that version with `hc update`.
+The app is built and tested against one herdr-core version, kept in ONE place: the herdr-core entry of the table
+`TESTED` in the library (`dogr-shell/src/tested.rs`, `dogr_shell::tested`); at start the app updates an older core to
+that version with `hc update`.
 When upstream (herdrdev/herdr-core) publishes a new release this script answers "does it change anything the app
-uses?" and, when nothing needs a look, moves the pointer (`--apply`).
+uses?" and, when nothing needs a look, moves the version in that table (`--apply`; the file belongs to the `dogr-shell`
+submodule, so the change is committed there first and the pointer here follows).
 
 What it does, in order (each line of the final table is one check):
 
@@ -49,8 +51,9 @@ from pathlib import Path
 
 # The repository this script belongs to.
 ROOT = Path(__file__).resolve().parent.parent
-# The version the app is built and tested against, and the oldest core it can talk to.
-RECOMMENDED = ROOT / "crates/dogr-hc/distribution/core-recommended"
+# The library's table of what it was tested with: the herdr-core entry is the version the app is built and tested against
+# (and the one an older core is updated to). The oldest core the app can talk to is a separate file.
+TESTED_RS = ROOT / "dogr-shell/src/tested.rs"
 MINIMUM = ROOT / "crates/dogr-hc/distribution/core-version"
 # Where the app's own wire generation is written (the core check; the connection itself is in the library).
 HC_RS = ROOT / "crates/dogr-hc/src/compat.rs"
@@ -94,6 +97,23 @@ def read_generation(rust_text):
     """The wire generation the app speaks (`pub const GENERATION: u64 = 1;`), or None."""
     found = re.search(r"pub const GENERATION: u64 = (\d+)", rust_text)
     return int(found.group(1)) if found else None
+
+
+# The herdr-core entry of the library's `TESTED` table: the `version` that follows `kind: BackendKind::Herdr`.
+_HERDR_ENTRY = re.compile(r'(kind: BackendKind::Herdr,\s*version: ")([^"]+)(")')
+
+
+def read_recommended(rust_text):
+    """The herdr-core version the library was tested with (the entry of `TESTED`), or None."""
+    found = _HERDR_ENTRY.search(rust_text)
+    return found.group(2) if found else None
+
+
+def with_recommended(rust_text, version):
+    """The text of `tested.rs` with the herdr-core entry set to `version`; None when the entry cannot be found."""
+    if not _HERDR_ENTRY.search(rust_text):
+        return None
+    return _HERDR_ENTRY.sub(lambda m: m.group(1) + version + m.group(3), rust_text, count=1)
 
 
 def changelog_sections(text, after, upto):
@@ -459,7 +479,12 @@ def main(argv=None):
     parser.add_argument("--accept-review", action="store_true", help="say that the REVIEW lines were read and are fine")
     args = parser.parse_args(argv)
 
-    base = args.base or RECOMMENDED.read_text().strip()
+    recommended = read_recommended(TESTED_RS.read_text(encoding="utf-8")) if TESTED_RS.is_file() else None
+    base = args.base or recommended
+    if not base:
+        print(f"cannot read the herdr-core entry of {TESTED_RS.relative_to(ROOT)} (is the dogr-shell submodule checked out?)",
+              file=sys.stderr)
+        return 1
     target = args.version
     if not target:
         try:
@@ -513,10 +538,16 @@ def main(argv=None):
     print_report(base, target, results)
     code = verdict(results, args.accept_review)
     if code == 0 and args.apply:
-        RECOMMENDED.write_text(target + "\n")
-        print(f"\nThe recommended version is now {target} ({RECOMMENDED.relative_to(ROOT)}). Still to do:")
-        print("  - docs/design.md: the herdr-core version row and a section for this release (rule 11)")
-        print("  - cargo test -p dogr-hc, then commit: `feat(hc): recommend herdr-core " + target + "`")
+        changed = with_recommended(TESTED_RS.read_text(encoding="utf-8"), target) if recommended else None
+        if changed is None:
+            print(f"cannot move the herdr-core entry of {TESTED_RS.relative_to(ROOT)}: it was not found", file=sys.stderr)
+            return 1
+        TESTED_RS.write_text(changed, encoding="utf-8")
+        print(f"\nThe recommended version is now {target} ({TESTED_RS.relative_to(ROOT)}, in the dogr-shell submodule). Still to do:")
+        print("  - dogr-shell: commit it there (`chore(shell): test with herdr-core " + target + "`) after its own live check, and update "
+              "the places there that name the old version (README.md, docs/design.md, the CLI's examples and tests)")
+        print("  - here: docs/design.md (the herdr-core version row and a section for this release, rule 11), "
+              "`cargo test -p dogr-hc`, then commit the new pointer: `chore(repo): update dogr-shell`")
     elif code == 0:
         print("\nNothing blocks the move. Run again with --apply to point the app at it.")
     elif code == 2:

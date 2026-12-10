@@ -460,10 +460,10 @@ fn the_watch_follows_terminals_and_documents() {
         "the scratch core did not start"
     );
     let connection = link::connect(&scratch.launch()).expect("connect to the scratch core");
-    // The installed core must serve this app: the window refuses a core of a newer generation or one that lacks a method
-    // it calls (`compat::check`), so a core that fails here would keep every person out.
+    // The installed core must serve this app: the window refuses a core of a newer generation or one that lacks an ability
+    // it uses (`compat::check`), so a core that fails here would keep every person out.
     assert_eq!(
-        dogr_hc::compat::check(connection.hello()),
+        dogr_hc::compat::check(&connection.info()),
         Ok(()),
         "the installed core fits this app"
     );
