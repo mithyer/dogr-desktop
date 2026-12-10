@@ -72,7 +72,8 @@ pub fn resolver(machines: &[Machine]) -> impl Fn(&str) -> Option<String> + '_ {
             Origin::Proxied => !name.is_empty() && m.name == name,
             // An address-book entry (a Rex host the server only lists) has no terminals and is never in a world,
             // and an old file never named one, so it cannot be what an old name meant.
-            Origin::AddressBook => false,
+            // `Origin` is `non_exhaustive`: an origin the library adds later is no machine an old file could name.
+            _ => false,
         });
         let first = found.next()?;
         // Two machines with one name: the old file cannot tell which one it meant.

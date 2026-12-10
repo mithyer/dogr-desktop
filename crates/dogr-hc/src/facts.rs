@@ -92,7 +92,8 @@ impl AgentStatus {
             ActivityState::Working => AgentStatus::Working,
             ActivityState::Blocked => AgentStatus::Blocked,
             ActivityState::Done => AgentStatus::Done,
-            ActivityState::Unknown => AgentStatus::Unknown,
+            // `ActivityState` is `non_exhaustive`: a state the library adds later shows as unknown until it has a dot.
+            _ => AgentStatus::Unknown,
         }
     }
 }
