@@ -19,7 +19,7 @@ The local read-only reference, `~/Documents/projects/herdr-app`, was at
 | [`.github/workflows/release.yml:113–155,185–232`](https://github.com/herdrdev/herdr-app/blob/2d1464e02ddad5484eaaf9a5b59b594e3930aeba/.github/workflows/release.yml#L185-L232), [`scripts/package:57–78`](https://github.com/herdrdev/herdr-app/blob/2d1464e02ddad5484eaaf9a5b59b594e3930aeba/scripts/package#L57-L78) | Build the Windows executable natively, include notices, and verify the Authenticode signature when signing is enabled. Its optional Azure Artifact Signing job uses OIDC. This is a reference for a later Windows release, not a reason to enable publication in the first probe. |
 
 Do not copy its toolchain or rendering setup: the reference pins Rust 1.95 and Zig 0.16 and uses vendored `gpui-pre`.
-Dogr pins Rust 1.98.1 and Zig 0.17.1 and uses `gpui-fast` through `gpui-kit`.
+Dogr pins Rust 1.100.1 and Zig 0.17.1 and uses `gpui-fast` through `gpui-kit`.
 
 ## What is already in place, and what could fail
 

@@ -65,6 +65,17 @@ inventory and its input fingerprints, and run `python3 tools/test-third-party-cr
 hashes to bypass a failed check. The original `cargo-about` 0.9.3 report needed upstream follow-up for 52 generic
 fallbacks; generic SPDX templates alone do not identify copyright holders.
 
+**Toolchain move, 2026-12-10 (Rust 1.98.1 to 1.100.1).** `rust-toolchain.toml` is one of the fingerprinted inputs, so the move made
+`check-credits` fail, and the fingerprint was renewed only after this comparison of what the two toolchains ship: the licence
+texts in `share/doc/rust/licenses` are byte-identical (12 files); the standard library's own `COPYRIGHT-library.html` lists 7 blocks
+instead of 6 (one new in-tree entry under `Apache-2.0 WITH LLVM-exception AND (Apache-2.0 OR MIT)`, the licence pair that was already
+listed) and its out-of-tree crate list moved from 142 to 141 names, with version steps for `libc`, `gimli`, `rustc-demangle`,
+`itertools`, `rand`, `dlmalloc` and `wasip2`, and crates that joined or left (`bstr`, `shlex`, `similar`, `find-msvc-tools`,
+`hermit-abi`; `thiserror`, `diff`, `serde-xml-rs`, `xml`), which are build, test or non-macOS dependencies of the standard library.
+No licence family appeared that the inventory did not already carry. This is a comparison of the published lists, not an audit of
+what the compiled binary links; whoever audits the next release should repeat it from the binaries (`COPYRIGHT-library.html` of the pinned
+toolchain), and `cargo` itself (1.100.1) ships its own `LICENSE-THIRD-PARTY`, which is not part of the app.
+
 The scratch audit is under `/tmp/dogr-license-audit-6q1rfw00`, the linked-package report under
 `/tmp/dogr-libvt-report-yhyv_ppj`, and the credited scratch package under `/tmp/dogr-credited-preview-cxtjs8is`. The
 downloaded private artifact is under `/tmp/dogr-github-preview-47055236469-euphv2uh`; the ZIP extraction and the now
@@ -93,7 +104,7 @@ python3 tools/desktop-publish.py package --app /path/to/Dogr.app --output /path/
 For separate packages, build the thin release binaries from the **same clean commit** with
 `MACOSX_DEPLOYMENT_TARGET=12.0`: the native Apple Silicon build and `cargo build --release --locked --target
 x86_64-apple-darwin -p dogr-app`. Install the target into the pinned toolchain with `rustup target add
-x86_64-apple-darwin --toolchain 1.98.1` if necessary. Within the build worktree, use
+x86_64-apple-darwin --toolchain 1.100.1` if necessary. Within the build worktree, use
 `tools/package-macos.sh --no-build --commit "$FULL_COMMIT"` for the Apple Silicon app and
 `tools/package-macos.sh --no-build --commit "$FULL_COMMIT" --target x86_64-apple-darwin` for the Intel app.
 The latter is written separately to `target/package/x86_64-apple-darwin/Dogr.app`. Follow the external queue's build

@@ -110,7 +110,7 @@ Guard rails (do these before the switch):
    `dogr-shell = { path = "dogr-shell", default-features = false, features = ["herdr"] }`, and
    `dogr-shell.workspace = true` in the crates that use it. The library has its own `[workspace]`; Cargo takes a path
    dependency inside the workspace folder in as a member and then stops with "multiple workspace roots found", so the root
-   `Cargo.toml` also needs `exclude = ["dogr-shell"]` (found in P0). Its toolchain (Rust 1.98.1) matches `rust-toolchain.toml`.
+   `Cargo.toml` also needs `exclude = ["dogr-shell"]` (found in P0). Its toolchain (Rust 1.100.1 since 2026-12-10) matches `rust-toolchain.toml`.
 3. Run `python3 tools/test-third-party-credits.py` and the credits check; add an entry to `resources/third-party-notices.json`
    if the check asks for one for the new path dependency (it is our own Apache-2.0 crate).
 4. Check: `cargo fmt --check`, `cargo clippy --workspace --all-targets`, `cargo test --workspace`; the live test with

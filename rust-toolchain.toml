@@ -1,5 +1,7 @@
-# Verified on 2026-11-27: gpui-kit 0.11 on gpui-fast 0.1.19 builds and runs with this version
-# (gpui-fast's own rust-toolchain.toml pins the same one).
+# Moved from 1.98.1 to 1.100.1 on 2026-12-10 at the owner's request ("use the newest"): `cargo check`, `clippy` and
+# `cargo test --workspace` pass with `gpui-kit` 0.11 on `gpui-fast` 0.1.19 (829 tests). gpui-fast's own
+# rust-toolchain.toml still names 1.98.1, so the two now differ; if a later gpui-fast needs the older compiler, go back to
+# 1.98.1 (the library `dogr-shell` compiles on both) and say so in docs/design.md.
 [toolchain]
-channel = "1.98.1"
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]
