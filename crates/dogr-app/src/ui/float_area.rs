@@ -475,11 +475,7 @@ impl DogrApp {
         let Some(entry) = self.settings.quick.get(index).cloned() else {
             return;
         };
-        let (Some(shown), Some(machine), Some(connection)) = (
-            self.shown(),
-            self.model.selected_machine(),
-            self.connection.clone(),
-        ) else {
+        let (Some(shown), Some(machine)) = (self.shown(), self.model.selected_machine()) else {
             return;
         };
         if !machine.connected() {
@@ -538,12 +534,18 @@ impl DogrApp {
         self.close_preview_now();
         cx.spawn(async move |this, cx| {
             if let Some(probe) = probe {
-                let (asked, probe_target) = (connection.clone(), target.clone());
+                // The probe asks the same connection that starts the terminal; a backend with no `exec` gives no verdict.
+                let (asked, probe_target) = (handle.clone(), target.clone());
                 let found = cx
                     .background_executor()
                     .spawn(async move {
-                        let result =
-                            exec::exec(&asked, &probe_target, &probe, None, tools::PROBE_TIMEOUT);
+                        let result = exec::exec(
+                            asked.as_ref(),
+                            &probe_target,
+                            &probe,
+                            None,
+                            tools::PROBE_TIMEOUT,
+                        );
                         // A call that failed, ran out of time or was ended by a signal gives no verdict.
                         tools::verdict(result.ok().filter(|r| !r.timed_out).and_then(|r| r.code))
                     })

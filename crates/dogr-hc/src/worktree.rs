@@ -22,7 +22,7 @@
 use crate::exec::{ExecResult, exec};
 use crate::git::{Worktree, list_worktrees};
 use dogr_shell::ScopedMachineId;
-use dogr_shell::herdr::Connection;
+use dogr_shell::commands::Terminals;
 use std::time::Duration;
 
 /// How long the add may run (a big repository needs time to check out its files).
@@ -324,8 +324,8 @@ pub fn script_argv(
 /// The new worktree's folder, or the reason it was not made.
 // TEST:worktree::tests[every_exit_code_has_its_error]
 pub fn read_outcome(result: &ExecResult) -> Result<String, AddError> {
-    let out = result.stdout_text();
-    let folder = out
+    let folder = result
+        .stdout
         .lines()
         .find_map(|l| l.strip_prefix(FOLDER_MARK))
         .unwrap_or_default()
@@ -340,14 +340,10 @@ pub fn read_outcome(result: &ExecResult) -> Result<String, AddError> {
         Some(11) => Err(AddError::NotRepository),
         Some(12) => Err(AddError::NoFolderName),
         Some(13) => Err(AddError::ParentMissing),
-        Some(19) => Err(AddError::ParentNotMade(
-            String::from_utf8_lossy(&result.stderr).trim().to_owned(),
-        )),
+        Some(19) => Err(AddError::ParentNotMade(result.stderr.trim().to_owned())),
         Some(14) => Err(AddError::TargetExists(folder)),
         Some(15) => Err(AddError::InsideRepository),
-        Some(16) => Err(AddError::Git(
-            String::from_utf8_lossy(&result.stderr).trim().to_owned(),
-        )),
+        Some(16) => Err(AddError::Git(result.stderr.trim().to_owned())),
         Some(17) => Err(AddError::BranchMissing),
         Some(18) => Err(AddError::BranchExists),
         other => Err(AddError::Unknown(format!(
@@ -364,7 +360,7 @@ pub fn read_outcome(result: &ExecResult) -> Result<String, AddError> {
 /// finished and the folder is returned as a success.
 ///
 /// # Parameters
-/// - `connection`: the connection to herdr-core.
+/// - `terminals`: the handle of the machine's connection.
 /// - `machine`: the machine that owns the repository.
 /// - `top`: the main checkout of the repository (never a worktree folder).
 /// - `branch`: the branch's name (to make, or the existing one to use).
@@ -377,7 +373,7 @@ pub fn read_outcome(result: &ExecResult) -> Result<String, AddError> {
 /// The worktree's folder as the machine spells it, or why it was not made.
 // TEST:worktree::tests[a_missing_parent_is_made_only_when_asked], live[a_worktree_is_added_on_the_machine_that_owns_the_repository]
 pub fn add(
-    connection: &Connection,
+    terminals: &dyn Terminals,
     machine: &ScopedMachineId,
     top: &str,
     branch: &str,
@@ -399,12 +395,12 @@ pub fn add(
         return Err(AddError::NoFolderName);
     }
     let argv = script_argv(top, branch, &name, from, parent, create_parent);
-    let result = exec(connection, machine, &argv, None, ADD_LIMIT)
+    let result = exec(terminals, machine, &argv, None, ADD_LIMIT)
         .map_err(|e| AddError::Unknown(format!("{e:#}")))?;
     match read_outcome(&result) {
         Err(AddError::TargetExists(folder)) => {
             // The folder is there: our own earlier try may have finished before its answer was lost.
-            let ours = list_worktrees(connection, machine, top).is_ok_and(|trees| {
+            let ours = list_worktrees(terminals, machine, top).is_ok_and(|trees| {
                 trees
                     .iter()
                     .any(|t| t.path == folder && t.branch.as_deref() == Some(branch))
@@ -548,8 +544,8 @@ mod tests {
                 .unwrap();
             let result = ExecResult {
                 code: out.status.code(),
-                stdout: out.stdout,
-                stderr: out.stderr,
+                stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
                 timed_out: false,
                 ..ExecResult::default()
             };
@@ -642,8 +638,8 @@ mod tests {
     fn every_exit_code_has_its_error() {
         let ended = |code: i32, out: &str, err: &str| ExecResult {
             code: Some(code),
-            stdout: out.as_bytes().to_vec(),
-            stderr: err.as_bytes().to_vec(),
+            stdout: out.to_owned(),
+            stderr: err.to_owned(),
             timed_out: false,
             ..ExecResult::default()
         };

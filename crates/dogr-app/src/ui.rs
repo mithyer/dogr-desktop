@@ -1311,6 +1311,22 @@ impl DogrApp {
         .detach();
     }
 
+    /// The handle of a machine's connection, when the backend can run a program on its machines without a terminal (git
+    /// facts, the installed agents, work trees and the folder check all ask it that way).
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's id.
+    ///
+    /// # Returns
+    /// `None` while the machine's connection is not open, or when its backend has no `exec` (the pages then show nothing
+    /// instead of an error).
+    // TEST:exec::tests (dogr-hc) for the rule; the wiring is checked against the scratch core (crates/dogr-hc/tests/live.rs)
+    pub(crate) fn exec_handle(&self, machine: &ScopedMachineId) -> Option<backend::Handle> {
+        self.handles
+            .of_machine(machine)
+            .filter(|handle| dogr_hc::exec::can_exec(handle.as_ref()))
+    }
+
     /// A folder that is only a convenience for a new terminal (the folder of the pane or the space it is made from), kept
     /// only where the machine's backend applies a folder.
     ///

@@ -13,7 +13,7 @@
 use crate::exec::{ExecResult, exec};
 use anyhow::{Result, bail};
 use dogr_shell::ScopedMachineId;
-use dogr_shell::herdr::Connection;
+use dogr_shell::commands::Terminals;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -219,9 +219,9 @@ pub fn launch_argv(run: &[&str]) -> Vec<String> {
 /// "no agent installed").
 // TEST:agents::tests[an_answer_without_the_end_marker_is_an_error, the_found_programs_are_read_between_noise]
 pub fn parse_installed(result: &ExecResult) -> Result<HashSet<String>> {
-    let out = result.stdout_text();
+    let out = &result.stdout;
     if !result.success() || !out.lines().any(|line| line == COMPLETE) {
-        let why = String::from_utf8_lossy(&result.stderr);
+        let why = &result.stderr;
         bail!(
             "could not check installed agents (exit {}): {}",
             result.code.map_or_else(|| "none".into(), |c| c.to_string()),
@@ -255,12 +255,12 @@ pub fn installed_agents(found: &HashSet<String>) -> Vec<&'static Agent> {
 /// Asks a machine which agents of the table it can start (blocks up to [`CHECK_LIMIT`]).
 ///
 /// # Parameters
-/// - `connection`: the connection to herdr-core.
+/// - `terminals`: the handle of the machine's connection.
 /// - `machine`: the machine to ask.
 ///
 /// # Returns
 /// The agents it has, or an error when the machine could not be asked or the check did not work.
-pub fn probe(connection: &Connection, machine: &ScopedMachineId) -> Result<Vec<&'static Agent>> {
+pub fn probe(terminals: &dyn Terminals, machine: &ScopedMachineId) -> Result<Vec<&'static Agent>> {
     let mut commands: Vec<String> = AGENTS
         .iter()
         .filter_map(|a| a.run.first())
@@ -268,7 +268,7 @@ pub fn probe(connection: &Connection, machine: &ScopedMachineId) -> Result<Vec<&
         .collect();
     commands.dedup();
     let result = exec(
-        connection,
+        terminals,
         machine,
         &check_argv(&commands),
         None,
@@ -400,7 +400,7 @@ mod tests {
     fn result(code: i32, out: &str) -> ExecResult {
         ExecResult {
             code: Some(code),
-            stdout: out.as_bytes().to_vec(),
+            stdout: out.to_owned(),
             ..Default::default()
         }
     }

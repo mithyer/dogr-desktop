@@ -77,19 +77,18 @@ impl DogrApp {
         self.store.folder_override(machine, space).is_some()
     }
 
-    /// Whether the folder of a workspace can be changed: the machine answers (the folder is checked there) and the space
-    /// is a real one (the implicit space of terminals without labels has no folder of its own). A Rex session has no
-    /// folder, and Dogr runs nothing on a Rex server to check one.
+    /// Whether the folder of a workspace can be changed: the machine answers (the folder is checked there, which takes a
+    /// backend that runs programs) and the space is a real one (the implicit space of terminals without labels has no
+    /// folder of its own). A Rex session has no folder, and Rex runs no program for Dogr to check one (`exec_handle`).
     ///
     /// # Parameters
     /// - `machine`: the machine's key.
     /// - `space`: the workspace.
     pub(super) fn can_change_folder(&self, machine: &str, space: &Workspace) -> bool {
         !space.implicit
-            && self
-                .model
-                .machine(machine)
-                .is_some_and(|m| m.connected() && !m.is_rex())
+            && self.model.machine(machine).is_some_and(|m| m.connected())
+            && identity::parse_machine_key(machine)
+                .is_some_and(|id| self.exec_handle(&id).is_some())
     }
 
     /// The note under the folder of a workspace that has its own folder: where the core's one is.
@@ -347,10 +346,9 @@ impl DogrApp {
             done(self, Ok(expanded), window, cx);
             return;
         }
-        let (Some(connection), Some(asked)) = (
-            self.connection.clone(),
-            identity::parse_machine_key(machine),
-        ) else {
+        let Some((handle, asked)) = identity::parse_machine_key(machine)
+            .and_then(|asked| self.exec_handle(&asked).map(|handle| (handle, asked)))
+        else {
             done(self, Err(()), window, cx);
             return;
         };
@@ -358,7 +356,7 @@ impl DogrApp {
         cx.spawn_in(window, async move |this, cx| {
             let home = cx
                 .background_executor()
-                .spawn(async move { dogr_hc::folder::home_of(&connection, &asked) })
+                .spawn(async move { dogr_hc::folder::home_of(handle.as_ref(), &asked) })
                 .await;
             let _ = this.update_in(cx, |app, window, cx| match home {
                 Ok(home) => {
@@ -433,10 +431,9 @@ impl DogrApp {
         let InfoPop::Space { machine, .. } = pop else {
             return;
         };
-        let (Some(connection), Some(on)) = (
-            self.connection.clone(),
-            identity::parse_machine_key(machine),
-        ) else {
+        let Some((handle, on)) = identity::parse_machine_key(machine)
+            .and_then(|on| self.exec_handle(&on).map(|handle| (handle, on)))
+        else {
             self.set_folder_problem(Some(Problem::Folder(Refused::Unchecked)), cx);
             return;
         };
@@ -450,7 +447,7 @@ impl DogrApp {
             let asked = folder.clone();
             let found = cx
                 .background_executor()
-                .spawn(async move { dogr_hc::folder::is_directory(&connection, &on, &asked) })
+                .spawn(async move { dogr_hc::folder::is_directory(handle.as_ref(), &on, &asked) })
                 .await;
             let _ = this.update_in(cx, |app, window, cx| {
                 // The page was left while the machine answered: nothing is kept, nothing is shown.

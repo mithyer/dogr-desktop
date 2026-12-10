@@ -205,13 +205,13 @@ impl DogrApp {
     /// - `cx`: the view context.
     // TEST:workspaces[git_line_hides_what_the_title_says]
     pub(super) fn refresh_git(&mut self, cx: &mut Context<Self>) {
-        let Some(connection) = self.connection.clone() else {
-            return;
-        };
         let now = Instant::now();
         for machine in &self.model.world.machines {
-            // A Rex server runs no commands for us: it has no folders to ask git about.
-            if !machine.connected() || machine.is_rex() {
+            // A backend that runs no program for us (a Rex server) has no folders to ask git about.
+            let Some(handle) = self.exec_handle(&machine.id) else {
+                continue;
+            };
+            if !machine.connected() {
                 continue;
             }
             let key = machine_key(machine).to_owned();
@@ -222,13 +222,12 @@ impl DogrApp {
             if due.is_empty() || !self.git.begin(&key) {
                 continue;
             }
-            let connection = connection.clone();
             let on = machine.id.clone();
             cx.spawn(async move |this, cx| {
                 let asked = due.clone();
                 let found = cx
                     .background_executor()
-                    .spawn(async move { git::fetch(&connection, &on, &due).ok() })
+                    .spawn(async move { git::fetch(handle.as_ref(), &on, &due).ok() })
                     .await;
                 let _ = this.update(cx, |app, cx| {
                     app.git.finish(&key, &asked, found, Instant::now());

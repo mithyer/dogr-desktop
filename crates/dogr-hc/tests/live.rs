@@ -21,7 +21,8 @@ use dogr_hc::machines::{AddRequest, add_machine, remove_machine};
 use dogr_hc::scratch::IsolatedSession;
 use dogr_hc::worktree::Source;
 use dogr_hc::{agents, worktree};
-use dogr_shell::herdr::Connection;
+use dogr_shell::herdr::{Connection, HerdrLive};
+use dogr_shell::live::Route;
 use dogr_shell::{
     AckMode, AttachMode, AttachOptions, Attachment, CallOptions, Capability, DisplayFacts,
     Documents, ErrorKind, Input, LinkState, MachineAdmin, Origin, PaneId, RunOptions,
@@ -138,6 +139,21 @@ fn host_of(connection: &Connection) -> ScopedMachineId {
         .find(|m| m.origin == Origin::Host)
         .expect("the core lists its own machine")
         .id
+}
+
+/// The library handle of a connection, the way the window makes it (`dogr_app::backend::core_handle`): the git, agent,
+/// folder and work tree calls ask a machine through it.
+///
+/// # Parameters
+/// - `connection`: the open connection.
+/// - `host`: the machine the core runs on.
+fn handle_of(connection: &Connection, host: &ScopedMachineId) -> HerdrLive {
+    HerdrLive::with_host(
+        connection.clone(),
+        link::connection_id(),
+        host.clone(),
+        Route::UNIX_SOCKET,
+    )
 }
 
 /// How many terminals a machine shows in its spaces (terminals in no space are not counted).
@@ -766,6 +782,7 @@ fn git_facts_come_from_the_machine_that_owns_the_folders() {
     );
     let connection = link::connect(&scratch.launch()).expect("connect to the scratch core");
     let host = host_of(&connection);
+    let handle = handle_of(&connection, &host);
     let other = format!("other-{}", std::process::id());
     let request = AddRequest {
         name: "loop".into(),
@@ -806,7 +823,7 @@ fn git_facts_come_from_the_machine_that_owns_the_folders() {
         .collect();
     // The same answer from this computer and from the added machine.
     for machine in [&host, &looped] {
-        let facts = fetch(&connection, machine, &folders)
+        let facts = fetch(&handle, machine, &folders)
             .unwrap_or_else(|e| panic!("git facts on {machine:?}: {e:#}"));
         assert_eq!(facts.len(), 2, "{machine:?}: the plain folder has no facts");
         let main = facts.iter().find(|f| f.folder == folders[0]).unwrap();
@@ -819,12 +836,12 @@ fn git_facts_come_from_the_machine_that_owns_the_folders() {
         assert!(linked.same_repository(main));
         assert_eq!(linked.repository_name(), "app");
     }
-    let trees = list_worktrees(&connection, &looped, &folders[1]).expect("worktree list");
+    let trees = list_worktrees(&handle, &looped, &folders[1]).expect("worktree list");
     assert_eq!(trees.len(), 2);
     assert_eq!(trees[0].branch.as_deref(), Some("main"));
     assert_eq!(trees[1].branch.as_deref(), Some("fix/login"));
     assert!(
-        list_worktrees(&connection, &host, &folders[2]).is_err(),
+        list_worktrees(&handle, &host, &folders[2]).is_err(),
         "not a repository"
     );
     // An unknown machine answers with a kind that is not a result.
@@ -832,7 +849,7 @@ fn git_facts_come_from_the_machine_that_owns_the_folders() {
         link::connection_id(),
         dogr_shell::MachineId::new("no-such-machine"),
     );
-    let unknown = fetch(&connection, &nowhere, &folders).expect_err("no such machine");
+    let unknown = fetch(&handle, &nowhere, &folders).expect_err("no such machine");
     assert_eq!(
         unknown.downcast_ref::<dogr_shell::Error>().map(|e| e.kind),
         Some(ErrorKind::NotFound)
@@ -863,6 +880,7 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
     );
     let connection = link::connect(&scratch.launch()).expect("connect to the scratch core");
     let host = host_of(&connection);
+    let handle = handle_of(&connection, &host);
     let other = format!("other-{}", std::process::id());
     let request = AddRequest {
         name: "loop".into(),
@@ -889,7 +907,7 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
     let parent_text = parent.to_str().unwrap();
     for (machine, branch) in [(&host, "feat/here"), (&looped, "feat/there")] {
         let folder = worktree::add(
-            &connection,
+            &handle,
             machine,
             top,
             branch,
@@ -900,7 +918,7 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
         .unwrap_or_else(|e| panic!("{machine:?}: {e:?}"));
         let expected = parent.join(worktree::slug(branch));
         assert_eq!(folder, expected.to_str().unwrap());
-        let trees = list_worktrees(&connection, machine, top).expect("worktree list");
+        let trees = list_worktrees(&handle, machine, top).expect("worktree list");
         assert!(
             trees
                 .iter()
@@ -910,7 +928,7 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
         // The same request again: the folder is there and git lists it with this branch, so it counts as done.
         assert_eq!(
             worktree::add(
-                &connection,
+                &handle,
                 machine,
                 top,
                 branch,
@@ -924,7 +942,7 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
     }
     // A parent that is missing is refused before git runs.
     match worktree::add(
-        &connection,
+        &handle,
         &host,
         top,
         "feat/here",
@@ -939,7 +957,7 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
     for (machine, branch) in [(&host, "feat/made-here"), (&looped, "feat/made-there")] {
         let made = parent.join(format!("made-{}", worktree::slug(branch)));
         let folder = worktree::add(
-            &connection,
+            &handle,
             machine,
             top,
             branch,
@@ -955,7 +973,7 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
     run_git(&base, &app, &["branch", "taken"]);
     assert_eq!(
         worktree::add(
-            &connection,
+            &handle,
             &host,
             top,
             "taken",
@@ -966,7 +984,7 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
         Err(worktree::AddError::BranchExists)
     );
     match worktree::add(
-        &connection,
+        &handle,
         &host,
         top,
         "taken",
@@ -979,7 +997,7 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
     }
     assert_eq!(
         worktree::add(
-            &connection,
+            &handle,
             &host,
             top,
             "no-such",
@@ -990,11 +1008,11 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
         Err(worktree::AddError::BranchMissing)
     );
     // The list the page reads to tell the person before the button is pressed.
-    let branches = dogr_hc::git::list_branches(&connection, &host, top).expect("branch list");
+    let branches = dogr_hc::git::list_branches(&handle, &host, top).expect("branch list");
     assert!(branches.iter().any(|b| b == "taken"), "{branches:?}");
     assert_eq!(
         worktree::add(
-            &connection,
+            &handle,
             &host,
             plain.to_str().unwrap(),
             "x",
@@ -1006,7 +1024,7 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
     );
     // The agent check works through the machine's own shell on both machines (what is installed does not matter).
     for machine in [&host, &looped] {
-        agents::probe(&connection, machine)
+        agents::probe(&handle, machine)
             .unwrap_or_else(|e| panic!("agent check on {machine:?}: {e:#}"));
     }
     // The folder check of the page that changes a workspace's folder answers on both machines: a folder is one, a file
@@ -1014,16 +1032,15 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
     let file = base.join("a-file");
     std::fs::write(&file, b"x").unwrap();
     for machine in [&host, &looped] {
-        let asked = |path: &Path| {
-            dogr_hc::folder::is_directory(&connection, machine, path.to_str().unwrap())
-        };
+        let asked =
+            |path: &Path| dogr_hc::folder::is_directory(&handle, machine, path.to_str().unwrap());
         assert!(asked(&app).unwrap(), "{machine:?}: a folder");
         assert!(!asked(&file).unwrap(), "{machine:?}: a file is no folder");
         assert!(
             !asked(&base.join("missing")).unwrap(),
             "{machine:?}: a missing path"
         );
-        assert!(dogr_hc::folder::is_directory(&connection, machine, "relative").is_err());
+        assert!(dogr_hc::folder::is_directory(&handle, machine, "relative").is_err());
     }
     remove_machine(&connection, &looped).expect("machine.rm");
     connection.close();

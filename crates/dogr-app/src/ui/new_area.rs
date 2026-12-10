@@ -196,16 +196,13 @@ impl DogrApp {
     /// - `machine`: the machine's key (see [`machine_key`]).
     /// - `cx`: the view context.
     fn ensure_agents(&mut self, machine: &str, cx: &mut Context<Self>) {
-        let Some(connection) = self.connection.clone() else {
-            return;
-        };
         let Some(asked) = identity::parse_machine_key(machine) else {
             return;
         };
-        // A Rex server cannot run the check, and its menu does not offer agents.
-        if crate::rex_hosts::is_rex(&asked) {
+        // A backend that cannot run a program (a Rex server) cannot run the check, and its menu does not offer agents.
+        let Some(handle) = self.exec_handle(&asked) else {
             return;
-        }
+        };
         if !self.agents.begin(machine, Instant::now()) {
             return;
         }
@@ -213,7 +210,7 @@ impl DogrApp {
         cx.spawn(async move |this, cx| {
             let found = cx
                 .background_executor()
-                .spawn(async move { agents::probe(&connection, &asked).ok() })
+                .spawn(async move { agents::probe(handle.as_ref(), &asked).ok() })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.agents.finish(&machine, found, Instant::now());
@@ -502,10 +499,13 @@ impl DogrApp {
         page: MenuPage,
         cx: &mut Context<Self>,
     ) {
-        let (Some(connection), Gate::Ready { top, .. }) = (self.connection.clone(), gate) else {
+        let Gate::Ready { top, .. } = gate else {
             return;
         };
         let Some(asked) = identity::parse_machine_key(machine) else {
+            return;
+        };
+        let Some(handle) = self.exec_handle(&asked) else {
             return;
         };
         let (machine, space, top) = (machine.to_owned(), space.to_owned(), top.clone());
@@ -514,9 +514,9 @@ impl DogrApp {
             let (listed, branches) = cx
                 .background_executor()
                 .spawn(async move {
-                    let listed = git::list_worktrees(&connection, &asked, &folder).ok();
+                    let listed = git::list_worktrees(handle.as_ref(), &asked, &folder).ok();
                     let branches = (page == MenuPage::Create)
-                        .then(|| git::list_branches(&connection, &asked, &folder).ok())
+                        .then(|| git::list_branches(handle.as_ref(), &asked, &folder).ok())
                         .flatten();
                     (listed, branches)
                 })
@@ -775,12 +775,13 @@ impl DogrApp {
         let Some((machine, space, MenuPage::Create)) = self.menu_state() else {
             return;
         };
-        let (Some(connection), Gate::Ready { top, branch: head }) =
-            (self.connection.clone(), self.gate_of(&machine, &space))
-        else {
+        let Gate::Ready { top, branch: head } = self.gate_of(&machine, &space) else {
             return;
         };
         let Some(asked) = identity::parse_machine_key(&machine) else {
+            return;
+        };
+        let Some(handle) = self.exec_handle(&asked) else {
             return;
         };
         let Some(form) = &self.new_form else {
@@ -844,7 +845,7 @@ impl DogrApp {
                     } else {
                         Source::New(&base)
                     };
-                    worktree::add(&connection, &asked, &top, &branch, from, &parent, make_parent)
+                    worktree::add(handle.as_ref(), &asked, &top, &branch, from, &parent, make_parent)
                 })
                 .await;
             let _ = this.update(cx, |app, cx| match result {

@@ -13,7 +13,7 @@ use crate::exec::{ExecResult, exec};
 use crate::git::{CALL_LIMIT, askable};
 use anyhow::{Result, bail};
 use dogr_shell::ScopedMachineId;
-use dogr_shell::herdr::Connection;
+use dogr_shell::commands::Terminals;
 
 /// The program and arguments that tell whether a folder exists (`test -d`; run as given, no shell, so the folder can
 /// never be taken for a command).
@@ -48,14 +48,14 @@ pub fn read_check(result: &ExecResult) -> Result<bool> {
 /// Whether a folder exists on a machine.
 ///
 /// # Parameters
-/// - `connection`: the connection to herdr-core.
+/// - `terminals`: the handle of the machine's connection.
 /// - `machine`: the machine that owns the folder.
 /// - `folder`: the folder, which must be [`askable`] (absolute, no line break).
 ///
 /// # Returns
 /// Whether it is a folder there, or an error when the call failed (the machine does not answer, the time ran out).
 pub fn is_directory(
-    connection: &Connection,
+    terminals: &dyn Terminals,
     machine: &ScopedMachineId,
     folder: &str,
 ) -> Result<bool> {
@@ -63,7 +63,7 @@ pub fn is_directory(
         bail!("folder: the folder cannot be checked");
     }
     read_check(&exec(
-        connection,
+        terminals,
         machine,
         &check_argv(folder),
         None,
@@ -95,8 +95,7 @@ pub fn read_home(result: &ExecResult) -> Result<String> {
     if !result.success() {
         bail!("folder: the home folder could not be read");
     }
-    let text = String::from_utf8_lossy(&result.stdout);
-    let home = text.trim();
+    let home = result.stdout.trim();
     if !askable(home) {
         bail!("folder: the machine's home is not a plain absolute path");
     }
@@ -109,13 +108,13 @@ pub fn read_home(result: &ExecResult) -> Result<String> {
 /// The home folder of a machine.
 ///
 /// # Parameters
-/// - `connection`: the connection to herdr-core.
+/// - `terminals`: the handle of the machine's connection.
 /// - `machine`: the machine to ask.
 ///
 /// # Returns
 /// Its home folder, or an error when the machine did not answer.
-pub fn home_of(connection: &Connection, machine: &ScopedMachineId) -> Result<String> {
-    read_home(&exec(connection, machine, &home_argv(), None, CALL_LIMIT)?)
+pub fn home_of(terminals: &dyn Terminals, machine: &ScopedMachineId) -> Result<String> {
+    read_home(&exec(terminals, machine, &home_argv(), None, CALL_LIMIT)?)
 }
 
 /// Whether a typed folder starts at the home folder: `~` alone, or `~/` and more. (`~name` is another user's home and
@@ -191,7 +190,7 @@ mod tests {
         assert!(home_argv()[2].contains("$HOME"));
         let said = |text: &str| ExecResult {
             code: Some(0),
-            stdout: text.as_bytes().to_vec(),
+            stdout: text.to_owned(),
             ..ExecResult::default()
         };
         assert_eq!(read_home(&said("/Users/ray")).unwrap(), "/Users/ray");
@@ -204,7 +203,7 @@ mod tests {
     fn a_home_that_is_not_a_plain_path_is_refused() {
         let said = |code: Option<i32>, text: &str, timed_out: bool| ExecResult {
             code,
-            stdout: text.as_bytes().to_vec(),
+            stdout: text.to_owned(),
             timed_out,
             ..ExecResult::default()
         };

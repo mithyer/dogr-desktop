@@ -10,7 +10,7 @@
 use crate::exec::{ExecResult, exec};
 use anyhow::{Result, bail};
 use dogr_shell::ScopedMachineId;
-use dogr_shell::herdr::Connection;
+use dogr_shell::commands::Terminals;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -209,7 +209,7 @@ pub fn script_argv(folders: &[String]) -> Vec<String> {
 /// Reads the git facts of some folders of one machine, in one call.
 ///
 /// # Parameters
-/// - `connection`: the connection to herdr-core.
+/// - `terminals`: the handle of the machine's connection.
 /// - `machine`: the machine that owns the folders.
 /// - `folders`: the folders to ask about; those that are not [`askable`] are left out.
 ///
@@ -217,7 +217,7 @@ pub fn script_argv(folders: &[String]) -> Vec<String> {
 /// The facts of the folders that are work trees of a repository; a folder that is not one simply has no entry. An
 /// error means the whole call failed (unreachable machine, no `sh`, time ran out); the caller shows no git line then.
 pub fn fetch(
-    connection: &Connection,
+    terminals: &dyn Terminals,
     machine: &ScopedMachineId,
     folders: &[String],
 ) -> Result<Vec<GitFacts>> {
@@ -225,13 +225,7 @@ pub fn fetch(
     if folders.is_empty() {
         return Ok(Vec::new());
     }
-    let result = exec(
-        connection,
-        machine,
-        &script_argv(&folders),
-        None,
-        CALL_LIMIT,
-    )?;
+    let result = exec(terminals, machine, &script_argv(&folders), None, CALL_LIMIT)?;
     facts_of(&result)
 }
 
@@ -247,7 +241,7 @@ pub fn facts_of(result: &ExecResult) -> Result<Vec<GitFacts>> {
     if result.code != Some(0) {
         bail!("git facts: the script ended with {:?}", result.code);
     }
-    Ok(parse_facts(&result.stdout_text()))
+    Ok(parse_facts(&result.stdout))
 }
 
 /// One linked or main work tree of a repository, from `git worktree list --porcelain`.
@@ -311,14 +305,14 @@ pub fn parse_worktrees(output: &str) -> Vec<Worktree> {
 /// Lists the work trees of the repository that holds a folder.
 ///
 /// # Parameters
-/// - `connection`: the connection to herdr-core.
+/// - `terminals`: the handle of the machine's connection.
 /// - `machine`: the machine that owns the folder.
 /// - `folder`: a folder inside the repository (an [`askable`] one).
 ///
 /// # Returns
 /// The work trees, or an error when the call failed or the folder is not in a repository.
 pub fn list_worktrees(
-    connection: &Connection,
+    terminals: &dyn Terminals,
     machine: &ScopedMachineId,
     folder: &str,
 ) -> Result<Vec<Worktree>> {
@@ -329,11 +323,11 @@ pub fn list_worktrees(
         .iter()
         .map(|s| (*s).to_owned())
         .collect();
-    let result = exec(connection, machine, &argv, Some(folder), CALL_LIMIT)?;
+    let result = exec(terminals, machine, &argv, Some(folder), CALL_LIMIT)?;
     if !result.success() {
         bail!("worktrees: git ended with {:?}", result.code);
     }
-    Ok(parse_worktrees(&result.stdout_text()))
+    Ok(parse_worktrees(&result.stdout))
 }
 
 /// Reads the output of `git for-each-ref --format=%(refname:lstrip=2) refs/heads`: one branch name a line.
@@ -356,14 +350,14 @@ pub fn parse_branches(output: &str) -> Vec<String> {
 /// Lists the local branches of the repository that holds a folder.
 ///
 /// # Parameters
-/// - `connection`: the connection to herdr-core.
+/// - `terminals`: the handle of the machine's connection.
 /// - `machine`: the machine that owns the folder.
 /// - `folder`: a folder inside the repository (an [`askable`] one).
 ///
 /// # Returns
 /// The branch names, or an error when the call failed or the folder is not in a repository.
 pub fn list_branches(
-    connection: &Connection,
+    terminals: &dyn Terminals,
     machine: &ScopedMachineId,
     folder: &str,
 ) -> Result<Vec<String>> {
@@ -379,11 +373,11 @@ pub fn list_branches(
     .iter()
     .map(|s| (*s).to_owned())
     .collect();
-    let result = exec(connection, machine, &argv, Some(folder), CALL_LIMIT)?;
+    let result = exec(terminals, machine, &argv, Some(folder), CALL_LIMIT)?;
     if !result.success() {
         bail!("branches: git ended with {:?}", result.code);
     }
-    Ok(parse_branches(&result.stdout_text()))
+    Ok(parse_branches(&result.stdout))
 }
 
 /// What is remembered about one folder of one machine.
@@ -630,7 +624,7 @@ mod tests {
     fn a_timeout_and_a_failed_script_are_errors() {
         let ok = ExecResult {
             code: Some(0),
-            stdout: b"".to_vec(),
+            stdout: String::new(),
             ..Default::default()
         };
         assert!(facts_of(&ok).unwrap().is_empty());
