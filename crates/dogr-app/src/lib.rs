@@ -7,6 +7,7 @@ pub mod add_panel;
 pub mod agent_dots;
 pub mod app_install;
 pub mod app_update;
+pub mod backend;
 pub mod choice;
 pub mod commands;
 pub mod core_io;

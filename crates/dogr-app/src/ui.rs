@@ -16,6 +16,7 @@
 // TEST:model::tests, session::tests, add_panel::tests (the logic here is thin; the behaviour was checked live)
 use crate::add_panel::{AddEvent, AddPanel};
 use crate::agent_dots::{self, DotPlan, Level, MAX_ROWS};
+use crate::backend;
 use crate::choice::ChoiceMemory;
 use crate::core_io::{self, CoreIo};
 use crate::i18n::{t, tf};
@@ -275,6 +276,9 @@ pub struct DogrApp {
     corner_pointer: Option<(f32, f32)>,
     /// The connection to the core, if it started.
     connection: Option<Connection>,
+    /// The open connections as library handles, by connection id: the core's from the start, and each Rex server's while it
+    /// is linked (`ui/rex_area.rs`). The one way to find what to ask about a machine or a pane (`crate::backend`).
+    handles: backend::Handles,
     /// The feed of the core; dropping it stops the follow-up. [`Feed::refresh`] reads everything again.
     feed: Option<Feed>,
     /// The layout documents of the core's machines as of the last feed update (`ui/layout_sync_area.rs`).
@@ -665,6 +669,7 @@ impl DogrApp {
             folded: startup.settings.folded,
             corner_pointer: None,
             connection: None,
+            handles: backend::Handles::new(),
             feed: None,
             documents: no_documents(),
             core_world: empty_world(),
@@ -780,6 +785,9 @@ impl DogrApp {
                 // The pane that was chosen when the window was closed comes back (when it is there already).
                 app.settle_choice(cx);
                 app.connection = Some(backend.connection);
+                // The core's handle: what a pane of the core is asked through, the same way as a Rex server's.
+                app.handles
+                    .insert(dogr_hc::link::connection_id(), backend.handle);
                 app.scratch = backend.scratch;
                 app.core_versions = backend.versions;
                 // A core that is older than the app expects and could not be updated by itself: say so where the person

@@ -17,9 +17,10 @@ use dogr_hc::feed::{Feed, SPACE_LABEL, TAB_LABEL};
 use dogr_hc::scratch::IsolatedSession;
 use dogr_hc::update::{self, Reply};
 use dogr_hc::{Launch, link};
-use dogr_shell::herdr::{Connection, DocumentSnapshot};
+use dogr_shell::herdr::{Connection, DocumentSnapshot, HerdrLive};
 use dogr_shell::{RunOptions, ScopedMachineId, Size, World};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -50,6 +51,9 @@ pub fn start_grid(core: Option<(u16, u16)>) -> (u16, u16) {
 pub struct Backend {
     /// The connection; terminals, machines and layouts are asked through it.
     pub connection: Connection,
+    /// The same connection as the library's handle (`crate::backend::Handle`): what the window asks about a pane of the core,
+    /// the same way as about a pane of a Rex server.
+    pub handle: Arc<HerdrLive>,
     /// The running follow-up of the core; dropping it stops the follow-up.
     pub feed: Feed,
     /// The first world, so the window can choose a pane before its first frame.
@@ -268,8 +272,11 @@ fn connect(launch: &Launch, scratch: bool) -> Result<Backend, String> {
     // number, so a late world of the old feed can be told and dropped.
     let (feed, first, documents) =
         Feed::start(&connection, 1).map_err(|e| format!("watch: {}", e.message))?;
+    // The handle names the machine the core runs on, which only the first world tells.
+    let handle = crate::backend::core_handle(&connection, &first)?;
     Ok(Backend {
         connection,
+        handle,
         feed,
         first,
         documents,

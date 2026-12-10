@@ -13,6 +13,7 @@ use super::*;
 use crate::rex_hosts::{self, RexHost, Seen};
 use crate::rex_link::{self, Attempt, LinkEvent, Linked};
 use crate::rex_world::{self, Slot};
+use dogr_shell::BackendKind;
 use dogr_shell::live::Terminal;
 use dogr_shell::rex::RexLive;
 use std::time::Duration;
@@ -108,6 +109,7 @@ impl DogrApp {
         let attempt = self.rex.next_attempt;
         self.rex.next_attempt += 1;
         // The terminals attached through the old connection end with it; they are attached again through the new one.
+        self.handles.remove(&rex_hosts::connection_of(id));
         self.forget_rex_terminals(id);
         let running = rex_link::start(host, attempt, self.rex.sender.clone());
         // Replacing the link drops the old attempt and the old timer: its connection closes and its events go stale.
@@ -160,9 +162,13 @@ impl DogrApp {
                         link.slot =
                             Slot::Other(tf("desktop.rex.otherServer", &[&name]).to_string());
                     }
+                    self.handles.remove(&rex_hosts::connection_of(&host));
                     self.forget_rex_terminals(&host);
                 } else if let Some(link) = self.rex.links.get_mut(&host) {
                     link.slot = Slot::Live(world);
+                    // The server's handle joins the core's: from now on its panes are asked the same way.
+                    self.handles
+                        .insert(rex_hosts::connection_of(&host), linked.live.clone());
                     link.linked = Some(linked);
                 }
             }
@@ -177,6 +183,7 @@ impl DogrApp {
                     link.linked = None;
                     link.slot = Slot::Failed(why);
                 }
+                self.handles.remove(&rex_hosts::connection_of(&host));
                 self.forget_rex_terminals(&host);
                 self.retry_rex_later(&host, attempt, cx);
             }
@@ -277,23 +284,9 @@ impl DogrApp {
     pub(super) fn rex_terminal(&self, pane: &PaneId) -> Option<(Arc<RexLive>, Terminal)> {
         let host = rex_hosts::host_of(&pane.0.machine)?;
         let linked = self.rex.links.get(host)?.linked.as_ref()?;
-        let machine = self
-            .model
-            .world
-            .machines
-            .iter()
-            .find(|m| m.id == pane.0.machine)?;
-        let workspace = machine
-            .workspaces
-            .iter()
-            .find(|w| w.tabs.iter().any(|t| t.panes.iter().any(|p| p.id == *pane)))?;
-        Some((
-            linked.live.clone(),
-            Terminal::Rex {
-                session: workspace.id.0.native.clone(),
-                block: pane.0.native.clone(),
-            },
-        ))
+        // The address is made in one place for every backend (`crate::backend::terminal_of`).
+        let terminal = backend::terminal_of(BackendKind::Rex, &self.model.world, pane)?;
+        Some((linked.live.clone(), terminal))
     }
 
     /// Attaches a pane of a Rex server (the job `ensure_attached` does for the core's panes, through the server's own
@@ -395,6 +388,7 @@ impl DogrApp {
         let Some(host) = rex_hosts::host_of(machine).map(str::to_owned) else {
             return false;
         };
+        self.handles.remove(&rex_hosts::connection_of(&host));
         self.forget_rex_terminals(&host);
         // Dropping the link ends the attempt: the connection closes (and the `ssh` under it) and its events go stale.
         self.rex.links.remove(&host);

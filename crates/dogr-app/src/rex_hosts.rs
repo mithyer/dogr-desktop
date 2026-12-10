@@ -124,8 +124,21 @@ impl RexHost {
     /// `rex-<id>`: not equal to the id of the herdr-core connection, and the same for as long as the record lives.
     // TEST:rex_hosts::tests[the_connection_id_follows_the_record_and_not_the_address]
     pub fn connection_id(&self) -> ConnectionId {
-        ConnectionId::new(format!("{CONNECTION_PREFIX}{}", self.id))
+        connection_of(&self.id)
     }
+}
+
+/// The connection id of a server, from the id of its record (what `RexHost::connection_id` says, for a caller that only
+/// holds the id).
+///
+/// # Parameters
+/// - `host`: the record's id ([`RexHost::id`]).
+///
+/// # Returns
+/// `rex-<host>`; [`host_of`] is its inverse.
+// TEST:rex_hosts::tests[the_connection_id_follows_the_record_and_not_the_address]
+pub fn connection_of(host: &str) -> ConnectionId {
+    ConnectionId::new(format!("{CONNECTION_PREFIX}{host}"))
 }
 
 /// Checks the text a person typed for an endpoint.
@@ -440,6 +453,8 @@ mod tests {
         assert_eq!(one.connection_id(), before, "the key must survive an edit");
         assert_eq!(before.as_str(), "rex-abc");
         assert_ne!(before.as_str(), dogr_hc::link::CONNECTION);
+        // The id of a connection and the id of its record name each other.
+        assert_eq!(connection_of("abc"), before);
     }
 
     #[test]
