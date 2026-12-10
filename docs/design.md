@@ -100,8 +100,8 @@ As of 2026-12-08 the library has the herdr-core adapter (connection, attachment,
 own format, lint and test commands (130 tests against a scripted fake core, plus 7 `#[ignore]` live tests in
 `dogr-shell/tests/herdr_live.rs` against an isolated herdr-core 0.1.23: hello, first world, run, typing, resize, detach,
 kill, documents, exec, labels, file put, a 12 MB flood in explicit-acknowledgment mode, a stopped core, and a machine
-added through `sh -c`; none found a library bug). The desktop lists it as the path dependency `dogr-shell` (only the
-`herdr` feature) in `[workspace.dependencies]`; the root `Cargo.toml` has `exclude = ["dogr-shell"]` because the library
+added through `sh -c`; none found a library bug). The desktop lists it as the path dependency `dogr-shell` (with the
+`herdr` and `rex` features, no default features) in `[workspace.dependencies]`; the root `Cargo.toml` has `exclude = ["dogr-shell"]` because the library
 has a Cargo workspace of its own and Cargo otherwise stops with "multiple workspace roots found". The
 window itself runs on the library since 2026-12-08 (milestone M2e, below; the plan and its handover are in
 `docs/dogr-shell-integration.md`). An earlier, unfinished checkpoint of this work

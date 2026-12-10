@@ -44,7 +44,7 @@ crates/dogr-hc/                   # what the window needs of herdr-core beside t
 crates/dogr-remote/               # adding machines, installing hc, the SSH flow (system `ssh`)
 crates/dogr-platform/             # one small module per OS difference (settings folder, process start, the PATH of a window app, whether the mouse button is held, whether a process id is still running (process.rs), the minute of the day on the wall clock (clock.rs); later secrets, keep awake, links)
 crates/dogr-kit/                  # RESERVED for the chat view (Collie data layer in QuickJS); nothing may depend on it yet
-dogr-shell/                       # Public Rust library submodule for terminal backends (own Cargo workspace, `herdr` feature only); the window runs on its types directly (`World`, `Machine`, `Workspace`, `Tab`, `Pane`, `Connection`, `Attachment`), with no facade
+dogr-shell/                       # Public Rust library submodule for terminal backends (own Cargo workspace; the desktop builds it with the `herdr` and `rex` features and no default features); the window runs on its types directly (`World`, `Machine`, `Workspace`, `Tab`, `Pane`, `Connection`, `Attachment`), with no facade
 resources/                        # reviewed snapshots of the shared string table, themes, and macOS icon; parity fixtures live in crates/dogr-theme/tests/fixtures/
 NOTICE                            # attribution for code copied from herdr-app and others
 ```
@@ -57,7 +57,7 @@ The reserved Collie JS core and pane page are not built or committed here.
 
 `dogr-shell/` is the public, Apache-2.0-licensed `mithyer/dogr-shell` repository. Develop and commit library changes
 inside it, following its own `AGENTS.md`, then update the Git pointer here when needed. It has its own Cargo build
-and is not a member of this workspace. The desktop depends on it as a path dependency (only the `herdr` feature) and uses its types
+and is not a member of this workspace. The desktop depends on it as a path dependency (the `herdr` and `rex` features, see `Cargo.toml`) and uses its types
 directly. Keep private desktop code and fixtures out of the public repository.
 
 ## Rules
