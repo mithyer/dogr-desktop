@@ -155,7 +155,9 @@ fn reminder_for(terminals: &dyn Terminals) -> Reminder {
 | Never refuse a backend because of the relation | The library's own rule (`src/tested.rs` header, D50). Whether it can be used is decided by the handshake: protocol generation or revision and the method list |
 | The text is a localisation key with the two versions as arguments | Rule 5 of `AGENTS.md` |
 
-### 6.3 What to do with the three files (decision for the owner)
+### 6.3 What to do with the three files (decided: option A, owner, 2026-12-10)
+
+**Decision:** option A. The recommended core version has one source, `dogr_shell::tested::TESTED`; `distribution/core-recommended` is deleted in phase 7. Options B and C stay below as the record of what was weighed.
 
 | Option | What changes | Advantages | Disadvantages |
 |---|---|---|---|
@@ -248,7 +250,7 @@ library is a path dependency, so moving back to an earlier library commit is a p
 
 | Question | Options | Recommendation |
 |---|---|---|
-| Where the recommended core version lives | A (one source in the library), B (keep the file plus a test), C | **A**, see section 6.3 |
+| Where the recommended core version lives | A (one source in the library), B (keep the file plus a test), C | **Decided: A** (owner, 2026-12-10), see section 6.3 |
 | Should the machine rename also change the name stored by the backend | Yes (both backends support `machine_rename`), or keep Dogr's local alias only | Keep the alias; add the shared name as a separate change after phase 6, because a shared name is seen by every client of that backend |
 | Should a Rex server older than the tested one raise a reminder | Yes (no button), or only herdr-core | Yes: it costs nothing and the text tells where to update |
 | Does the window keep `Feed` for documents | Depends on the check in phase 1 | Decide at the end of phase 1 |
