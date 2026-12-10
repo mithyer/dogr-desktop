@@ -46,8 +46,8 @@ use dogr_hc::git::GitBook;
 use dogr_hc::machines::{connect_machine, remove_machine};
 use dogr_shell::herdr::{Connection, DocumentSnapshot};
 use dogr_shell::{
-    AttachmentHandle, CallOptions, LinkState, Machine, Origin, Pane, PaneId, ScopedMachineId,
-    StreamItem, TerminalAdmin, World,
+    AttachmentHandle, CallOptions, LinkState, Machine, Origin, Pane, ScopedMachineId, StreamItem,
+    TerminalAdmin, World,
 };
 use dogr_term::fonts;
 use dogr_term::paint::GridFont;

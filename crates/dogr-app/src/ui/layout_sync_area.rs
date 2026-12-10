@@ -13,18 +13,18 @@ impl DogrApp {
     /// - `cx`: the window context that schedules background work and receives its completion.
     pub(super) fn flush_shared_layout(&mut self, cx: &mut Context<Self>) {
         self.flush_store();
-        let Some(connection) = self.connection.clone() else {
-            return;
-        };
         for job in self.store.layout_jobs() {
+            // The connection that owns the document answers the write; none open, nothing is written (the outbox stays).
+            let Some(handle) = self.handles.of_machine(&job.owner) else {
+                continue;
+            };
             // One write per owning machine at a time; the machine's key names it.
             let owner_key = identity::machine_key(&job.owner);
             if !self.layout_writes.insert(owner_key.clone()) {
                 continue;
             }
             let background = job.clone();
-            let connection = connection.clone();
-            let work = cx.background_spawn(async move { background.save(&connection) });
+            let work = cx.background_spawn(async move { background.save(handle.as_ref()) });
             cx.spawn(async move |this, cx| {
                 let result = work.await;
                 let _ = this.update(cx, |app, cx| {

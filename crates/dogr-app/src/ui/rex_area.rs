@@ -13,9 +13,6 @@ use super::*;
 use crate::rex_hosts::{self, RexHost, Seen};
 use crate::rex_link::{self, Attempt, LinkEvent, Linked};
 use crate::rex_world::{self, Slot};
-use dogr_shell::BackendKind;
-use dogr_shell::live::Terminal;
-use dogr_shell::rex::RexLive;
 use std::time::Duration;
 
 /// How long the window waits before it opens a lost or failed connection again.
@@ -270,37 +267,6 @@ impl DogrApp {
 }
 
 impl DogrApp {
-    /// The connection and the terminal to attach for a pane of a Rex server.
-    ///
-    /// A Rex terminal is a block of a session, and every call on it needs the session too: the session is the workspace
-    /// the pane is in (`dogr_shell::rex::mapping`: a workspace is a session, a pane is a block).
-    ///
-    /// # Parameters
-    /// - `pane`: the pane's id.
-    ///
-    /// # Returns
-    /// `None` while the server is not connected, or when the pane is in no workspace (a block no window shows).
-    // TEST:the wiring is checked against a scratch Rex server
-    pub(super) fn rex_terminal(&self, pane: &PaneId) -> Option<(Arc<RexLive>, Terminal)> {
-        let host = rex_hosts::host_of(&pane.0.machine)?;
-        let linked = self.rex.links.get(host)?.linked.as_ref()?;
-        // The address is made in one place for every backend (`crate::backend::terminal_of`).
-        let terminal = backend::terminal_of(BackendKind::Rex, &self.model.world, pane)?;
-        Some((linked.live.clone(), terminal))
-    }
-
-    /// The open connection of the server a Rex machine belongs to.
-    ///
-    /// # Parameters
-    /// - `machine`: the machine's id.
-    ///
-    /// # Returns
-    /// `None` for a machine that is not a Rex server's, or while its server is not connected.
-    pub(super) fn rex_live(&self, machine: &ScopedMachineId) -> Option<Arc<RexLive>> {
-        let host = rex_hosts::host_of(machine)?;
-        Some(self.rex.links.get(host)?.linked.as_ref()?.live.clone())
-    }
-
     /// Opens a Rex machine's connection again now: the person's retry, instead of the timer's.
     ///
     /// # Parameters

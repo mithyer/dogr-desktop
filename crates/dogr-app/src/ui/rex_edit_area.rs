@@ -1,7 +1,7 @@
 //! Editing the layout of a Rex window from the window: split, swap places, move a divider, and a new window in a session.
 //!
 //! A Rex server owns the layout. The window does not write its own tree for a Rex tab; it asks the server (the calls
-//! are in `crate::rex_io`), and the new layout comes back through the watch, where `settle_splits` copies it into the
+//! are in `crate::layout_io`), and the new layout comes back through the watch, where `settle_splits` copies it into the
 //! window's own tree ([`crate::rex_layout::tree_of`]). Between a gesture and the answer the window shows what it expects
 //! (a divider that follows the pointer, a swap seen at once); a [`Hold`] keeps the copy from putting the old layout back
 //! over that until the server agrees or the wait is over.
@@ -13,7 +13,6 @@ use crate::rex_layout::{self, Hold};
 use crate::split;
 use crate::store::{SplitDir, SplitNode};
 use dogr_shell::live::Terminal;
-use dogr_shell::rex::RexLive;
 use std::time::Instant;
 
 /// A divider of a Rex tab that the pointer is moving.
@@ -162,7 +161,10 @@ impl DogrApp {
             self.rex_forget_expected(&drag.machine, &drag.tab);
             return;
         };
-        let Some((live, session)) = self.rex_session_of(&border.before) else {
+        let (Some((handle, before)), Some((_, after))) = (
+            self.layout_terminal(&border.before),
+            self.layout_terminal(&border.after),
+        ) else {
             self.rex_forget_expected(&drag.machine, &drag.tab);
             return;
         };
@@ -171,7 +173,7 @@ impl DogrApp {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    crate::rex_io::resize_split(live.as_ref(), &session, &border, border.ratio)
+                    crate::layout_io::resize_split(handle.as_ref(), &before, &after, &border)
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
@@ -185,19 +187,19 @@ impl DogrApp {
         .detach();
     }
 
-    /// The connection and the session of a Rex pane.
+    /// The handle and the terminal of a pane whose backend arranges its terminals itself.
     ///
     /// # Parameters
     /// - `key`: the pane's key.
     ///
     /// # Returns
-    /// `None` for a pane that is not a Rex server's, or while its server is not connected.
-    fn rex_session_of(&self, key: &str) -> Option<(Arc<RexLive>, String)> {
+    /// `None` for a pane whose connection is not open, that is in no workspace, or whose backend does not answer the
+    /// layout command (the window then writes the layout itself).
+    fn layout_terminal(&self, key: &str) -> Option<(backend::Handle, Terminal)> {
         let pane = identity::parse_pane_key(key)?;
-        match self.rex_terminal(&pane)? {
-            (live, Terminal::Rex { session, .. }) => Some((live, session)),
-            _ => None,
-        }
+        self.handles
+            .terminal(&self.model.world, &pane)
+            .filter(|(handle, _)| crate::layout_io::can_edit(handle.as_ref()))
     }
 
     /// The split buttons of a Rex pane: the server starts a terminal next to the focused one and puts it in the layout.
@@ -211,7 +213,7 @@ impl DogrApp {
         let Some(pane) = identity::parse_pane_key(focus) else {
             return;
         };
-        let Some((live, Terminal::Rex { session, block })) = self.rex_terminal(&pane) else {
+        let Some((handle, anchor)) = self.layout_terminal(focus) else {
             self.set_status(t("desktop.rex.notConnected").to_string(), cx);
             return;
         };
@@ -221,7 +223,7 @@ impl DogrApp {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    crate::rex_io::split_terminal(live.as_ref(), &machine, &session, &block, dir)
+                    crate::layout_io::split_terminal(handle.as_ref(), &machine, &anchor, dir)
                 })
                 .await;
             let _ = this.update(cx, |app, cx| match result {
@@ -255,19 +257,20 @@ impl DogrApp {
         swapped: SplitNode,
         cx: &mut Context<Self>,
     ) {
-        let Some((live, session)) = self.rex_session_of(source) else {
+        let (Some((handle, first)), Some((_, second))) =
+            (self.layout_terminal(source), self.layout_terminal(target))
+        else {
             return;
         };
         self.rex_expect(machine, tab, swapped);
         let (machine, tab) = (machine.to_owned(), tab.to_owned());
-        let (source, target) = (source.to_owned(), target.to_owned());
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    crate::rex_io::swap_terminals(live.as_ref(), &session, &source, &target)
-                })
-                .await;
+            let result =
+                cx.background_executor()
+                    .spawn(async move {
+                        crate::layout_io::swap_terminals(handle.as_ref(), &first, &second)
+                    })
+                    .await;
             let _ = this.update(cx, |app, cx| {
                 if let Err(why) = result {
                     app.rex_forget_expected(&machine, &tab);
@@ -290,26 +293,26 @@ impl DogrApp {
         let Some(id) = identity::parse_machine_key(&machine) else {
             return;
         };
-        let Some(live) = self.rex_live(&id) else {
-            self.set_status(t("desktop.rex.notConnected").to_string(), cx);
-            return;
-        };
-        let Some(session) = self
+        // Any terminal of the workspace names the session the window is added to.
+        let member = self
             .model
             .machine(&machine)
             .and_then(|m| m.workspace(space))
-            .map(|w| w.id.0.native.clone())
-        else {
+            .and_then(|w| w.panes().next().map(PaneView::key));
+        let Some((handle, member)) = member.and_then(|key| self.layout_terminal(&key)) else {
+            self.set_status(t("desktop.rex.notConnected").to_string(), cx);
             return;
         };
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn({
-                    let id = id.clone();
-                    async move { crate::rex_io::new_window_terminal(live.as_ref(), &id, &session) }
-                })
-                .await;
+            let result =
+                cx.background_executor()
+                    .spawn({
+                        let id = id.clone();
+                        async move {
+                            crate::layout_io::new_window_terminal(handle.as_ref(), &id, &member)
+                        }
+                    })
+                    .await;
             let _ = this.update(cx, |app, cx| match result {
                 Ok(new) => {
                     app.pending_select = Some((machine, new));

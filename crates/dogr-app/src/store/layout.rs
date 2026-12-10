@@ -5,8 +5,9 @@ use super::{MachineData, SpaceData, Store};
 use crate::identity::machine_key;
 use crate::world_view::WorkspaceView;
 use dogr_hc::feed::DOCUMENT;
-use dogr_shell::herdr::{Connection, DocumentSnapshot};
-use dogr_shell::{CallOptions, Document, Documents, ErrorKind, ScopedMachineId, World};
+use dogr_shell::commands::Terminals;
+use dogr_shell::herdr::DocumentSnapshot;
+use dogr_shell::{CallOptions, Document, ErrorKind, ScopedMachineId, World};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
@@ -169,24 +170,26 @@ impl Job {
     /// Reads and merges a fresh document before each write; unrelated concurrent fields are preserved.
     ///
     /// # Parameters
-    /// - `connection`: the connection through which the owning core is reachable.
+    /// - `terminals`: the handle of the connection through which the owning core is reachable.
     ///
     /// # Returns
-    /// The saved or already-current document, or `None` if the outbox should stay pending.
+    /// The saved or already-current document, or `None` if the outbox should stay pending (also for a backend that keeps
+    /// no documents).
     // TEST:store::layout::tests[conflict_retries_merge_unrelated_fields]
-    pub(crate) fn save(&self, connection: &Connection) -> Option<Document> {
+    pub(crate) fn save(&self, terminals: &dyn Terminals) -> Option<Document> {
+        let on = Some(self.owner.machine.as_str());
         self.merge_save(
             || {
-                connection
-                    .get(&self.owner, DOCUMENT, CallOptions::with_timeout(TIMEOUT))
+                terminals
+                    .document(on, DOCUMENT, CallOptions::with_timeout(TIMEOUT))
                     .ok()
             },
             |version, value| {
                 // A write whose reply cannot be read may have been applied; the next attempt reads the document again
                 // before it writes (the loop above), so nothing is written on top of a guess.
-                connection
-                    .compare_set(
-                        &self.owner,
+                terminals
+                    .document_set(
+                        on,
                         DOCUMENT,
                         version,
                         &value,
