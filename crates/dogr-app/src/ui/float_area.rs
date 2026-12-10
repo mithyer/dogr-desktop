@@ -495,6 +495,12 @@ impl DogrApp {
         let Some(target) = launch_target(&self.model.world, &machine_key) else {
             return;
         };
+        // The machine's own connection starts it (a connection that is not open starts nothing).
+        let Some(handle) = self.handles.of_machine(&target) else {
+            return;
+        };
+        // The pane's folder is only a convenience: a backend that has no folders starts its shell where it starts it.
+        let cwd = cwd.filter(|_| handle.start_support().folder);
         let remote = launch_is_remote(&self.model.world, &machine_key);
         let argv = session::shell_argv(self.scratch, remote);
         // Only the local core has a known OS; an SSH target need not run the same OS as the UI.
@@ -556,11 +562,24 @@ impl DogrApp {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let options = session::run_options(target, argv, cwd, labels);
-                    connection
+                    let options = session::start_options(
+                        handle.start_support(),
+                        target.clone(),
+                        argv,
+                        cwd,
+                        labels,
+                    );
+                    handle
                         .run(&options, CallOptions::default())
-                        .map(|pane| identity::pane_key(&pane))
                         .map_err(|e| format!("{e:#}"))
+                        .and_then(|terminal| {
+                            backend::pane_of(&terminal, &target)
+                                .map(|pane| identity::pane_key(&pane))
+                                .ok_or_else(|| {
+                                    "the backend started a terminal this window cannot show"
+                                        .to_owned()
+                                })
+                        })
                 })
                 .await;
             let _ = this.update(cx, |app, cx| app.quick_started(result, line, cx));

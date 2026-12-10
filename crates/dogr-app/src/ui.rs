@@ -1272,29 +1272,31 @@ impl DogrApp {
             return;
         };
         let machine = identity::machine_key(&target);
-        // What runs on the background executor: the start through the core, or through a Rex server's own connection.
-        let start: Box<dyn FnOnce() -> Result<String, String> + Send> =
-            if crate::rex_hosts::is_rex(&target) {
-                let Some(live) = self.rex_live(&target) else {
-                    done(self, Err(t("desktop.rex.notConnected").to_string()), cx);
-                    return;
-                };
-                // Rex starts its own shell: the program, folder and labels of the launch are not sent.
-                Box::new(move || crate::rex_io::start_terminal(live.as_ref(), &target))
-            } else {
-                let Some(connection) = self.connection.clone() else {
-                    done(self, Err("no connection to the core".into()), cx);
-                    return;
-                };
-                let options = session::run_options(target, launch.argv, launch.cwd, launch.labels);
-                Box::new(move || {
-                    connection
-                        .run(&options, CallOptions::default())
+        // The one handle of the machine's connection: the core and a Rex server are started the same way.
+        let Some(handle) = self.handles.of_machine(&target) else {
+            done(self, Err(t("desktop.rex.notConnected").to_string()), cx);
+            return;
+        };
+        // What the backend applies is asked of the handle, never read from the backend's name.
+        let options = session::start_options(
+            handle.start_support(),
+            target.clone(),
+            launch.argv,
+            launch.cwd,
+            launch.labels,
+        );
+        let start = move || {
+            handle
+                .run(&options, CallOptions::default())
+                .map_err(|e| format!("{e:#}"))
+                .and_then(|terminal| {
+                    backend::pane_of(&terminal, &target)
                         .map(|pane| identity::pane_key(&pane))
-                        // The whole chain of reasons: the outer words alone are only the name of the call.
-                        .map_err(|e| format!("{e:#}"))
+                        .ok_or_else(|| {
+                            "the backend started a terminal this window cannot show".to_owned()
+                        })
                 })
-            };
+        };
         cx.spawn(async move |this, cx| {
             let result = cx.background_executor().spawn(async move { start() }).await;
             let _ = this.update(cx, |app, cx| {
@@ -1309,7 +1311,26 @@ impl DogrApp {
         .detach();
     }
 
-    /// Ends a pane's program (the core kills the terminal; the world then loses the pane).
+    /// A folder that is only a convenience for a new terminal (the folder of the pane or the space it is made from), kept
+    /// only where the machine's backend applies a folder.
+    ///
+    /// A folder the person typed is not passed through here: it is sent as it is, so that a backend that cannot honor it says
+    /// so instead of starting the shell somewhere else.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's key (empty for the one the core runs on).
+    /// - `folder`: the folder that was found.
+    ///
+    /// # Returns
+    /// The folder, or `None` when the machine is not open or its backend does not apply folders.
+    // TEST:the wiring is checked against a scratch backend (`session::tests[a_backend_that_applies_nothing_gets_only_what_was_asked]` covers the rule)
+    fn default_folder(&self, machine: &str, folder: Option<String>) -> Option<String> {
+        let target = launch_target(&self.model.world, machine)?;
+        let handle = self.handles.of_machine(&target)?;
+        folder.filter(|_| handle.start_support().folder)
+    }
+
+    /// Ends a pane's program (the backend kills the terminal; the world then loses the pane).
     ///
     /// # Parameters
     /// - `key`: the pane's key.
@@ -1318,18 +1339,14 @@ impl DogrApp {
         let Some(pane) = identity::parse_pane_key(&key) else {
             return;
         };
-        // A Rex terminal closes through its own server.
-        if crate::rex_hosts::is_rex(&pane.0.machine) {
-            self.close_rex_pane(&pane, cx);
-            return;
-        }
-        let Some(connection) = self.connection.clone() else {
+        let Some((handle, terminal)) = self.handles.terminal(&self.model.world, &pane) else {
             return;
         };
         cx.background_executor()
             .spawn(async move {
-                // A terminal that is already gone needs no ending; the world drops its pane when the core says so.
-                let _ = connection.kill(&pane, CallOptions::default());
+                // A terminal that is already gone needs no ending; the world drops its pane when the backend says so.
+                // A Rex block is closed alone: the session and the other blocks in it stay as they are.
+                let _ = handle.kill(&terminal, CallOptions::default());
             })
             .detach();
     }

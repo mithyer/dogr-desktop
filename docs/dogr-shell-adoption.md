@@ -203,6 +203,16 @@ the person sees except where the table says so.
 | 8. Remove the name checks | Replace every `is_rex(...)` in the views with a `supports(...)` or a layout-editor question; keep it only in `workspace.json` migration code | `rex_hosts.rs`, `ui/*.rs`, `model.rs` | none |
 | 9. Tests and documents | Move the tests that check a library behavior to the library; keep the desktop's own. Update `docs/design.md`, this page's status, and `dogr-shell/README.md` if the library gained anything | | none |
 
+### 7.1 Progress (kept current; owner's go-ahead of 2026-12-10, nothing is pushed)
+
+| Phase | State | Commit | Notes |
+|---|---|---|---|
+| 0. Baseline | Done | `024c1c9` (measured on this commit) | The flood numbers are the reference for phase 2 |
+| 1. One handle | Done | `9694fba` | `backend.rs`: `Handle = Arc<dyn Terminals>`, one per connection id. `Feed` is **kept** for the core's world and documents: `Live::watch` carries no named documents (section 8, last row). `DogrApp.connection` stays for documents, machines and `exec` until phases 4 to 6 |
+| 2. One attach and one I/O object | Done | `77589cf` | `attached_io.rs` replaces `core_io.rs` and the attach half of `rex_io.rs`. Checked live: `forward_cost` CPU is the same as the baseline (poll and forward about 0.76 s, block 1.2 s) and `put_file` passes |
+| 3. Start and end through the handle | Done | see the git log (`refactor(app): start and end terminals through the connection's handle`) | The library gained `StartOptions::env` and `Live::start_support()` (D52 of `dogr-shell/docs/design.md`), which closed the last row of section 8 for starts. `session::start_options` is the one place that builds the options; `backend::pane_of` turns the returned `Terminal` into the window's pane. A folder found for convenience (the pane's or the space's) goes through `DogrApp::default_folder`, so a backend without folders starts its shell where it starts it; a program or a folder the person asked for is always sent, so a refusal comes with the backend's words |
+| 4 to 9 | Not started | | |
+
 Order matters in two places. Phase 2 must come before 3 (the start call hands back a `Terminal` that phase 2's attach takes).
 Phase 4 must not start before phase 1 (the facts need the handle). Phases 5 and 6 are independent of each other.
 
@@ -215,7 +225,7 @@ Phase 4 must not start before phase 1 (the facts need the handle). Phases 5 and 
 | Rex terminals start as the server's shell only | `Live::start` refuses `argv`, `cwd`, labels and `keep` | "Run a program here" is not offered on Rex | None |
 | herdr-core has no layout edit call | D29: the layout is a document | Dogr keeps writing the layout document itself | None |
 | One Rex session per started terminal | `Live::stop` ends a whole session | Only terminals that `Live::start` made in a session of their own are stopped by `stop`; use `kill` for a block in a shared session | None |
-| No capability says "can start a program or choose a folder" | `Live::start` refuses those fields on Rex with `Unsupported`, but `supports(Run)` is true for both | The views cannot decide before asking | A capability (or a `StartOptions` check such as `Live::can_start(&StartOptions)`) so the UI can hide the option before the call |
+| ~~No capability says "can start a program or choose a folder"~~ (closed 2026-12-10) | `Live::start_support()` answers which `StartOptions` fields a backend applies (D52), without a call | `session::start_options` leaves out the defaults a backend does not apply; the views can hide an option before the call (phase 8 moves them from the name check to this answer) | None |
 | `Live::watch` and the old `Feed` carry documents differently | The desktop's `feed.rs` also carries the documents snapshot | Confirm in phase 1 that the library's watch carries the named documents the window needs; if not, keep `Feed` for them and note it here | Maybe a documents stream on `Live` |
 
 ## 9. Checks and safety

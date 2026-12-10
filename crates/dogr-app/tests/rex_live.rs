@@ -11,7 +11,7 @@
 //! ```
 //!
 //! Clear `HC_SESSION` and `HC_SOCKET` first (nothing here uses herdr-core, but the rule is the project's).
-// TEST:rex_io::{start_terminal, split_terminal, new_window_terminal, resize_split, swap_terminals}, rex_link::start, rex_layout::{tree_of, border_at}
+// TEST:rex_io::{split_terminal, new_window_terminal, resize_split, swap_terminals}, rex_link::start, rex_layout::{tree_of, border_at}
 #![cfg(unix)]
 
 // The helper has more than this test needs (a scratch `sshd`, size-limited connections), so unused items are fine.
@@ -20,6 +20,7 @@
 mod isolated;
 
 use dogr_app::attached_io;
+use dogr_app::backend;
 use dogr_app::identity;
 use dogr_app::rex_hosts::{Endpoint, RexHost};
 use dogr_app::rex_io;
@@ -28,7 +29,7 @@ use dogr_app::rex_link::{self, LinkEvent, Linked};
 use dogr_app::rex_world::{self, Slot};
 use dogr_app::split::{self, Side};
 use dogr_app::store::{SplitDir, SplitNode};
-use dogr_shell::live::Terminal;
+use dogr_shell::live::{Live, StartOptions, Terminal};
 use dogr_shell::rex::RexLive;
 use dogr_shell::{
     CallOptions, Input, LinkState, MachineId, PaneId, ResizeOutcome, ScopedMachineId, StreamItem,
@@ -37,6 +38,23 @@ use dogr_shell::{
 use dogr_term::restore::RestoreLimits;
 use dogr_term::vt::Vt;
 use std::time::{Duration, Instant};
+
+/// Starts a terminal on a Rex server the way the window does (`Live::start`, a session of its own with the server's shell)
+/// and gives its pane's key.
+///
+/// # Parameters
+/// - `live`: the server's connection.
+/// - `machine`: the server's machine.
+fn start_terminal(live: &RexLive, machine: &dogr_shell::ScopedMachineId) -> Result<String, String> {
+    let mut options = StartOptions::new();
+    options.machine = Some(machine.clone());
+    let terminal = live
+        .start(&options, dogr_shell::CallOptions::default())
+        .map_err(|why| format!("{why:#}"))?;
+    backend::pane_of(&terminal, machine)
+        .map(|pane| identity::pane_key(&pane))
+        .ok_or_else(|| "the server started another kind of terminal".to_owned())
+}
 
 /// How long any one thing may take before the test calls it a failure.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -146,7 +164,7 @@ fn a_rex_server_is_connected_started_attached_typed_into_and_closed() {
 
     // 3. Start a terminal the way the header plus does, then wait until the world lists it.
     let live: &RexLive = linked.live.as_ref();
-    let key = rex_io::start_terminal(live, &machine).expect("the server starts a terminal");
+    let key = start_terminal(live, &machine).expect("the server starts a terminal");
     let pane = identity::parse_pane_key(&key).expect("the key of the new pane can be read back");
     assert_eq!(pane.0.machine, machine);
     let (session, world) = wait_for(
@@ -319,7 +337,7 @@ fn rex_layout_edits_go_through_the_window_calls() {
     let live: &RexLive = linked.live.as_ref();
 
     // The header plus: a session with one terminal, a tree that is just that pane.
-    let a_key = rex_io::start_terminal(live, &machine).expect("the server starts a terminal");
+    let a_key = start_terminal(live, &machine).expect("the server starts a terminal");
     let a = identity::parse_pane_key(&a_key).expect("a key");
     let (session, _) = wait_for(&events, "the terminal in the world", |event| match event {
         LinkEvent::World { world, .. } => session_of(&world, &a).map(|s| (s, world)),

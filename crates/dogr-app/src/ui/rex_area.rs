@@ -367,24 +367,6 @@ impl DogrApp {
         true
     }
 
-    /// Closes one terminal of a Rex server (the job `close_pane` does for the core's panes). Only that block closes:
-    /// the session and the other blocks in it stay as they are.
-    ///
-    /// # Parameters
-    /// - `pane`: the pane's id.
-    /// - `cx`: the view context.
-    pub(super) fn close_rex_pane(&mut self, pane: &PaneId, cx: &mut Context<Self>) {
-        let Some((live, Terminal::Rex { session, block })) = self.rex_terminal(pane) else {
-            return;
-        };
-        cx.background_executor()
-            .spawn(async move {
-                // A block that is already gone needs no closing; the world drops its pane when the server says so.
-                let _ = live.close_block(&session, &block, CallOptions::default());
-            })
-            .detach();
-    }
-
     /// Lets go of the terminals that were attached through a server's connection (it was replaced or lost): dropping a
     /// pane leaves its terminal, and the next `ensure_attached` attaches the panes again through the new connection.
     ///

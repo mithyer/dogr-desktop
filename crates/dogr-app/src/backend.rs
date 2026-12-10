@@ -161,6 +161,27 @@ pub fn terminal_of(kind: BackendKind, world: &World, pane: &PaneId) -> Option<Te
     }
 }
 
+/// The pane a started terminal shows up as in the window's world: the inverse of [`terminal_of`] for a terminal that was
+/// just started.
+///
+/// A herdr-core terminal is its pane. A Rex terminal is a block, and its pane is the block on the machine it was started on.
+///
+/// # Parameters
+/// - `terminal`: what `Terminals::run` returned.
+/// - `machine`: the machine it was started on.
+///
+/// # Returns
+/// `None` for a kind of terminal this window does not know.
+// TEST:backend::tests[a_started_terminal_is_found_as_a_pane]
+pub fn pane_of(terminal: &Terminal, machine: &ScopedMachineId) -> Option<PaneId> {
+    match terminal {
+        Terminal::Herdr(pane) => Some(pane.clone()),
+        Terminal::Rex { block, .. } => Some(PaneId::new(machine.clone(), block.clone())),
+        // `Terminal` may gain members; a window that does not know one cannot show it.
+        _ => None,
+    }
+}
+
 /// The handle of the core the window runs on, made from the connection the window already holds.
 ///
 /// # Parameters
@@ -200,6 +221,7 @@ mod tests {
     use super::*;
     use crate::testing as t;
     use dogr_hc::facts::AgentStatus;
+    use dogr_shell::MachineId;
 
     /// A world with one space of one tab of one pane on `box`.
     fn world_with_pane() -> (World, PaneId) {
@@ -275,5 +297,24 @@ mod tests {
         // Only the host counts: a machine added through the core is not the machine the core runs on.
         let added = t::world(vec![t::machine_on("far", Vec::new())]);
         assert_eq!(host_machine(&added, &id), None);
+    }
+
+    #[test]
+    fn a_started_terminal_is_found_as_a_pane() {
+        let machine = ScopedMachineId::new(ConnectionId::new("c"), MachineId::new("box"));
+        let herdr = PaneId::new(machine.clone(), "t1");
+        assert_eq!(
+            pane_of(&Terminal::Herdr(herdr.clone()), &machine),
+            Some(herdr)
+        );
+        // A Rex block is the pane; the session is not part of the pane's id.
+        let rex = Terminal::Rex {
+            session: "s1".into(),
+            block: "b7".into(),
+        };
+        assert_eq!(
+            pane_of(&rex, &machine),
+            Some(PaneId::new(machine.clone(), "b7"))
+        );
     }
 }

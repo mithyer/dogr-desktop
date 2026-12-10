@@ -10,12 +10,12 @@
 //! computer, so the file lands on the same disk; what a terminal on another machine adds is only the transfer,
 //! which the core does behind the same call.
 use dogr_app::attached_io::put_file;
-use dogr_app::session::run_options;
+use dogr_app::session::start_options;
 use dogr_hc::link;
 use dogr_hc::scratch::IsolatedSession;
 use dogr_shell::herdr::HerdrLive;
-use dogr_shell::live::{Route, Terminal};
-use dogr_shell::{CallOptions, MachineAdmin, Origin, PaneId, TerminalAdmin};
+use dogr_shell::live::{Live, Route, Terminal};
+use dogr_shell::{CallOptions, MachineAdmin, Origin, PaneId};
 
 #[test]
 #[ignore = "starts a herdr-core session (needs `hc` on PATH)"]
@@ -41,15 +41,19 @@ fn a_file_put_beside_a_terminal_lands_with_its_bytes() {
         this.id.clone(),
         Route::UNIX_SOCKET,
     );
-    let options = run_options(
+    let options = start_options(
+        live.start_support(),
         this.id.clone(),
         vec!["/bin/sh".to_owned(), "-c".to_owned(), "sleep 60".to_owned()],
         None,
         Vec::new(),
     );
-    let pane = connection
-        .run(&options, CallOptions::default())
+    let terminal = live
+        .start(&options, CallOptions::default())
         .expect("terminal.run");
+    let Terminal::Herdr(pane) = terminal else {
+        panic!("a herdr-core start gives a herdr-core terminal");
+    };
 
     // A name with a space and a non-ASCII letter, and bytes that are not text.
     let local = scratch.root.join("home").join("my picture 图.png");

@@ -14,9 +14,11 @@
 //! `ZDOTDIR` under `/tmp/dogr-hc-test-<pid>`); the owner's `default` session and Dogr are never touched.
 use dogr_app::attached_io::attach_options;
 use dogr_app::pump::{Pumped, forward};
-use dogr_app::session::run_options;
+use dogr_app::session::start_options;
 use dogr_hc::link;
 use dogr_hc::scratch::IsolatedSession;
+use dogr_shell::herdr::HerdrLive;
+use dogr_shell::live::{Live, Route, Terminal};
 use dogr_shell::{CallOptions, MachineAdmin, Origin, Size, StreamItem, TerminalAdmin};
 use dogr_term::vt::Vt;
 use std::process::Command;
@@ -53,6 +55,13 @@ fn the_forwarder_costs_no_more_cpu_than_reading_directly() {
         .into_iter()
         .find(|m| m.origin == Origin::Host)
         .expect("the core lists its own machine");
+    // The window's own way to start a terminal: through the connection's handle.
+    let live = HerdrLive::with_host(
+        connection.clone(),
+        link::connection_id(),
+        machine.id.clone(),
+        Route::UNIX_SOCKET,
+    );
     for mode in ["poll", "block", "forward", "poll", "block", "forward"] {
         // The program waits for this file before it writes, so counting starts when the viewer is attached.
         let go = std::env::temp_dir().join(format!("dogr-fwd-{}-{mode}", std::process::id()));
@@ -66,9 +75,10 @@ fn the_forwarder_costs_no_more_cpu_than_reading_directly() {
             cols: 120,
             rows: 40,
         };
-        let pane = connection
-            .run(
-                &run_options(
+        let terminal = live
+            .start(
+                &start_options(
+                    live.start_support(),
                     machine.id.clone(),
                     vec!["sh".into(), "-c".into(), program],
                     None,
@@ -77,6 +87,9 @@ fn the_forwarder_costs_no_more_cpu_than_reading_directly() {
                 CallOptions::default(),
             )
             .expect("terminal.run");
+        let Terminal::Herdr(pane) = terminal else {
+            panic!("a herdr-core start gives a herdr-core terminal");
+        };
         let attachment = connection
             .attach(&pane, size, &attach_options(), CallOptions::default())
             .expect("terminal.attach");

@@ -653,6 +653,8 @@ impl DogrApp {
             .and_then(|m| m.workspace(space))
             .map(space_folder)
             .filter(|f| !f.is_empty());
+        // The workspace's folder is only a convenience (see `default_folder`).
+        let cwd = self.default_folder(machine, cwd);
         let launch = Launch {
             machine: machine.to_owned(),
             argv,

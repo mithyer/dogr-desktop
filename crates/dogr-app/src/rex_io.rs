@@ -1,4 +1,4 @@
-//! The calls that change a Rex server's layout: start a terminal, split a window, open a window, move a divider and
+//! The calls that change a Rex server's layout: split a window, open a window, move a divider and
 //! swap two blocks, through the shared library (`dogr_shell`).
 //!
 //! Attaching to a terminal is not here: every backend is attached by [`crate::attached_io`], which asks the backend what
@@ -6,32 +6,8 @@
 use crate::identity;
 use crate::rex_layout;
 use crate::store::SplitDir;
-use dogr_shell::live::{Live, StartOptions, Terminal};
 use dogr_shell::rex::{Placement, RexLive, Side as PlaceSide};
 use dogr_shell::{CallOptions, PaneId, ScopedMachineId};
-
-/// Starts a terminal on a Rex server: a session of its own with one shell. Rex starts its own shell, so no program,
-/// folder or labels are sent.
-///
-/// # Parameters
-/// - `live`: the server's connection.
-/// - `machine`: the server's machine.
-///
-/// # Returns
-/// The new pane's key, or the server's words.
-// TEST:tests/rex_live.rs (needs a scratch Rex server, run with --ignored)
-pub fn start_terminal(live: &RexLive, machine: &ScopedMachineId) -> Result<String, String> {
-    let mut options = StartOptions::new();
-    options.machine = Some(machine.clone());
-    match live.start(&options, CallOptions::default()) {
-        Ok(Terminal::Rex { block, .. }) => {
-            Ok(identity::pane_key(&PaneId::new(machine.clone(), block)))
-        }
-        Ok(_) => Err("the server started another kind of terminal".to_owned()),
-        // The whole chain of reasons: the outer words alone are only the name of the call.
-        Err(why) => Err(format!("{why:#}")),
-    }
-}
 
 /// Splits a Rex window: starts a shell next to a block, in the direction the person chose.
 ///

@@ -14,11 +14,12 @@
 //! session and its folder are removed when the window closes.
 use dogr_app::attached_io::{self, AttachedIo};
 use dogr_app::pump::{self, Pumped};
-use dogr_app::session::run_options;
+use dogr_app::session::start_options;
 use dogr_hc::link;
 use dogr_hc::scratch::IsolatedSession;
-use dogr_shell::herdr::Connection;
-use dogr_shell::{CallOptions, MachineAdmin, Origin, Size, StreamItem, TerminalAdmin};
+use dogr_shell::herdr::{Connection, HerdrLive};
+use dogr_shell::live::{Live as LiveBackend, Route, Terminal};
+use dogr_shell::{CallOptions, MachineAdmin, Origin, Size, StreamItem};
 use dogr_term::fonts;
 use dogr_term::paint::GridFont;
 use dogr_term::view::TerminalView;
@@ -165,12 +166,28 @@ fn start(
         .find(|m| m.origin == Origin::Host)
         .ok_or("the core lists no machine of its own")?;
     let argv = exec.unwrap_or_else(|| vec!["/bin/zsh".to_owned(), "-f".to_owned()]);
-    let pane = connection
-        .run(
-            &run_options(this.id.clone(), argv, None, Vec::new()),
+    // The window's own way to start a terminal: through the connection's handle.
+    let live = HerdrLive::with_host(
+        connection.clone(),
+        link::connection_id(),
+        this.id.clone(),
+        Route::UNIX_SOCKET,
+    );
+    let Terminal::Herdr(pane) = live
+        .start(
+            &start_options(
+                live.start_support(),
+                this.id.clone(),
+                argv,
+                None,
+                Vec::new(),
+            ),
             CallOptions::default(),
         )
-        .map_err(|e| format!("run: {e}"))?;
+        .map_err(|e| format!("run: {e}"))?
+    else {
+        return Err("a herdr-core start gave another kind of terminal".into());
+    };
     let attachment = connection
         .attach(
             &pane,

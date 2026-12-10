@@ -18,7 +18,8 @@ use dogr_hc::scratch::IsolatedSession;
 use dogr_hc::update::{self, Reply};
 use dogr_hc::{Launch, link};
 use dogr_shell::herdr::{Connection, DocumentSnapshot, HerdrLive};
-use dogr_shell::{RunOptions, ScopedMachineId, Size, World};
+use dogr_shell::live::{StartOptions, StartSupport};
+use dogr_shell::{ScopedMachineId, Size, World};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -361,37 +362,49 @@ pub fn terminal_env() -> BTreeMap<String, String> {
     .collect()
 }
 
-/// What to ask the core for a new terminal: kept (a lost program is replaced by a shell, not by a closed pane), at the
-/// start size, with the app's environment.
+/// What to ask a backend for a new terminal: kept (a lost program is replaced by a shell, not by a closed pane), at the
+/// start size, with the app's environment and the labels of the space and tab it belongs to.
+///
+/// What the app only wants as a default (the environment, the labels, `keep`) is left out where the backend does not
+/// apply it, so the start still works there. What the caller asked for (a program, a folder) is always passed on: a
+/// backend that cannot honor it refuses with its own reason, and the person is never told that a folder was used when it
+/// was not.
 ///
 /// # Parameters
+/// - `support`: which fields the backend applies ([`dogr_shell::live::Live::start_support`]).
 /// - `target`: the machine to start it on.
 /// - `argv`: the program and its arguments; empty means the machine's own shell.
 /// - `cwd`: the working directory there.
 /// - `labels`: the labels to put on the terminal (the space and the tab it belongs to).
 ///
 /// # Returns
-/// The options for `TerminalAdmin::run`.
-// TEST:session::tests[a_new_terminal_is_started_kept_and_sized_like_before]
-pub fn run_options(
+/// The options for `Terminals::run`.
+// TEST:session::tests[a_new_terminal_is_started_kept_and_sized_like_before, a_backend_that_applies_nothing_gets_only_what_was_asked]
+pub fn start_options(
+    support: StartSupport,
     target: ScopedMachineId,
     argv: Vec<String>,
     cwd: Option<String>,
     labels: Vec<(String, String)>,
-) -> RunOptions {
-    RunOptions {
-        target,
-        argv,
-        cwd,
-        env: terminal_env(),
-        labels,
-        size: Some(Size {
-            cols: START_SIZE.0,
-            rows: START_SIZE.1,
-        }),
-        display: None,
-        keep: true,
+) -> StartOptions {
+    // `StartOptions` may gain fields, so it is built with `new` and filled in.
+    let mut options = StartOptions::new();
+    options.machine = Some(target);
+    options.argv = argv;
+    options.cwd = cwd;
+    // The size is only a hint: a backend whose terminal takes its size from the first viewer does not use it.
+    options.size = Some(Size {
+        cols: START_SIZE.0,
+        rows: START_SIZE.1,
+    });
+    if support.env {
+        options.env = terminal_env();
     }
+    if support.labels {
+        options.labels = labels;
+    }
+    options.keep = support.keep;
+    options
 }
 
 #[cfg(test)]
@@ -467,23 +480,48 @@ mod tests {
     #[test]
     fn a_new_terminal_is_started_kept_and_sized_like_before() {
         let target = ScopedMachineId::new(ConnectionId::new("core"), MachineId::new("studio"));
-        let options = run_options(
+        let options = start_options(
+            StartSupport::ALL,
             target.clone(),
             vec!["lazygit".to_owned()],
             Some("/work".to_owned()),
             labels_in("sp-1", "tb-1"),
         );
-        assert_eq!(options.target, target);
+        assert_eq!(options.machine, Some(target));
         assert_eq!(options.argv, ["lazygit"]);
         assert_eq!(options.cwd.as_deref(), Some("/work"));
         assert!(options.keep);
         assert_eq!(options.size, Some(Size { cols: 80, rows: 24 }));
-        assert_eq!(options.display, None);
         assert_eq!(options.env["TERM"], "xterm-256color");
         assert_eq!(options.env["COLORTERM"], "truecolor");
         assert_eq!(options.env["TERM_PROGRAM"], "herdr");
         assert_eq!(options.env.len(), 3);
         assert_eq!(label_of(&options.labels, SPACE_LABEL), Some("sp-1"));
+    }
+
+    #[test]
+    fn a_backend_that_applies_nothing_gets_only_what_was_asked() {
+        let target = ScopedMachineId::new(ConnectionId::new("rex"), MachineId::new("box"));
+        // The defaults (environment, labels, keep) are left out, so the start is not refused for them.
+        let plain = start_options(
+            StartSupport::NONE,
+            target.clone(),
+            Vec::new(),
+            None,
+            labels_in("sp-1", "tb-1"),
+        );
+        assert!(plain.env.is_empty() && plain.labels.is_empty() && !plain.keep);
+        assert!(plain.argv.is_empty() && plain.cwd.is_none());
+        // What the caller asked for stays, so the backend can explain a refusal.
+        let asked = start_options(
+            StartSupport::NONE,
+            target,
+            vec!["lazygit".to_owned()],
+            Some("/work".to_owned()),
+            Vec::new(),
+        );
+        assert_eq!(asked.argv, ["lazygit"]);
+        assert_eq!(asked.cwd.as_deref(), Some("/work"));
     }
 
     #[test]
