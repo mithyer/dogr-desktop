@@ -142,15 +142,28 @@ impl PictureSource for RemoteSource {
 mod tests {
     use super::*;
 
+    /// A rooted path of this system: `/x` is absolute on Unix only, and Windows needs a drive in front of it (the
+    /// Windows test run of 2026-12-11 failed on the bare form).
+    ///
+    /// # Parameters
+    /// - `rest`: a path that starts with `/`.
+    fn rooted(rest: &str) -> String {
+        let drive = if cfg!(windows) { "C:" } else { "" };
+        format!("{drive}{rest}")
+    }
+
+    // TEST:read_source::tests[a_path_is_made_absolute_the_way_the_line_means_it]
     #[test]
     fn a_path_is_made_absolute_the_way_the_line_means_it() {
-        let home = Path::new("/home/me");
+        let home_text = rooted("/home/me");
+        let home = Path::new(&home_text);
         let at = |path, folder| resolve(path, folder, Some(home));
-        assert_eq!(at("/tmp/a.png", None), Some(PathBuf::from("/tmp/a.png")));
+        let (tmp, work, work_file) = (rooted("/tmp/a.png"), rooted("/work"), rooted("/work/a.png"));
+        assert_eq!(at(&tmp, None), Some(PathBuf::from(&tmp)));
         assert_eq!(at("~/a.png", None), Some(home.join("a.png")));
         assert_eq!(
-            at("a.png", Some("/work")),
-            Some(PathBuf::from("/work/a.png"))
+            at("a.png", Some(work.as_str())),
+            Some(PathBuf::from(&work_file))
         );
         assert_eq!(
             at("../a.png", Some("~/work")),
@@ -162,7 +175,7 @@ mod tests {
         assert_eq!(at("a.png", Some("")), None);
         assert_eq!(at("a.png", Some("somewhere")), None);
         assert_eq!(at("~", None), None);
-        assert_eq!(at("~user/a.png", Some("/work")), None);
+        assert_eq!(at("~user/a.png", Some(work.as_str())), None);
         assert_eq!(resolve("~/a.png", None, None), None);
         assert_eq!(resolve("a.png", Some("~/w"), None), None);
     }

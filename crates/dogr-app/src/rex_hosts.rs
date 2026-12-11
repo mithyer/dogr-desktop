@@ -415,8 +415,13 @@ mod tests {
         assert_eq!(made.name, "lab");
         assert_eq!(made.id, "2");
         assert_eq!(made.host_id, None);
-        // A typed name wins.
-        let made = new_host(EndpointKind::Local, "/tmp/rex.sock", " Mine ", &[], 255).unwrap();
+        // A typed name wins. The socket path is absolute on this system (`/tmp/...` has no drive on Windows).
+        let socket = if cfg!(windows) {
+            r"C:\tmp\rex.sock"
+        } else {
+            "/tmp/rex.sock"
+        };
+        let made = new_host(EndpointKind::Local, socket, " Mine ", &[], 255).unwrap();
         assert_eq!((made.name.as_str(), made.id.as_str()), ("Mine", "ff"));
         // The same endpoint is not added twice, however it was typed.
         assert_eq!(
@@ -445,6 +450,10 @@ mod tests {
         }
     }
 
+    // A Rex server's local endpoint is a Unix socket and its `unix://` form carries a POSIX path, so the paths here are
+    // Unix ones; Windows has no such endpoint (`rex_probe::SUPPORTED` is `cfg!(unix)`), and `/tmp/...` is not an absolute
+    // path there (the Windows test run of 2026-12-11 failed on it).
+    #[cfg(unix)]
     #[test]
     fn a_local_endpoint_is_an_absolute_short_path() {
         assert_eq!(
