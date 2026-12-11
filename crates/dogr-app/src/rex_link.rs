@@ -247,6 +247,8 @@ fn connect(host: &RexHost, epoch: u64) -> Result<Linked, Error> {
     let id = host.connection_id();
     let live = match &host.endpoint {
         Endpoint::Local { socket } => {
+            // A record that an earlier build saved percent-encoded is repaired here, without rewriting the file.
+            let socket = crate::rex_hosts::socket_to_dial(socket);
             let connection = RexConnection::open(Arc::new(UnixDialer::new(socket)), options)?;
             RexLive::new(connection, id)
         }

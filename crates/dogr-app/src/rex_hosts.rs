@@ -57,6 +57,8 @@ pub enum EndpointError {
     NotAbsolute,
     /// A socket path with a control character in it.
     ControlCharacter,
+    /// A `unix://` text with a percent escape that is cut short or is not a character (`%2`, `%zz`).
+    BadEscape,
     /// A socket path longer than [`SOCKET_PATH_LIMIT`] bytes.
     TooLong,
     /// An `ssh` target the library does not accept (no host, a bad port, or characters `ssh` could take for an option).
@@ -141,6 +143,52 @@ pub fn connection_of(host: &str) -> ConnectionId {
     ConnectionId::new(format!("{CONNECTION_PREFIX}{host}"))
 }
 
+/// Gives the socket path to dial for a saved local record, repairing one that an earlier build saved percent-encoded.
+///
+/// A build of 2026-12-11 saved the endpoint exactly as `rex server status` printed it, `Application%20Support` for
+/// `Application Support`, so every such record failed with "entity not found". The repair needs no change of the saved
+/// file: when the saved path is not there, but the decoded one is (or, with the server stopped, its folder is), the
+/// decoded one is dialled. Anything else is returned as saved.
+///
+/// # Parameters
+/// - `saved`: the path in the record.
+///
+/// # Returns
+/// The path to dial.
+// TEST:rex_hosts::tests[a_saved_encoded_socket_is_repaired]
+pub fn socket_to_dial(saved: &str) -> String {
+    socket_to_dial_with(saved, |path| std::path::Path::new(path).exists())
+}
+
+/// [`socket_to_dial`] with the look at the disk given, so that a test needs no files.
+///
+/// # Parameters
+/// - `saved`: the path in the record.
+/// - `exists`: whether a path exists on this computer.
+///
+/// # Returns
+/// The path to dial.
+fn socket_to_dial_with(saved: &str, exists: impl Fn(&str) -> bool) -> String {
+    // No `%` means nothing was encoded; a path that exists is the right one whatever it looks like.
+    if !saved.contains('%') || exists(saved) {
+        return saved.to_owned();
+    }
+    let Some(decoded) = dogr_shell::rex::percent_decode(saved) else {
+        return saved.to_owned();
+    };
+    // The socket file is gone while the server is stopped, but its folder stays, which is enough to know the
+    // decoded path is the real one.
+    let folder_exists = std::path::Path::new(&decoded)
+        .parent()
+        .and_then(std::path::Path::to_str)
+        .is_some_and(&exists);
+    if exists(&decoded) || folder_exists {
+        decoded
+    } else {
+        saved.to_owned()
+    }
+}
+
 /// Checks the text a person typed for an endpoint.
 ///
 /// # Parameters
@@ -158,7 +206,18 @@ pub fn parse_endpoint(kind: EndpointKind, text: &str) -> Result<Endpoint, Endpoi
     match kind {
         EndpointKind::Local => {
             // `rex server status` prints the socket as `unix:///path`; taking that form saves the person a cut and paste.
-            let text = text.strip_prefix("unix://").unwrap_or(text);
+            // That form is a URL, so a space arrives as `%20` and is decoded; a plain path is taken as typed (a `%` in it
+            // is a real character). Keeping the escape would save a path that does not exist and the connection would
+            // fail with "entity not found" (seen 2026-12-11 on macOS, `Application%20Support`).
+            let decoded;
+            let text = match text.strip_prefix("unix://") {
+                Some(url_path) => {
+                    decoded = dogr_shell::rex::percent_decode(url_path)
+                        .ok_or(EndpointError::BadEscape)?;
+                    decoded.as_str()
+                }
+                None => text,
+            };
             if text.chars().any(char::is_control) {
                 return Err(EndpointError::ControlCharacter);
             }
@@ -359,6 +418,32 @@ mod tests {
                 socket: "/tmp/rex.sock".to_owned()
             })
         );
+        // The same form with a space in it is encoded; the saved path is the plain one.
+        assert_eq!(
+            parse_endpoint(
+                EndpointKind::Local,
+                "unix:///Users/a/Library/Application%20Support/rex/server.sock"
+            ),
+            Ok(Endpoint::Local {
+                socket: "/Users/a/Library/Application Support/rex/server.sock".to_owned()
+            })
+        );
+        // A plain path is not decoded: a `%` typed there is a real character.
+        assert_eq!(
+            parse_endpoint(EndpointKind::Local, "/tmp/a%20b.sock"),
+            Ok(Endpoint::Local {
+                socket: "/tmp/a%20b.sock".to_owned()
+            })
+        );
+        // A broken escape, and an escape that makes a control character, are refused instead of guessed at.
+        assert_eq!(
+            parse_endpoint(EndpointKind::Local, "unix:///tmp/a%2/s.sock"),
+            Err(EndpointError::BadEscape)
+        );
+        assert_eq!(
+            parse_endpoint(EndpointKind::Local, "unix:///tmp/a%0Ab.sock"),
+            Err(EndpointError::ControlCharacter)
+        );
         assert_eq!(
             parse_endpoint(EndpointKind::Local, "rex.sock"),
             Err(EndpointError::NotAbsolute)
@@ -375,6 +460,37 @@ mod tests {
         // The limit itself is allowed.
         let edge = format!("/{}", "a".repeat(SOCKET_PATH_LIMIT - 1));
         assert!(parse_endpoint(EndpointKind::Local, &edge).is_ok());
+    }
+
+    #[test]
+    fn a_saved_encoded_socket_is_repaired() {
+        let encoded = "/Users/a/Library/Application%20Support/rex/server.sock";
+        let plain = "/Users/a/Library/Application Support/rex/server.sock";
+        // A disk that holds exactly the given paths.
+        let on_disk = |paths: &[&str]| {
+            let paths: Vec<String> = paths.iter().map(|p| (*p).to_owned()).collect();
+            move |p: &str| paths.iter().any(|kept| kept == p)
+        };
+        // The server runs: the socket file is there under the decoded name.
+        assert_eq!(socket_to_dial_with(encoded, on_disk(&[plain])), plain);
+        // The server is stopped: only its folder is there, which is still enough.
+        assert_eq!(
+            socket_to_dial_with(
+                encoded,
+                on_disk(&["/Users/a/Library/Application Support/rex"])
+            ),
+            plain
+        );
+        // A path that exists as saved is never touched, even with a `%` in it.
+        assert_eq!(socket_to_dial_with(encoded, on_disk(&[encoded])), encoded);
+        // Neither exists: nothing to repair, the record is dialled as saved (and reports its own failure).
+        assert_eq!(socket_to_dial_with(encoded, on_disk(&[])), encoded);
+        // No `%`, or an escape that does not decode: as saved, without a look at the disk being needed.
+        assert_eq!(socket_to_dial_with(plain, on_disk(&[])), plain);
+        assert_eq!(
+            socket_to_dial_with("/a%zz/s.sock", on_disk(&["/a%zz"])),
+            "/a%zz/s.sock"
+        );
     }
 
     #[test]

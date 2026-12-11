@@ -1841,6 +1841,14 @@ impl DogrApp {
     /// # Parameters
     /// - `cx`: the view context.
     fn close_pop(&mut self, cx: &mut Context<Self>) {
+        // An install or a start of Rex runs in the add page: the page stays, so that its result is not lost.
+        if self
+            .add
+            .as_ref()
+            .is_some_and(|panel| panel.read(cx).is_working())
+        {
+            return;
+        }
         self.add = None;
         self.settings_panel = None;
         self.quick_panel = None;

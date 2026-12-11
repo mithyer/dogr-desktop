@@ -28,10 +28,12 @@ use crate::rex_probe::{self, RexProbe};
 use dogr_hc::machines::{
     AddError, AddRequest, SshHost, add_command, add_machine, ssh_hosts_of_file,
 };
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 use std::path::PathBuf;
@@ -209,11 +211,25 @@ impl AddPanel {
         }
     }
 
+    /// Whether an install or a start of Rex is running. The window keeps the panel open meanwhile: a click outside or
+    /// Esc does not close it (`DogrApp::close_pop`), and the panel itself blocks every control (see `render`).
+    ///
+    /// # Returns
+    /// `true` from the press of "Install and start" or "Start the server" until its result is taken.
+    // No automatic test: the workspace has no window test harness yet (see docs/design.md, "The lock while it runs").
+    pub fn is_working(&self) -> bool {
+        self.rex_work.is_some()
+    }
+
     /// Adds the machine through the core; the answer arrives later as an event or as an error line.
     ///
     /// # Parameters
     /// - `cx`: the panel's context.
     fn submit(&mut self, cx: &mut Context<Self>) {
+        // Enter in a field reaches here too, so the lock cannot rest on the overlay alone.
+        if self.is_working() {
+            return;
+        }
         if self.base == Base::Rex {
             self.submit_rex(cx);
             return;
@@ -278,6 +294,9 @@ impl AddPanel {
     /// - `window`: the window (focus needs it).
     /// - `cx`: the panel's context.
     fn choose_base(&mut self, base: Base, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_working() {
+            return;
+        }
         self.base = base;
         self.rex_error = None;
         self.focus_first(window, cx);
@@ -294,6 +313,9 @@ impl AddPanel {
     /// - `window`: the window (focus needs it).
     /// - `cx`: the panel's context.
     fn choose_rex_kind(&mut self, kind: EndpointKind, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_working() {
+            return;
+        }
         self.rex_kind = kind;
         self.rex_error = None;
         self.focus_first(window, cx);
@@ -569,6 +591,9 @@ impl AddPanel {
     /// # Parameters
     /// - `cx`: the panel's context.
     fn run_in_terminal(&mut self, cx: &mut Context<Self>) {
+        if self.is_working() {
+            return;
+        }
         let request = self.request(cx);
         if request.target.trim().is_empty() {
             return;
@@ -584,6 +609,9 @@ impl AddPanel {
     /// - `window`: the window (the input needs it).
     /// - `cx`: the panel's context.
     fn pick_host(&mut self, alias: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_working() {
+            return;
+        }
         let alias = alias.to_owned();
         self.target
             .update(cx, |input, cx| input.set_value(alias, window, cx));
@@ -639,8 +667,31 @@ impl Render for AddPanel {
                     .child(div().text_xs().text_color(p.muted).child(detail))
             })
             .collect();
+        // While an install or a start runs, every control is dead: the inputs are disabled, the buttons too, and a veil
+        // over the whole panel takes the clicks. Closing is held back by the window (`DogrApp::close_pop`).
+        let working = self.is_working();
+        let veil = self.rex_work.map(|work| {
+            let words = match work {
+                RexWork::Installing => t("desktop.add.rex.install.busy"),
+                RexWork::Starting => t("desktop.add.rex.start.busy"),
+            };
+            div()
+                .absolute()
+                .inset_0()
+                // `occlude` is what stops the clicks and the hover of everything under the veil.
+                .occlude()
+                .bg(p.popover.opacity(0.8))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .child(Spinner::new().large().color(p.accent))
+                .child(div().text_sm().text_color(p.foreground).child(words))
+        });
         // Only the content: the pop window (`pop_window.rs`) draws the border, the background, the scroll and the arrow.
         v_flex()
+            .relative()
             .gap_3()
             .p_4()
             .child(
@@ -715,10 +766,10 @@ impl Render for AddPanel {
                             .children(hosts),
                     )
             }))
-            .child(Input::new(first_input))
-            .child(Input::new(&self.name))
+            .child(Input::new(first_input).disabled(working))
+            .child(Input::new(&self.name).disabled(working))
             // A Rex server has no session to name here: the server's own sessions are what its card lists.
-            .children((!rex).then(|| Input::new(&self.session)))
+            .children((!rex).then(|| Input::new(&self.session).disabled(working)))
             .children(words.map(|key| div().text_xs().text_color(p.blocked).child(t(key))))
             .children(verbatim.map(|text| {
                 div()
@@ -751,6 +802,7 @@ impl Render for AddPanel {
                     .justify_end()
                     .child(
                         Button::new("add-cancel")
+                            .disabled(working)
                             .label(t("common.cancel"))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(AddEvent::Cancelled))),
                     )
@@ -763,9 +815,12 @@ impl Render for AddPanel {
                                 t("common.add")
                             })
                             .loading(self.busy && !rex)
+                            .disabled(working)
                             .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
                     ),
             )
+            // Last, so that it lies over everything above.
+            .children(veil)
     }
 }
 
@@ -810,7 +865,10 @@ fn rex_error_key(error: RexError) -> &'static str {
         NewHostError::Endpoint(EndpointError::NotAbsolute) => "desktop.add.rex.error.notAbsolute",
         // An empty text never gets here (the page does nothing then); it is said like the other bad paths all the same.
         NewHostError::Endpoint(
-            EndpointError::Empty | EndpointError::ControlCharacter | EndpointError::TooLong,
+            EndpointError::Empty
+            | EndpointError::ControlCharacter
+            | EndpointError::TooLong
+            | EndpointError::BadEscape,
         ) => "desktop.add.rex.error.badSocket",
         NewHostError::Endpoint(EndpointError::BadTarget) => "desktop.add.rex.error.badTarget",
     }
@@ -884,6 +942,7 @@ mod tests {
             NewHostError::Endpoint(EndpointError::NotAbsolute),
             NewHostError::Endpoint(EndpointError::ControlCharacter),
             NewHostError::Endpoint(EndpointError::TooLong),
+            NewHostError::Endpoint(EndpointError::BadEscape),
             NewHostError::Endpoint(EndpointError::BadTarget),
         ] {
             let key = rex_error_key(RexError(error));

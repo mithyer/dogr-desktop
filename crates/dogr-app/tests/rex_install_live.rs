@@ -56,6 +56,27 @@ fn install_start_find_and_stop() {
         panic!("expected a running server, got {started:?}");
     };
     assert!(socket.starts_with(home.to_str().unwrap()), "{socket}");
+    // The path must be the plain one. Rex prints its endpoint as a URL (`Application%20Support`), and a path left
+    // encoded names a file that does not exist: the first version of this button saved it so and the new machine was
+    // offline with "entity not found" (2026-12-11). `starts_with(home)` above could not see that, because the encoded
+    // path starts with the home folder too. On macOS the real path always holds a space (`Application Support`).
+    assert!(!socket.contains('%'), "{socket}");
+    assert!(socket.contains("Application Support"), "{socket}");
+    let meta = std::fs::metadata(&socket).expect("the socket file is there");
+    assert!(std::os::unix::fs::FileTypeExt::is_socket(&meta.file_type()));
+    // And the connection really opens through it, the way the window dials a saved record.
+    {
+        use dogr_shell::rex::{OpenOptions, RexConnection, UnixDialer};
+        let options = OpenOptions {
+            client_name: "dogr-live-test".to_owned(),
+            client_version: "0".to_owned(),
+            ..OpenOptions::default()
+        };
+        let dialled = dogr_app::rex_hosts::socket_to_dial(&socket);
+        assert_eq!(dialled, socket, "a plain path is dialled as it is");
+        RexConnection::open(std::sync::Arc::new(UnixDialer::new(&socket)), options)
+            .expect("a connection opens through the saved path");
+    }
     assert_eq!(rex_probe::probe_here(), RexProbe::Found(socket));
 
     // A second install never replaces the program.
