@@ -14,6 +14,7 @@ use crate::store::Mode;
 use dogr_hc::facts::SHELL_AGENT;
 use dogr_hc::git;
 use dogr_shell::{LinkState, Machine, Tab, Workspace};
+use gpui_kit::base::SelectableText;
 use std::time::{Duration, Instant};
 
 /// How often the git facts are looked at (a fact is only fetched again when it is older than [`git::LIFE`]).
@@ -119,17 +120,61 @@ pub(super) fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-/// A quiet label above its value: one fact of a details page.
+/// A run of text the person can select with the mouse and copy (drag, double click for a word, triple click for a line,
+/// then Cmd+C). The details windows draw all their words with it, so nothing in them needs a "Copy" button.
+///
+/// The window's selection layer is the root of the window (`gpui_kit::open_window`), so nothing else is needed. Each run
+/// owns its selection; the text takes its size, colour and weight from the element it is put in.
+///
+/// # Parameters
+/// - `id`: the run's identity. Two runs under the same parent must not share one, or they would share their selection;
+///   a page names each of its runs (`space-folder`, `info-value-<label>`, ...).
+/// - `text`: the words.
+///
+/// # Returns
+/// The element to put where a plain text child would go.
+pub(super) fn selectable(
+    id: impl Into<SharedString>,
+    text: impl Into<SharedString>,
+) -> SelectableText {
+    SelectableText::new(ElementId::Name(id.into()), text)
+}
+
+/// A quiet label above its value: one fact of a details page. The label can be selected and copied; the value is drawn
+/// by the caller (use [`info_text_row`] when it is plain text, so that it can be selected too).
 ///
 /// # Parameters
 /// - `palette`: the colours.
 /// - `label`: what the fact is.
 /// - `value`: the fact.
 pub(super) fn info_row(palette: &Palette, label: SharedString, value: AnyElement) -> Div {
+    let id = format!("info-label-{label}");
     v_flex()
         .gap_0p5()
-        .child(div().text_xs().text_color(palette.muted).child(label))
+        .child(
+            div()
+                .text_xs()
+                .text_color(palette.muted)
+                .child(selectable(id, label)),
+        )
         .child(div().min_w_0().child(value))
+}
+
+/// A quiet label above a plain-text value, both of which can be selected and copied.
+///
+/// # Parameters
+/// - `palette`: the colours.
+/// - `label`: what the fact is. It also names the value's run, so a page must not have two rows with the same label.
+/// - `value`: the fact, as words.
+///
+/// Selecting needs a real window (the selection layer is the window's root), so it is checked by hand, not by a test.
+pub(super) fn info_text_row(
+    palette: &Palette,
+    label: SharedString,
+    value: impl Into<SharedString>,
+) -> Div {
+    let id = format!("info-value-{label}");
+    info_row(palette, label, selectable(id, value).into_any_element())
 }
 
 /// The key of the text that names a level of urgency ("Waiting for you", "Working", ...).
@@ -1914,13 +1959,22 @@ impl DogrApp {
     /// - `title`: the name shown under it.
     ///
     /// # Returns
-    /// A column that takes the room the rename button leaves.
-    fn details_title(&self, kind: SharedString, title: impl IntoElement) -> Div {
+    /// A column that takes the room the rename button leaves; both lines can be selected and copied.
+    fn details_title(&self, kind: SharedString, title: impl Into<SharedString>) -> Div {
         v_flex()
             .flex_1()
             .min_w_0()
-            .child(div().text_xs().text_color(self.palette.muted).child(kind))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(self.palette.muted)
+                    .child(selectable("details-kind", kind)),
+            )
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(selectable("details-title", title)),
+            )
     }
 
     /// The pages of a workspace's window.
@@ -1972,21 +2026,11 @@ impl DogrApp {
                 let is_worktree = facts.is_some_and(|f| f.is_worktree());
                 let mut rows = Vec::new();
                 if !folder.is_empty() {
-                    let copy = folder.clone();
                     let change = pop.with_page(Page::Folder);
-                    // The buttons sit under the folder: the window is narrow and a long folder needs the whole width.
-                    let mut buttons = h_flex().gap_2().items_center().child(
-                        Button::new("space-copy-folder")
-                            .outline()
-                            .small()
-                            .icon(IconName::Copy)
-                            .label(t("common.copy"))
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-                            })),
-                    );
-                    if self.can_change_folder(machine, found) {
-                        buttons = buttons.child(
+                    // The folder is selected and copied like any other text of the window (there is no "Copy" button).
+                    // The button sits under the folder: the window is narrow and a long folder needs the whole width.
+                    let change_button = self.can_change_folder(machine, found).then(|| {
+                        h_flex().gap_2().items_center().child(
                             Button::new("space-change-folder")
                                 .outline()
                                 .small()
@@ -1995,16 +2039,20 @@ impl DogrApp {
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.open_folder_page(change.clone(), window, cx);
                                 })),
-                        );
-                    }
+                        )
+                    });
                     rows.push(info_row(
                         p,
                         t("space.details.folder"),
                         v_flex()
                             .gap_1p5()
                             // The whole folder: it wraps (a long name breaks between characters) and is never cut.
-                            .child(div().min_w_0().child(folder.clone()))
-                            .child(buttons)
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .child(selectable("space-folder", folder.clone())),
+                            )
+                            .children(change_button)
                             .children(self.own_folder_note(machine, found))
                             .into_any_element(),
                     ));
@@ -2015,25 +2063,20 @@ impl DogrApp {
                     } else {
                         facts.branch.clone()
                     };
-                    rows.push(info_row(
-                        p,
-                        t("pane.details.branch"),
-                        branch.into_any_element(),
-                    ));
+                    rows.push(info_text_row(p, t("pane.details.branch"), branch));
                 }
-                rows.push(info_row(
+                rows.push(info_text_row(
                     p,
                     t("space.details.contents"),
                     tf(
                         "space.details.counts %lld %lld",
                         &[&found.tabs.len(), &panes],
-                    )
-                    .into_any_element(),
+                    ),
                 ));
-                rows.push(info_row(
+                rows.push(info_text_row(
                     p,
                     t("pane.details.id"),
-                    found.space_id().to_owned().into_any_element(),
+                    found.space_id().to_owned(),
                 ));
                 let rename = pop.with_page(Page::Rename);
                 let remove = pop.with_page(Page::Remove);
@@ -2122,24 +2165,20 @@ impl DogrApp {
                     Some(level) => t(level_text(level)),
                     None => t("stage.terminal"),
                 };
-                let mut rows = vec![info_row(
-                    p,
-                    t("pane.details.status"),
-                    status.into_any_element(),
-                )];
+                let mut rows = vec![info_text_row(p, t("pane.details.status"), status)];
                 if facts.agent != SHELL_AGENT {
-                    rows.push(info_row(
+                    rows.push(info_text_row(
                         p,
                         t("pane.details.program"),
-                        facts.agent.into_any_element(),
+                        facts.agent.to_owned(),
                     ));
                 }
                 if !facts.cwd.is_empty() {
-                    rows.push(info_row(
+                    // The whole folder, wrapped: the details window is where the full text is read (and copied).
+                    rows.push(info_text_row(
                         p,
                         t("pane.details.path"),
-                        // The whole folder, wrapped: the details window is where the full text is read.
-                        div().child(facts.cwd.to_owned()).into_any_element(),
+                        facts.cwd.to_owned(),
                     ));
                 }
                 if let Some(git_facts) = git_facts {
@@ -2148,29 +2187,17 @@ impl DogrApp {
                     } else {
                         git_facts.branch.clone()
                     };
-                    rows.push(info_row(
-                        p,
-                        t("pane.details.branch"),
-                        branch.into_any_element(),
-                    ));
+                    rows.push(info_text_row(p, t("pane.details.branch"), branch));
                 }
                 let space_title = self.store.space_title(&key, space);
-                rows.push(info_row(
-                    p,
-                    t("pane.details.workspace"),
-                    space_title.into_any_element(),
-                ));
+                rows.push(info_text_row(p, t("pane.details.workspace"), space_title));
                 if let Some(age) = workspaces::exact_age_text(now_ms(), facts.since_ms) {
-                    rows.push(info_row(
-                        p,
-                        t("pane.details.lastActive"),
-                        age.into_any_element(),
-                    ));
+                    rows.push(info_text_row(p, t("pane.details.lastActive"), age));
                 }
-                rows.push(info_row(
+                rows.push(info_text_row(
                     p,
                     t("pane.details.id"),
-                    facts.address.to_owned().into_any_element(),
+                    facts.address.to_owned(),
                 ));
                 let rename = pop.with_page(Page::Rename);
                 // The pane to close, kept for the button's handler.

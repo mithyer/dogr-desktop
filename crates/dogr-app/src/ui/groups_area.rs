@@ -6,7 +6,7 @@
 //! six space colours with the first letter of the name.
 
 use super::drag_area::Slot;
-use super::spaces_area::{CardContext, RowTag, info_row};
+use super::spaces_area::{CardContext, RowTag, info_text_row, selectable};
 use super::*;
 use crate::groups::{self, EMOJI, Group, Source};
 use crate::model::{self, Pick};
@@ -658,28 +658,29 @@ impl DogrApp {
                 let built_in = group.is_built_in();
                 let delete_id = id.clone();
                 let edit_id = id.clone();
+                // Every word of the details can be selected and copied (see `spaces_area::selectable`).
                 panel
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(t("machines.group.details.title")),
+                            .child(selectable("group-title", t("machines.group.details.title"))),
                     )
                     // The group of all machines can be neither edited nor deleted: the window only says so.
                     .children(built_in.then(|| {
                         div()
                             .text_xs()
                             .text_color(p.muted)
-                            .child(t("machines.group.all.notice"))
+                            .child(selectable("group-notice", t("machines.group.all.notice")))
                     }))
-                    .child(info_row(
+                    .child(info_text_row(
                         p,
                         t("machines.group.name"),
-                        div().child(self.group_name(&group)).into_any_element(),
+                        self.group_name(&group),
                     ))
-                    .child(info_row(
+                    .child(info_text_row(
                         p,
                         t("machines.group.members"),
-                        div().child(names.join(", ")).into_any_element(),
+                        names.join(", "),
                     ))
                     .children((!built_in).then(|| {
                         h_flex()

@@ -98,7 +98,7 @@ impl DogrApp {
     /// - `space`: the workspace.
     ///
     /// # Returns
-    /// The note; `None` when the workspace uses the core's folder.
+    /// The note (its words can be selected and copied); `None` when the workspace uses the core's folder.
     pub(super) fn own_folder_note(&self, machine: &str, space: &Workspace) -> Option<Div> {
         if !self.has_own_folder(machine, space.space_id()) {
             return None;
@@ -109,7 +109,10 @@ impl DogrApp {
                 .text_xs()
                 .text_color(self.palette.muted)
                 // The folder is data: it is put into the sentence as it is.
-                .child(tf("desktop.folder.changed", &[&original])),
+                .child(super::spaces_area::selectable(
+                    "space-folder-note",
+                    tf("desktop.folder.changed", &[&original]),
+                )),
         )
     }
 

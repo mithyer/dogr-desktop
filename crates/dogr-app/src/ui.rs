@@ -94,7 +94,7 @@ use self::float_area::Float;
 use self::hover_area::{AppTip as _, HoverState, Link as _};
 use self::new_area::{MenuPage, NewForm};
 use self::preview_area::Preview;
-use self::spaces_area::Page;
+use self::spaces_area::{Page, info_row, info_text_row, selectable};
 use self::terminal_area::PendingSplit;
 
 /// Height of the thin bar at the top of each column, in logical pixels.
@@ -2621,13 +2621,8 @@ impl DogrApp {
         let Some(machine) = self.model.machine(key) else {
             return div().into_any_element();
         };
-        // A small block: a quiet label above its value.
-        let row = |label: SharedString, value: AnyElement| {
-            v_flex()
-                .gap_0p5()
-                .child(div().text_xs().text_color(p.muted).child(label))
-                .child(div().child(value))
-        };
+        // The pages below draw their words with `selectable` (through `info_row` and `info_text_row` for the facts), so
+        // that the person can select and copy any of them; there is no "Copy" button.
         let panel = v_flex().gap_3().p_4();
         match pop {
             // Handled above (their own modules draw them).
@@ -2648,10 +2643,18 @@ impl DogrApp {
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(t("offline.why")),
+                            .child(selectable("why-title", t("offline.why"))),
                     )
-                    .children(why.map(|why| div().text_color(p.blocked).child(why)))
-                    .child(div().text_color(p.muted).child(t("offline.asleep")))
+                    .children(why.map(|why| {
+                        div()
+                            .text_color(p.blocked)
+                            .child(selectable("why-reason", why))
+                    }))
+                    .child(
+                        div()
+                            .text_color(p.muted)
+                            .child(selectable("why-asleep", t("offline.asleep"))),
+                    )
                     .into_any_element()
             }
             InfoPop::Rename { .. } => {
@@ -2784,12 +2787,6 @@ impl DogrApp {
                 let (state_icon, state_text, state_colour) = self.machine_state(machine);
                 // The computer the core runs on has no line to describe: only an added machine shows the rows below.
                 let info = (!machine.is_this_computer()).then_some(machine);
-                let state = h_flex()
-                    .gap_1()
-                    .items_center()
-                    .text_color(state_colour)
-                    .child(Icon::new(state_icon).size_4())
-                    .child(state_text);
                 let mux = match info.map(|m| m.version_text()).filter(|v| !v.is_empty()) {
                     Some(version) => format!("{} {version}", machine.mux_name()),
                     None => machine.mux_name().to_owned(),
@@ -2798,25 +2795,39 @@ impl DogrApp {
                     "machines.counts %lld %lld",
                     &[&machine.workspaces.len(), &machine.pane_count()],
                 );
-                let mut rows = vec![row(t("pane.details.status"), state.into_any_element())];
+                // The state keeps its picture and colour, so only its word is a run of selectable text.
+                let state = h_flex()
+                    .gap_1()
+                    .items_center()
+                    .text_color(state_colour)
+                    .child(Icon::new(state_icon).size_4())
+                    .child(selectable("machine-state", state_text));
+                let mut rows = vec![info_row(
+                    p,
+                    t("pane.details.status"),
+                    state.into_any_element(),
+                )];
                 // What the other core calls itself and the address are words of the service: shown as they are.
                 if let Some(info) = info.filter(|m| !m.host_name().is_empty()) {
-                    rows.push(row(
+                    rows.push(info_text_row(
+                        p,
                         t("machine.details.host"),
-                        info.host_name().to_owned().into_any_element(),
+                        info.host_name().to_owned(),
                     ));
                 }
-                rows.push(row(
+                rows.push(info_text_row(
+                    p,
                     t("machine.details.connection"),
-                    Self::machine_route(machine).into_any_element(),
+                    Self::machine_route(machine),
                 ));
                 if let Some(info) = info.filter(|m| !m.target().is_empty()) {
-                    rows.push(row(
+                    rows.push(info_text_row(
+                        p,
                         t("machine.details.address"),
-                        info.target().to_owned().into_any_element(),
+                        info.target().to_owned(),
                     ));
                 }
-                rows.push(row(t("machine.details.mux"), mux.into_any_element()));
+                rows.push(info_text_row(p, t("machine.details.mux"), mux));
                 // Only an added machine can be removed; the one the core runs on is always there.
                 let forget = (!machine.is_this_computer()).then(|| {
                     let key = key.clone();
@@ -2842,7 +2853,10 @@ impl DogrApp {
                                     .flex_1()
                                     .min_w_0()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(self.machine_title(machine)),
+                                    .child(selectable(
+                                        "machine-title",
+                                        self.machine_title(machine),
+                                    )),
                             )
                             .child(
                                 Button::new("machine-rename")
@@ -2856,7 +2870,12 @@ impl DogrApp {
                             ),
                     )
                     .children(rows)
-                    .child(div().text_xs().text_color(p.muted).child(counts))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(p.muted)
+                            .child(selectable("machine-counts", counts)),
+                    )
                     .children(forget.map(|b| h_flex().justify_end().child(b)))
                     .into_any_element()
             }
