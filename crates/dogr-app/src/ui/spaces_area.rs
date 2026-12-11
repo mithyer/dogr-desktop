@@ -1789,7 +1789,8 @@ impl DogrApp {
             }
             InfoPop::Pane { address, .. } => {
                 self.store.set_pane_alias(address, text, now);
-                self.flush_store();
+                // A terminal's title is shared with the other windows of the same core (and the phone).
+                self.flush_shared_layout(cx);
             }
             _ => {}
         }

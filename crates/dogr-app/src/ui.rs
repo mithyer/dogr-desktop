@@ -1481,7 +1481,8 @@ impl DogrApp {
             .unwrap_or_default();
         self.store.set_machine_alias(key, &text);
         self.store.set_emoji(key, self.rename_emoji);
-        self.flush_store();
+        // The machine's title and picture are shared with the other windows of the same core (and the phone).
+        self.flush_shared_layout(cx);
         self.close_rename(key, window, cx);
     }
 
@@ -2748,7 +2749,7 @@ impl DogrApp {
                             .label(tf("machines.rename.useHost %@", &[&host]))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.store.set_machine_alias(&host_key, "");
-                                this.flush_store();
+                                this.flush_shared_layout(cx);
                                 this.close_rename(&host_key, window, cx);
                             })),
                     )

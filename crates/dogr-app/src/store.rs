@@ -221,6 +221,19 @@ pub struct PaneData {
     /// Unix seconds when the pane was last seen.
     #[serde(default)]
     pub seen: u64,
+    /// Unix seconds when the alias was given (shared as `at` in the core's document: a name set a moment ago is not
+    /// pruned as the name of a terminal that is gone just because this window's world has not caught up yet). 0 when
+    /// unknown (an alias made before the field existed).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub named: u64,
+}
+
+/// Whether a number is zero (serde's skip rule for [`PaneData::named`]).
+///
+/// # Parameters
+/// - `value`: the number.
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 /// The whole file.
@@ -657,7 +670,8 @@ impl Store {
         self.data.machines.get(machine)?.alias.as_deref()
     }
 
-    /// Gives a machine a local name; empty text takes it away.
+    /// Gives a machine a name; empty text takes it away. Shared with the other windows of the same core (and the phone)
+    /// through the layout document, see `store::layout`, when the machine's core keeps one.
     ///
     /// # Parameters
     /// - `machine`: its key.
@@ -752,7 +766,8 @@ impl Store {
         self.data.panes.get(address)?.alias.as_deref()
     }
 
-    /// Gives a pane a local name; empty text takes it away (and the entry with it).
+    /// Gives a pane a name; empty text takes it away (and the entry with it). Shared like a machine's name (see
+    /// [`Store::set_machine_alias`]), under the core's own address of the terminal.
     ///
     /// # Parameters
     /// - `address`: the pane's key.
@@ -767,6 +782,7 @@ impl Store {
                         PaneData {
                             alias: Some(alias),
                             seen: now,
+                            named: now,
                         },
                     );
                     self.dirty = true;
@@ -1055,7 +1071,7 @@ impl Store {
         normalized_emoji(self.data.machines.get(machine)?.emoji.as_deref()?)
     }
 
-    /// Gives a machine a picture, or takes it away.
+    /// Gives a machine a picture, or takes it away. Shared like the machine's name (see [`Store::set_machine_alias`]).
     ///
     /// # Parameters
     /// - `machine`: its key (`""` for this computer).

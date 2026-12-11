@@ -440,6 +440,7 @@ mod tests {
                 PaneData {
                     alias: Some(name.to_owned()),
                     seen: 20,
+                    named: 0,
                 },
             );
         }

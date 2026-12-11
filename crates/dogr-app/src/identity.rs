@@ -127,6 +127,21 @@ pub fn belongs_to(pane: &str, machine: &str) -> bool {
         .is_some_and(|rest| rest.starts_with('|'))
 }
 
+/// The core's own address of a pane (`t7`, `box/t7`) out of its pane key.
+///
+/// # Parameters
+/// - `pane`: a pane key.
+/// - `machine`: the key of the machine the pane should belong to.
+///
+/// # Returns
+/// The unescaped native address, or `None` when the pane key does not belong to the machine (see [`belongs_to`]).
+// TEST:identity::tests[the_native_address_comes_out_of_a_pane_key]
+pub fn native_of(pane: &str, machine: &str) -> Option<String> {
+    let rest = pane.strip_prefix(machine)?.strip_prefix('|')?;
+    // A native part never holds a bare `|` (it is escaped), so a rest with one is no pane of this machine.
+    (!rest.contains('|')).then(|| unescape(rest))
+}
+
 /// The key a machine of an old file gets before it is known which machine of the core it was.
 ///
 /// # Parameters
@@ -376,6 +391,19 @@ mod tests {
         assert!(!belongs_to(&key, "local-core|3f"));
         assert!(!belongs_to(&key, "local-core|3f2a|box"));
         assert!(!belongs_to("local-core|3f2a", "local-core|3f2a"));
+    }
+
+    #[test]
+    fn the_native_address_comes_out_of_a_pane_key() {
+        let machine_key = "local-core|3f2a";
+        for native in ["t7", "box/t7", "x|y:z%", ""] {
+            let key = pane_key_in(machine_key, native);
+            assert_eq!(native_of(&key, machine_key).as_deref(), Some(native));
+        }
+        // Another machine, the machine's own key and a longer machine key own no pane of this one.
+        assert_eq!(native_of("local-core|3f2a|t7", "local-core|3f"), None);
+        assert_eq!(native_of(machine_key, machine_key), None);
+        assert_eq!(native_of("local-core|3f2a|a|b", machine_key), None);
     }
 
     #[test]
