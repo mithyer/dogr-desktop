@@ -1,8 +1,53 @@
 # Dogr Desktop
 
-An open-source (Apache-2.0) native GPUI client for terminals and coding agents running locally or over SSH on macOS (Apple Silicon and Intel), Windows (`x86_64`), and Linux (`x86_64` and `arm64`). It is the desktop sibling of the Dogr iOS app.
+**An open-source ADE (agentic development environment) for the terminals and coding agents on your computer and on the machines you reach over SSH.** A native app with three columns (machines, workspaces, the terminal) that stays fast when the output gets heavy, built on [`dogr-shell`](https://github.com/mithyer/dogr-shell) so it runs on either [herdr-core](https://github.com/herdrdev/herdr-core) or [Rex](https://www.superlogical.com/rex/docs/reference/api), chosen for each machine.
 
-Terminals run through a backend chosen per machine: [herdr-core](https://github.com/herdrdev/herdr-core) (`hc`) or a [Rex](https://www.superlogical.com/rex/docs/reference/api) server, connected through the Apache-2.0 [`dogr-shell`](https://github.com/mithyer/dogr-shell) library (`dogr-shell/`). The UI is built with [gpui-kit](https://github.com/longbridge/gpui-kit) (`gpui-fast`) and terminal rendering uses libghostty (`vendor/ghostty`).
+[Website](https://dogr.dev/desktop) · [Dogr for iPhone and iPad](https://apps.apple.com/app/id6835292499) · [dogr-shell](https://github.com/mithyer/dogr-shell) · [Design notes](docs/design.md) · [License](LICENSE) (Apache-2.0)
+
+![Dogr Desktop on a Mac: machines on the left, workspaces with status dots in the middle, agents and a shell on the right](https://dogr.dev/img/desktop-overview.png)
+
+*A real screenshot of the Mac app, taken in a scratch session with made-up projects.*
+
+## What it is
+
+Dogr Desktop is the desktop sibling of the Dogr iOS app. It is a native [GPUI](https://github.com/longbridge/gpui-kit) app. The terminal is drawn from libghostty's screen state, with kitty graphics pictures, so a long session full of pictures stays light. It runs on macOS (Apple Silicon and Intel), Windows (`x86_64`) and Linux (`x86_64` and `arm64`).
+
+| Feature | What you get |
+|---|---|
+| Agent status | Every workspace has a dot: working, waiting for you, ready or idle. One list can put the agents that need you first, and local notifications tell you when one finishes or gets stuck. On herdr-core, a "ready" mark you have seen in one window clears in the others. |
+| Machines | This computer and the machines you reach over SSH sit side by side, each on its own backend (herdr-core or Rex). Dogr can install herdr-core on a machine, and install and start Rex on this Mac. |
+| Git worktrees | Start a branch in its own folder or open an existing one, from the same window. The new card hangs under the workspace it came from (herdr-core machines). |
+| Panes | Split right or down, swap two panes, float one above the rest, search a pane with Cmd+F, open links and paths with Cmd-click. Quick commands open `lazygit` or `yazi` in a floating terminal. |
+| Pictures | Pictures a program draws show in the terminal, with a large preview on a click. A small picture appears beside the `read <image>` line of a coding agent that has read an image, and a larger one when you point at the line. Paste files, folders and screenshots with Cmd+V. |
+| Stays alive | Closing the window does not stop your terminals. The backend keeps them running, and Dogr comes back to the pane you used last. |
+| Look | Herdr theme files (light or dark), a scalable interface, 12 languages. |
+| `dgr` in every terminal | The `dgr` command line of `dogr-shell` is on the `PATH` of every terminal Dogr opens on this computer, so a script or an agent can start, read and drive terminals of the same backend. |
+| Updates | The Mac app tells you in the window's corner when a newer version is out and installs only a package signed by the developer and checked by Apple. |
+
+## Built on dogr-shell
+
+Dogr Desktop does not run terminals and does not speak to a backend itself. Everything that touches a backend goes through [**dogr-shell**](https://github.com/mithyer/dogr-shell), a separate Apache-2.0 Rust library that is included here as the `dogr-shell/` submodule.
+
+**dogr-shell is the backend adapter for ADEs.** It gives you one model of machines, workspaces, tabs and panes, and one set of terminal commands, over whichever terminal backend sits underneath. Change the backend and what stands above it stays the same. It depends on no UI toolkit and is not itself an ADE, a user interface or a terminal emulator: it is the layer an ADE stands on. It ships with a command-line tool, `dgr`, which can start, type into, read and wait for terminals on either backend (`--json` for scripts and agents), run the same benchmark scenarios on each backend, and start isolated scratch backends for tests.
+
+| Backend | How Dogr Desktop reaches it | What is different |
+|---|---|---|
+| [herdr-core](https://github.com/herdrdev/herdr-core) | The core of this computer, by session name. Its other machines are reached by the core itself, over the system `ssh`. | The window edits the layout and keeps it in a core document shared by every window. Adds Git worktrees, the Git lines on workspace cards, and starting a coding agent in a folder you choose. |
+| [Rex](https://www.superlogical.com/rex/docs/reference/api) | A Rex server on this computer or over SSH. | The server owns the layout of its windows, so splits, swaps and new windows are requests to the server. A terminal is restored from a snapshot when you attach. A new terminal starts the server's own shell. |
+
+You choose the backend for each machine when you add it. If you want to bring your own backend, `dogr-shell` is built for that: implement its traits, and say what the backend cannot do.
+
+## Dogr for iPhone and iPad
+
+[Dogr for iOS](https://apps.apple.com/app/id6835292499) is the phone side of the same project: see which agent needs you, answer with a tap, and read what it did, from anywhere. It talks to Herdr and herdr-core on your computer through [Collie](https://github.com/AltanS/collie). The one-command setup for the computer side is [mithyer/dogr](https://github.com/mithyer/dogr). The iOS app is a separate app and codebase; it is not part of this repository. More at [dogr.dev](https://dogr.dev).
+
+## Getting it
+
+| Platform | State | Where |
+|---|---|---|
+| macOS (Apple Silicon and Intel, macOS 12 or later) | Signed by the developer and checked by Apple; updates itself | [dogr.dev/desktop](https://dogr.dev/desktop) |
+| Windows (`x86_64`) | Early preview: an unsigned portable ZIP, no self-update yet | [dogr.dev/desktop](https://dogr.dev/desktop) |
+| Linux (`x86_64` and `arm64`) | Preview: portable `.tar.gz` packages built by CI | See [`docs/direct-release.md`](docs/direct-release.md); or build from source below |
 
 ## Building from source
 
@@ -26,12 +71,40 @@ cargo test --locked --workspace
 cargo build --release --locked -p dogr-app
 ```
 
-## Releases and documentation
+**Running a build from source.** By default the app connects to your own herdr-core (the session named `default`) and attaches to its real terminals. To try a build without touching them, give it a scratch core and a scratch settings folder:
 
-- [`AGENTS.md`](AGENTS.md): repository rules, local configuration model, testing isolation, and release procedures (`tools/desktop-publish.py`).
+```sh
+DOGR_SESSION=scratch DOGR_CONFIG_DIR="$(mktemp -d)" cargo run -p dogr-app
+```
+
+It needs herdr-core on this computer; if it is missing, the app shows an install page. Rex servers are added afterwards as machines.
+
+## Repository layout
+
+| Path | What it holds |
+|---|---|
+| `crates/dogr-app` | The program: window, the three columns, settings, the add-machine page, notifications, updates |
+| `crates/dogr-term` | The terminal screen (libghostty state) and its drawing: pictures, links, search, scroll bar |
+| `crates/dogr-theme` | Herdr theme files and the shipped theme catalog |
+| `crates/dogr-hc` | What the window needs from herdr-core beside the library: version checks, installing it, git, agents and worktrees run on a machine |
+| `crates/dogr-remote` | Adding machines and installing herdr-core over the system `ssh` |
+| `crates/dogr-platform` | One small module for each difference between operating systems |
+| `crates/ghostty-sys` | Bindings to libghostty-vt, built from `vendor/ghostty` with Zig |
+| `crates/dogr-kit` | Reserved for a future chat view; nothing depends on it |
+| `dogr-shell/` | The backend library (submodule, [its own repository](https://github.com/mithyer/dogr-shell)) |
+| `resources/` | Reviewed snapshots of the shared texts, themes and icon |
+
+## Documentation and contributing
+
+- [`AGENTS.md`](AGENTS.md): repository rules (English only for code, comments, documents and commit messages; run `tools/install-hooks.sh` once per clone), the local configuration model, testing isolation, and release procedures (`tools/desktop-publish.py`).
 - [`docs/design.md`](docs/design.md): architecture, design decisions, and verification records.
+- [`docs/dogr-shell-adoption.md`](docs/dogr-shell-adoption.md): how the app moved onto `dogr-shell` and what each backend offers.
 - [`docs/direct-release.md`](docs/direct-release.md): public distribution, code signing, notarization, Linux packaging, and auto-update design.
 
-## License
+Before a commit run `cargo fmt --check`, `cargo clippy --workspace --all-targets` and `cargo test --workspace`.
 
-Dogr Desktop is licensed under the [Apache License 2.0](LICENSE). Third-party attributions and copied upstream notices are recorded in [`NOTICE`](NOTICE) and [`resources/third-party-notices.json`](resources/third-party-notices.json).
+## License and credits
+
+Dogr Desktop is licensed under the [Apache License 2.0](LICENSE). Third-party attributions and copied upstream notices are recorded in [`NOTICE`](NOTICE) and [`resources/third-party-notices.json`](resources/third-party-notices.json); parts of the terminal and theme code come from [herdr-app](https://github.com/herdrdev/herdr-app) (Apache-2.0).
+
+Dogr is an independent project. It is not made by, or affiliated with, Herdr or Herdr, Inc., or with the makers of Rex. "Herdr" and "Rex" are the names of their products.
