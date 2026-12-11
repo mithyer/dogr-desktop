@@ -3,8 +3,11 @@
 //! The page asks once when "Rex" and "This computer" are chosen: is the `rex` program here, and if it is, where does
 //! its server listen? The question is the library's own ([`dogr_shell::rex::local`]): it runs
 //! `rex server status --json` with `REX_AUTOSTART=0`, so asking starts no server and writes nothing (library decision
-//! D51; Dogr itself never starts a Rex server either, D25). The answer is a plain [`RexProbe`] that the page says in
-//! its own words: fill the socket in, say that the server is not running, or say that Rex is not installed.
+//! D51). The answer is a plain [`RexProbe`] that the page says in its own words: fill the socket in, say that the
+//! server is not running, or say that Rex is not installed.
+//!
+//! Dogr never starts a Rex server by itself (D25). The one exception is [`start_here`], which the page's "Start the
+//! server" and "Install and start" buttons call after the person pressed them (library decision D53).
 //!
 //! The library looks for the program in `PATH` and in `~/.local/bin`. This module adds the copy that Rex's macOS app
 //! carries inside itself, because a person who installed only the app has no `rex` in `PATH`. That path is taken from
@@ -23,6 +26,11 @@ pub const SUPPORTED: bool = cfg!(unix);
 /// How long the `rex` program may take to say where its server is.
 #[cfg(unix)]
 const ASK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How long `rex server start` and the question after it may take together (a first start of a new program can be
+/// slower than a look).
+#[cfg(unix)]
+const START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Where Rex's macOS app keeps its own copy of the command-line program, below an `Applications` folder.
 const APP_PROGRAM: &str = "Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex";
@@ -112,6 +120,20 @@ pub fn find_program(
     })
 }
 
+/// Finds the `rex` program of this computer with this process's own `HOME` and `PATH`.
+///
+/// # Returns
+/// The program, or `None` when there is none.
+#[cfg(unix)]
+fn locate_program() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from);
+    let path = std::env::var_os("PATH");
+    let apps = app_programs(home.as_deref());
+    find_program(path.as_deref(), home.as_deref(), &apps)
+}
+
 /// Looks for the Rex server of this computer. Runs the `rex` program, so it blocks: call it off the window's thread.
 ///
 /// # Returns
@@ -119,13 +141,7 @@ pub fn find_program(
 // TEST:rex_probe::tests (the parts: `answer` and `find_program`; the question itself is tested in the library, `rex_local`)
 #[cfg(unix)]
 pub fn probe_here() -> RexProbe {
-    let home = std::env::var_os("HOME")
-        .filter(|home| !home.is_empty())
-        .map(PathBuf::from);
-    let path = std::env::var_os("PATH");
-    let apps = app_programs(home.as_deref());
-    let program = find_program(path.as_deref(), home.as_deref(), &apps);
-    answer(program.as_deref(), |program| {
+    answer(locate_program().as_deref(), |program| {
         dogr_shell::rex::local::local_socket(program, ASK_TIMEOUT, None)
     })
 }
@@ -136,6 +152,31 @@ pub fn probe_here() -> RexProbe {
 /// Always [`RexProbe::Failed`].
 #[cfg(not(unix))]
 pub fn probe_here() -> RexProbe {
+    RexProbe::Failed
+}
+
+/// Starts the Rex server of this computer, because the person asked for it, and says where it listens. Runs the `rex`
+/// program, so it blocks: call it off the window's thread. This is the only place where Dogr starts a Rex server
+/// (library decision D53); a look ([`probe_here`]) never does.
+///
+/// # Returns
+/// [`RexProbe::Found`] with the socket when the server runs; [`RexProbe::NotInstalled`] without a program;
+/// [`RexProbe::NotRunning`] when the start ended but no server answers; [`RexProbe::Failed`] for any other failure
+/// (the start failed or timed out).
+// TEST:rex_probe::tests (the parts: `answer`; the start itself is tested in the library, `rex_local`)
+#[cfg(unix)]
+pub fn start_here() -> RexProbe {
+    answer(locate_program().as_deref(), |program| {
+        dogr_shell::rex::local::start_server(program, START_TIMEOUT, None)
+    })
+}
+
+/// The system cannot start a local Rex server (see [`SUPPORTED`]); the page never calls this.
+///
+/// # Returns
+/// Always [`RexProbe::Failed`].
+#[cfg(not(unix))]
+pub fn start_here() -> RexProbe {
     RexProbe::Failed
 }
 

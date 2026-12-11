@@ -3,12 +3,15 @@
 //!
 //! The panel adds two kinds of machine. A machine of herdr-core is added through the core (below). A Rex server is
 //! added here and now, with no call: the panel checks the endpoint and the name ([`crate::rex_hosts::new_host`]) and
-//! hands the finished record to the window ([`AddEvent::AddedRex`]), which keeps it and connects. Dogr never starts a
-//! Rex server (library decision D25), so there is nothing to wait for and nothing that needs a terminal.
+//! hands the finished record to the window ([`AddEvent::AddedRex`]), which keeps it and connects. Adding needs no
+//! call and no terminal.
 //!
 //! For a Rex server on this computer the panel first looks for it ([`crate::rex_probe`]): when the server is running
-//! its socket is filled in; when it is not, or Rex is not installed at all, the panel says so, and for a missing Rex
-//! offers the page that tells how to install it. The look runs the `rex` program, so it runs off the window's thread.
+//! its socket is filled in; when it is not, or Rex is not installed at all, the panel says so and offers what helps:
+//! "Start the server" for an installed Rex whose server is off, and for a missing Rex "Install and start" (on macOS:
+//! only the small `rex` program is downloaded, [`crate::rex_install`]) and the page that tells how to install it.
+//! Dogr starts a Rex server only after one of those two buttons was pressed (library decisions D25 and D53). The
+//! look, the install and the start run programs, so they run off the window's thread.
 //!
 //! For herdr-core the core does the work (`machine.add` runs the system `ssh`, as herdr-app does). Whatever needs a person, such as a
 //! password, a new host key or installing `hc` on the other machine, cannot be answered through a call, so the panel
@@ -20,6 +23,7 @@ use crate::backend::Handle;
 use crate::i18n::t;
 use crate::palette::Palette;
 use crate::rex_hosts::{EndpointError, EndpointKind, NewHostError, RexHost, new_host};
+use crate::rex_install::{self, Problem};
 use crate::rex_probe::{self, RexProbe};
 use dogr_hc::machines::{
     AddError, AddRequest, SshHost, add_command, add_machine, ssh_hosts_of_file,
@@ -63,6 +67,18 @@ pub enum Base {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RexError(NewHostError);
 
+/// What the page is doing, at the person's request, for the Rex of this computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RexWork {
+    /// Downloading the `rex` program and starting its server.
+    Installing,
+    /// Starting the server of a program that is installed.
+    Starting,
+}
+
+/// The sentence for a start that did not end with a running server.
+const START_ERROR_KEY: &str = "desktop.add.rex.start.error";
+
 /// The panel's state.
 pub struct AddPanel {
     /// The handle of the core's connection, which adds the machine.
@@ -84,6 +100,15 @@ pub struct AddPanel {
     rex_filled: Option<String>,
     /// The running look; replaced by the next one and dropped with the panel.
     probe_task: Option<Task<()>>,
+    /// The install or start that the person asked for and that is running now. While it runs no look is made and the
+    /// buttons are away. Closing the panel does not stop a program that is already running; it ends by itself.
+    rex_work: Option<RexWork>,
+    /// The key of the sentence that says why the last install or start did not work (shown in the error colour).
+    rex_note: Option<&'static str>,
+    /// Whether the server that was found came from the install button just now (the page then says so).
+    rex_installed_now: bool,
+    /// The running install or start; dropped with the panel.
+    work_task: Option<Task<()>>,
     /// The path of a Rex server's socket on this computer.
     socket: Entity<InputState>,
     /// How ssh reaches the machine (herdr-core, or a Rex server on another computer).
@@ -155,6 +180,10 @@ impl AddPanel {
             rex_probe: None,
             rex_filled: None,
             probe_task: None,
+            rex_work: None,
+            rex_note: None,
+            rex_installed_now: false,
+            work_task: None,
             socket,
             target,
             name,
@@ -283,9 +312,12 @@ impl AddPanel {
     /// - `cx`: the panel's context.
     // TEST:rex_probe::tests (the look itself)
     fn check_rex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !rex_probe::SUPPORTED {
+        // A look beside a running install or start would answer "not installed" in the middle of it.
+        if !rex_probe::SUPPORTED || self.rex_work.is_some() {
             return;
         }
+        self.rex_note = None;
+        self.rex_installed_now = false;
         self.rex_probe = Some(RexProbe::Checking);
         cx.notify();
         // Replacing the task drops the earlier look, so a slow old answer never overwrites a newer one.
@@ -324,31 +356,175 @@ impl AddPanel {
         cx.notify();
     }
 
+    /// Downloads the `rex` program, puts it into `~/.local/bin` and starts its server. Only the button "Install and
+    /// start" calls this: nothing is installed or started otherwise.
+    ///
+    /// # Parameters
+    /// - `window`: the window (the answer fills an input, which needs it).
+    /// - `cx`: the panel's context.
+    // TEST:rex_install::tests (the install itself)
+    fn install_and_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.rex_work.is_some() || !rex_install::SUPPORTED {
+            return;
+        }
+        self.begin_work(RexWork::Installing, cx);
+        self.work_task = Some(cx.spawn_in(window, async move |this, cx| {
+            // Downloading, unpacking and starting take seconds: never on the window's thread.
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let home = std::env::var_os("HOME")
+                        .filter(|home| !home.is_empty())
+                        .map(PathBuf::from)
+                        .ok_or(Problem::Folder)?;
+                    let source = rex_install::Source::official().ok_or(Problem::Download)?;
+                    rex_install::install(&home, &source)?;
+                    Ok::<RexProbe, Problem>(rex_probe::start_here())
+                })
+                .await;
+            let _ = this.update_in(cx, |panel, window, cx| {
+                panel.finish_work(result, true, window, cx);
+            });
+        }));
+    }
+
+    /// Starts the Rex server of the installed program. Only the button "Start the server" calls this.
+    ///
+    /// # Parameters
+    /// - `window`: the window (the answer fills an input, which needs it).
+    /// - `cx`: the panel's context.
+    fn start_rex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.rex_work.is_some() {
+            return;
+        }
+        self.begin_work(RexWork::Starting, cx);
+        self.work_task = Some(cx.spawn_in(window, async move |this, cx| {
+            // `rex server start` may take a moment: never on the window's thread.
+            let found = cx
+                .background_executor()
+                .spawn(async move { rex_probe::start_here() })
+                .await;
+            let _ = this.update_in(cx, |panel, window, cx| {
+                panel.finish_work(Ok(found), false, window, cx);
+            });
+        }));
+    }
+
+    /// Marks that the person's install or start is running: no look runs beside it, the earlier sentences go.
+    ///
+    /// # Parameters
+    /// - `work`: what is starting.
+    /// - `cx`: the panel's context.
+    fn begin_work(&mut self, work: RexWork, cx: &mut Context<Self>) {
+        self.rex_work = Some(work);
+        self.rex_note = None;
+        self.rex_installed_now = false;
+        self.rex_error = None;
+        // A look that is still on its way would answer about the time before the work.
+        self.probe_task = None;
+        cx.notify();
+    }
+
+    /// Takes the end of an install or a start: the page then says what is true now.
+    ///
+    /// # Parameters
+    /// - `result`: the answer of the start after the work, or why the install did not happen (in that case nothing
+    ///   was installed and the earlier answer of the look stands).
+    /// - `installed`: whether the program came from the install button just now.
+    /// - `window`: the window (setting an input's text needs it).
+    /// - `cx`: the panel's context.
+    fn finish_work(
+        &mut self,
+        result: Result<RexProbe, Problem>,
+        installed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.rex_work = None;
+        self.work_task = None;
+        match result {
+            Err(problem) => {
+                self.rex_note = Some(problem.key());
+                cx.notify();
+            }
+            Ok(probe) => {
+                // A server that is not there after the start is said in words of its own, next to the state.
+                self.rex_note = matches!(probe, RexProbe::NotRunning | RexProbe::Failed)
+                    .then_some(START_ERROR_KEY);
+                self.rex_installed_now = installed && matches!(probe, RexProbe::Found(_));
+                self.finish_probe(probe, window, cx);
+            }
+        }
+    }
+
     /// What the page says under the "This computer" / "Another computer" choice for a Rex server on this computer: the
-    /// result of the look, and the buttons that help with it.
+    /// result of the look (or of the install or start that is running), the sentence for what did not work, and the
+    /// buttons that help.
     ///
     /// # Parameters
     /// - `p`: the colours.
     /// - `cx`: the panel's context (the buttons listen through it).
     fn rex_local_notice(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
-        let (words, install, again) = match &self.rex_probe {
-            Some(RexProbe::Checking) => (t("desktop.add.rex.probe.checking"), false, false),
-            Some(RexProbe::Found(_)) => (t("desktop.add.rex.probe.found"), false, false),
-            Some(RexProbe::NotRunning) => (t("desktop.add.rex.probe.notRunning"), false, true),
-            Some(RexProbe::NotInstalled) => (t("desktop.add.rex.probe.missing"), true, true),
-            Some(RexProbe::Failed) => (t("desktop.add.rex.probe.failed"), false, true),
+        let idle = self.rex_work.is_none();
+        let words = match (self.rex_work, &self.rex_probe) {
+            (Some(RexWork::Installing), _) => t("desktop.add.rex.install.busy"),
+            (Some(RexWork::Starting), _) => t("desktop.add.rex.start.busy"),
+            (None, Some(RexProbe::Checking)) => t("desktop.add.rex.probe.checking"),
+            (None, Some(RexProbe::Found(_))) if self.rex_installed_now => {
+                t("desktop.add.rex.install.done")
+            }
+            (None, Some(RexProbe::Found(_))) => t("desktop.add.rex.probe.found"),
+            (None, Some(RexProbe::NotRunning)) => t("desktop.add.rex.probe.notRunning"),
+            (None, Some(RexProbe::NotInstalled)) => t("desktop.add.rex.probe.missing"),
+            (None, Some(RexProbe::Failed)) => t("desktop.add.rex.probe.failed"),
             // Not asked (a system that cannot ask): the plain hint, as before the look existed.
-            None => (t("desktop.add.rex.hint.local"), false, false),
+            (None, None) => t("desktop.add.rex.hint.local"),
         };
+        let missing = idle && self.rex_probe == Some(RexProbe::NotInstalled);
+        // The install is offered only where the small program can be fetched (see `rex_install`).
+        let can_install =
+            missing && rex_install::SUPPORTED && rex_install::Source::official().is_some();
+        let can_start = idle && self.rex_probe == Some(RexProbe::NotRunning);
+        let can_again = idle
+            && matches!(
+                self.rex_probe,
+                Some(RexProbe::NotRunning | RexProbe::NotInstalled | RexProbe::Failed)
+            );
         v_flex()
             .gap_1()
             .child(div().text_xs().text_color(p.muted).child(words))
-            .children((install || again).then(|| {
+            // Before anything is downloaded the page says what the button will do and from where.
+            .children(can_install.then(|| {
+                div()
+                    .text_xs()
+                    .text_color(p.muted)
+                    .child(t("desktop.add.rex.install.note"))
+            }))
+            .children(
+                self.rex_note
+                    .map(|key| div().text_xs().text_color(p.blocked).child(t(key))),
+            )
+            .children((can_install || can_start || missing || can_again).then(|| {
                 h_flex()
                     .gap_2()
-                    .children(install.then(|| {
-                        Button::new("rex-get")
+                    .children(can_install.then(|| {
+                        Button::new("rex-install")
                             .primary()
+                            .small()
+                            .label(t("desktop.add.rex.install.run"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.install_and_start(window, cx);
+                            }))
+                    }))
+                    .children(can_start.then(|| {
+                        Button::new("rex-start")
+                            .primary()
+                            .small()
+                            .label(t("desktop.add.rex.start.run"))
+                            .on_click(cx.listener(|this, _, window, cx| this.start_rex(window, cx)))
+                    }))
+                    .children(missing.then(|| {
+                        let button = Button::new("rex-get")
                             .small()
                             .label(t("desktop.add.rex.probe.install"))
                             .on_click(cx.listener(|_, _, _, _| {
@@ -356,9 +532,15 @@ impl AddPanel {
                                 dogr_term::links::open(&dogr_term::links::Target::Url(
                                     rex_probe::INSTALL_URL.to_owned(),
                                 ));
-                            }))
+                            }));
+                        // Where the program cannot be installed from here, this page is the main way.
+                        if can_install {
+                            button
+                        } else {
+                            button.primary()
+                        }
                     }))
-                    .children(again.then(|| {
+                    .children(can_again.then(|| {
                         Button::new("rex-again")
                             .small()
                             .label(t("desktop.add.rex.probe.again"))
@@ -687,7 +869,10 @@ pub fn terminal_command(request: &AddRequest, install: bool, press_enter: &str) 
 #[cfg(test)]
 mod tests {
     // Named imports on purpose: `use super::*` would pull GPUI's `test` macro in and break `#[test]`.
-    use super::{RexError, error_words, rex_error_key, shell_quote, terminal_command};
+    use super::{
+        Problem, RexError, START_ERROR_KEY, error_words, rex_error_key, shell_quote,
+        terminal_command,
+    };
     use crate::rex_hosts::{EndpointError, NewHostError};
     use dogr_hc::machines::{AddError, AddRequest};
 
@@ -709,6 +894,24 @@ mod tests {
         for key in ["desktop.add.rex.hint.local", "desktop.add.rex.hint.ssh"] {
             crate::i18n::twelve_texts(key).unwrap();
         }
+    }
+
+    #[test]
+    fn every_rex_install_problem_has_twelve_texts() {
+        // The install's sentences come from `Problem::key` and the start's from a constant: neither is a literal call
+        // of `t`, so the scan of the sources does not see them.
+        for problem in [
+            Problem::Download,
+            Problem::Damaged,
+            Problem::Unpack,
+            Problem::Unrunnable,
+            Problem::Folder,
+            Problem::Exists,
+        ] {
+            crate::i18n::twelve_texts(problem.key())
+                .unwrap_or_else(|why| panic!("{problem:?}: {why}"));
+        }
+        crate::i18n::twelve_texts(START_ERROR_KEY).unwrap();
     }
 
     #[test]

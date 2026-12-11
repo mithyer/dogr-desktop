@@ -305,7 +305,7 @@ fn plist_value(plist: &Path, key: &str) -> Option<String> {
 ///
 /// # Returns
 /// `Ok` when curl succeeded; the last line it said otherwise.
-fn download(url: &str, dest: &Path, size: u64, https_only: bool) -> Result<(), String> {
+pub(crate) fn download(url: &str, dest: &Path, size: u64, https_only: bool) -> Result<(), String> {
     let agent = format!("Dogr/{}", crate::about::VERSION);
     let size = size.to_string();
     let mut args: Vec<&std::ffi::OsStr> = vec![

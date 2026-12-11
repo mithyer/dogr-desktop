@@ -33,6 +33,7 @@ pub mod quick;
 pub mod quick_panel;
 pub mod reorder;
 pub mod rex_hosts;
+pub mod rex_install;
 pub mod rex_layout;
 pub mod rex_link;
 pub mod rex_probe;
