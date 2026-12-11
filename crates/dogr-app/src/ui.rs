@@ -2835,7 +2835,9 @@ impl DogrApp {
                         info.target().to_owned(),
                     ));
                 }
-                rows.push(info_text_row(p, t("machine.details.mux"), mux));
+                // "ADE Backend" is the desktop's own word for what runs the terminals (herdr-core or Rex); the shared iOS key
+                // `machine.details.mux` ("Terminal program") is left as it is for the iOS table.
+                rows.push(info_text_row(p, t("desktop.machines.details.backend"), mux));
                 // Only an added machine can be removed; the one the core runs on is always there.
                 let forget = (!machine.is_this_computer()).then(|| {
                     let key = key.clone();
