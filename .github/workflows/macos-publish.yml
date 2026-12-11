@@ -26,7 +26,7 @@ on:
         required: true
         type: string
       target_branch:
-        description: Target branch in the public release repository
+        description: Metadata branch for update and download feeds
         required: true
         type: string
       team_id:
@@ -42,11 +42,10 @@ on:
         default: false
         type: boolean
       tag:
-        description: Optional release tag base; a unique base is generated when omitted
+        description: Optional release tag; a unique tag is generated when omitted
         required: false
         type: string
 
-# Source is private; publication uses only the separate narrowly scoped repository secret.
 permissions:
   contents: read
 
@@ -89,6 +88,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 tools/test-desktop-publish.py
+          python3 tools/test-linux-package.py
           python3 tools/test-windows-package.py
           python3 tools/test-macos-notarized.py
           python3 tools/test-macos-preview.py
@@ -120,8 +120,7 @@ jobs:
           base = os.environ['DOGR_TAG'] or f"v{version}-{commit[:12]}-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
           if os.environ['DOGR_DIRECT_PUBLISH'] != 'true' and os.environ['DOGR_TAG']:
               raise ValueError('a release tag requires publication')
-          for target in targets:
-              publisher.release_tag(base, target, len(targets) > 1)
+          publisher.release_tag(base)
           matrix = {'include': [{'target': target, 'triple': publisher.TARGETS[target][1],
                                  'runner': publisher.RUNNERS[target]} for target in targets]}
           with pathlib.Path(os.environ['GITHUB_OUTPUT']).open('a') as output:
@@ -143,7 +142,7 @@ jobs:
       DOGR_TARGET: ${{ matrix.target }}
       DOGR_TRIPLE: ${{ matrix.triple }}
     steps:
-      # The offline notice checks hash exact Git bytes on both platforms.
+      # The offline notice checks hash exact Git bytes across all platforms.
       - name: Keep LF bytes in the Windows checkout
         if: runner.os == 'Windows'
         shell: pwsh
@@ -238,7 +237,6 @@ jobs:
 
       - name: Test and build the exact Windows source
         if: runner.os == 'Windows'
-        # Bound test output on the hosted runner; the same job then builds the release profile.
         env:
           CARGO_INCREMENTAL: '0'
           CARGO_PROFILE_DEV_DEBUG: '0'
@@ -247,17 +245,46 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           if ((git rev-parse HEAD) -ne $env:DOGR_COMMIT) { throw 'Unexpected source commit' }
-          # Do not attach to a real session; the live tests are ignored on CI.
           $env:DOGR_CONFIG_DIR = Join-Path $env:RUNNER_TEMP 'dogr-test-config'
           $env:DOGR_SESSION = 'scratch'
           cargo test --locked --workspace --no-fail-fast --target $env:DOGR_TRIPLE
-          # GPUI compiles the Windows shaders in the release profile.
           cargo build --release --locked --target $env:DOGR_TRIPLE -p dogr-app
           $exe = "target/$env:DOGR_TRIPLE/release/dogr-app.exe"
           ./tools/check-windows-icon.ps1 -Executable $exe
           python tools/desktop-publish.py package --config "$env:RUNNER_TEMP/dogr-publish.json" `
             --architecture $env:DOGR_TARGET --app $exe --output target/release-packages `
             --version $env:DOGR_VERSION --commit $env:DOGR_COMMIT
+
+      - name: Install pinned Linux build dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config clang libclang-dev \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libvulkan-dev libfontconfig-dev libfreetype-dev mesa-vulkan-drivers
+          ./tools/install-zig.sh
+          rustup target add "$DOGR_TRIPLE"
+
+      - name: Test, build and package exact Linux source
+        if: runner.os == 'Linux'
+        env:
+          CARGO_INCREMENTAL: '0'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_PROFILE_TEST_DEBUG: '0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$DOGR_COMMIT"
+          export DOGR_CONFIG_DIR="$RUNNER_TEMP/dogr-test-config"
+          export DOGR_SESSION=scratch
+          cargo test --locked --workspace --no-fail-fast --target "$DOGR_TRIPLE"
+          DOGR_BUILD_COMMIT="$DOGR_COMMIT" cargo build --release --locked --target "$DOGR_TRIPLE" -p dogr-app
+          python3 tools/desktop-publish.py package --config "$RUNNER_TEMP/dogr-publish.json" \
+            --architecture "$DOGR_TARGET" --app "target/$DOGR_TRIPLE/release/dogr-app" \
+            --output target/release-packages --version "$DOGR_VERSION" --commit "$DOGR_COMMIT"
 
       - name: Verify the package before saving
         shell: python
@@ -281,8 +308,10 @@ jobs:
     # Matrix failure skips the whole job: never publish a subset when another build failed.
     needs: [prepare, build]
     if: ${{ inputs.publish }}
-    runs-on: macos-26
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
+    permissions:
+      contents: write
     env:
       DOGR_NORMALIZED_TARGETS: ${{ needs.prepare.outputs.targets }}
     steps:
@@ -303,7 +332,12 @@ jobs:
         run: |
           set -euo pipefail
           # Fetch metadata for all supported graphs without compiling or installing any app.
-          cargo fetch --locked --target aarch64-apple-darwin --target x86_64-apple-darwin --target x86_64-pc-windows-msvc
+          cargo fetch --locked \
+            --target aarch64-apple-darwin \
+            --target x86_64-apple-darwin \
+            --target x86_64-pc-windows-msvc \
+            --target x86_64-unknown-linux-gnu \
+            --target aarch64-unknown-linux-gnu
 
       - name: Download all selected private package artifacts
         uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
@@ -323,17 +357,19 @@ jobs:
           (pathlib.Path(os.environ['RUNNER_TEMP']) / 'dogr-publish.json').write_text(json.dumps({'publish': config}))
           PY
           python3 tools/desktop-publish.py verify --config "$RUNNER_TEMP/dogr-publish.json" \
-            --architecture "$DOGR_NORMALIZED_TARGETS" --output "$RUNNER_TEMP/dogr-packages" --version "$DOGR_VERSION" --commit "$DOGR_COMMIT"
+            --portable-verify --architecture "$DOGR_NORMALIZED_TARGETS" \
+            --output "$RUNNER_TEMP/dogr-packages" --version "$DOGR_VERSION" --commit "$DOGR_COMMIT"
 
       # Each release is draft-first and its uploaded bytes are downloaded and checked before making it public.
       - name: Publish verified packages
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.DOGR_PUBLISH_TOKEN }}
+          GH_TOKEN: ${{ secrets.DOGR_PUBLISH_TOKEN || github.token }}
           DOGR_RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
           test -n "$GH_TOKEN"
           python3 tools/desktop-publish.py publish --config "$RUNNER_TEMP/dogr-publish.json" \
-            --architecture "$DOGR_NORMALIZED_TARGETS" --output "$RUNNER_TEMP/dogr-packages" --version "$DOGR_VERSION" \
+            --portable-verify --architecture "$DOGR_NORMALIZED_TARGETS" \
+            --output "$RUNNER_TEMP/dogr-packages" --version "$DOGR_VERSION" \
             --commit "$DOGR_COMMIT" --tag "$DOGR_RELEASE_TAG" | tee -a "$GITHUB_STEP_SUMMARY"

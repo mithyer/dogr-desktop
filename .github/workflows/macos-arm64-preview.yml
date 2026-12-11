@@ -115,7 +115,7 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$PUBLISH_TOKEN" || { echo 'DOGR_PUBLISH_TOKEN is missing' >&2; exit 1; }
-          GH_TOKEN="$PUBLISH_TOKEN" gh api repos/mithyer/dogr-desktop-publish --jq .full_name >/dev/null
+          GH_TOKEN="$PUBLISH_TOKEN" gh api repos/mithyer/dogr-desktop --jq .full_name >/dev/null
 
       # The helper creates a draft, downloads and checks all assets, and only then publishes a prerelease.
       - name: Publish the verified preview

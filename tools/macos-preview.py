@@ -25,8 +25,8 @@ import zipfile
 import third_party_credits
 
 
-# A release must go only to the owner's public distribution repository.
-PUBLISH_REPOSITORY = "mithyer/dogr-desktop-publish"
+# A release must go only to the project's public repository.
+PUBLISH_REPOSITORY = "mithyer/dogr-desktop"
 # Restrict values that become asset names, tags, or metadata.
 VERSION_PATTERN = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?\Z")
 COMMIT_PATTERN = re.compile(r"[0-9a-f]{40}\Z")

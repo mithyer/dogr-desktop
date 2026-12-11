@@ -21,10 +21,10 @@ use std::process::Stdio;
 use std::time::Duration;
 
 /// The public repository that holds the releases and the update files.
-pub const REPOSITORY: &str = "mithyer/dogr-desktop-publish";
+pub const REPOSITORY: &str = "mithyer/dogr-desktop";
 
 /// The branch of [`REPOSITORY`] the update files are written to (the `target_branch` of the publisher's settings).
-pub const FEED_BRANCH: &str = "main";
+pub const FEED_BRANCH: &str = "release-feeds";
 
 /// The only shape of update file this app understands (`schema` in the file).
 pub const FEED_SCHEMA: u32 = 1;
@@ -102,7 +102,7 @@ impl Offer {
     /// The address of the release page, built from the fixed repository and the checked tag.
     ///
     /// # Returns
-    /// For example `https://github.com/mithyer/dogr-desktop-publish/releases/tag/v0.3.0-macos-arm64`.
+    /// For example `https://github.com/mithyer/dogr-desktop/releases/tag/v0.3.0`.
     // TEST:app_update::tests[the_release_page_comes_from_the_tag_and_not_from_the_file]
     pub fn release_url(&self) -> String {
         format!("https://github.com/{REPOSITORY}/releases/tag/{}", self.tag)
@@ -115,7 +115,7 @@ impl Offer {
     ///   it in debug builds alone), or `None`.
     ///
     /// # Returns
-    /// For example `https://github.com/mithyer/dogr-desktop-publish/releases/download/v0.3.0-macos-arm64/Dogr-0.3-1a2b3c4d-arm64.zip`.
+    /// For example `https://github.com/mithyer/dogr-desktop/releases/download/v0.3.0/Dogr-0.3.0-1a2b3c4d-arm64.zip`.
     // TEST:app_update::tests[the_package_address_comes_from_the_tag_and_the_name]
     pub fn package_url(&self, base: Option<&str>) -> String {
         match base
@@ -621,7 +621,7 @@ mod tests {
         let offer = parse_feed(&feed("0.3.0"), "macos-arm64").expect("offer");
         assert_eq!(
             offer.package_url(None),
-            "https://github.com/mithyer/dogr-desktop-publish/releases/download/v0.3.0-macos-arm64/Dogr-0.3.0-aaaaaaaa-arm64.zip"
+            "https://github.com/mithyer/dogr-desktop/releases/download/v0.3.0-macos-arm64/Dogr-0.3.0-aaaaaaaa-arm64.zip"
         );
         // A folder replaces the release (tests); an empty one changes nothing.
         assert_eq!(
@@ -755,7 +755,7 @@ mod tests {
         let offer = parse_feed(&text, "macos-arm64").expect("offer");
         assert_eq!(
             offer.release_url(),
-            "https://github.com/mithyer/dogr-desktop-publish/releases/tag/v0.3.0-macos-arm64"
+            "https://github.com/mithyer/dogr-desktop/releases/tag/v0.3.0-macos-arm64"
         );
     }
 
@@ -771,7 +771,7 @@ mod tests {
     fn the_feed_address_is_fixed_unless_overridden() {
         assert_eq!(
             feed_url("macos-arm64", None),
-            "https://raw.githubusercontent.com/mithyer/dogr-desktop-publish/main/update/macos-arm64.json"
+            "https://raw.githubusercontent.com/mithyer/dogr-desktop/release-feeds/update/macos-arm64.json"
         );
         assert_eq!(
             feed_url("macos-arm64", Some("  ")),
