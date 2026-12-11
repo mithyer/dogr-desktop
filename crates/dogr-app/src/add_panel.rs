@@ -6,6 +6,10 @@
 //! hands the finished record to the window ([`AddEvent::AddedRex`]), which keeps it and connects. Dogr never starts a
 //! Rex server (library decision D25), so there is nothing to wait for and nothing that needs a terminal.
 //!
+//! For a Rex server on this computer the panel first looks for it ([`crate::rex_probe`]): when the server is running
+//! its socket is filled in; when it is not, or Rex is not installed at all, the panel says so, and for a missing Rex
+//! offers the page that tells how to install it. The look runs the `rex` program, so it runs off the window's thread.
+//!
 //! For herdr-core the core does the work (`machine.add` runs the system `ssh`, as herdr-app does). Whatever needs a person, such as a
 //! password, a new host key or installing `hc` on the other machine, cannot be answered through a call, so the panel
 //! offers to run `hc machine add ...` in a terminal pane instead ([`AddEvent::RunInTerminal`]).
@@ -16,9 +20,11 @@ use crate::backend::Handle;
 use crate::i18n::t;
 use crate::palette::Palette;
 use crate::rex_hosts::{EndpointError, EndpointKind, NewHostError, RexHost, new_host};
+use crate::rex_probe::{self, RexProbe};
 use dogr_hc::machines::{
     AddError, AddRequest, SshHost, add_command, add_machine, ssh_hosts_of_file,
 };
+use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -71,6 +77,13 @@ pub struct AddPanel {
     rex_hosts: Vec<RexHost>,
     /// Why the last Rex try failed.
     rex_error: Option<RexError>,
+    /// What the look for the Rex server of this computer found. `None` until it was asked, and always `None` on a
+    /// system that cannot ask ([`rex_probe::SUPPORTED`]), where the page keeps its plain hint.
+    rex_probe: Option<RexProbe>,
+    /// The socket path that the look put into the field. A later look replaces only this text, never the person's own.
+    rex_filled: Option<String>,
+    /// The running look; replaced by the next one and dropped with the panel.
+    probe_task: Option<Task<()>>,
     /// The path of a Rex server's socket on this computer.
     socket: Entity<InputState>,
     /// How ssh reaches the machine (herdr-core, or a Rex server on another computer).
@@ -139,6 +152,9 @@ impl AddPanel {
             rex_kind: EndpointKind::Local,
             rex_hosts,
             rex_error: None,
+            rex_probe: None,
+            rex_filled: None,
+            probe_task: None,
             socket,
             target,
             name,
@@ -236,6 +252,9 @@ impl AddPanel {
         self.base = base;
         self.rex_error = None;
         self.focus_first(window, cx);
+        if base == Base::Rex && self.rex_kind == EndpointKind::Local {
+            self.check_rex(window, cx);
+        }
         cx.notify();
     }
 
@@ -249,7 +268,103 @@ impl AddPanel {
         self.rex_kind = kind;
         self.rex_error = None;
         self.focus_first(window, cx);
+        if kind == EndpointKind::Local {
+            self.check_rex(window, cx);
+        }
         cx.notify();
+    }
+
+    /// Looks for the Rex server of this computer: where the `rex` program is and, when it is, where its server
+    /// listens. Called each time "Rex" on "This computer" is chosen and by the "Check again" button, so a server
+    /// started meanwhile is found. Nothing is started by the look (see [`crate::rex_probe`]).
+    ///
+    /// # Parameters
+    /// - `window`: the window (the answer fills an input, which needs it).
+    /// - `cx`: the panel's context.
+    // TEST:rex_probe::tests (the look itself)
+    fn check_rex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !rex_probe::SUPPORTED {
+            return;
+        }
+        self.rex_probe = Some(RexProbe::Checking);
+        cx.notify();
+        // Replacing the task drops the earlier look, so a slow old answer never overwrites a newer one.
+        self.probe_task = Some(cx.spawn_in(window, async move |this, cx| {
+            // The look runs the `rex` program, which may take a moment: never on the window's thread.
+            let found = cx
+                .background_executor()
+                .spawn(async move { rex_probe::probe_here() })
+                .await;
+            let _ = this.update_in(cx, |panel, window, cx| {
+                panel.finish_probe(found, window, cx)
+            });
+        }));
+    }
+
+    /// Keeps the answer of the look and, when a server was found, puts its socket into the field.
+    ///
+    /// # Parameters
+    /// - `found`: what the look found.
+    /// - `window`: the window (setting an input's text needs it).
+    /// - `cx`: the panel's context.
+    fn finish_probe(&mut self, found: RexProbe, window: &mut Window, cx: &mut Context<Self>) {
+        if let RexProbe::Found(socket) = &found {
+            let typed = self.socket.read(cx).value().to_string();
+            // Only an empty field or the text that an earlier look put there is replaced: what the person typed stays.
+            if typed.trim().is_empty() || self.rex_filled.as_deref() == Some(typed.as_str()) {
+                let socket = socket.clone();
+                self.rex_filled = Some(socket.clone());
+                self.socket
+                    .update(cx, |input, cx| input.set_value(socket, window, cx));
+                self.rex_error = None;
+            }
+        }
+        self.rex_probe = Some(found);
+        self.probe_task = None;
+        cx.notify();
+    }
+
+    /// What the page says under the "This computer" / "Another computer" choice for a Rex server on this computer: the
+    /// result of the look, and the buttons that help with it.
+    ///
+    /// # Parameters
+    /// - `p`: the colours.
+    /// - `cx`: the panel's context (the buttons listen through it).
+    fn rex_local_notice(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let (words, install, again) = match &self.rex_probe {
+            Some(RexProbe::Checking) => (t("desktop.add.rex.probe.checking"), false, false),
+            Some(RexProbe::Found(_)) => (t("desktop.add.rex.probe.found"), false, false),
+            Some(RexProbe::NotRunning) => (t("desktop.add.rex.probe.notRunning"), false, true),
+            Some(RexProbe::NotInstalled) => (t("desktop.add.rex.probe.missing"), true, true),
+            Some(RexProbe::Failed) => (t("desktop.add.rex.probe.failed"), false, true),
+            // Not asked (a system that cannot ask): the plain hint, as before the look existed.
+            None => (t("desktop.add.rex.hint.local"), false, false),
+        };
+        v_flex()
+            .gap_1()
+            .child(div().text_xs().text_color(p.muted).child(words))
+            .children((install || again).then(|| {
+                h_flex()
+                    .gap_2()
+                    .children(install.then(|| {
+                        Button::new("rex-get")
+                            .primary()
+                            .small()
+                            .label(t("desktop.add.rex.probe.install"))
+                            .on_click(cx.listener(|_, _, _, _| {
+                                // The system opens the page in the person's browser.
+                                dogr_term::links::open(&dogr_term::links::Target::Url(
+                                    rex_probe::INSTALL_URL.to_owned(),
+                                ));
+                            }))
+                    }))
+                    .children(again.then(|| {
+                        Button::new("rex-again")
+                            .small()
+                            .label(t("desktop.add.rex.probe.again"))
+                            .on_click(cx.listener(|this, _, window, cx| this.check_rex(window, cx)))
+                    }))
+            }))
     }
 
     /// Puts the cursor in the first field of what is being added.
@@ -390,11 +505,14 @@ impl Render for AddPanel {
                                 ),
                             ),
                     )
-                    .child(div().text_xs().text_color(p.muted).child(t(if ssh {
-                        "desktop.add.rex.hint.ssh"
+                    .child(if ssh {
+                        div()
+                            .text_xs()
+                            .text_color(p.muted)
+                            .child(t("desktop.add.rex.hint.ssh"))
                     } else {
-                        "desktop.add.rex.hint.local"
-                    })))
+                        self.rex_local_notice(&p, cx)
+                    })
             }))
             .children((wants_target && !hosts.is_empty()).then(|| {
                 v_flex()

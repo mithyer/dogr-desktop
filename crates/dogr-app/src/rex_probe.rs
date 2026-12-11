@@ -1,0 +1,270 @@
+//! Looking for the Rex server of this computer, for the "add a machine" page.
+//!
+//! The page asks once when "Rex" and "This computer" are chosen: is the `rex` program here, and if it is, where does
+//! its server listen? The question is the library's own ([`dogr_shell::rex::local`]): it runs
+//! `rex server status --json` with `REX_AUTOSTART=0`, so asking starts no server and writes nothing (library decision
+//! D51; Dogr itself never starts a Rex server either, D25). The answer is a plain [`RexProbe`] that the page says in
+//! its own words: fill the socket in, say that the server is not running, or say that Rex is not installed.
+//!
+//! The library looks for the program in `PATH` and in `~/.local/bin`. This module adds the copy that Rex's macOS app
+//! carries inside itself, because a person who installed only the app has no `rex` in `PATH`. That path is taken from
+//! a third-party description of Rex.app and has not been checked against a real installation; when it is wrong the
+//! page says "not installed" for an app-only install, and the person can still type the socket by hand.
+// TEST:rex_probe::tests (this file)
+use dogr_shell::{Error, ErrorKind};
+use std::path::{Path, PathBuf};
+
+/// The page that tells how to install Rex on every system it runs on (opened by the page's "Get Rex" button).
+pub const INSTALL_URL: &str = "https://www.superlogical.com/rex/docs/installation";
+
+/// Whether this system can ask a local Rex server at all (the library's socket code is Unix-only).
+pub const SUPPORTED: bool = cfg!(unix);
+
+/// How long the `rex` program may take to say where its server is.
+#[cfg(unix)]
+const ASK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Where Rex's macOS app keeps its own copy of the command-line program, below an `Applications` folder.
+const APP_PROGRAM: &str = "Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex";
+
+/// What the look for the local Rex server found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RexProbe {
+    /// The question is still being asked.
+    Checking,
+    /// A server answered; this is the path of its Unix socket.
+    Found(String),
+    /// The `rex` program is here, but no server is running.
+    NotRunning,
+    /// No `rex` program was found on this computer.
+    NotInstalled,
+    /// The program is here but the question failed (it timed out, could not be run or gave an answer that is not a
+    /// status), or the server listens somewhere that is not a Unix socket.
+    Failed,
+}
+
+/// The places inside Rex's macOS app where its command-line program may be.
+///
+/// # Parameters
+/// - `home`: the person's home folder, whose own `Applications` folder is searched after the system's.
+///
+/// # Returns
+/// The candidate paths, in the order they are tried.
+// TEST:rex_probe::tests[the_app_program_is_looked_for_in_both_applications_folders]
+pub fn app_programs(home: Option<&Path>) -> Vec<PathBuf> {
+    std::iter::once(PathBuf::from("/Applications"))
+        .chain(home.map(|home| home.join("Applications")))
+        .map(|folder| folder.join(APP_PROGRAM))
+        .collect()
+}
+
+/// Turns the answer of the question into what the page says.
+///
+/// # Parameters
+/// - `program`: the `rex` program, or `None` when there is none on this computer.
+/// - `ask`: asks that program where its server listens (the library's `local_socket`; a closure so a test needs no
+///   program).
+///
+/// # Returns
+/// [`RexProbe::NotInstalled`] without a program; otherwise [`RexProbe::Found`] with the socket,
+/// [`RexProbe::NotRunning`] when the library says no server answers, and [`RexProbe::Failed`] for any other failure.
+// TEST:rex_probe::tests[no_program_is_not_installed, an_answer_is_a_socket, no_server_is_not_running, any_other_failure_is_failed]
+pub fn answer(
+    program: Option<&Path>,
+    ask: impl FnOnce(&Path) -> Result<PathBuf, Error>,
+) -> RexProbe {
+    let Some(program) = program else {
+        return RexProbe::NotInstalled;
+    };
+    match ask(program) {
+        Ok(socket) => RexProbe::Found(socket.to_string_lossy().into_owned()),
+        // `NotFound` is the library's word for "`rex server status` says no server is running".
+        Err(error) if error.kind == ErrorKind::NotFound => RexProbe::NotRunning,
+        Err(_) => RexProbe::Failed,
+    }
+}
+
+/// Finds the `rex` program: the library's search first (`PATH`, then `~/.local/bin`), then the copy inside Rex's
+/// macOS app.
+///
+/// # Parameters
+/// - `path_var`: the value of `PATH`, or `None` when it is not set.
+/// - `home`: the person's home folder.
+/// - `apps`: the candidates inside the app ([`app_programs`]; a parameter so a test needs no real app).
+///
+/// # Returns
+/// The first regular, executable file found, or `None`.
+// TEST:rex_probe::tests[a_program_in_path_wins_over_the_app_copy, the_app_copy_is_found_when_path_has_none]
+#[cfg(unix)]
+pub fn find_program(
+    path_var: Option<&std::ffi::OsStr>,
+    home: Option<&Path>,
+    apps: &[PathBuf],
+) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    dogr_shell::rex::local::find_program(path_var, home).or_else(|| {
+        apps.iter()
+            .find(|candidate| {
+                std::fs::metadata(candidate)
+                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            })
+            .cloned()
+    })
+}
+
+/// Looks for the Rex server of this computer. Runs the `rex` program, so it blocks: call it off the window's thread.
+///
+/// # Returns
+/// What was found; never [`RexProbe::Checking`].
+// TEST:rex_probe::tests (the parts: `answer` and `find_program`; the question itself is tested in the library, `rex_local`)
+#[cfg(unix)]
+pub fn probe_here() -> RexProbe {
+    let home = std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from);
+    let path = std::env::var_os("PATH");
+    let apps = app_programs(home.as_deref());
+    let program = find_program(path.as_deref(), home.as_deref(), &apps);
+    answer(program.as_deref(), |program| {
+        dogr_shell::rex::local::local_socket(program, ASK_TIMEOUT, None)
+    })
+}
+
+/// The system cannot ask a local Rex server (see [`SUPPORTED`]); the page never calls this.
+///
+/// # Returns
+/// Always [`RexProbe::Failed`].
+#[cfg(not(unix))]
+pub fn probe_here() -> RexProbe {
+    RexProbe::Failed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RexProbe, answer, app_programs};
+    use dogr_shell::{Error, ErrorKind};
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn no_program_is_not_installed() {
+        // Nothing may be asked when there is no program to ask.
+        let probe = answer(None, |_| panic!("asked without a program"));
+        assert_eq!(probe, RexProbe::NotInstalled);
+    }
+
+    #[test]
+    fn an_answer_is_a_socket() {
+        let socket = PathBuf::from("/Users/x/Library/Application Support/rex/server.sock");
+        let probe = answer(Some(Path::new("/bin/rex")), |program| {
+            assert_eq!(program, Path::new("/bin/rex"));
+            Ok(socket.clone())
+        });
+        // A space in the path stays as it is.
+        assert_eq!(
+            probe,
+            RexProbe::Found(socket.to_string_lossy().into_owned())
+        );
+    }
+
+    #[test]
+    fn no_server_is_not_running() {
+        let probe = answer(Some(Path::new("/bin/rex")), |_| {
+            Err(Error::new(ErrorKind::NotFound, "no Rex server is running"))
+        });
+        assert_eq!(probe, RexProbe::NotRunning);
+    }
+
+    #[test]
+    fn any_other_failure_is_failed() {
+        for kind in [
+            ErrorKind::Timeout,
+            ErrorKind::Transport,
+            ErrorKind::Protocol,
+            ErrorKind::Unsupported,
+            ErrorKind::Cancelled,
+        ] {
+            let probe = answer(Some(Path::new("/bin/rex")), |_| Err(Error::new(kind, "x")));
+            assert_eq!(probe, RexProbe::Failed, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn the_app_program_is_looked_for_in_both_applications_folders() {
+        let list = app_programs(Some(Path::new("/Users/x")));
+        assert_eq!(list.len(), 2);
+        assert!(list[0].starts_with("/Applications/Rex.app"));
+        assert!(list[1].starts_with("/Users/x/Applications/Rex.app"));
+        assert!(list.iter().all(|path| path.ends_with("MacOS/rex")));
+        // With no home folder only the system's folder remains.
+        assert_eq!(app_programs(None).len(), 1);
+    }
+
+    #[cfg(unix)]
+    mod unix {
+        use super::super::find_program;
+        use std::os::unix::fs::PermissionsExt;
+        use std::path::{Path, PathBuf};
+
+        /// A scratch folder that is removed when dropped.
+        struct Scratch(PathBuf);
+
+        impl Scratch {
+            /// Makes a new folder named after the test.
+            fn new(name: &str) -> Scratch {
+                let path = std::env::temp_dir()
+                    .join(format!("dogr-rex-probe-{name}-{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&path);
+                std::fs::create_dir_all(&path).unwrap();
+                Scratch(path)
+            }
+
+            /// Writes a file of the given mode and returns its path.
+            fn file(&self, name: &str, mode: u32) -> PathBuf {
+                let path = self.0.join(name);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, "#!/bin/sh\n").unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+                path
+            }
+        }
+
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        #[test]
+        fn a_program_in_path_wins_over_the_app_copy() {
+            let scratch = Scratch::new("path");
+            let in_path = scratch.file("bin/rex", 0o755);
+            let in_app = scratch.file("app/rex", 0o755);
+            let found = find_program(
+                Some(scratch.0.join("bin").as_os_str()),
+                Some(Path::new("/nonexistent-home")),
+                &[in_app],
+            );
+            assert_eq!(found, Some(in_path));
+        }
+
+        #[test]
+        fn the_app_copy_is_found_when_path_has_none() {
+            let scratch = Scratch::new("app");
+            let missing = scratch.0.join("nowhere/rex");
+            // A file that cannot run is not a program.
+            let plain = scratch.file("plain/rex", 0o644);
+            let in_app = scratch.file("app/rex", 0o755);
+            let found = find_program(
+                Some(scratch.0.join("empty").as_os_str()),
+                Some(Path::new("/nonexistent-home")),
+                &[missing, plain, in_app.clone()],
+            );
+            assert_eq!(found, Some(in_app));
+            // Nothing anywhere: nothing found.
+            assert_eq!(
+                find_program(None, Some(Path::new("/nonexistent-home")), &[]),
+                None
+            );
+        }
+    }
+}

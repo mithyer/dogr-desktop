@@ -35,6 +35,7 @@ pub mod reorder;
 pub mod rex_hosts;
 pub mod rex_layout;
 pub mod rex_link;
+pub mod rex_probe;
 pub mod rex_world;
 pub mod session;
 pub mod settings;
