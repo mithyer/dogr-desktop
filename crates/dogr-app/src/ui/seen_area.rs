@@ -36,8 +36,9 @@ impl DogrApp {
             return;
         }
         self.seen_flushed_at = Some(Instant::now());
-        // The writer's cut for old records is made from the wall clock; the statuses it is compared with are the core's
-        // own unix milliseconds.
+        // The writer's cut for old records is made from this computer's wall clock; the statuses it is compared with are the
+        // core's own unix milliseconds. This is the only place where a clock decides anything: a core whose clock is far
+        // off only makes the cut drop too much or too little of the records of gone terminals, never a wrong dot.
         let now_ms = crate::store::now_secs().saturating_mul(1000);
         for job in self.unseen.jobs(&self.model.world.machines, now_ms) {
             // The connection that owns the document answers the write; none open, nothing is written (it stays pending).
