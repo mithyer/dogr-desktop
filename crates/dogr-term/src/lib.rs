@@ -38,6 +38,7 @@ pub mod input;
 pub mod paint;
 pub mod paste;
 pub mod pictures;
+pub mod read_pictures;
 pub mod restore;
 pub mod scrollbar;
 pub mod settle;

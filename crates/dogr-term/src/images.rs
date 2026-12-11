@@ -14,6 +14,7 @@
 //! is divided by the scale like its size (herdr-app adds it as it is; the core never sets it, so nothing changes).
 
 use crate::pictures::{Decoded, Original, Placed};
+use crate::read_pictures::Fetched;
 use crate::vt::{Placement, Vt};
 use gpui_kit::*;
 use std::collections::{HashMap, HashSet};
@@ -43,6 +44,9 @@ pub struct DrawnImage {
     pub image_id: u32,
     /// The real picture when it is kept on disk (see [`crate::pictures`]); `None` when libghostty holds it whole.
     pub stored: Option<Arc<Original>>,
+    /// The file an agent's `read` line names, when this is the small picture drawn beside that line (see
+    /// [`crate::read_pictures`]); `None` for a picture the program drew itself.
+    pub fetched: Option<Arc<Fetched>>,
 }
 
 /// A size in device pixels: width and height.
@@ -521,6 +525,9 @@ pub enum Whole {
     Stored(Arc<Original>),
     /// Held by libghostty: the pixels were read when the picture was clicked.
     Held(Arc<Decoded>),
+    /// A file an agent's `read` line names: it is read again, from where it was read the first time, when it is asked
+    /// for (nothing of it is kept in memory meanwhile).
+    Fetched(Arc<Fetched>),
 }
 
 impl Whole {
@@ -532,6 +539,7 @@ impl Whole {
         match self {
             Whole::Stored(original) => (original.width, original.height),
             Whole::Held(decoded) => (decoded.width, decoded.height),
+            Whole::Fetched(fetched) => fetched.size,
         }
     }
 
@@ -555,6 +563,7 @@ impl Whole {
                 },
                 fit,
             )),
+            Whole::Fetched(fetched) => fetched.load(fit),
         }
     }
 }
@@ -660,6 +669,7 @@ impl ImageCache {
                     image: image.clone(),
                     image_id: p.image,
                     stored: stored.as_ref().map(|s| s.original.clone()),
+                    fetched: None,
                 });
             }
         }
@@ -726,6 +736,7 @@ mod tests {
             )])),
             image_id: 1,
             stored: None,
+            fetched: None,
         }
     }
 

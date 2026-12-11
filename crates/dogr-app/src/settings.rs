@@ -126,6 +126,11 @@ pub struct Settings {
     // TEST:settings::tests[an_old_file_pastes_on_ctrl_v_by_default, save_then_load_gives_the_same_settings]
     #[serde(rename = "ctrlVPastes")]
     pub ctrl_v_pastes: bool,
+    /// Whether a small copy of a picture shows beside the `read` line of an agent that has read a picture file (and a
+    /// click on it opens the picture big). A file from before the switch has no key and gets the struct's default (`true`).
+    // TEST:settings::tests[an_old_file_shows_read_pictures_by_default, save_then_load_gives_the_same_settings]
+    #[serde(rename = "readPictures")]
+    pub read_pictures: bool,
     /// The scale of the interface text (and of the boxes that hold it) around the terminal, in percent: a multiple of
     /// [`UI_SCALE_STEP`] from [`MIN_UI_SCALE`] to [`MAX_UI_SCALE`]. The terminal text has its own size above.
     #[serde(rename = "uiScale")]
@@ -178,6 +183,7 @@ impl Default for Settings {
             language: SYSTEM_LANGUAGE.to_owned(),
             font_size: DEFAULT_FONT_SIZE,
             ctrl_v_pastes: true,
+            read_pictures: true,
             ui_scale: DEFAULT_UI_SCALE,
             session: SessionKind::Own,
             session_name: DEFAULT_SESSION.to_owned(),
@@ -434,6 +440,16 @@ mod tests {
         assert!(!Settings::load(&scratch.0).settings.ctrl_v_pastes);
     }
 
+    /// Old settings files show the pictures of `read` lines, while an explicit opt-out is honored.
+    #[test]
+    fn an_old_file_shows_read_pictures_by_default() {
+        let scratch = Scratch::new("read-pictures");
+        std::fs::write(scratch.0.join(FILE), r#"{ "fontSize": 14 }"#).unwrap();
+        assert!(Settings::load(&scratch.0).settings.read_pictures);
+        std::fs::write(scratch.0.join(FILE), r#"{ "readPictures": false }"#).unwrap();
+        assert!(!Settings::load(&scratch.0).settings.read_pictures);
+    }
+
     // TEST:settings[an_old_file_checks_for_updates_until_the_person_says_no]
     #[test]
     fn an_old_file_checks_for_updates_until_the_person_says_no() {
@@ -507,6 +523,7 @@ mod tests {
             language: "zh-TW".to_owned(),
             font_size: 17.0,
             ctrl_v_pastes: false,
+            read_pictures: false,
             ui_scale: 120,
             session: SessionKind::Temporary,
             session_name: "work".to_owned(),

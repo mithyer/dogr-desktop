@@ -32,6 +32,7 @@ pub mod pop_window;
 pub mod pump;
 pub mod quick;
 pub mod quick_panel;
+pub mod read_source;
 pub mod reorder;
 pub mod rex_hosts;
 pub mod rex_install;

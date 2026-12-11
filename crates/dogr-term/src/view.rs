@@ -28,6 +28,7 @@ use crate::paint::{
 };
 use crate::paste::{self, Clip, Refusal, Upload};
 use crate::pictures::Decoded;
+use crate::read_pictures::{self, PictureSource, ReadPictures};
 use crate::scrollbar;
 use crate::settle::{self, Settle, Step};
 use crate::vt::{Compression, Frame, LinkScan, Select, Spans, Theme, Vt, theme};
@@ -476,6 +477,14 @@ pub struct TerminalView {
     link_folder: Option<PathBuf>,
     /// Whether the program runs on another machine: its paths name files over there, so only addresses open.
     link_remote: bool,
+    /// The small pictures beside the `read` lines of an agent that has read picture files (see [`crate::read_pictures`]);
+    /// only the lines in sight have one.
+    read_pictures: ReadPictures,
+    /// Where those files are read from; `None` while the feature is off for this terminal (not an agent that shows such
+    /// lines, or the person turned it off).
+    read_source: Option<Arc<dyn PictureSource>>,
+    /// The program's folder as the core reports it: the base of a relative path in a `read` line.
+    read_folder: Option<String>,
 }
 impl TerminalView {
     /// A view for a program whose screen is `vt`.
@@ -551,7 +560,59 @@ impl TerminalView {
             link_spans: Vec::new(),
             link_folder: None,
             link_remote: false,
+            read_pictures: ReadPictures::default(),
+            read_source: None,
+            read_folder: None,
         }
+    }
+    /// Turns the small pictures beside an agent's `read` lines on or off for this terminal, and tells the view where
+    /// the files are. Called at every frame, so it asks for a redraw only when the pictures go on or off (the next paint
+    /// then shows or drops them); a folder that changes is picked up by the next paint of its own.
+    ///
+    /// # Parameters
+    /// - `source`: where the files are read from (this computer, or the program's machine); `None` turns the pictures off,
+    ///   and every one that is shown is dropped at the next paint.
+    /// - `folder`: the program's folder as the core reports it (`~` for home), for a relative path.
+    /// - `cx`: the view context.
+    // TEST:read_pictures::tests (the rules); the paint and the click are checked in a real window
+    pub fn set_read_pictures(
+        &mut self,
+        source: Option<Arc<dyn PictureSource>>,
+        folder: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let switched = self.read_source.is_some() != source.is_some();
+        self.read_source = source;
+        self.read_folder = folder;
+        if switched {
+            cx.notify();
+        }
+    }
+
+    /// Starts reading the file of a `read` line off the screen's thread; the answer is kept if the line is still in sight
+    /// when it comes, and thrown away otherwise.
+    ///
+    /// # Parameters
+    /// - `key`: the line's folder and path.
+    /// - `cx`: the view context.
+    // TEST:read_pictures::tests[a_picture_that_arrives_after_its_line_left_is_thrown_away]
+    fn load_read_picture(&mut self, key: read_pictures::Key, cx: &mut Context<Self>) {
+        let Some(source) = self.read_source.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let (from, wanted) = (source.clone(), key.clone());
+            let result = cx
+                .background_executor()
+                .spawn(async move { read_pictures::load_thumb(from.as_ref(), &wanted) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.read_pictures.arrive(&key, source, result) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
     /// Tells the view where it runs, so that a path in its text can be opened: relative ones need the program's folder, and
     /// a program on another machine opens addresses only (see [`links::opens_here`]). Changes nothing on the screen,
@@ -1355,12 +1416,18 @@ impl TerminalView {
             links::open(&target);
             return;
         }
-        if self.mouse(
-            GHOSTTY_MOUSE_ACTION_PRESS,
-            Some(ev.button),
-            ev.position,
-            ev.modifiers,
-        ) {
+        // A small picture beside a `read` line is the window's own, not the program's: a click on it opens the preview
+        // even when the program tracks the mouse.
+        let on_read_picture = picture_at(&self.pictures, self.origin, ev.position)
+            .is_some_and(|drawn| drawn.fetched.is_some());
+        if !on_read_picture
+            && self.mouse(
+                GHOSTTY_MOUSE_ACTION_PRESS,
+                Some(ev.button),
+                ev.position,
+                ev.modifiers,
+            )
+        {
             // The program took the click: an old selection ends, so a copy cannot repeat it.
             self.clear_selection(cx);
         } else if let Some(clicked) = self.clicked_picture(ev.position) {
@@ -1381,6 +1448,14 @@ impl TerminalView {
     // TEST:images::tests[a_click_hits_the_topmost_picture_over_the_text]
     fn clicked_picture(&self, position: Point<Pixels>) -> Option<PictureClicked> {
         let drawn = picture_at(&self.pictures, self.origin, position)?;
+        // A small picture beside an agent's `read` line: the whole file is read again when the preview asks for it.
+        if let Some(fetched) = &drawn.fetched {
+            return Some(PictureClicked {
+                image: drawn.image.clone(),
+                whole: Whole::Fetched(fetched.clone()),
+                scale: self.scale,
+            });
+        }
         let whole = match &drawn.stored {
             Some(original) => Whole::Stored(original.clone()),
             None => {
@@ -1837,11 +1912,34 @@ impl TerminalView {
         };
         self.painted += 1;
         let frame = shown.frame.clone();
+        // The small pictures after an agent's `read` lines: only the lines that are on this screen have one, so what
+        // scrolled away is dropped here, and the files of new lines are read off this thread.
+        let anchors = if self.read_source.is_some() {
+            read_pictures::find_anchors(&frame)
+        } else {
+            Vec::new()
+        };
+        let read = self.read_pictures.prepare(
+            &anchors,
+            self.read_source.as_ref(),
+            self.read_folder.as_deref(),
+            metrics.size,
+            self.scale,
+        );
+        for old in self.read_pictures.take_gone() {
+            cx.drop_image(old, Some(window));
+        }
+        for key in read.to_load {
+            self.load_read_picture(key, cx);
+        }
+        // They are painted over the text and tested by a click after the program's own pictures.
+        let mut pictures = shown.pictures;
+        pictures.extend(read.drawn);
         // The screen is cut off at its own area (inside the padding): an arrangement that is wider or taller than
         // the window must not reach into the margin or the neighbouring panes.
         paint_frame(
             &frame,
-            &shown.pictures,
+            &pictures,
             Bounds::new(self.origin, inner),
             &metrics,
             &self.font,
@@ -1876,7 +1974,7 @@ impl TerminalView {
             );
         }
         // What a click is tested against, and how much room the app has for a preview.
-        self.pictures = shown.pictures;
+        self.pictures = pictures;
         // The scroll bar's thumb is drawn from this height: a new height needs one more render to show it.
         if self.area.height != bounds.size.height {
             cx.notify();

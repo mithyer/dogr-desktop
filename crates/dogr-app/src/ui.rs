@@ -1658,6 +1658,7 @@ impl DogrApp {
             }
             SettingsEvent::FontSize(size) => self.set_font_size(*size, cx),
             SettingsEvent::CtrlVPastes(on) => self.set_ctrl_v_pastes(*on, cx),
+            SettingsEvent::ReadPictures(on) => self.set_read_pictures(*on, cx),
             SettingsEvent::UiScale(percent) => self.set_ui_scale(*percent, cx),
             SettingsEvent::Notify(rules) => {
                 // The panel only offers steps in range, but a stored value is cleaned the same way on load.
@@ -1750,6 +1751,25 @@ impl DogrApp {
             pane.view.update(cx, |view, _| view.ctrl_v_pastes = on);
         }
         self.save_settings();
+    }
+
+    /// Saves whether small pictures show beside an agent's `read` lines. Every open terminal is asked to paint again; the
+    /// per-frame wiring (`set_read_context`) then gives it or takes away the way to read files.
+    ///
+    /// # Parameters
+    /// - `on`: whether the pictures show.
+    /// - `cx`: the view context.
+    // TEST:settings::tests[an_old_file_shows_read_pictures_by_default]; the switch is checked in a real window
+    fn set_read_pictures(&mut self, on: bool, cx: &mut Context<Self>) {
+        if on == self.settings.read_pictures {
+            return;
+        }
+        self.settings.read_pictures = on;
+        for pane in self.panes.values() {
+            pane.view.update(cx, |_, cx| cx.notify());
+        }
+        self.save_settings();
+        cx.notify();
     }
 
     /// Sets the scale of the interface text, keeps it and applies it at the next paint (see [`DogrApp::render`]).

@@ -12,11 +12,13 @@
 // TEST:split::tests (the rules); drawing and dragging are checked in a window (see docs/design.md, "As built in G8")
 use super::float_area::FloatKind;
 use super::*;
+use crate::read_source::{LocalSource, RemoteSource};
 use crate::rex_layout;
 use crate::split::{self, DIVIDER, Path, Side};
 use crate::store::{SplitDir, SplitNode};
 use dogr_hc::git;
 use dogr_term::paste::Refusal;
+use dogr_term::read_pictures::{self, PictureSource};
 use gpui_kit::component::Disableable as _;
 use std::time::{Duration, Instant};
 
@@ -1209,6 +1211,45 @@ impl DogrApp {
             .update(cx, |view, _| view.set_link_context(folder, remote));
     }
 
+    /// Tells a terminal's view whether it may draw the small pictures beside an agent's `read` lines, and where the files
+    /// are: on this computer's disk, or on the machine the program runs on (asked through the core's `machine.exec`). The
+    /// pictures are on only for an agent whose `read` line is known (`read_pictures::AGENTS`), only while the setting is
+    /// on, and for another machine only when its backend can run a program for us. Called at every frame.
+    ///
+    /// # Parameters
+    /// - `address`: the terminal's address.
+    /// - `cx`: the view context.
+    // TEST:read_source::tests, read_pictures::tests (dogr-term); the wiring is checked in a real window
+    fn set_read_context(&self, address: &str, cx: &mut Context<Self>) {
+        let Some(terminal) = self.panes.get(address) else {
+            return;
+        };
+        let source = self
+            .model
+            .world
+            .terminal(address)
+            .filter(|_| self.settings.read_pictures)
+            .filter(|(_, pane)| read_pictures::AGENTS.contains(&pane.facts().agent))
+            .and_then(|(machine, _)| -> Option<Arc<dyn PictureSource>> {
+                if machine.is_this_computer() {
+                    Some(Arc::new(LocalSource::new()))
+                } else {
+                    let handle = self.exec_handle(&machine.id)?;
+                    Some(Arc::new(RemoteSource::new(handle, machine.id.clone())))
+                }
+            });
+        // The core's own text for the folder (`~` for home); a program on another machine names a place over there, which
+        // the source of that machine understands.
+        let folder = source
+            .as_ref()
+            .and_then(|_| self.listed_pane(address))
+            .map(|pane| pane.facts().cwd.trim().to_owned())
+            .filter(|cwd| !cwd.is_empty());
+        terminal
+            .view
+            .update(cx, |view, cx| view.set_read_pictures(source, folder, cx));
+    }
+
     /// Compares the size the core gives each terminal on show with the grid of this window's view, once per frame
     /// (see [`crate::size_note`]), and makes sure the window is drawn again when a difference has lasted long enough
     /// for its note to show.
@@ -1448,6 +1489,7 @@ impl DogrApp {
         // A quick terminal is in no space: a click on it chooses nothing.
         let quick = self.float_kind_of(address) == Some(FloatKind::Quick);
         self.set_link_context(address, cx);
+        self.set_read_context(address, cx);
         let terminal = self.panes.get(address);
         let screen: AnyElement = match terminal {
             Some(terminal) => div()

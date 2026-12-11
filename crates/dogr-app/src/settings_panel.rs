@@ -44,6 +44,8 @@ pub enum SettingsEvent {
     FontSize(f32),
     /// The person changed whether plain Ctrl+V pastes in Windows terminals.
     CtrlVPastes(bool),
+    /// The person changed whether small pictures show beside an agent's `read` lines.
+    ReadPictures(bool),
     /// The person asked for another interface scale, in percent.
     UiScale(u32),
     /// The person changed the notification rules (the whole new set; the window keeps it tidy and saves it).
@@ -1397,6 +1399,19 @@ impl Render for SettingsPanel {
                     )
                     .child(self.hint(t("desktop.settings.ctrlV.hint")))
             }))
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(
+                        Switch::new("read-pictures")
+                            .checked(state.settings.read_pictures)
+                            .label(t("desktop.settings.readPictures.label"))
+                            .on_click(cx.listener(|_, checked: &bool, _, cx| {
+                                cx.emit(SettingsEvent::ReadPictures(*checked));
+                            })),
+                    )
+                    .child(self.hint(t("desktop.settings.readPictures.hint"))),
+            )
             .child(notifications)
             .child(session)
             .children(updates)
