@@ -203,6 +203,9 @@ pub fn usual_dirs(home: &Path) -> Vec<PathBuf> {
         dirs.push(home.join(".local/share/herdr-core/current/Contents/MacOS"));
         // Older installers placed the bundle directly in `herdr-core`.
         dirs.push(home.join(".local/share/herdr-core/Herdr Core.app/Contents/MacOS"));
+    } else if cfg!(target_os = "linux") {
+        // Linuxbrew installs into /home/linuxbrew/.linuxbrew/bin rather than /opt/homebrew/bin.
+        dirs.push(PathBuf::from("/home/linuxbrew/.linuxbrew/bin"));
     }
     dirs
 }
@@ -368,6 +371,10 @@ mod tests {
         assert_eq!(
             dirs.contains(&home.join(".local/share/herdr-core/current/Contents/MacOS")),
             cfg!(target_os = "macos")
+        );
+        assert_eq!(
+            dirs.contains(&PathBuf::from("/home/linuxbrew/.linuxbrew/bin")),
+            cfg!(target_os = "linux")
         );
     }
 

@@ -52,6 +52,7 @@ fn chosen_theme(catalog: &Catalog, settings: &Settings) -> dogr_theme::Theme {
 }
 
 fn main() {
+    dogr_app::about::touch_build_stamp();
     // Started under the name `dgr` (through the link of dgr_tool.rs) this program is the command line of dogr-shell: run it and
     // leave, before anything of the app starts (no thread, no window, no setting is read).
     if let Some(code) = dogr_app::dgr_tool::run_if_started_as_dgr() {

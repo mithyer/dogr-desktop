@@ -99,6 +99,18 @@ pub fn library_line(version: &str, commit: Option<&str>) -> String {
     }
 }
 
+/// The embedded Linux build identity stamp (`DOGR-BUILD:<version>:<commit>:<profile>\0`) read by
+/// `tools/linux_package.py` to reject stale or mislabeled executables.
+#[cfg(target_os = "linux")]
+#[used]
+static LINUX_BUILD_STAMP: &str = concat!(env!("DOGR_BUILD_STAMP"), "\0");
+
+/// Retains the Linux build identity stamp in the compiled executable (no-op on other targets).
+pub fn touch_build_stamp() {
+    #[cfg(target_os = "linux")]
+    std::hint::black_box(LINUX_BUILD_STAMP);
+}
+
 /// The library line for this build.
 ///
 /// # Returns

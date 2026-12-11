@@ -12,9 +12,18 @@ use std::path::{Path, PathBuf};
 #[cfg(not(windows))]
 const HOME_FOLDERS: [&str; 2] = [".local/bin", ".cargo/bin"];
 
+/// The folders, absolute, where package managers put programs (Homebrew on macOS/Linux and the traditional local
+/// folder).
+#[cfg(target_os = "linux")]
+const SYSTEM_FOLDERS: [&str; 3] = [
+    "/opt/homebrew/bin",
+    "/home/linuxbrew/.linuxbrew/bin",
+    "/usr/local/bin",
+];
+
 /// The folders, absolute, where package managers put programs (Homebrew on Apple Silicon and on Intel, and the
 /// traditional local folder).
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(target_os = "linux")))]
 const SYSTEM_FOLDERS: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
 
 /// The search path with the usual program folders added.
@@ -95,12 +104,12 @@ mod tests {
     fn the_short_finder_path_gets_the_usual_folders_after_it() {
         let short = OsString::from("/usr/bin:/bin:/usr/sbin:/sbin");
         let got = completed(Some(&short), Some(Path::new("/Users/me")), &all).unwrap();
-        assert_eq!(
-            got,
-            OsString::from(
-                "/usr/bin:/bin:/usr/sbin:/sbin:/Users/me/.local/bin:/Users/me/.cargo/bin:/opt/homebrew/bin:/usr/local/bin"
-            )
-        );
+        let expected = if cfg!(target_os = "linux") {
+            "/usr/bin:/bin:/usr/sbin:/sbin:/Users/me/.local/bin:/Users/me/.cargo/bin:/opt/homebrew/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin"
+        } else {
+            "/usr/bin:/bin:/usr/sbin:/sbin:/Users/me/.local/bin:/Users/me/.cargo/bin:/opt/homebrew/bin:/usr/local/bin"
+        };
+        assert_eq!(got, OsString::from(expected));
     }
 
     #[test]
@@ -117,9 +126,11 @@ mod tests {
 
     #[test]
     fn a_complete_path_stays_as_it_is_and_the_order_is_kept() {
-        let full = OsString::from(
-            "/usr/local/bin:/Users/me/.local/bin:/opt/homebrew/bin:/Users/me/.cargo/bin:/usr/bin",
-        );
+        let full = OsString::from(if cfg!(target_os = "linux") {
+            "/usr/local/bin:/Users/me/.local/bin:/opt/homebrew/bin:/home/linuxbrew/.linuxbrew/bin:/Users/me/.cargo/bin:/usr/bin"
+        } else {
+            "/usr/local/bin:/Users/me/.local/bin:/opt/homebrew/bin:/Users/me/.cargo/bin:/usr/bin"
+        });
         assert_eq!(
             completed(Some(&full), Some(Path::new("/Users/me")), &all),
             None
@@ -133,6 +144,11 @@ mod tests {
         assert!(got.to_string_lossy().starts_with("/Users/me/.local/bin"));
         // No home: only the system folders.
         let got = completed(None, None, &all).unwrap();
-        assert_eq!(got, OsString::from("/opt/homebrew/bin:/usr/local/bin"));
+        let expected = if cfg!(target_os = "linux") {
+            "/opt/homebrew/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin"
+        } else {
+            "/opt/homebrew/bin:/usr/local/bin"
+        };
+        assert_eq!(got, OsString::from(expected));
     }
 }

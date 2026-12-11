@@ -128,6 +128,19 @@ fn main() {
     // Only a native Windows build needs an executable icon; other platforms bundle their icons separately.
     #[cfg(windows)]
     embed_windows_icon(&manifest);
+    // Embed the release identity stamp in Linux executables so the packager can verify the exact version and commit
+    // without executing the binary (matching Windows build-info verification).
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        let commit = std::env::var("DOGR_BUILD_COMMIT")
+            .ok()
+            .filter(|c| !c.is_empty())
+            .or_else(|| git(&manifest, &["rev-parse", "HEAD"]))
+            .unwrap_or_default();
+        let version = std::env::var("CARGO_PKG_VERSION").expect("package version");
+        let profile = std::env::var("PROFILE").expect("Cargo profile");
+        println!("cargo:rustc-env=DOGR_BUILD_STAMP=DOGR-BUILD:{version}:{commit}:{profile}");
+    }
+    println!("cargo:rerun-if-env-changed=DOGR_BUILD_COMMIT");
     // The label changes when a commit is made (the reflog grows) and when a file of the project changes (the `+`).
     if let Some(log) = git(&manifest, &["rev-parse", "--git-path", "logs/HEAD"]) {
         let log = PathBuf::from(log);

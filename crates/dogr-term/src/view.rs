@@ -1107,6 +1107,8 @@ impl TerminalView {
     }
     /// Copies the selection to the clipboard.
     ///
+    /// Copies the selection to the clipboard (and the primary selection on Linux).
+    ///
     /// # Parameters
     /// - `cx`: the view context (for the clipboard).
     ///
@@ -1116,16 +1118,22 @@ impl TerminalView {
         let Some(text) = self.vt.selection_text() else {
             return false;
         };
+        #[cfg(target_os = "linux")]
+        cx.write_to_primary(ClipboardItem::new_string(text.clone()));
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         cx.emit(Copied);
         true
     }
-    /// Selects the whole screen and its history.
+    /// Selects the whole screen and its history (also updating the primary selection on Linux).
     ///
     /// # Parameters
     /// - `cx`: the view context (asks for a redraw).
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
         self.vt.select_all();
+        #[cfg(target_os = "linux")]
+        if let Some(text) = self.vt.selection_text() {
+            cx.write_to_primary(ClipboardItem::new_string(text));
+        }
         cx.notify();
     }
     /// Removes the selection.
@@ -1570,15 +1578,30 @@ impl TerminalView {
             scale: self.scale,
         })
     }
-    /// A right or middle button press: only a program that tracks the mouse gets it (a menu comes later).
+    /// A right or middle button press: forwards mouse-tracked clicks to the program, and pastes Linux primary selection on
+    /// an unclaimed middle click.
     fn other_down(&mut self, ev: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
-        self.mouse(
+        let handled = self.mouse(
             GHOSTTY_MOUSE_ACTION_PRESS,
             Some(ev.button),
             ev.position,
             ev.modifiers,
         );
+        #[cfg(target_os = "linux")]
+        if !handled
+            && ev.button == MouseButton::Middle
+            && let Some(text) = cx
+                .read_from_primary()
+                .and_then(|item| item.text())
+                .filter(|text| !text.is_empty())
+        {
+            let bytes = self.vt.paste_bytes(&text);
+            self.send(&bytes);
+            cx.notify();
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = handled;
     }
     /// The pointer moved over the view with no button down: a program that tracks all motion gets it.
     fn hover(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -1939,6 +1962,10 @@ impl TerminalView {
         self.buttons_down.retain(|b| *b != MouseButton::Left);
         if let Some(pos) = pos {
             self.select(Select::Release, pos, cx);
+            #[cfg(target_os = "linux")]
+            if let Some(text) = self.vt.selection_text() {
+                cx.write_to_primary(ClipboardItem::new_string(text));
+            }
         } else {
             self.vt.clear_selection();
             cx.notify();

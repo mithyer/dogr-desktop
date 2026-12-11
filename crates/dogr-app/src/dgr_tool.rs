@@ -367,15 +367,37 @@ pub fn path_for_local_terminals() -> Option<String> {
     )
 }
 
-/// Runs the command line when this process was started as `dgr`; call it first thing in `main`, before the app does
-/// anything of its own (it starts no thread, opens no window and reads no setting).
+/// Whether the current invocation should run the embedded `dgr` CLI instead of opening the desktop window.
+///
+/// On Unix, launching through a symlink named `dgr` triggers CLI mode; additionally, on Linux `std::env::current_exe()`
+/// resolves `/proc/self/exe` past the symlink to `dogr-app`, so `dgr bench run` spawns `<exe> probe ...` with
+/// `argv[0] == "dogr-app"`. Accepting the internal `probe` subcommand keeps benchmarking working without needing
+/// `--probe-path`.
+///
+/// # Parameters
+/// - `argv0`: the program name (`args_os().next()`).
+/// - `first_arg`: the first positional argument, if any.
 ///
 /// # Returns
-/// The exit status when the process was started as `dgr` and the command has run; `None` for an ordinary start of the app.
+/// `true` when the CLI should handle the process.
+// TEST:dgr_tool::tests[started_as_dgr_or_probe_runs_the_cli]
+#[cfg(unix)]
+pub fn should_run_cli(argv0: &OsStr, first_arg: Option<&OsStr>) -> bool {
+    dogr_shell_cli::command::is_program_name(argv0) || first_arg == Some(OsStr::new("probe"))
+}
+
+/// Runs the command line when this process was started as `dgr` or as a benchmark `probe`; call it first thing in
+/// `main`, before the app does anything of its own (it starts no thread, opens no window and reads no setting).
+///
+/// # Returns
+/// The exit status when the CLI ran; `None` for an ordinary start of the app.
+// TEST:dgr_tool::tests[started_as_dgr_or_probe_runs_the_cli]
 #[cfg(unix)]
 pub fn run_if_started_as_dgr() -> Option<u8> {
-    let argv0 = std::env::args_os().next()?;
-    dogr_shell_cli::command::is_program_name(&argv0).then(dogr_shell_cli::command::run)
+    let mut args = std::env::args_os();
+    let argv0 = args.next()?;
+    let first_arg = args.next();
+    should_run_cli(&argv0, first_arg.as_deref()).then(dogr_shell_cli::command::run)
 }
 
 /// Windows has no `dgr` link: the app is a window program there and cannot print to a console.
@@ -413,6 +435,25 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn started_as_dgr_or_probe_runs_the_cli() {
+        assert!(should_run_cli(OsStr::new("dgr"), None));
+        assert!(should_run_cli(
+            OsStr::new("/home/user/.local/bin/dgr"),
+            Some(OsStr::new("version"))
+        ));
+        assert!(should_run_cli(
+            OsStr::new("/opt/dogr/dogr-app"),
+            Some(OsStr::new("probe"))
+        ));
+        assert!(!should_run_cli(OsStr::new("/opt/dogr/dogr-app"), None));
+        assert!(!should_run_cli(
+            OsStr::new("dogr-app"),
+            Some(OsStr::new("--help"))
+        ));
     }
 
     /// A path with the file name of the app's executable.
