@@ -2,8 +2,8 @@
   "schema": 1,
   "target": "aarch64-apple-darwin",
   "inputs": {
-    "cargo_lock_sha256": "597109a99a4c59ba4ff71caf0c305c95befbe6b7faf78275f70daf3b3bb04156",
-    "workspace_manifests_sha256": "9646cab6c9917ff2c0886a37ca0eee6c52934bd31454d4f723223ffa84bc9084",
+    "cargo_lock_sha256": "b095d0159c76b4176096f44a6c3e93a5a8636a0974712b3f251cd3a5a70b7f3e",
+    "workspace_manifests_sha256": "6f77b082d6686c0ed2419d0eb50a43a193d7700316e0d46196b49910b49aecae",
     "bundled_assets_sha256": "4d811981250b21ccc8b17276c12a776c30663242ebcc7ec3f37425295a15062f",
     "cargo_config_sha256": "751317d4751f0fa8399cad1afc6543b0d25b2ac93e818d7be7042f8b9b121546",
     "rust_toolchain_sha256": "f6b3ecf8066489799f79e1dc65d1557711f12d744d61a90191d7cf56577f21c5",
@@ -185,6 +185,23 @@
       ]
     },
     {
+      "name": "anstream",
+      "version": "1.0.1",
+      "license": "MIT OR Apache-2.0",
+      "authors": [],
+      "crate_sha256": "85c097ce94629611e0a15ef1078a2fe2ce3b4a0f4b44708e85eeb09dd5f188eb",
+      "notices": [
+        {
+          "sha256": "249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe",
+          "origin": "Crate archive: LICENSE-APACHE"
+        },
+        {
+          "sha256": "6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6",
+          "origin": "Crate archive: LICENSE-MIT"
+        }
+      ]
+    },
+    {
       "name": "anstyle",
       "version": "1.0.14",
       "license": "MIT OR Apache-2.0",
@@ -195,6 +212,40 @@
           "sha256": "6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6",
           "origin": "Cargo-about source notice: MIT"
         },
+        {
+          "sha256": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08",
+          "origin": "Crate archive: LICENSE-APACHE"
+        },
+        {
+          "sha256": "6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6",
+          "origin": "Crate archive: LICENSE-MIT"
+        }
+      ]
+    },
+    {
+      "name": "anstyle-parse",
+      "version": "1.0.1",
+      "license": "MIT OR Apache-2.0",
+      "authors": [],
+      "crate_sha256": "a0571a23d2188b4aae7adc1df454cc81d6232cf37674fa717ac119f6c74d0dc1",
+      "notices": [
+        {
+          "sha256": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08",
+          "origin": "Crate archive: LICENSE-APACHE"
+        },
+        {
+          "sha256": "6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6",
+          "origin": "Crate archive: LICENSE-MIT"
+        }
+      ]
+    },
+    {
+      "name": "anstyle-query",
+      "version": "1.1.6",
+      "license": "MIT OR Apache-2.0",
+      "authors": [],
+      "crate_sha256": "76a5cf9d05ffa9c878c447b33b069605e890ebcd36d2761f86367873c2ecaa7f",
+      "notices": [
         {
           "sha256": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08",
           "origin": "Crate archive: LICENSE-APACHE"
@@ -1146,6 +1197,74 @@
       ]
     },
     {
+      "name": "clap",
+      "version": "4.6.10",
+      "license": "MIT OR Apache-2.0",
+      "authors": [],
+      "crate_sha256": "50066ca966813ca8957ee15361752f19424a8ff620dbe9c8993d9f99d99b04b3",
+      "notices": [
+        {
+          "sha256": "249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe",
+          "origin": "Crate archive: LICENSE-APACHE"
+        },
+        {
+          "sha256": "6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6",
+          "origin": "Crate archive: LICENSE-MIT"
+        }
+      ]
+    },
+    {
+      "name": "clap_builder",
+      "version": "4.6.10",
+      "license": "MIT OR Apache-2.0",
+      "authors": [],
+      "crate_sha256": "a0ed97c96ef4efb3cc84e09fa388df4463e7cc3224ec38d7b1d9e45749333590",
+      "notices": [
+        {
+          "sha256": "249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe",
+          "origin": "Crate archive: LICENSE-APACHE"
+        },
+        {
+          "sha256": "6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6",
+          "origin": "Crate archive: LICENSE-MIT"
+        }
+      ]
+    },
+    {
+      "name": "clap_derive",
+      "version": "4.6.9",
+      "license": "MIT OR Apache-2.0",
+      "authors": [],
+      "crate_sha256": "b4c174f11f949b9ca8c60580925e282b9cbd5454750e506f08648b2038080cd7",
+      "notices": [
+        {
+          "sha256": "249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe",
+          "origin": "Crate archive: LICENSE-APACHE"
+        },
+        {
+          "sha256": "6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6",
+          "origin": "Crate archive: LICENSE-MIT"
+        }
+      ]
+    },
+    {
+      "name": "clap_lex",
+      "version": "1.1.2",
+      "license": "MIT OR Apache-2.0",
+      "authors": [],
+      "crate_sha256": "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79",
+      "notices": [
+        {
+          "sha256": "249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe",
+          "origin": "Crate archive: LICENSE-APACHE"
+        },
+        {
+          "sha256": "6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6",
+          "origin": "Crate archive: LICENSE-MIT"
+        }
+      ]
+    },
+    {
       "name": "color_quant",
       "version": "1.1.0",
       "license": "MIT",
@@ -1161,6 +1280,23 @@
         {
           "sha256": "592dc80f1a865d20d61a2006a2d29ce34a2bc28cd7e868ab300fdeed6da154ca",
           "origin": "Crate archive: LICENSE"
+        }
+      ]
+    },
+    {
+      "name": "colorchoice",
+      "version": "1.0.6",
+      "license": "MIT OR Apache-2.0",
+      "authors": [],
+      "crate_sha256": "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e",
+      "notices": [
+        {
+          "sha256": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08",
+          "origin": "Crate archive: LICENSE-APACHE"
+        },
+        {
+          "sha256": "6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6",
+          "origin": "Crate archive: LICENSE-MIT"
         }
       ]
     },
@@ -4288,6 +4424,23 @@
         },
         {
           "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+          "origin": "Crate archive: LICENSE-MIT"
+        }
+      ]
+    },
+    {
+      "name": "is_terminal_polyfill",
+      "version": "1.70.2",
+      "license": "MIT OR Apache-2.0",
+      "authors": [],
+      "crate_sha256": "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695",
+      "notices": [
+        {
+          "sha256": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08",
+          "origin": "Crate archive: LICENSE-APACHE"
+        },
+        {
+          "sha256": "6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6",
           "origin": "Crate archive: LICENSE-MIT"
         }
       ]
@@ -8242,6 +8395,22 @@
       ]
     },
     {
+      "name": "strsim",
+      "version": "0.11.1",
+      "license": "MIT",
+      "authors": [
+        "Danny Guo <danny@dannyguo.com>",
+        "maxbachmann <oss@maxbachmann.de>"
+      ],
+      "crate_sha256": "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f",
+      "notices": [
+        {
+          "sha256": "1e697ce8d21401fbf1bddd9b5c3fd4c4c79ae1e3bdf51f81761c85e11d5a89cd",
+          "origin": "Crate archive: LICENSE"
+        }
+      ]
+    },
+    {
       "name": "strum",
       "version": "0.28.0",
       "license": "MIT",
@@ -9441,6 +9610,26 @@
         },
         {
           "sha256": "3fa4ca83dcc9237839b1bdeb2e6d16bdfb5ec0c5ce42b24694d8bbf0dcbef72c",
+          "origin": "Crate archive: LICENSE-MIT"
+        }
+      ]
+    },
+    {
+      "name": "utf8parse",
+      "version": "0.2.2",
+      "license": "Apache-2.0 OR MIT",
+      "authors": [
+        "Joe Wilm <joe@jwilm.com>",
+        "Christian Duerr <contact@christianduerr.com>"
+      ],
+      "crate_sha256": "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821",
+      "notices": [
+        {
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+          "origin": "Crate archive: LICENSE-APACHE"
+        },
+        {
+          "sha256": "e4c9b06fa850cb9b540a5e400e9f6394cf15efcf4098144de477d1d3dae10150",
           "origin": "Crate archive: LICENSE-MIT"
         }
       ]
@@ -48749,6 +48938,58 @@
       "LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\n",
       "OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN\n",
       "THE SOFTWARE.\n"
+    ],
+    "1e697ce8d21401fbf1bddd9b5c3fd4c4c79ae1e3bdf51f81761c85e11d5a89cd": [
+      "The MIT License (MIT)\n",
+      "\n",
+      "Copyright (c) 2015 Danny Guo\n",
+      "Copyright (c) 2016 Titus Wormer <tituswormer@gmail.com>\n",
+      "Copyright (c) 2018 Akash Kurdekar\n",
+      "\n",
+      "Permission is hereby granted, free of charge, to any person obtaining a copy\n",
+      "of this software and associated documentation files (the \"Software\"), to deal\n",
+      "in the Software without restriction, including without limitation the rights\n",
+      "to use, copy, modify, merge, publish, distribute, sublicense, and/or sell\n",
+      "copies of the Software, and to permit persons to whom the Software is\n",
+      "furnished to do so, subject to the following conditions:\n",
+      "\n",
+      "The above copyright notice and this permission notice shall be included in all\n",
+      "copies or substantial portions of the Software.\n",
+      "\n",
+      "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\n",
+      "IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\n",
+      "FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\n",
+      "AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\n",
+      "LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\n",
+      "OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\n",
+      "SOFTWARE.\n"
+    ],
+    "e4c9b06fa850cb9b540a5e400e9f6394cf15efcf4098144de477d1d3dae10150": [
+      "Copyright (c) 2016 Joe Wilm\n",
+      "\n",
+      "Permission is hereby granted, free of charge, to any\n",
+      "person obtaining a copy of this software and associated\n",
+      "documentation files (the \"Software\"), to deal in the\n",
+      "Software without restriction, including without\n",
+      "limitation the rights to use, copy, modify, merge,\n",
+      "publish, distribute, sublicense, and/or sell copies of\n",
+      "the Software, and to permit persons to whom the Software\n",
+      "is furnished to do so, subject to the following\n",
+      "conditions:\n",
+      "\n",
+      "The above copyright notice and this permission notice\n",
+      "shall be included in all copies or substantial portions\n",
+      "of the Software.\n",
+      "\n",
+      "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF\n",
+      "ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED\n",
+      "TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A\n",
+      "PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT\n",
+      "SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY\n",
+      "CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\n",
+      "OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR\n",
+      "IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER\n",
+      "DEALINGS IN THE SOFTWARE.\n"
     ]
   },
   "additional_targets": [

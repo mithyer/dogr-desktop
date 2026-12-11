@@ -20,6 +20,11 @@ sys-locale.workspace = true
 # Carries an attachment's stream from its reader thread into the window's async tasks (pump.rs).
 async-channel.workspace = true
 
+# The `dgr` command line, carried by this program (dgr_tool.rs). Windows has no `dgr` link and a window program there cannot
+# print to a console, so it is left out.
+[target.'cfg(unix)'.dependencies]
+dogr-shell-cli.workspace = true
+
 # Use the installed Windows SDK resource compiler without adding a new crate to the lockfile.
 [target.'cfg(windows)'.build-dependencies]
 find-msvc-tools = "0.1.16"
