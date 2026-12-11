@@ -1897,6 +1897,25 @@
       ]
     },
     {
+      "name": "core_detect",
+      "version": "1.0.0",
+      "license": "MIT/Apache-2.0",
+      "authors": [
+        "Thom Chiovoloni <chiovolonit@gmail.com>"
+      ],
+      "crate_sha256": "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48",
+      "notices": [
+        {
+          "sha256": "8569ebf6bf52937b961d9c9c934d8400a2bb6b09651a9afacbb3fc18fe5c09b1",
+          "origin": "Crate archive: LICENSE-MIT"
+        },
+        {
+          "sha256": "769f80b5bcb42ed0af4e4d2fd74e1ac9bf843cb80c5a29219d1ef3544428a6bb",
+          "origin": "Crate archive: LICENSE-APACHE"
+        }
+      ]
+    },
+    {
       "name": "core_maths",
       "version": "0.1.1",
       "license": "MIT",
@@ -11362,6 +11381,37 @@
       ]
     },
     {
+      "name": "vswhom",
+      "version": "0.1.0",
+      "license": "MIT",
+      "authors": [
+        "nabijaczleweli <nabijaczleweli@gmail.com>"
+      ],
+      "crate_sha256": "be979b7f07507105799e854203b470ff7c78a1639e330a58f183b5fea574608b",
+      "notices": [
+        {
+          "sha256": "b9b7e5d4bf8857061fbecab39ef1923644eba639337af22d7ad0bb9b3ce59c49",
+          "origin": "Crate archive: LICENSE"
+        }
+      ]
+    },
+    {
+      "name": "vswhom-sys",
+      "version": "0.1.3",
+      "license": "MIT",
+      "authors": [
+        "наб <nabijaczleweli@nabijaczleweli.xyz>",
+        "forrestsmithfb <forrest.smith@fb.com>"
+      ],
+      "crate_sha256": "fb067e4cbd1ff067d1df46c9194b5de0e98efd2810bbc95c5d5e5f25a3231150",
+      "notices": [
+        {
+          "sha256": "b9b7e5d4bf8857061fbecab39ef1923644eba639337af22d7ad0bb9b3ce59c49",
+          "origin": "Crate archive: LICENSE"
+        }
+      ]
+    },
+    {
       "name": "waker-fn",
       "version": "1.2.0",
       "license": "Apache-2.0 OR MIT",
@@ -12123,6 +12173,21 @@
         {
           "sha256": "cb5aedb296c5246d1f22e9099f925a65146f9f0d6b4eebba97fd27a6cdbbab2d",
           "origin": "Crate archive: LICENSE-MIT"
+        }
+      ]
+    },
+    {
+      "name": "winreg",
+      "version": "0.56.0",
+      "license": "MIT",
+      "authors": [
+        "Igor Shaula <gentoo90@gmail.com>"
+      ],
+      "crate_sha256": "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10",
+      "notices": [
+        {
+          "sha256": "ea021d8c6383c84d19c15ce90d3b1602cf448fdcc0bf3772c98e43c7bf1bf1d1",
+          "origin": "Crate archive: LICENSE"
         }
       ]
     },
@@ -55290,6 +55355,78 @@
       "(https://github.com/smol-rs/async-broadcast), under the license above and this notice:\n",
       "\n",
       "Copyright (c) 2020 Yoshua Wuyts, Stjepan Glavina & Zeeshan Ali Khan\n"
+    ],
+    "8569ebf6bf52937b961d9c9c934d8400a2bb6b09651a9afacbb3fc18fe5c09b1": [
+      "Copyright (c) 2017-2020 The Rust Project Developers\n",
+      "\n",
+      "Permission is hereby granted, free of charge, to any\n",
+      "person obtaining a copy of this software and associated\n",
+      "documentation files (the \"Software\"), to deal in the\n",
+      "Software without restriction, including without\n",
+      "limitation the rights to use, copy, modify, merge,\n",
+      "publish, distribute, sublicense, and/or sell copies of\n",
+      "the Software, and to permit persons to whom the Software\n",
+      "is furnished to do so, subject to the following\n",
+      "conditions:\n",
+      "\n",
+      "The above copyright notice and this permission notice\n",
+      "shall be included in all copies or substantial portions\n",
+      "of the Software.\n",
+      "\n",
+      "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF\n",
+      "ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED\n",
+      "TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A\n",
+      "PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT\n",
+      "SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY\n",
+      "CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\n",
+      "OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR\n",
+      "IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER\n",
+      "DEALINGS IN THE SOFTWARE.\n"
+    ],
+    "b9b7e5d4bf8857061fbecab39ef1923644eba639337af22d7ad0bb9b3ce59c49": [
+      "The MIT License (MIT)\n",
+      "\n",
+      "Copyright (c) 2019 nabijaczleweli\n",
+      "\n",
+      "Permission is hereby granted, free of charge, to any person obtaining a copy\n",
+      "of this software and associated documentation files (the \"Software\"), to deal\n",
+      "in the Software without restriction, including without limitation the rights\n",
+      "to use, copy, modify, merge, publish, distribute, sublicense, and/or sell\n",
+      "copies of the Software, and to permit persons to whom the Software is\n",
+      "furnished to do so, subject to the following conditions:\n",
+      "\n",
+      "The above copyright notice and this permission notice shall be included in all\n",
+      "copies or substantial portions of the Software.\n",
+      "\n",
+      "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\n",
+      "IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\n",
+      "FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\n",
+      "AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\n",
+      "LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\n",
+      "OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\n",
+      "SOFTWARE.\n",
+      "\n"
+    ],
+    "ea021d8c6383c84d19c15ce90d3b1602cf448fdcc0bf3772c98e43c7bf1bf1d1": [
+      "Copyright (c) 2015 Igor Shaula\n",
+      "\n",
+      "Permission is hereby granted, free of charge, to any person obtaining a copy\n",
+      "of this software and associated documentation files (the \"Software\"), to deal\n",
+      "in the Software without restriction, including without limitation the rights\n",
+      "to use, copy, modify, merge, publish, distribute, sublicense, and/or sell\n",
+      "copies of the Software, and to permit persons to whom the Software is\n",
+      "furnished to do so, subject to the following conditions:\n",
+      "\n",
+      "The above copyright notice and this permission notice shall be included in\n",
+      "all copies or substantial portions of the Software.\n",
+      "\n",
+      "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\n",
+      "IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\n",
+      "FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\n",
+      "AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\n",
+      "LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\n",
+      "OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN\n",
+      "THE SOFTWARE.\n"
     ]
   },
   "additional_targets": [

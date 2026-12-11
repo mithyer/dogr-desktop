@@ -662,6 +662,7 @@ class PublishTests(unittest.TestCase):
         self.assertIn("needs: [prepare, build]", text)
         self.assertIn("if: ${{ inputs.publish }}", text)
         self.assertLess(text.index("Verify every downloaded package"), text.index("DOGR_PUBLISH_TOKEN"))
+        self.assertIn("inputs.repository == github.repository && github.token", text)
         self.assertIn("--portable-verify", text)
         self.assertIn("x86_64-unknown-linux-gnu", text)
         self.assertIn("aarch64-unknown-linux-gnu", text)

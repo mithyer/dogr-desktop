@@ -364,7 +364,7 @@ jobs:
       - name: Publish verified packages
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.DOGR_PUBLISH_TOKEN || github.token }}
+          GH_TOKEN: ${{ inputs.repository == github.repository && github.token || secrets.DOGR_PUBLISH_TOKEN || github.token }}
           DOGR_RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
