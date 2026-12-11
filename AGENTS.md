@@ -13,6 +13,20 @@ The app does not run terminals itself. A local [herdr-core](https://github.com/h
 and keeps the connections to other machines (the system `ssh` binary, as in
 [herdr-app](https://github.com/herdrdev/herdr-app)). The app talks to the core through `hc connect`.
 
+## Local environment notes
+
+Facts about one person's computers (which disk builds go to, which host live checks run on, how to reach it, where
+reference clones are kept) do not belong in this public repository. They are kept in a file outside the repository,
+and the environment variable `DOGR_LOCAL_NOTES` holds that file's path.
+
+- **At the start of a session** run `echo "$DOGR_LOCAL_NOTES"`. If it is set and the file exists, read the file before a
+  build, a release or a live check, and follow it together with this file. Where the two seem to disagree, the rules
+  in this file win unless the notes say they are the owner's decision for that machine.
+- **If the variable is not set**, or the file is missing, there are no local notes: everything in this file works without
+  them, and live checks run in an isolated scratch session on the machine you are on.
+- **Never write such facts back into this repository** (host names, addresses, user names, disk paths, the state of one
+  person's configuration). Put them in the local notes. Secrets stay out of both files (rule 4).
+
 ## Scope
 
 Decisions of 2026-11-27 (owner):
@@ -114,8 +128,8 @@ directly. Keep private desktop code and fixtures out of the public repository.
       (cargo then reports a stale binary of the other clone as fresh, verified 2026-12-08). Without the installer
       the old behaviour (`target/` in the workspace) is unchanged.
     - **Configured build worktree (2026-12-03):** the shared, ignored `.dogr-local.json` in the primary worktree
-      selects the build root; `.dogr-local.example.json` is the tracked template. On this Mac the root is
-      `/Volumes/Disk480/dogr-desktop`; a local disk is allowed too. `build.sh [branch]` queues a debug build of the
+      selects the build root; `.dogr-local.example.json` is the tracked template. The root may be on an external
+      disk or a local one (which one a given machine uses is a local note, see "Local environment notes"). `build.sh [branch]` queues a debug build of the
       caller's branch by default, `--release` selects release, and `--commit <hash>` selects an ancestor of that
       branch. It snapshots the full commit; `--status`, `--wait <job-id>`, `--cancel <job-id>`, and `--resume` manage
       jobs. A single detached build worktree reuses its own `target/` and Zig cache. Apps use separate stable paths
@@ -209,7 +223,7 @@ directly. Keep private desktop code and fixtures out of the public repository.
       repository (it does, on `main`). (4) The released version is the one in `crates/dogr-app/Cargo.toml`; the owner
       decides when it changes (rule 12).
     - **Preview or stable** is decided by `publish.prerelease` in the machine configuration (`.dogr-local.json`; the
-      owner's has been `true` since 2026-12-03). A preview is marked pre-release, is never "latest" and writes no update
+      current value on a machine is a local note). A preview is marked pre-release, is never "latest" and writes no update
       file. A stable release (`false`) also writes `update/<target>.json` in the public repository, which is what makes
       the apps' update check offer it (`docs/design.md`, "Looking for a newer Dogr"); its version must be higher than
       the one already in that file. When the request does not say which one is wanted, ask; never edit the
@@ -247,23 +261,16 @@ directly. Keep private desktop code and fixtures out of the public repository.
 - Never stop, restart or send keys to a herdr-core session or an app of the owner that is already running (the
   `default` session, Herdr.app). Use an isolated core session with scratch `XDG_*` directories and an isolated app
   home (`HC_SESSION`, `HERDR_APP_HOME`), and stop what you started.
-- **Live verification runs on `mb17` (owner's decision of 2026-12-11), not on the owner's own Mac.** Anything that needs a
-  running herdr-core, a Rex server, an SSH machine or the app's window (the `#[ignore]` live tests, `cargo run -p dogr-app`,
-  a look at the settings page or a reminder) is done on the host `mb17` (a macOS 15 Intel machine, `x86_64`; its notes are in
-  the wiki's `route-server/mb17/`). Reach it with `ssh ray@10.0.0.3` (the `mb17` alias in `~/.ssh/config` names its old LAN
-  address `169.254.57.69`, which timed out on 2026-12-11; the host key is the same, so add `-o HostKeyAlias=169.254.57.69`
-  to check it against the known entry instead of loosening the check). `mb17` also hosts the route-server VM, so **never
-  compile there**: cross-build here (`cargo build -p dogr-app --target x86_64-apple-darwin`, about 2 minutes warm), copy the
-  binary to `/tmp/dogr-verify/` on `mb17` and run it with a scratch `HOME`, `XDG_*`, `DOGR_CONFIG_DIR` and `PATH`. An older
-  real herdr-core for such a run comes from the official script with `HC_VERSION=<version> HOME=<scratch>`, and an update
-  that must fail is made with `HERDR_RELEASES_URL=http://127.0.0.1:9` (the core's own update call honours it). Limits found
-  on 2026-12-11: a screenshot taken over SSH shows only the wallpaper and the menu bar, the accessibility tree of a Dogr
-  window holds only its frame, and an Apple-events request to Terminal waits for a permission dialog on the screen (kill
-  it); so the content of the window is looked at by the owner on `mb17`'s screen. Offline checks (`cargo fmt`, `clippy`, `cargo test --workspace`) may still run here. The
-  isolation rules of this section apply on `mb17` too (scratch session, scratch `HOME` and `XDG_*`, `DOGR_SESSION=scratch`,
-  `DOGR_CONFIG_DIR`), and what you started there is stopped and removed afterwards (compare `ps` before and after). If
-  `mb17` cannot be reached, say so and report the check as not done; do not fall back to the owner's Mac without asking.
-  Report where a check ran ("mb17" or "offline").
+- **Where live checks run is a local note** (see "Local environment notes"). Anything that needs a running herdr-core,
+  a Rex server, an SSH machine or the app's window (the `#[ignore]` live tests, `cargo run -p dogr-app`, a look at the
+  settings page or a reminder) may be assigned to a particular host by the local notes; the owner may keep that host
+  off the machine you are editing on. When the notes name one, run those checks there, cross-build instead of
+  compiling on it when the notes say so, apply every isolation rule of this section on that host too (scratch session,
+  scratch `HOME` and `XDG_*`, `DOGR_SESSION=scratch`, `DOGR_CONFIG_DIR`), and stop and remove what you started (compare
+  `ps` before and after). If that host cannot be reached, say so and report the check as not done; do not fall back to
+  the owner's own computer without asking. Without local notes, run live checks on your own machine in an isolated
+  scratch session as described here. Offline checks (`cargo fmt`, `clippy`, `cargo test --workspace`) run anywhere.
+  Report where a check ran (the host's name or "offline").
 - Never run a bare herdr-app binary (no arguments) with the real home: it opens a second window on the owner's real
   setup. Dogr Desktop (`cargo run -p dogr-app`) connects to the owner's own core by default (since 2026-11-29: the
   session `default`, or the session name saved in the settings), which attaches to and resizes real terminals. A run
@@ -294,5 +301,5 @@ directly. Keep private desktop code and fixtures out of the public repository.
   `tools/check-core-update.py --live` does all of this for a new herdr-core release.
 ## Reference projects (local clones, read only)
 
-`~/Documents/projects/herdr-app`, `~/Documents/projects/herdr-core`, `~/Documents/projects/gpui-kit`. They are the
-owner's clones and may be behind upstream; do not change them from here.
+The `herdr-app`, `herdr-core` and `gpui-kit` projects are used as references. Where the owner keeps clones of them is a
+local note (see "Local environment notes"). Those clones may be behind upstream; do not change them from here.
