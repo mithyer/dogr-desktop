@@ -249,8 +249,8 @@ directly. Keep personal or unreviewed fixtures out of the public repository (see
       submodule and its push and deploy are the owner's decision: (1) add the version and its notes in all twelve languages
       to `dogr/site/desktop-whatsnew-1.json` (its newest entry is the version the `/desktop` page shows; there is no
       generator for it), (2) run `node --test tests/site.test.mjs` in `dogr/` and deploy with `npx wrangler@4 deploy`,
-      (3) check that `/get/mac`, `/get/windows` and `/get/linux` lead to this release (`dogr/desktop-download.js` names
-      the older `dogr-desktop-publish` repository for macOS and Windows until it is changed).
+      (3) check that `/get/mac`, `/get/windows` and `/get/linux` lead to this release (the site reads the small files on
+      the `release-feeds` branch of this repository, so it needs no code change; a cached answer can take a minute to change).
     - **After it starts** it prints `GitHub build started: <run URL>`. Tell the owner and give the URL, then return: do
       not wait for or poll the run (the same as rule 12). For an explicit status request use
       `gh run view <id> -R mithyer/dogr-desktop`. If the script says "dispatch was not confirmed", look at the Actions

@@ -261,8 +261,8 @@ def stable_follow_ups(config: dict, targets: list[str], version: str, publishing
         f"  1. Add {version} with its notes in all twelve languages to dogr/site/desktop-whatsnew-1.json; its newest"
         " entry is the version shown on the page.",
         "  2. Run `node --test tests/site.test.mjs` in dogr/, then deploy with `npx wrangler@4 deploy` (needs permission).",
-        "  3. Check that /get/mac, /get/windows and /get/linux lead to this release: dogr/desktop-download.js still names"
-        " the older repository for macOS and Windows.",
+        "  3. Check that /get/mac, /get/windows and /get/linux lead to this release (the site reads the small files of"
+        " this repository's release-feeds branch, so it needs no code change; a cached answer can take a minute to change).",
     ]
 
 

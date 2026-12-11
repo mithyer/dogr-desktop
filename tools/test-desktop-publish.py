@@ -115,7 +115,7 @@ class PublishTests(unittest.TestCase):
         lines = publish.stable_follow_ups(stable, all_targets, "0.3.1", True)
         self.assertIn("0.3.1", lines[0])
         self.assertTrue(any("desktop-whatsnew-1.json" in line for line in lines))
-        self.assertTrue(any("desktop-download.js" in line for line in lines))
+        self.assertTrue(any("/get/mac" in line and "release-feeds" in line for line in lines))
         # A dry run publishes nothing, and a preview is not announced on the site.
         self.assertEqual(publish.stable_follow_ups(stable, all_targets, "0.3.1", False), [])
         self.assertEqual(publish.stable_follow_ups({"prerelease": True, "latest": False}, all_targets, "0.3.1", True), [])
