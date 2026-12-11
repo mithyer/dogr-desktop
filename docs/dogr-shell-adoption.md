@@ -12,7 +12,7 @@ The window runs on the library's types since M2e, but it still talks to the two 
 owner's wish (2026-12-10) is to use the latest `dgr` surface for **all** operations, and to take the "is a newer core
 available" reminder from the library's tested versions (`dogr_shell::tested`).
 
-"The `dgr` surface" means the library that `dgr` is built on, **not** the `dgr` program. The desktop never starts `dgr`.
+"The `dgr` surface" means the library that `dgr` is built on, **not** the `dgr` program. The window never starts `dgr`. (Since 2026-12-11 the app's own program also answers as `dgr` when it is started through a link of that name, so people and agents in a terminal can use it; see `design.md`, "The `dgr` command ships inside the app". That does not change how the window talks to a backend.)
 
 | Way to use it | What it is | Verdict |
 |---|---|---|

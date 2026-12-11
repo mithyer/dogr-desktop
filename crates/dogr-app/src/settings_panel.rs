@@ -10,6 +10,7 @@
 // TEST:settings_panel::tests (this file)
 use crate::app_install::{Install, Problem as InstallProblem, Step as InstallStep};
 use crate::app_update::{Problem as AppProblem, Status as AppUpdate};
+use crate::dgr_tool::{self, LinkState};
 use crate::i18n::{LANGUAGES, t, tf};
 use crate::notify::{self, Field, Rules};
 use crate::palette::Palette;
@@ -318,6 +319,15 @@ fn restart_needed(state: &PanelState) -> bool {
         || (chosen == SessionKind::Own && state.settings.session_name != state.session_name_in_use)
 }
 
+/// Looks at the person's link to `dgr` ([`dgr_tool::person_state`]); a few file calls, made only when the panel is built
+/// or shown again.
+fn look_at_dgr() -> LinkState {
+    match dgr_tool::home_and_exe() {
+        Some((home, exe)) => dgr_tool::person_state(Some(&home), Some(&exe)),
+        None => LinkState::Unavailable,
+    }
+}
+
 /// The panel.
 pub struct SettingsPanel {
     /// The colours of the theme.
@@ -330,6 +340,11 @@ pub struct SettingsPanel {
     languages: Entity<SelectState<gpui_kit::component::select::SearchableVec<Choice>>>,
     /// The field for the name of the session of the person's own core (empty means `default`).
     session_name: Entity<InputState>,
+    /// What is at the person's link to the `dgr` command ([`dgr_tool`]), looked at when the panel opens, whenever it is
+    /// shown again and after each change of the link.
+    dgr: LinkState,
+    /// The words of the last change of the link that failed, until the next try.
+    dgr_failure: Option<String>,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPanel {}
@@ -412,7 +427,29 @@ impl SettingsPanel {
             themes,
             languages,
             session_name,
+            dgr: look_at_dgr(),
+            dgr_failure: None,
         }
+    }
+
+    /// Makes the person's link to `dgr` point at this app, or removes it, and looks at it again.
+    ///
+    /// The link is the person's own file, so nothing is written unless the button was pressed, and a file that is not a link
+    /// to a Dogr is never touched ([`dgr_tool::install_person_link`]).
+    ///
+    /// # Parameters
+    /// - `make`: `true` to make or repoint the link, `false` to remove it.
+    /// - `cx`: the panel's context.
+    // TEST:dgr_tool::tests[a_link_is_made_replaced_and_removed_but_a_file_is_never_touched]
+    fn change_dgr_link(&mut self, make: bool, cx: &mut Context<Self>) {
+        let result = match dgr_tool::home_and_exe() {
+            Some((home, exe)) if make => dgr_tool::install_person_link(&home, &exe),
+            Some((home, exe)) => dgr_tool::remove_person_link(&home, &exe),
+            None => Err(dgr_tool::LinkError::Blocked),
+        };
+        self.dgr_failure = result.err().map(|why| why.to_string());
+        self.dgr = look_at_dgr();
+        cx.notify();
     }
 
     /// Takes the session name from its field: tells the window the cleaned name when it differs from the saved one.
@@ -488,6 +525,8 @@ impl SettingsPanel {
             });
         }
         self.state = state;
+        // Someone may have made or removed the link in a terminal meanwhile.
+        self.dgr = look_at_dgr();
         cx.notify();
     }
 
@@ -514,6 +553,63 @@ impl SettingsPanel {
             self.state.app_install = install;
             cx.notify();
         }
+    }
+
+    /// The rows about the `dgr` command under the library's version: what it is, what is at the person's link and the
+    /// buttons that make, repoint or remove it. Nothing where links are not made (not a Unix system).
+    ///
+    /// # Parameters
+    /// - `cx`: the panel's context (the buttons listen to it).
+    fn dgr_rows(&self, cx: &mut Context<Self>) -> Vec<Div> {
+        let here = dgr_tool::PERSON_LINK_TEXT;
+        // The state's sentence, and which buttons may help: (make or repoint, remove).
+        let (text, make, remove) = match &self.dgr {
+            LinkState::Unavailable => return Vec::new(),
+            LinkState::Missing => (
+                tf("desktop.settings.dgr.missing", &[&here]),
+                Some("desktop.settings.dgr.link"),
+                false,
+            ),
+            LinkState::Linked => (tf("desktop.settings.dgr.linked", &[&here]), None, true),
+            LinkState::Other(target) => (
+                tf("desktop.settings.dgr.other", &[&here, &target.display()]),
+                Some("desktop.settings.dgr.relink"),
+                true,
+            ),
+            LinkState::Dangling(target) => (
+                tf("desktop.settings.dgr.dangling", &[&here, &target.display()]),
+                Some("desktop.settings.dgr.relink"),
+                true,
+            ),
+            // The person's own file or link: said, and left alone (no button).
+            LinkState::Blocked => (tf("desktop.settings.dgr.blocked", &[&here]), None, false),
+        };
+        let buttons = (make.is_some() || remove).then(|| {
+            h_flex()
+                .gap_2()
+                .children(make.map(|label| {
+                    Button::new("dgr-link")
+                        .outline()
+                        .small()
+                        .label(t(label))
+                        .on_click(cx.listener(|this, _, _, cx| this.change_dgr_link(true, cx)))
+                }))
+                .children(remove.then(|| {
+                    Button::new("dgr-unlink")
+                        .outline()
+                        .small()
+                        .label(t("desktop.settings.dgr.unlink"))
+                        .on_click(cx.listener(|this, _, _, cx| this.change_dgr_link(false, cx)))
+                }))
+        });
+        let failure = self.dgr_failure.as_ref().map(|why| {
+            self.hint(tf("desktop.settings.dgr.failed", &[why]))
+                .text_color(self.palette.blocked)
+        });
+        let mut rows = vec![self.hint(t("desktop.settings.dgr.hint")), self.hint(text)];
+        rows.extend(buttons);
+        rows.extend(failure);
+        rows
     }
 
     /// A heading of a section.
@@ -1040,7 +1136,8 @@ impl Render for SettingsPanel {
                 .child(line(
                     t("desktop.settings.core.current"),
                     shown_version(&crate::about::current_library_line()),
-                ));
+                ))
+                .children(self.dgr_rows(cx));
             let core = v_flex()
                 .gap_1()
                 .child(self.heading(t("desktop.settings.core.title")))

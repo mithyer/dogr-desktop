@@ -498,6 +498,8 @@ impl DogrApp {
         // The pane's folder is only a convenience: a backend that has no folders starts its shell where it starts it.
         let cwd = cwd.filter(|_| handle.start_support().folder);
         let remote = launch_is_remote(&self.model.world, &machine_key);
+        // `dgr` is found in terminals of this computer only (the first call makes the folder, a few file calls).
+        let path = (!remote).then(dgr_tool::path_for_local_terminals).flatten();
         let argv = session::shell_argv(self.scratch, remote);
         // Only the local core has a known OS; an SSH target need not run the same OS as the UI.
         let local_windows = cfg!(windows) && !remote;
@@ -570,6 +572,7 @@ impl DogrApp {
                         argv,
                         cwd,
                         labels,
+                        path,
                     );
                     handle
                         .run(&options, CallOptions::default())

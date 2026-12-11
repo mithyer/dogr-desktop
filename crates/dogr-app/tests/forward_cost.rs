@@ -83,6 +83,7 @@ fn the_forwarder_costs_no_more_cpu_than_reading_directly() {
                     vec!["sh".into(), "-c".into(), program],
                     None,
                     Vec::new(),
+                    None,
                 ),
                 CallOptions::default(),
             )

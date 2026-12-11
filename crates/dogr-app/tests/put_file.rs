@@ -57,6 +57,7 @@ fn a_file_put_beside_a_terminal_lands_with_its_bytes() {
         vec!["/bin/sh".to_owned(), "-c".to_owned(), "sleep 60".to_owned()],
         None,
         Vec::new(),
+        None,
     );
     let terminal = live
         .start(&options, CallOptions::default())

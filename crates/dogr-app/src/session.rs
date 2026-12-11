@@ -376,16 +376,20 @@ pub fn terminal_env() -> BTreeMap<String, String> {
 /// - `argv`: the program and its arguments; empty means the machine's own shell.
 /// - `cwd`: the working directory there.
 /// - `labels`: the labels to put on the terminal (the space and the tab it belongs to).
+/// - `path`: the `PATH` for a terminal on this computer ([`crate::dgr_tool::path_for_local_terminals`]), so that `dgr` is
+///   found there; `None` for every other machine (this computer's folders mean nothing there) and where the tool cannot be
+///   offered. It is the whole value: the core replaces its own `PATH` with it, and keeps every other variable.
 ///
 /// # Returns
 /// The options for `Terminals::run`.
-// TEST:session::tests[a_new_terminal_is_started_kept_and_sized_like_before, a_backend_that_applies_nothing_gets_only_what_was_asked]
+// TEST:session::tests[a_new_terminal_is_started_kept_and_sized_like_before, a_backend_that_applies_nothing_gets_only_what_was_asked, a_local_terminal_gets_the_path_with_the_dgr_folder]
 pub fn start_options(
     support: StartSupport,
     target: ScopedMachineId,
     argv: Vec<String>,
     cwd: Option<String>,
     labels: Vec<(String, String)>,
+    path: Option<String>,
 ) -> StartOptions {
     // `StartOptions` may gain fields, so it is built with `new` and filled in.
     let mut options = StartOptions::new();
@@ -399,6 +403,10 @@ pub fn start_options(
     });
     if support.env {
         options.env = terminal_env();
+        // A backend that applies no environment (Rex) gets no `PATH` either: it is left to the machine's own.
+        if let Some(path) = path {
+            options.env.insert("PATH".to_owned(), path);
+        }
     }
     if support.labels {
         options.labels = labels;
@@ -486,6 +494,7 @@ mod tests {
             vec!["lazygit".to_owned()],
             Some("/work".to_owned()),
             labels_in("sp-1", "tb-1"),
+            None,
         );
         assert_eq!(options.machine, Some(target));
         assert_eq!(options.argv, ["lazygit"]);
@@ -509,6 +518,7 @@ mod tests {
             Vec::new(),
             None,
             labels_in("sp-1", "tb-1"),
+            None,
         );
         assert!(plain.env.is_empty() && plain.labels.is_empty() && !plain.keep);
         assert!(plain.argv.is_empty() && plain.cwd.is_none());
@@ -519,9 +529,27 @@ mod tests {
             vec!["lazygit".to_owned()],
             Some("/work".to_owned()),
             Vec::new(),
+            None,
         );
         assert_eq!(asked.argv, ["lazygit"]);
         assert_eq!(asked.cwd.as_deref(), Some("/work"));
+    }
+
+    #[test]
+    fn a_local_terminal_gets_the_path_with_the_dgr_folder() {
+        let target = ScopedMachineId::new(ConnectionId::new("core"), MachineId::new("studio"));
+        let path = Some("/c/bin:/usr/bin".to_owned());
+        let with = |support, path: Option<String>| {
+            start_options(support, target.clone(), Vec::new(), None, Vec::new(), path)
+        };
+        // The core applies it: the whole `PATH` is part of the environment, beside the three terminal words.
+        let options = with(StartSupport::ALL, path.clone());
+        assert_eq!(options.env["PATH"], "/c/bin:/usr/bin");
+        assert_eq!(options.env.len(), 4);
+        // No path asked for (another machine): the environment is what it was.
+        assert!(!with(StartSupport::ALL, None).env.contains_key("PATH"));
+        // A backend that applies no environment is not given one for the sake of `PATH`.
+        assert!(with(StartSupport::NONE, path).env.is_empty());
     }
 
     #[test]

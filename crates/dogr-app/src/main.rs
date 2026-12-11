@@ -52,6 +52,11 @@ fn chosen_theme(catalog: &Catalog, settings: &Settings) -> dogr_theme::Theme {
 }
 
 fn main() {
+    // Started under the name `dgr` (through the link of dgr_tool.rs) this program is the command line of dogr-shell: run it and
+    // leave, before anything of the app starts (no thread, no window, no setting is read).
+    if let Some(code) = dogr_app::dgr_tool::run_if_started_as_dgr() {
+        std::process::exit(i32::from(code));
+    }
     // An app started from Finder has the system's short PATH, without the folder of `hc`: complete it before anything
     // starts a thread or a program.
     dogr_platform::path::complete_own();

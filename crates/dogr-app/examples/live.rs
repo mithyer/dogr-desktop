@@ -181,6 +181,7 @@ fn start(
                 argv,
                 None,
                 Vec::new(),
+                None,
             ),
             CallOptions::default(),
         )
