@@ -3,7 +3,9 @@
 //! An agent that is asked to look at a picture reads the file; its screen then shows only the line `read <path>` (the
 //! picture itself goes to the model, not to the screen). This module finds such lines on the visible screen, takes the
 //! picture from the file the line names (on this computer or on the machine the program runs on), and puts a small copy
-//! of it into the free cells after the path, inside the block of the line. A click on it opens the usual big preview.
+//! of it into the free cells after the path, inside the block of the line. A click on the block opens the usual big
+//! preview. While the pointer rests on the block, a larger copy shows under it (the small one steps aside) and the
+//! line is underlined.
 //!
 //! Three rules keep it cheap and safe:
 //!
@@ -11,7 +13,9 @@
 //!   viewport: a picture whose line scrolls out of sight is dropped at once (its pixels and its upload), and one that is
 //!   still being loaded when that happens is thrown away when it arrives. Nothing is kept for the scrollback.
 //! - **Only small copies.** The file is decoded off the screen's thread and scaled down to [`THUMB_SIDE`] pixels on its
-//!   long side; the full file is read again (and dropped again) only when the person clicks.
+//!   long side; the full file is read again (and dropped again) only when the person clicks. The larger copy of the
+//!   hover is made the same way, for the one line under the pointer only, after the pointer has rested there for
+//!   [`HOVER_DWELL`], and dropped when the pointer leaves.
 //! - **Only blank cells.** The picture goes where the block has nothing but its background, so it never hides text. A
 //!   line without room gets no picture.
 //!
@@ -25,10 +29,11 @@ use crate::images::{DrawnImage, render_image};
 use crate::pictures::Decoded;
 use crate::vt::{Cell, Frame, Rgb};
 // Named imports, not a glob: the engine's glob also brings its own `test` attribute, which would replace `#[test]`.
-use gpui_kit::{Bounds, Pixels, RenderImage, Size, point, px, size};
+use gpui_kit::{Bounds, Pixels, Point, RenderImage, Size, point, px, size};
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// The longest side of the copy that is kept for a line, in device pixels. About a block of three rows at a high
 /// density; a bigger copy would only cost memory.
@@ -46,6 +51,16 @@ const MIN_ROWS: usize = 2;
 /// Space kept free above and below a picture inside its rows, as a share of one row's height (so that it follows the
 /// text size). A picture as high as its rows would touch the block's edges.
 const INSET_ROWS: f32 = 0.4;
+
+/// The biggest box of the larger picture that shows under a line the pointer rests on, in logical pixels.
+pub const HOVER_BOX: (f32, f32) = (360.0, 240.0);
+
+/// How long the pointer must rest on a line before its larger picture is asked for: moving across a screen must not
+/// read a file for every line it passes.
+pub const HOVER_DWELL: Duration = Duration::from_millis(250);
+
+/// Space between a line's block and the larger picture, as a share of one row's height.
+const HOVER_GAP_ROWS: f32 = 0.25;
 
 /// The largest width or height of a picture that is decoded, in pixels (a bigger one is refused, not decoded).
 const MAX_SIDE: u32 = 20_000;
@@ -112,6 +127,10 @@ impl Fetched {
 pub struct Anchor {
     /// The row of the `read` line.
     pub row: usize,
+    /// The first column of the line's text (the `read` word): the underline of a hovered line starts here.
+    pub from: usize,
+    /// The column after the last character of the line's text (the path, with its line range if it has one).
+    pub to: usize,
     /// The path as the line shows it, without a line range.
     pub path: String,
     /// The first free column (one blank cell after the end of the path).
@@ -188,9 +207,10 @@ fn is_picture_path(path: &str) -> bool {
 /// - `row`: the cells of a row.
 ///
 /// # Returns
-/// The path and the column after its last character, or `None` when the row is not such a line.
+/// The path, the column of the title's first character and the column after the path's last character, or `None`
+/// when the row is not such a line.
 // TEST:read_pictures::tests[a_read_line_names_its_picture, other_lines_name_nothing]
-fn header_of(row: &[Cell]) -> Option<(String, usize)> {
+fn header_of(row: &[Cell]) -> Option<(String, usize, usize)> {
     // Quick way out: nearly every row of a screen starts with something else, and this runs for every row at every frame.
     if row.iter().find(|cell| !blank(cell))?.text != "r" {
         return None;
@@ -224,7 +244,7 @@ fn header_of(row: &[Cell]) -> Option<(String, usize)> {
     // The column after the last character: a wide character takes two.
     let (col, _) = chars[last];
     let end = col + if row[col].wide { 2 } else { 1 };
-    Some((path.to_owned(), end))
+    Some((path.to_owned(), chars[first].0, end))
 }
 
 /// How many cells from `from` on are blank and have the background `bg` (the block's own).
@@ -263,7 +283,7 @@ pub fn find_anchors(frame: &Frame) -> Vec<Anchor> {
     // The last row an earlier anchor uses: the next one starts below it.
     let mut used_to: Option<usize> = None;
     for (y, row) in rows.iter().enumerate() {
-        let Some((path, end)) = header_of(row) else {
+        let Some((path, from, end)) = header_of(row) else {
             continue;
         };
         // The block's own background: the picture goes where nothing but that is.
@@ -291,6 +311,8 @@ pub fn find_anchors(frame: &Frame) -> Vec<Anchor> {
         used_to = Some(bottom);
         anchors.push(Anchor {
             row: y,
+            from,
+            to: end,
             path,
             col: end + 1,
             top,
@@ -338,6 +360,98 @@ pub fn place(
     Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
 }
 
+/// The line whose block is under a point.
+///
+/// # Parameters
+/// - `anchors`: the lines in sight (from [`find_anchors`]).
+/// - `grid`: where the screen's cells are, in window pixels.
+/// - `cell`: one cell in logical pixels.
+/// - `position`: the pointer, in window pixels.
+///
+/// # Returns
+/// The line, or `None` when the point is outside the grid or on a row that no block of a line covers. The block is
+/// the free area's rows (the `read` line and the pad rows beside the picture), across the whole width.
+// TEST:read_pictures::tests[the_pointer_finds_the_block_of_a_line]
+pub fn anchor_at(
+    anchors: &[Anchor],
+    grid: Bounds<Pixels>,
+    cell: Size<Pixels>,
+    position: Point<Pixels>,
+) -> Option<&Anchor> {
+    if !grid.contains(&position) {
+        return None;
+    }
+    let row = (f32::from(position.y - grid.origin.y) / f32::from(cell.height).max(1.0)).floor();
+    let row = row.max(0.0) as usize;
+    anchors
+        .iter()
+        .find(|a| (a.top..a.top + a.rows).contains(&row))
+}
+
+/// What a line's picture is known by.
+///
+/// # Parameters
+/// - `folder`: the program's folder as the core reports it.
+/// - `anchor`: the line.
+///
+/// # Returns
+/// The key of the line.
+pub fn key_of(folder: Option<&str>, anchor: &Anchor) -> Key {
+    (folder.map(str::to_owned), anchor.path.clone())
+}
+
+/// Where the larger picture of a hovered line goes: under the line's block, at the left, and above it when there is
+/// not enough room below.
+///
+/// # Parameters
+/// - `anchor`: the line.
+/// - `original`: the picture's own size in pixels.
+/// - `cell`: one cell in logical pixels.
+/// - `scale`: device pixels per logical pixel.
+/// - `area`: the size of the screen's cells, in logical pixels (the picture stays inside it).
+///
+/// # Returns
+/// The place in logical pixels from the top-left corner of the first cell. The picture keeps its shape, is at most
+/// [`HOVER_BOX`], never bigger than its own pixels, and is made smaller when neither side has room for it.
+// TEST:read_pictures::tests[the_larger_picture_goes_under_the_line_or_above_it]
+pub fn place_hover(
+    anchor: &Anchor,
+    original: (u32, u32),
+    cell: Size<Pixels>,
+    scale: f32,
+    area: Size<Pixels>,
+) -> Bounds<Pixels> {
+    let (cw, ch) = (f32::from(cell.width), f32::from(cell.height));
+    let (area_w, area_h) = (f32::from(area.width), f32::from(area.height));
+    let scale = scale.max(0.1);
+    let gap = ch * HOVER_GAP_ROWS;
+    let below = (area_h - ch * (anchor.top + anchor.rows) as f32 - gap).max(0.0);
+    let above = (ch * anchor.top as f32 - gap).max(0.0);
+    // A cell of margin at each side; a picture is shown at one device pixel per pixel or less.
+    let max_w = (area_w - 2.0 * cw).clamp(1.0, HOVER_BOX.0);
+    let (w, h) = (
+        original.0.max(1) as f32 / scale,
+        original.1.max(1) as f32 / scale,
+    );
+    let fit = (max_w / w).min(HOVER_BOX.1 / h).min(1.0);
+    let (mut w, mut h) = (w * fit, h * fit);
+    // Below is the place; above only when the picture does not fit below and fits above (or above has more room).
+    let on_top = h > below && (h <= above || above > below);
+    let room = if on_top { above } else { below };
+    if h > room {
+        let shrink = room.max(1.0) / h;
+        (w, h) = (w * shrink, h * shrink);
+    }
+    let (w, h) = (w.max(1.0), h.max(1.0));
+    let x = cw.min((area_w - w).max(0.0));
+    let y = if on_top {
+        ch * anchor.top as f32 - gap - h
+    } else {
+        ch * (anchor.top + anchor.rows) as f32 + gap
+    };
+    Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
+}
+
 /// The state of one line's picture.
 enum Slot {
     /// The file is being read and decoded.
@@ -357,11 +471,45 @@ enum Slot {
 /// the path as shown.
 pub type Key = (Option<String>, String);
 
+/// The state of the larger picture of the line the pointer rests on.
+enum Big {
+    /// The pointer has not rested long enough yet, or the line's small picture is not ready.
+    Waiting,
+    /// The file is being read and decoded.
+    Loading,
+    /// The picture is ready (uploaded).
+    Ready(Arc<RenderImage>),
+    /// The file could not be read or decoded; it is not tried again while the pointer stays.
+    Failed,
+}
+
+/// The line the pointer rests on.
+struct Hover {
+    /// The line.
+    key: Key,
+    /// When the pointer came to it.
+    since: Instant,
+    /// Its larger picture.
+    big: Big,
+}
+
+/// What to do next about the larger picture of the hovered line (from [`ReadPictures::big_step`]).
+pub enum BigStep {
+    /// Nothing: no line is hovered, its picture is on the way or ready, or it failed.
+    Idle,
+    /// Look again after this long (the pointer has not rested long enough).
+    Wait(Duration),
+    /// Read this file now, off the screen's thread, and answer with [`ReadPictures::arrive_big`].
+    Load(Key, Arc<Fetched>),
+}
+
 /// The pictures of the lines that are on the screen.
 #[derive(Default)]
 pub struct ReadPictures {
     /// One slot for each line in sight, and none for any other.
     slots: HashMap<Key, Slot>,
+    /// The line the pointer rests on, with its larger picture; at most one.
+    hover: Option<Hover>,
     /// Uploads that are no longer shown: the window drops them from its atlas ([`ReadPictures::take_gone`]).
     gone: Vec<Arc<RenderImage>>,
 }
@@ -424,6 +572,14 @@ impl ReadPictures {
                     }
                 }
                 Some(Slot::Ready { image, fetched }) => {
+                    // The larger picture of the line the pointer rests on takes the small one's place.
+                    if self
+                        .hover
+                        .as_ref()
+                        .is_some_and(|h| h.key == key && matches!(h.big, Big::Ready(_)))
+                    {
+                        continue;
+                    }
                     drawn.push(DrawnImage {
                         below: false,
                         bounds: place(anchor, fetched.size, cell, scale),
@@ -483,6 +639,178 @@ impl ReadPictures {
         true
     }
 
+    /// Tells which line the pointer rests on. A pointer that moved to another line (or off every line) drops the larger
+    /// picture of the old one at once; one that stays changes nothing.
+    ///
+    /// # Parameters
+    /// - `key`: the line under the pointer, or `None`.
+    /// - `now`: the time (the rest is counted from it).
+    // TEST:read_pictures::tests[a_hover_shows_a_larger_picture_after_a_rest]
+    pub fn point_at(&mut self, key: Option<Key>, now: Instant) {
+        if self.hover.as_ref().map(|h| &h.key) == key.as_ref() {
+            return;
+        }
+        if let Some(Hover {
+            big: Big::Ready(image),
+            ..
+        }) = self.hover.take()
+        {
+            self.gone.push(image);
+        }
+        self.hover = key.map(|key| Hover {
+            key,
+            since: now,
+            big: Big::Waiting,
+        });
+    }
+
+    /// The line the pointer rests on, as last told.
+    ///
+    /// # Returns
+    /// The line, or `None`.
+    pub fn hover_key(&self) -> Option<&Key> {
+        self.hover.as_ref().map(|h| &h.key)
+    }
+
+    /// Whether a line has its picture ready (a click on it opens the preview).
+    ///
+    /// # Parameters
+    /// - `key`: the line.
+    ///
+    /// # Returns
+    /// `true` when the small picture of the line is loaded.
+    pub fn ready(&self, key: &Key) -> bool {
+        matches!(self.slots.get(key), Some(Slot::Ready { .. }))
+    }
+
+    /// What a click on a line opens.
+    ///
+    /// # Parameters
+    /// - `key`: the line.
+    ///
+    /// # Returns
+    /// The picture to show until the whole one is read (the larger one while it is up, else the small one) and what
+    /// reads the whole file; `None` when the line has no picture (yet).
+    // TEST:read_pictures::tests[a_click_on_the_block_opens_the_preview_of_a_ready_line]
+    pub fn click_of(&self, key: &Key) -> Option<(Arc<RenderImage>, Arc<Fetched>)> {
+        let Some(Slot::Ready { image, fetched }) = self.slots.get(key) else {
+            return None;
+        };
+        let shown = match self.hover.as_ref() {
+            Some(Hover {
+                key: hovered,
+                big: Big::Ready(big),
+                ..
+            }) if hovered == key => big.clone(),
+            _ => image.clone(),
+        };
+        Some((shown, fetched.clone()))
+    }
+
+    /// The next step for the larger picture of the hovered line.
+    ///
+    /// # Parameters
+    /// - `now`: the time.
+    ///
+    /// # Returns
+    /// What to do: nothing, wait a little longer, or read the file (the state then counts it as on the way).
+    // TEST:read_pictures::tests[a_hover_shows_a_larger_picture_after_a_rest]
+    pub fn big_step(&mut self, now: Instant) -> BigStep {
+        let Some(hover) = self.hover.as_mut() else {
+            return BigStep::Idle;
+        };
+        if !matches!(hover.big, Big::Waiting) {
+            return BigStep::Idle;
+        }
+        // Until the small picture is there the line has no picture to show larger (and a click has nothing to open).
+        let Some(Slot::Ready { fetched, .. }) = self.slots.get(&hover.key) else {
+            return BigStep::Idle;
+        };
+        let waited = now.saturating_duration_since(hover.since);
+        if waited < HOVER_DWELL {
+            return BigStep::Wait(HOVER_DWELL - waited);
+        }
+        hover.big = Big::Loading;
+        BigStep::Load(hover.key.clone(), fetched.clone())
+    }
+
+    /// Takes in the answer of a larger picture's load.
+    ///
+    /// # Parameters
+    /// - `key`: the line the file was read for.
+    /// - `result`: the picture scaled to the box of [`hover_fit`], or why it failed.
+    ///
+    /// # Returns
+    /// `true` when the pointer still rests on that line and the screen has to be painted again; an answer for a line
+    /// the pointer has left is thrown away and returns `false`.
+    // TEST:read_pictures::tests[a_hover_shows_a_larger_picture_after_a_rest]
+    pub fn arrive_big(&mut self, key: &Key, result: Result<Decoded, String>) -> bool {
+        let Some(hover) = self.hover.as_mut() else {
+            return false;
+        };
+        if &hover.key != key || !matches!(hover.big, Big::Loading) {
+            return false;
+        }
+        hover.big = match result {
+            Ok(decoded) => render_image(decoded).map_or(Big::Failed, Big::Ready),
+            Err(error) => {
+                tracing::debug!(%error, "the larger picture of a read line could not be shown");
+                Big::Failed
+            }
+        };
+        true
+    }
+
+    /// The line to underline: the hovered one, when it has a picture to open.
+    ///
+    /// # Parameters
+    /// - `anchors`: the lines in sight.
+    /// - `folder`: the program's folder as the core reports it.
+    ///
+    /// # Returns
+    /// The line, or `None`.
+    pub fn hot<'a>(&self, anchors: &'a [Anchor], folder: Option<&str>) -> Option<&'a Anchor> {
+        let key = self.hover_key()?;
+        if !self.ready(key) {
+            return None;
+        }
+        anchors.iter().find(|a| &key_of(folder, a) == key)
+    }
+
+    /// The larger picture of the hovered line, when it is ready, and where it goes.
+    ///
+    /// # Parameters
+    /// - `anchors`: the lines in sight.
+    /// - `folder`: the program's folder as the core reports it.
+    /// - `cell`: one cell in logical pixels.
+    /// - `scale`: device pixels per logical pixel.
+    /// - `area`: the size of the screen's cells, in logical pixels.
+    ///
+    /// # Returns
+    /// The place (see [`place_hover`]) and the picture, or `None`.
+    // TEST:read_pictures::tests[a_hover_shows_a_larger_picture_after_a_rest]
+    pub fn hover_view(
+        &self,
+        anchors: &[Anchor],
+        folder: Option<&str>,
+        cell: Size<Pixels>,
+        scale: f32,
+        area: Size<Pixels>,
+    ) -> Option<(Bounds<Pixels>, Arc<RenderImage>)> {
+        let hover = self.hover.as_ref()?;
+        let Big::Ready(image) = &hover.big else {
+            return None;
+        };
+        let anchor = anchors.iter().find(|a| key_of(folder, a) == hover.key)?;
+        let Some(Slot::Ready { fetched, .. }) = self.slots.get(&hover.key) else {
+            return None;
+        };
+        Some((
+            place_hover(anchor, fetched.size, cell, scale, area),
+            image.clone(),
+        ))
+    }
+
     /// Takes the uploads that are no longer shown, for the window to drop.
     ///
     /// # Returns
@@ -500,6 +828,21 @@ impl ReadPictures {
     pub fn is_empty(&self) -> bool {
         self.slots.is_empty()
     }
+}
+
+/// The box a larger picture is scaled to, in device pixels.
+///
+/// # Parameters
+/// - `scale`: device pixels per logical pixel.
+///
+/// # Returns
+/// `(width, height)`: [`HOVER_BOX`] at that density.
+pub fn hover_fit(scale: f32) -> (u32, u32) {
+    let scale = scale.max(0.1);
+    (
+        (HOVER_BOX.0 * scale).ceil() as u32,
+        (HOVER_BOX.1 * scale).ceil() as u32,
+    )
 }
 
 /// Reads a picture file's bytes and makes the small copy that a line keeps.
@@ -635,6 +978,8 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].path, "../app/logo.png");
         assert_eq!(found[0].row, 1);
+        // The text of the line: "read " and 15 characters of path, from column 0 to column 20 (the underline's extent).
+        assert_eq!((found[0].from, found[0].to), (0, 20));
         // A line range after the path is not part of it, and the ending is read in any case.
         let frame = screen(60, 6, &block("~/Shots/Scene.JPG:1-20", 60));
         assert_eq!(find_anchors(&frame)[0].path, "~/Shots/Scene.JPG");
@@ -717,6 +1062,8 @@ mod tests {
     fn a_picture_keeps_its_shape_inside_the_free_area() {
         let anchor = Anchor {
             row: 1,
+            from: 0,
+            to: 15,
             path: "a.png".into(),
             col: 16,
             top: 0,
@@ -913,6 +1260,217 @@ mod tests {
             reads[1],
             ("a/logo.png".to_owned(), Some("/work".to_owned()))
         );
+    }
+
+    /// A cache whose one line (from [`one_line`]) has its small picture ready; the line's key and the source come with it.
+    fn ready_cache(
+        folder: Option<&str>,
+    ) -> (ReadPictures, Vec<Anchor>, Arc<dyn PictureSource>, Key) {
+        let (anchors, _) = one_line();
+        let source: Arc<dyn PictureSource> = fake(Ok(png(800, 400)));
+        let mut cache = ReadPictures::default();
+        let key = cache
+            .prepare(&anchors, Some(&source), folder, cell(), 2.0)
+            .to_load[0]
+            .clone();
+        let result = load_thumb(source.as_ref(), &key);
+        assert!(cache.arrive(&key, source.clone(), result));
+        (cache, anchors, source, key)
+    }
+
+    #[test]
+    fn the_pointer_finds_the_block_of_a_line() {
+        let (anchors, _) = one_line();
+        // The block is rows 0 to 2 of a grid that starts at (10, 20), cells of 8 x 16, 60 columns, 6 rows.
+        let grid = Bounds::new(point(px(10.0), px(20.0)), size(px(480.0), px(96.0)));
+        let at = |x: f32, y: f32| anchor_at(&anchors, grid, cell(), point(px(x), px(y))).is_some();
+        assert!(at(12.0, 21.0), "the pad row above the line");
+        assert!(at(300.0, 20.0 + 16.0 * 1.5), "the line, far to the right");
+        assert!(at(12.0, 20.0 + 16.0 * 2.9), "the pad row below the line");
+        assert!(!at(12.0, 20.0 + 16.0 * 3.1), "the row after the block");
+        assert!(!at(5.0, 30.0), "left of the grid");
+        assert!(!at(12.0, 10.0), "above the grid");
+        assert!(!at(495.0, 30.0), "right of the grid");
+    }
+
+    #[test]
+    fn the_larger_picture_goes_under_the_line_or_above_it() {
+        let anchor = |top: usize| Anchor {
+            row: top + 1,
+            from: 0,
+            to: 15,
+            path: "a.png".into(),
+            col: 16,
+            top,
+            rows: 3,
+            cols: 40,
+        };
+        let area = size(px(480.0), px(160.0));
+        // Room below the block (48 px of block, a gap of 4 px): the picture is cut to the box and then to the room.
+        let b = place_hover(&anchor(0), (800, 400), cell(), 2.0, area);
+        assert_eq!(f32::from(b.origin.y), 48.0 + 4.0);
+        assert_eq!(f32::from(b.origin.x), 8.0, "one cell from the left");
+        assert!(
+            (f32::from(b.size.height) - 108.0).abs() < 0.01,
+            "all the room below"
+        );
+        assert!((f32::from(b.size.width) / f32::from(b.size.height) - 2.0).abs() < 0.01);
+        // With room (a taller screen) it takes the biggest size of the box: 360 wide, as the picture is wide.
+        let tall = size(px(480.0), px(400.0));
+        let b = place_hover(&anchor(0), (800, 400), cell(), 2.0, tall);
+        assert!((f32::from(b.size.width) - 360.0).abs() < 0.01);
+        assert!((f32::from(b.size.height) - 180.0).abs() < 0.01);
+        // A tiny picture is not made bigger than its own pixels.
+        let b = place_hover(&anchor(0), (100, 50), cell(), 2.0, tall);
+        assert_eq!(
+            (f32::from(b.size.width), f32::from(b.size.height)),
+            (50.0, 25.0)
+        );
+        // A block near the bottom of a tall screen: no room below, room above: the picture goes above the block.
+        let low = size(px(480.0), px(192.0));
+        let b = place_hover(&anchor(7), (100, 100), cell(), 1.0, low);
+        assert_eq!(f32::from(b.size.height), 100.0);
+        assert_eq!(f32::from(b.origin.y), 7.0 * 16.0 - 4.0 - 100.0);
+        // A screen too narrow for the box: the picture keeps one cell of margin at each side.
+        let narrow = size(px(160.0), px(400.0));
+        let b = place_hover(&anchor(0), (800, 400), cell(), 1.0, narrow);
+        assert!((f32::from(b.size.width) - 144.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_hover_shows_a_larger_picture_after_a_rest() {
+        let (mut cache, anchors, source, key) = ready_cache(Some("/work"));
+        let t0 = Instant::now();
+        // Nothing is hovered: nothing to do, the small picture is drawn.
+        assert!(matches!(cache.big_step(t0), BigStep::Idle));
+        let small = cache.prepare(&anchors, Some(&source), Some("/work"), cell(), 2.0);
+        assert_eq!(small.drawn.len(), 1);
+        // The pointer comes: it has to rest first.
+        cache.point_at(Some(key.clone()), t0);
+        let BigStep::Wait(rest) = cache.big_step(t0 + Duration::from_millis(100)) else {
+            panic!("the pointer has not rested long enough");
+        };
+        assert_eq!(rest, HOVER_DWELL - Duration::from_millis(100));
+        // The same line again does not restart the rest.
+        cache.point_at(Some(key.clone()), t0 + Duration::from_millis(100));
+        let BigStep::Load(wanted, fetched) = cache.big_step(t0 + HOVER_DWELL) else {
+            panic!("the pointer has rested: the file is asked for");
+        };
+        assert_eq!(wanted, key);
+        assert!(
+            matches!(cache.big_step(t0 + HOVER_DWELL), BigStep::Idle),
+            "asked once"
+        );
+        // Until it arrives the small picture stays and there is nothing larger to show.
+        let still = cache.prepare(&anchors, Some(&source), Some("/work"), cell(), 2.0);
+        assert_eq!(still.drawn.len(), 1);
+        let area = size(px(480.0), px(400.0));
+        assert!(
+            cache
+                .hover_view(&anchors, Some("/work"), cell(), 2.0, area)
+                .is_none()
+        );
+        // It arrives, scaled to the hover box: the small picture steps aside and the larger one is placed under the block.
+        let fit = hover_fit(2.0);
+        assert_eq!(fit, (720, 480));
+        let big = fetched.load(fit).unwrap();
+        assert_eq!((big.width, big.height), (720, 360));
+        assert!(cache.arrive_big(&key, Ok(big)));
+        let shown = cache.prepare(&anchors, Some(&source), Some("/work"), cell(), 2.0);
+        assert!(shown.drawn.is_empty(), "the small picture steps aside");
+        let (at, _) = cache
+            .hover_view(&anchors, Some("/work"), cell(), 2.0, area)
+            .unwrap();
+        assert_eq!(f32::from(at.origin.y), 48.0 + 4.0);
+        // The line is underlined while it is hovered and has its picture.
+        assert_eq!(cache.hot(&anchors, Some("/work")).map(|a| a.row), Some(1));
+        // The pointer leaves: the larger picture is handed over to be dropped and the small one is back.
+        cache.point_at(None, t0 + Duration::from_secs(1));
+        assert_eq!(cache.take_gone().len(), 1);
+        assert!(cache.hot(&anchors, Some("/work")).is_none());
+        let back = cache.prepare(&anchors, Some(&source), Some("/work"), cell(), 2.0);
+        assert_eq!(back.drawn.len(), 1);
+        // An answer that comes after the pointer left is thrown away.
+        assert!(!cache.arrive_big(&key, Ok(fetched.load(fit).unwrap())));
+        assert!(
+            cache
+                .hover_view(&anchors, Some("/work"), cell(), 2.0, area)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_hover_waits_for_the_small_picture_and_a_failed_one_is_not_asked_again() {
+        let (anchors, _) = one_line();
+        let source: Arc<dyn PictureSource> = fake(Ok(png(800, 400)));
+        let mut cache = ReadPictures::default();
+        let key = cache
+            .prepare(&anchors, Some(&source), None, cell(), 2.0)
+            .to_load[0]
+            .clone();
+        let t0 = Instant::now();
+        // The small picture is still loading: a rest of any length asks for nothing.
+        cache.point_at(Some(key.clone()), t0);
+        assert!(matches!(
+            cache.big_step(t0 + Duration::from_secs(5)),
+            BigStep::Idle
+        ));
+        let result = load_thumb(source.as_ref(), &key);
+        assert!(cache.arrive(&key, source.clone(), result));
+        // It is ready, the pointer has rested long ago: the file is asked for at once.
+        assert!(matches!(
+            cache.big_step(t0 + Duration::from_secs(5)),
+            BigStep::Load(..)
+        ));
+        // It fails: nothing is shown, and it is not asked again while the pointer stays.
+        assert!(cache.arrive_big(&key, Err("gone".into())));
+        assert!(matches!(
+            cache.big_step(t0 + Duration::from_secs(9)),
+            BigStep::Idle
+        ));
+        let area = size(px(480.0), px(400.0));
+        assert!(
+            cache
+                .hover_view(&anchors, None, cell(), 2.0, area)
+                .is_none()
+        );
+        // The small picture is still drawn and the line can still be clicked.
+        assert_eq!(
+            cache
+                .prepare(&anchors, Some(&source), None, cell(), 2.0)
+                .drawn
+                .len(),
+            1
+        );
+        assert!(cache.click_of(&key).is_some());
+    }
+
+    #[test]
+    fn a_click_on_the_block_opens_the_preview_of_a_ready_line() {
+        let (anchors, _) = one_line();
+        let source: Arc<dyn PictureSource> = fake(Ok(png(800, 400)));
+        let mut cache = ReadPictures::default();
+        let key = cache
+            .prepare(&anchors, Some(&source), None, cell(), 2.0)
+            .to_load[0]
+            .clone();
+        // Nothing to open while the picture is not there.
+        assert!(!cache.ready(&key));
+        assert!(cache.click_of(&key).is_none());
+        let result = load_thumb(source.as_ref(), &key);
+        cache.arrive(&key, source.clone(), result);
+        assert!(cache.ready(&key));
+        let (placeholder, fetched) = cache.click_of(&key).unwrap();
+        assert_eq!(fetched.size, (800, 400));
+        // With the larger picture up, that one is the placeholder.
+        let t0 = Instant::now();
+        cache.point_at(Some(key.clone()), t0);
+        let BigStep::Load(_, fetched) = cache.big_step(t0 + HOVER_DWELL) else {
+            panic!("asked for");
+        };
+        cache.arrive_big(&key, fetched.load(hover_fit(2.0)));
+        let (with_big, _) = cache.click_of(&key).unwrap();
+        assert!(!Arc::ptr_eq(&placeholder, &with_big));
     }
 
     #[test]

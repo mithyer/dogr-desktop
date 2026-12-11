@@ -329,6 +329,19 @@ fn compress_tick(vt: &mut Vt, seen: &mut Option<u64>) -> Option<Duration> {
     }
 }
 
+/// How far (in logical pixels, in each direction) a press on the block of a `read` line may move before its release
+/// and still be a click; further is a drag that selects text.
+const CLICK_SLOP: f32 = 4.0;
+
+/// The space between the larger picture of a hovered `read` line and the edge of its card, in logical pixels.
+const HOVER_CARD_MARGIN: f32 = 3.0;
+
+/// The corner radius of that card, in logical pixels.
+const HOVER_CARD_RADIUS: f32 = 4.0;
+
+/// How strong the text colour is in the card's edge line (0 to 1).
+const HOVER_CARD_EDGE: f32 = 0.3;
+
 /// The width of the strip at the right edge of the view that takes the scroll bar's clicks, in logical pixels
 /// (the margin of the screen is as wide, so no text lies under it).
 const BAR_WIDTH: f32 = 10.0;
@@ -485,6 +498,15 @@ pub struct TerminalView {
     read_source: Option<Arc<dyn PictureSource>>,
     /// The program's folder as the core reports it: the base of a relative path in a `read` line.
     read_folder: Option<String>,
+    /// The lines of the last paint that name a picture: where a pointer or a click on a block lands.
+    read_anchors: Vec<read_pictures::Anchor>,
+    /// Where the screen's cells were in the last paint (window pixels), with the anchors above.
+    read_grid: Bounds<Pixels>,
+    /// A left press on the block of a line that has its picture, waiting for its release: where it was. A release
+    /// close to it is a click and opens the preview; a drag is a selection of the text.
+    read_press: Option<(read_pictures::Key, Point<Pixels>)>,
+    /// The timer that paints again once the pointer has rested long enough on a line; a new one replaces the old.
+    read_wake: Option<Task<()>>,
 }
 impl TerminalView {
     /// A view for a program whose screen is `vt`.
@@ -563,6 +585,10 @@ impl TerminalView {
             read_pictures: ReadPictures::default(),
             read_source: None,
             read_folder: None,
+            read_anchors: Vec::new(),
+            read_grid: Bounds::default(),
+            read_press: None,
+            read_wake: None,
         }
     }
     /// Turns the small pictures beside an agent's `read` lines on or off for this terminal, and tells the view where
@@ -614,6 +640,57 @@ impl TerminalView {
         })
         .detach();
     }
+    /// Starts reading the larger picture of the line the pointer rests on, off the screen's thread; the answer is kept if
+    /// the pointer is still on that line when it comes, and thrown away otherwise.
+    ///
+    /// # Parameters
+    /// - `key`: the line's folder and path.
+    /// - `fetched`: what reads the file again.
+    /// - `cx`: the view context.
+    // TEST:read_pictures::tests[a_hover_shows_a_larger_picture_after_a_rest]
+    fn load_read_big(
+        &mut self,
+        key: read_pictures::Key,
+        fetched: Arc<read_pictures::Fetched>,
+        cx: &mut Context<Self>,
+    ) {
+        let fit = read_pictures::hover_fit(self.scale);
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { fetched.load(fit) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.read_pictures.arrive_big(&key, result) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The line whose block is under a point, as the last paint drew them.
+    ///
+    /// # Parameters
+    /// - `position`: the pointer, in window pixels.
+    ///
+    /// # Returns
+    /// The key of the line, whatever the state of its picture, or `None`.
+    fn read_line_at(&self, position: Point<Pixels>) -> Option<read_pictures::Key> {
+        let cell = self.metrics?.size;
+        let anchor = read_pictures::anchor_at(&self.read_anchors, self.read_grid, cell, position)?;
+        Some(read_pictures::key_of(self.read_folder.as_deref(), anchor))
+    }
+
+    /// Whether the pointer may bring up a larger picture now: not while a selection is dragged, the scroll bar is held,
+    /// a button of the program's mouse tracking is down, or the old picture waits for the program's redraw.
+    fn read_hover_allowed(&self) -> bool {
+        self.frozen.is_none()
+            && !self.selecting
+            && self.bar_drag.is_none()
+            && self.buttons_down.is_empty()
+    }
+
     /// Tells the view where it runs, so that a path in its text can be opened: relative ones need the program's folder, and
     /// a program on another machine opens addresses only (see [`links::opens_here`]). Changes nothing on the screen,
     /// so it never asks for a redraw.
@@ -1416,11 +1493,14 @@ impl TerminalView {
             links::open(&target);
             return;
         }
-        // A small picture beside a `read` line is the window's own, not the program's: a click on it opens the preview
-        // even when the program tracks the mouse.
-        let on_read_picture = picture_at(&self.pictures, self.origin, ev.position)
-            .is_some_and(|drawn| drawn.fetched.is_some());
-        if !on_read_picture
+        // The block of a `read` line that has its picture is the window's own, not the program's: a press on it is not
+        // reported even when the program tracks the mouse. It is a click (the preview opens when the button comes up
+        // near where it went down, see `drag_up`) or the start of a selection of the text.
+        self.read_press = None;
+        let read_line = self
+            .read_line_at(ev.position)
+            .filter(|key| self.read_pictures.ready(key));
+        if read_line.is_none()
             && self.mouse(
                 GHOSTTY_MOUSE_ACTION_PRESS,
                 Some(ev.button),
@@ -1435,6 +1515,7 @@ impl TerminalView {
             self.clear_selection(cx);
             cx.emit(clicked);
         } else {
+            self.read_press = read_line.map(|key| (key, ev.position));
             self.start_selection(ev.position, cx);
         }
     }
@@ -1448,13 +1529,10 @@ impl TerminalView {
     // TEST:images::tests[a_click_hits_the_topmost_picture_over_the_text]
     fn clicked_picture(&self, position: Point<Pixels>) -> Option<PictureClicked> {
         let drawn = picture_at(&self.pictures, self.origin, position)?;
-        // A small picture beside an agent's `read` line: the whole file is read again when the preview asks for it.
-        if let Some(fetched) = &drawn.fetched {
-            return Some(PictureClicked {
-                image: drawn.image.clone(),
-                whole: Whole::Fetched(fetched.clone()),
-                scale: self.scale,
-            });
+        // A small picture beside an agent's `read` line is the window's, not the program's: it is clicked through its
+        // line (see `read_click`), which also takes the rest of the block.
+        if drawn.fetched.is_some() {
+            return None;
         }
         let whole = match &drawn.stored {
             Some(original) => Whole::Stored(original.clone()),
@@ -1476,6 +1554,22 @@ impl TerminalView {
             scale: self.scale,
         })
     }
+    /// The preview that a click on the block of a `read` line opens.
+    ///
+    /// # Parameters
+    /// - `key`: the line.
+    ///
+    /// # Returns
+    /// The click (the whole file is read again when the preview asks for it), or `None` when the line has no picture.
+    // TEST:read_pictures::tests[a_click_on_the_block_opens_the_preview_of_a_ready_line]
+    fn read_click(&self, key: &read_pictures::Key) -> Option<PictureClicked> {
+        let (image, fetched) = self.read_pictures.click_of(key)?;
+        Some(PictureClicked {
+            image,
+            whole: Whole::Fetched(fetched),
+            scale: self.scale,
+        })
+    }
     /// A right or middle button press: only a program that tracks the mouse gets it (a menu comes later).
     fn other_down(&mut self, ev: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
@@ -1492,6 +1586,16 @@ impl TerminalView {
         // Links are live only while the link key is held: the screen is drawn again for the underline and the hand
         // pointer, and once more when the pointer leaves a link.
         if link_key(&ev.modifiers, cfg!(target_os = "macos")) || self.link.is_some() {
+            cx.notify();
+        }
+        // The pointer came onto the block of a `read` line, or left it, or went to another: the larger picture and the
+        // underline follow, so the screen is drawn again.
+        let on_line = if self.read_hover_allowed() {
+            self.read_line_at(ev.position)
+        } else {
+            None
+        };
+        if on_line.as_ref() != self.read_pictures.hover_key() {
             cx.notify();
         }
         if !self.selecting && ev.pressed_button.is_none() {
@@ -1547,8 +1651,19 @@ impl TerminalView {
             );
         }
         if self.selecting && ev.button == MouseButton::Left {
+            let press = self.read_press.take();
             self.finish_selection(Some(ev.position), cx);
             cx.stop_propagation();
+            // A press on the block of a `read` line that ends where it began is a click: the preview opens. A drag is
+            // a selection of the text and has been finished as one.
+            if let Some((key, at)) = press
+                && (f32::from(ev.position.x - at.x).abs() <= CLICK_SLOP
+                    && f32::from(ev.position.y - at.y).abs() <= CLICK_SLOP)
+                && let Some(clicked) = self.read_click(&key)
+            {
+                self.clear_selection(cx);
+                cx.emit(clicked);
+            }
         }
     }
     /// The scroll bar's track as the top edge in the window and the height, in logical pixels: the view's whole height.
@@ -1919,6 +2034,16 @@ impl TerminalView {
         } else {
             Vec::new()
         };
+        // The line the pointer rests on: its larger picture is asked for once the pointer has rested there.
+        self.read_grid = Bounds::new(self.origin, inner);
+        let hot = match self.pointer {
+            Some(at) if self.read_hover_allowed() => {
+                read_pictures::anchor_at(&anchors, self.read_grid, metrics.size, at)
+                    .map(|a| read_pictures::key_of(self.read_folder.as_deref(), a))
+            }
+            _ => None,
+        };
+        self.read_pictures.point_at(hot, Instant::now());
         let read = self.read_pictures.prepare(
             &anchors,
             self.read_source.as_ref(),
@@ -1931,6 +2056,17 @@ impl TerminalView {
         }
         for key in read.to_load {
             self.load_read_picture(key, cx);
+        }
+        match self.read_pictures.big_step(Instant::now()) {
+            read_pictures::BigStep::Idle => {}
+            // Paint again when the rest is long enough (a new timer replaces the old one).
+            read_pictures::BigStep::Wait(rest) => {
+                self.read_wake = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(rest).await;
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                }));
+            }
+            read_pictures::BigStep::Load(key, fetched) => self.load_read_big(key, fetched, cx),
         }
         // They are painted over the text and tested by a click after the program's own pictures.
         let mut pictures = shown.pictures;
@@ -1959,6 +2095,45 @@ impl TerminalView {
                 window,
             );
         }
+        // The line the pointer rests on is underlined (a click on its block opens the preview), and its larger picture
+        // shows under the block over everything else, on a card of the screen's own colours.
+        let folder = self.read_folder.as_deref();
+        if let Some(line) = self.read_pictures.hot(&anchors, folder) {
+            paint_link_underlines(
+                &frame,
+                &[(
+                    line.row as u16,
+                    line.from as u16,
+                    line.to.saturating_sub(1) as u16,
+                )],
+                Bounds::new(self.origin, inner),
+                &metrics,
+                self.origin,
+                window,
+            );
+        }
+        let cells = size(inner.width, metrics.size.height * frame.rows.len() as f32);
+        if let Some((at, image)) =
+            self.read_pictures
+                .hover_view(&anchors, folder, metrics.size, self.scale, cells)
+        {
+            let place = Bounds::new(self.origin + at.origin, at.size);
+            window.with_content_mask(
+                Some(ContentMask {
+                    bounds: Bounds::new(self.origin, inner),
+                }),
+                |window| {
+                    window.paint_quad(
+                        fill(place.dilate(px(HOVER_CARD_MARGIN)), self.background)
+                            .corner_radii(px(HOVER_CARD_RADIUS))
+                            .border_widths(px(1.0))
+                            .border_color(hsla_of(theme().fg).opacity(HOVER_CARD_EDGE)),
+                    );
+                    // A picture that fails to upload is simply not shown; the next frame tries again.
+                    let _ = window.paint_image(place, place, Corners::default(), image, 0, false);
+                },
+            );
+        }
         // The waiting mark over the kept picture, once the redraw has taken longer than a blink.
         if self.frozen.is_some()
             && let Some(lit) = self.settle.as_ref().and_then(|s| s.mark(Instant::now()))
@@ -1975,6 +2150,7 @@ impl TerminalView {
         }
         // What a click is tested against, and how much room the app has for a preview.
         self.pictures = pictures;
+        self.read_anchors = anchors;
         // The scroll bar's thumb is drawn from this height: a new height needs one more render to show it.
         if self.area.height != bounds.size.height {
             cx.notify();
@@ -2157,7 +2333,12 @@ impl Render for TerminalView {
                             .opacity(shown * if strong { BAR_STRONG_ALPHA } else { BAR_ALPHA }))
                 }))
         });
-        let over_link = self.link.is_some();
+        // The hand pointer over a link that the link key made live, and over the block of a `read` line that has a picture.
+        let over_link = self.link.is_some()
+            || self
+                .read_pictures
+                .hover_key()
+                .is_some_and(|key| self.read_pictures.ready(key));
         // The id is needed for the hover event; the entity makes it unique among the panes of a window.
         let screen = div()
             .id(("terminal-view", cx.entity_id()))
@@ -2180,7 +2361,8 @@ impl Render for TerminalView {
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if !*hovered {
                     this.pointer = None;
-                    if this.link.is_some() {
+                    // The larger picture of a `read` line goes with the pointer.
+                    if this.link.is_some() || this.read_pictures.hover_key().is_some() {
                         cx.notify();
                     }
                 }
