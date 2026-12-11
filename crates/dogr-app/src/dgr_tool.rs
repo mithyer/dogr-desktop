@@ -1,4 +1,4 @@
-//! The `dgr` command-line tool carried by this app (docs/design.md, "The dgr tool").
+//! The `dgr` command-line tool carried by this app (docs/design.md, "The `dgr` command ships inside the app").
 //!
 //! `dgr` is the command line of the `dogr-shell` library. It is not a second program in the app: the app's own executable
 //! carries it, and answers as `dgr` when it is started under that name (the library's `command::is_program_name`, design
@@ -6,7 +6,7 @@
 //! signature and the notarization of the app stay as they are.
 //!
 //! Two kinds of link exist, and they never touch a file the person owns without being asked:
-//! - the **terminal folder**, `<settings folder>/bin/dgr`, made by the app itself at the first start of a terminal on this
+//! - the **terminal folder**, `<settings folder>/bin/dgr`, ensured by the app itself when a terminal starts on this
 //!   computer; its folder is put in front of `PATH` for those terminals only, so a program or an agent that runs in Dogr
 //!   finds `dgr` without any setup;
 //! - the **person's link**, `~/.local/bin/dgr`, made only when the person presses the button of the settings page, so
@@ -17,7 +17,6 @@
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 /// The name of the link, and of the tool.
 pub const LINK_NAME: &str = "dgr";
@@ -61,8 +60,10 @@ pub enum Found {
 /// Why the link could not be changed.
 #[derive(Debug)]
 pub enum LinkError {
-    /// Something that is not a link to a Dogr is at its place, or this system cannot make links.
+    /// Something that is not a link to a Dogr is at its place.
     Blocked,
+    /// This system cannot make links, or the home folder or this program is not known.
+    Unavailable,
     /// A file call failed.
     Io(io::Error),
 }
@@ -70,8 +71,9 @@ pub enum LinkError {
 impl std::fmt::Display for LinkError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            // Words of the error, shown as they are (the page prefixes its own, translated sentence).
+            // Technical words for logs and tests; the settings page turns non-I/O errors into translated text.
             LinkError::Blocked => f.write_str("another file is in the way"),
+            LinkError::Unavailable => f.write_str("link is unavailable on this system"),
             LinkError::Io(error) => write!(f, "{}", error.kind()),
         }
     }
@@ -162,6 +164,9 @@ pub fn inspect(link: &Path) -> Found {
 ///
 /// # Parameters
 /// - `home`: the person's home folder.
+///
+/// # Returns
+/// The path `~/.local/bin/dgr` under `home`.
 pub fn person_link(home: &Path) -> PathBuf {
     home.join(".local").join("bin").join(LINK_NAME)
 }
@@ -192,6 +197,7 @@ pub fn home_and_exe() -> Option<(PathBuf, PathBuf)> {
 ///
 /// # Returns
 /// The state; [`LinkState::Unavailable`] where links cannot be made or there is no home folder.
+// TEST:dgr_tool::tests[a_link_is_made_replaced_and_removed_but_a_file_is_never_touched]
 pub fn person_state(home: Option<&Path>, exe: Option<&Path>) -> LinkState {
     match (cfg!(unix), home, exe) {
         (true, Some(home), Some(exe)) => classify(&inspect(&person_link(home)), exe),
@@ -248,7 +254,8 @@ pub fn install_person_link(home: &Path, exe: &Path) -> Result<(), LinkError> {
         LinkState::Missing | LinkState::Other(_) | LinkState::Dangling(_) => {
             put_link(exe, &link).map_err(LinkError::Io)
         }
-        LinkState::Blocked | LinkState::Unavailable => Err(LinkError::Blocked),
+        LinkState::Blocked => Err(LinkError::Blocked),
+        LinkState::Unavailable => Err(LinkError::Unavailable),
     }
 }
 
@@ -268,7 +275,8 @@ pub fn remove_person_link(home: &Path, exe: &Path) -> Result<(), LinkError> {
         LinkState::Linked | LinkState::Other(_) | LinkState::Dangling(_) => {
             std::fs::remove_file(&link).map_err(LinkError::Io)
         }
-        LinkState::Blocked | LinkState::Unavailable => Err(LinkError::Blocked),
+        LinkState::Blocked => Err(LinkError::Blocked),
+        LinkState::Unavailable => Err(LinkError::Unavailable),
     }
 }
 
@@ -308,31 +316,55 @@ pub fn prepare_terminal_folder(config_dir: &Path, exe: &Path) -> io::Result<Path
 // TEST:dgr_tool::tests[the_terminal_path_puts_the_folder_first_once]
 pub fn terminal_path(folder: &Path, path: Option<&OsStr>) -> Option<String> {
     let rest: Vec<PathBuf> = path
+        .filter(|p| !p.is_empty())
         .map(|p| std::env::split_paths(p).collect())
         .unwrap_or_default();
     let mut all = vec![folder.to_path_buf()];
     // The folder is only first once, even when the app was started from a terminal that had it already.
-    all.extend(rest.into_iter().filter(|p| p != folder));
+    // Empty segments in `PATH` are dropped so a trailing or doubled separator never adds `.` to `PATH`.
+    all.extend(
+        rest.into_iter()
+            .filter(|p| !p.as_os_str().is_empty() && p != folder),
+    );
     std::env::join_paths(all).ok()?.into_string().ok()
 }
 
-/// The terminal folder of this run, made on first use.
-static TERMINAL_FOLDER: OnceLock<Option<PathBuf>> = OnceLock::new();
+/// [`path_for_local_terminals`] with its inputs passed in, so tests need no real environment variables.
+///
+/// # Parameters
+/// - `config_dir`: the settings folder, or `None` when none is known.
+/// - `exe`: this program, or `None` when it is not known.
+/// - `path`: the app's own `PATH`, or `None` when it has none.
+///
+/// # Returns
+/// The `PATH` with `<config_dir>/bin` first, or `None` when the folder or link could not be made.
+// TEST:dgr_tool::tests[the_terminal_folder_holds_a_link_to_this_program]
+pub fn path_for_local_terminals_in(
+    config_dir: Option<&Path>,
+    exe: Option<&Path>,
+    path: Option<&OsStr>,
+) -> Option<String> {
+    let folder = prepare_terminal_folder(config_dir?, exe?).ok()?;
+    terminal_path(&folder, path)
+}
 
 /// The `PATH` to give a terminal that starts on this computer, or `None` where the tool cannot be offered (no settings
 /// folder, no way to name this program, a system without links, or a failed file call).
 ///
-/// The first call makes the folder and its link, which is a few file calls; later calls only read the answer.
-// TEST:dgr_tool::tests[the_terminal_path_puts_the_folder_first_once]
+/// Checks the terminal folder and its link on each call (only metadata lookups when already in place), so deleting
+/// `<settings folder>/bin` while the app runs still makes it again at the next terminal.
+///
+/// # Returns
+/// The new `PATH` value, or `None` when the folder cannot be prepared.
+// TEST:dgr_tool::tests[the_terminal_folder_holds_a_link_to_this_program]
 pub fn path_for_local_terminals() -> Option<String> {
-    let folder = TERMINAL_FOLDER
-        .get_or_init(|| {
-            let config_dir = dogr_platform::dirs::config_dir()?;
-            let exe = std::env::current_exe().ok()?;
-            prepare_terminal_folder(&config_dir, &exe).ok()
-        })
-        .as_ref()?;
-    terminal_path(folder, std::env::var_os("PATH").as_deref())
+    let config_dir = dogr_platform::dirs::config_dir()?;
+    let exe = std::env::current_exe().ok()?;
+    path_for_local_terminals_in(
+        Some(&config_dir),
+        Some(&exe),
+        std::env::var_os("PATH").as_deref(),
+    )
 }
 
 /// Runs the command line when this process was started as `dgr`; call it first thing in `main`, before the app does
@@ -359,8 +391,10 @@ mod tests {
     use std::ffi::OsString;
 
     /// A scratch folder that is removed when the test ends.
+    #[cfg(unix)]
     struct Scratch(PathBuf);
 
+    #[cfg(unix)]
     impl Scratch {
         /// Makes an empty folder under the system's temporary folder.
         ///
@@ -374,6 +408,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     impl Drop for Scratch {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
@@ -381,6 +416,7 @@ mod tests {
     }
 
     /// A path with the file name of the app's executable.
+    #[cfg(unix)]
     fn program(under: &Path, folder: &str) -> PathBuf {
         let dir = under.join(folder);
         std::fs::create_dir_all(&dir).unwrap();
@@ -491,6 +527,18 @@ mod tests {
         prepare_terminal_folder(&config, &exe).unwrap();
         prepare_terminal_folder(&config, &other).unwrap();
         assert_eq!(std::fs::read_link(folder.join(LINK_NAME)).unwrap(), other);
+        // Deleting the terminal folder does not break the next terminal: it is made again.
+        std::fs::remove_dir_all(&folder).unwrap();
+        let path = OsString::from("/usr/bin:/bin");
+        assert_eq!(
+            path_for_local_terminals_in(Some(&config), Some(&other), Some(&path)),
+            Some(format!("{}:/usr/bin:/bin", folder.display()))
+        );
+        assert_eq!(std::fs::read_link(folder.join(LINK_NAME)).unwrap(), other);
+        assert_eq!(
+            path_for_local_terminals_in(None, Some(&other), Some(&path)),
+            None
+        );
         // No leftover of the spare name beside it.
         let names: Vec<_> = std::fs::read_dir(&folder)
             .unwrap()
@@ -506,6 +554,15 @@ mod tests {
         let path = OsString::from("/usr/bin:/c/bin:/bin");
         assert_eq!(
             terminal_path(folder, Some(&path)).as_deref(),
+            Some("/c/bin:/usr/bin:/bin")
+        );
+        // Empty PATH or empty segments never leave a trailing or doubled colon (`.` in PATH).
+        assert_eq!(
+            terminal_path(folder, Some(OsStr::new(""))).as_deref(),
+            Some("/c/bin")
+        );
+        assert_eq!(
+            terminal_path(folder, Some(OsStr::new("/usr/bin::/bin"))).as_deref(),
             Some("/c/bin:/usr/bin:/bin")
         );
         // An app with no PATH gives the folder alone.
