@@ -419,6 +419,10 @@ pub struct DogrApp {
     /// The version whose reminder in the window's bottom right corner the person closed (in memory only: the reminder
     /// comes back at the next start while the version is still newer).
     update_dismissed: Option<String>,
+    /// Whether the person closed the reminder about a herdr-core that could not be updated at the start (or opened the
+    /// settings from it). In memory only: it comes back at the next start while the core is still older
+    /// (`ui/core_update_area.rs`, `core_toast`).
+    core_toast_dismissed: bool,
     /// The timer of the automatic look for a newer Dogr (see `start_update_timer`).
     _update_timer: Option<Task<()>>,
     /// The workspaces list shows only what needs the person (the header's bell switch). In memory only.
@@ -727,6 +731,7 @@ impl DogrApp {
             app_install: None,
             can_install: Self::running_bundle().is_some(),
             update_dismissed: None,
+            core_toast_dismissed: false,
             _update_timer: None,
             only_needs: false,
             held: RefCell::new(Vec::new()),
@@ -3060,7 +3065,7 @@ impl Render for DogrApp {
             .children(self.preview_view(window, cx))
             .children(self.swap_hint())
             .children(self.branch_bar())
-            .children(self.update_toast(cx))
+            .children(self.toasts(cx))
             .children(self.search_view(cx))
             .children(self.hover_hint())
             .children(self.pop_window(cx))

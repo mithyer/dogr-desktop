@@ -6,7 +6,12 @@
 //! this hc for another build and restart (terminals keep running)"). The connection of this window to the core ends with
 //! that restart, so after a good update the window starts itself again, like the "Restart now" of the session choice:
 //! it is the same step as at the start and needs no second way to follow a core that was restarted under it.
+//!
+//! The corner of the window where the reminders stand ([`DogrApp::toasts`]) is wired here too: the reminder about a core
+//! that the start could not update ([`DogrApp::core_toast`], rules in `crate::core_toast`) above the one about a newer
+//! Dogr (`ui/app_update_area.rs`).
 use super::*;
+use crate::core_toast;
 use crate::session::CoreUpdate;
 use dogr_hc::Launch;
 use dogr_hc::update;
@@ -49,5 +54,95 @@ impl DogrApp {
             });
         })
         .detach();
+    }
+
+    /// The bottom right corner of the window: the reminders that are showing, stacked with the most urgent on top (the
+    /// core that could not be updated, then a newer Dogr). The corner takes no clicks itself; each card does.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context (the click handlers).
+    ///
+    /// # Returns
+    /// The corner; `None` when no reminder shows.
+    // TEST:core_toast::tests, update_toast::tests (what shows); the stacking is checked in a real window
+    pub(super) fn toasts(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let cards: Vec<AnyElement> = [self.core_toast(cx), self.update_toast(cx)]
+            .into_iter()
+            .flatten()
+            .collect();
+        if cards.is_empty() {
+            return None;
+        }
+        Some(
+            div()
+                .id("toasts")
+                .absolute()
+                .bottom(self.ui(16.0))
+                .right(self.ui(16.0))
+                .w(self.ui(320.0))
+                .max_w_full()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .children(cards)
+                .into_any_element(),
+        )
+    }
+
+    /// The reminder about a herdr-core that is older than the recommended version and could not be updated at the start:
+    /// it says so, shows why in small text, and has "Open Settings" (where "Update now" and the command for doing it by
+    /// hand are) and a close cross that silences it until the next start.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context (the click handlers).
+    ///
+    /// # Returns
+    /// The card; `None` when the start did not fail to update a core, or the person closed it.
+    // TEST:core_toast::tests[only_a_failed_update_shows_the_reminder, a_closed_reminder_stays_closed]; the drawing is checked in a real window
+    fn core_toast(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let toast = core_toast::plan(&self.core_versions, self.core_toast_dismissed)?;
+        let p = &self.palette;
+        let text = tf(
+            "desktop.core.updateFailedStatus",
+            &[&toast.current, &toast.recommended],
+        );
+        let close_id = "toast-core-close";
+        let close = div()
+            .id(close_id)
+            .size(self.ui(20.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_sm()
+            .text_color(p.muted)
+            .hover(|s| s.bg(p.hover).text_color(p.foreground))
+            .cursor_pointer()
+            .tip(self, cx, close_id, t("common.close"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.core_toast_dismissed = true;
+                cx.notify();
+            }))
+            .child(Icon::new(IconName::Close).size_3p5());
+        let buttons = h_flex().gap_2().items_center().child(
+            Button::new("toast-core-settings")
+                .primary()
+                .small()
+                .label(t("add.scan.openSettings"))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    // The person is going where the answer is, so the reminder has done its work.
+                    this.core_toast_dismissed = true;
+                    let anchor = this.trigger(GEAR_KEY, window);
+                    this.open_settings(anchor, window, cx);
+                })),
+        );
+        Some(self.toast_card(
+            "core-toast",
+            text,
+            true,
+            Some(toast.reason).filter(|reason| !reason.is_empty()),
+            close,
+            buttons,
+        ))
     }
 }

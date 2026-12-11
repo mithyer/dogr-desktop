@@ -12,6 +12,12 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The commit label `build.rs` found (`DOGR_GIT_COMMIT`), exactly as written; `None` when the build was made without git.
 pub const COMMIT: Option<&str> = option_env!("DOGR_GIT_COMMIT");
 
+/// The version of the `dogr-shell` library this build links, as written in the library's own `Cargo.toml` (the settings page
+/// shows it beside the herdr-core versions, so a report says which library and which core met). It is the library's own
+/// constant, so there is no second number to keep.
+// TEST:about::tests[the_library_version_is_three_numbers]
+pub const LIBRARY_VERSION: &str = dogr_shell::tested::LIBRARY_VERSION;
+
 /// The version as people read it: a patch number of zero is left out.
 ///
 /// # Parameters
@@ -83,6 +89,14 @@ mod tests {
         assert_eq!(short_version("0.1.3"), "0.1.3");
         assert_eq!(short_version("1.0"), "1.0");
         assert_eq!(short_version(""), "");
+    }
+
+    #[test]
+    fn the_library_version_is_three_numbers() {
+        // The settings page prints it as it is: three numbers, each a whole number.
+        let parts: Vec<&str> = super::LIBRARY_VERSION.split('.').collect();
+        assert_eq!(parts.len(), 3, "{}", super::LIBRARY_VERSION);
+        assert!(parts.iter().all(|p| p.parse::<u32>().is_ok()));
     }
 
     #[test]

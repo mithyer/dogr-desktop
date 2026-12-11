@@ -935,8 +935,9 @@ impl Render for SettingsPanel {
                     )
             }));
         // herdr-core: the version this app recommends, the one that runs, and what the start did about an older core
-        // (it is updated before the window opens, see `session::connect`).
-        let core = {
+        // (it is updated before the window opens, see `session::connect`). The library that talks to the core (dogr-shell) has its
+        // own small section above it: its version is what a report names beside the core's.
+        let (shell, core) = {
             let line = |label: SharedString, value: String| {
                 h_flex()
                     .justify_between()
@@ -1033,7 +1034,14 @@ impl Render for SettingsPanel {
                             ),
                     )
             });
-            v_flex()
+            let shell = v_flex()
+                .gap_1()
+                .child(self.heading(t("desktop.settings.shell.title")))
+                .child(line(
+                    t("desktop.settings.core.current"),
+                    shown_version(crate::about::LIBRARY_VERSION),
+                ));
+            let core = v_flex()
                 .gap_1()
                 .child(self.heading(t("desktop.settings.core.title")))
                 .child(line(
@@ -1055,7 +1063,8 @@ impl Render for SettingsPanel {
                         "desktop.settings.server.older",
                         &[&server.name, &server.running, &server.tested],
                     ))
-                }))
+                }));
+            (shell, core)
         };
         // Updates of Dogr itself: what the look at the small update file found, and what the install does. The buttons: look
         // now, install (download, check, keep ready), restart to finish, and the release page for doing it by hand.
@@ -1204,6 +1213,7 @@ impl Render for SettingsPanel {
             .child(notifications)
             .child(session)
             .children(updates)
+            .child(shell)
             .child(core)
             .children(
                 state

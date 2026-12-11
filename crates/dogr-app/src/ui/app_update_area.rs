@@ -187,58 +187,79 @@ impl DogrApp {
                 cx.notify();
             }))
             .child(Icon::new(IconName::Close).size_3p5());
+        Some(self.toast_card("update-toast", text, failed, toast.summary, close, buttons))
+    }
+
+    /// One card of the bottom right corner: a dot, a sentence, a close cross, an optional small text and a row of buttons.
+    /// The reminders of this window ([`DogrApp::update_toast`], [`DogrApp::core_toast`]) share it so they look alike; the
+    /// corner itself ([`DogrApp::toasts`]) stacks them.
+    ///
+    /// # Parameters
+    /// - `id`: the element id of the card (its small text gets `<id>-summary`).
+    /// - `text`: the sentence.
+    /// - `failed`: whether the sentence reports a failure (red dot and text instead of the accent).
+    /// - `summary`: a short extra text under the sentence (three lines at most), if any.
+    /// - `close`: the close cross, already wired by the caller.
+    /// - `buttons`: the row of buttons, already wired by the caller.
+    ///
+    /// # Returns
+    /// The card, not placed: the corner decides where it stands.
+    pub(super) fn toast_card(
+        &self,
+        id: &'static str,
+        text: SharedString,
+        failed: bool,
+        summary: Option<String>,
+        close: impl IntoElement,
+        buttons: impl IntoElement,
+    ) -> AnyElement {
+        let p = &self.palette;
         let line = div()
             .flex_1()
             .min_w_0()
             .text_color(if failed { p.blocked } else { p.foreground })
             .child(text);
-        Some(
-            div()
-                .id("update-toast")
-                .absolute()
-                .bottom(self.ui(16.0))
-                .right(self.ui(16.0))
-                .w(self.ui(320.0))
-                .max_w_full()
-                .p_3()
-                .gap_2()
-                .flex()
-                .flex_col()
-                .rounded_md()
-                .border_1()
-                .border_color(p.border)
-                .bg(p.chrome)
-                .shadow_lg()
-                // The card takes the clicks on it; the window below must not get them (it would end a swap's wait, and so on).
-                .occlude()
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_start()
-                        .child(
-                            div()
-                                .mt(self.ui(5.0))
-                                .size(self.ui(7.0))
-                                .flex_none()
-                                .rounded_full()
-                                .bg(if failed { p.blocked } else { p.accent }),
-                        )
-                        .child(line)
-                        .child(close),
-                )
-                // Keep the feed's plain text separate from the status line and the linked full notes.
-                .children(toast.summary.map(|summary| {
-                    div()
-                        .id("update-toast-summary")
-                        .text_sm()
-                        .text_color(p.muted)
-                        .text_ellipsis()
-                        .line_clamp(3)
-                        .child(summary)
-                }))
-                .child(buttons)
-                .into_any_element(),
-        )
+        div()
+            .id(id)
+            .w_full()
+            .p_3()
+            .gap_2()
+            .flex()
+            .flex_col()
+            .rounded_md()
+            .border_1()
+            .border_color(p.border)
+            .bg(p.chrome)
+            .shadow_lg()
+            // The card takes the clicks on it; the window below must not get them (it would end a swap's wait, and so on).
+            .occlude()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_start()
+                    .child(
+                        div()
+                            .mt(self.ui(5.0))
+                            .size(self.ui(7.0))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(if failed { p.blocked } else { p.accent }),
+                    )
+                    .child(line)
+                    .child(close),
+            )
+            // Keep the small plain text separate from the status line and the linked full notes.
+            .children(summary.map(|summary| {
+                div()
+                    .id(SharedString::from(format!("{id}-summary")))
+                    .text_sm()
+                    .text_color(p.muted)
+                    .text_ellipsis()
+                    .line_clamp(3)
+                    .child(summary)
+            }))
+            .child(buttons)
+            .into_any_element()
     }
 
     /// The app folder this copy runs from, when it can replace itself.

@@ -11,6 +11,7 @@ pub mod attached_io;
 pub mod backend;
 pub mod choice;
 pub mod commands;
+pub mod core_toast;
 pub mod find;
 pub mod folder;
 pub mod goto;
