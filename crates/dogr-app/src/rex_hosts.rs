@@ -173,7 +173,7 @@ fn socket_to_dial_with(saved: &str, exists: impl Fn(&str) -> bool) -> String {
     if !saved.contains('%') || exists(saved) {
         return saved.to_owned();
     }
-    let Some(decoded) = dogr_shell::rex::percent_decode(saved) else {
+    let Some(decoded) = percent_decode(saved) else {
         return saved.to_owned();
     };
     // The socket file is gone while the server is stopped, but its folder stays, which is enough to know the
@@ -212,8 +212,7 @@ pub fn parse_endpoint(kind: EndpointKind, text: &str) -> Result<Endpoint, Endpoi
             let decoded;
             let text = match text.strip_prefix("unix://") {
                 Some(url_path) => {
-                    decoded = dogr_shell::rex::percent_decode(url_path)
-                        .ok_or(EndpointError::BadEscape)?;
+                    decoded = percent_decode(url_path).ok_or(EndpointError::BadEscape)?;
                     decoded.as_str()
                 }
                 None => text,
@@ -239,6 +238,53 @@ pub fn parse_endpoint(kind: EndpointKind, text: &str) -> Result<Endpoint, Endpoi
             })
             .map_err(|_| EndpointError::BadTarget),
     }
+}
+
+/// Decodes `%XX` escapes in a Rex endpoint path as UTF-8.
+///
+/// Reuses `dogr_shell::rex::percent_decode` on Unix; non-Unix builds use an identical fallback because
+/// `dogr_shell::rex`'s tunnel module is Unix-only.
+///
+/// # Parameters
+/// - `text`: raw endpoint text to decode.
+///
+/// # Returns
+/// The decoded UTF-8 string, or `None` when any escape or UTF-8 byte sequence is invalid.
+// TEST:rex_hosts::tests[a_local_endpoint_is_an_absolute_short_path, a_saved_encoded_socket_is_repaired]
+#[cfg(unix)]
+fn percent_decode(text: &str) -> Option<String> {
+    dogr_shell::rex::percent_decode(text)
+}
+
+/// Decodes `%XX` escapes in a Rex endpoint path as UTF-8.
+///
+/// Non-Unix fallback matching `dogr_shell::rex::percent_decode` so platform-neutral endpoint parsing and tests
+/// build and run on Windows.
+///
+/// # Parameters
+/// - `text`: raw endpoint text to decode.
+///
+/// # Returns
+/// The decoded UTF-8 string, or `None` when any escape or UTF-8 byte sequence is invalid.
+// TEST:rex_hosts::tests[a_local_endpoint_is_an_absolute_short_path, a_saved_encoded_socket_is_repaired]
+#[cfg(not(unix))]
+fn percent_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            // Require two valid hex digits rather than treating a malformed escape as literal.
+            let digits = bytes.get(i + 1..i + 3)?;
+            let hex = std::str::from_utf8(digits).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// The name a new server gets when the person gave none.
