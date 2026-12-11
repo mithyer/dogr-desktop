@@ -18,6 +18,11 @@ pub const COMMIT: Option<&str> = option_env!("DOGR_GIT_COMMIT");
 // TEST:about::tests[the_library_version_is_three_numbers]
 pub const LIBRARY_VERSION: &str = dogr_shell::tested::LIBRARY_VERSION;
 
+/// The commit label `build.rs` found for the `dogr-shell` checkout (`DOGR_SHELL_GIT_COMMIT`), written like [`COMMIT`];
+/// `None` when the library has no checkout of its own (a build from a source archive). The library's version number is
+/// raised rarely, so this is what tells two builds of the library apart.
+pub const LIBRARY_COMMIT: Option<&str> = option_env!("DOGR_SHELL_GIT_COMMIT");
+
 /// The version as people read it: a patch number of zero is left out.
 ///
 /// # Parameters
@@ -77,9 +82,34 @@ pub fn current_line() -> String {
     version_line(VERSION, COMMIT)
 }
 
+/// The library's version as the settings page shows it: the version as written, and in brackets the commit.
+///
+/// # Parameters
+/// - `version`: the library's Cargo version, shown whole (`0.1.0`, unlike the app's own short form, because it is a
+///   technical number that a report quotes).
+/// - `commit`: the commit label as [`commit_label`] accepts it, or `None`.
+///
+/// # Returns
+/// For example `0.1.0 (48c04d)`, or `0.1.0` when there is no usable commit label.
+// TEST:about::tests[the_library_line_has_the_version_and_the_commit]
+pub fn library_line(version: &str, commit: Option<&str>) -> String {
+    match commit_label(commit) {
+        Some(commit) => format!("{version} ({commit})"),
+        None => version.to_owned(),
+    }
+}
+
+/// The library line for this build.
+///
+/// # Returns
+/// [`library_line`] of [`LIBRARY_VERSION`] and [`LIBRARY_COMMIT`].
+pub fn current_library_line() -> String {
+    library_line(LIBRARY_VERSION, LIBRARY_COMMIT)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{commit_label, short_version, version_line};
+    use super::{commit_label, library_line, short_version, version_line};
 
     #[test]
     fn a_zero_patch_number_is_left_out() {
@@ -97,6 +127,18 @@ mod tests {
         let parts: Vec<&str> = super::LIBRARY_VERSION.split('.').collect();
         assert_eq!(parts.len(), 3, "{}", super::LIBRARY_VERSION);
         assert!(parts.iter().all(|p| p.parse::<u32>().is_ok()));
+    }
+
+    #[test]
+    fn the_library_line_has_the_version_and_the_commit() {
+        // The version is shown whole, even with a zero patch number.
+        assert_eq!(library_line("0.1.0", Some("48c04d")), "0.1.0 (48c04d)");
+        assert_eq!(library_line("0.1.0", Some("48c04d+")), "0.1.0 (48c04d+)");
+        // A missing or damaged label leaves only the version.
+        assert_eq!(library_line("0.1.0", None), "0.1.0");
+        assert_eq!(library_line("0.1.0", Some("48C04D")), "0.1.0");
+        // The line of the running build starts with the library's own version.
+        assert!(super::current_library_line().starts_with(super::LIBRARY_VERSION));
     }
 
     #[test]

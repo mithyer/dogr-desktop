@@ -1039,7 +1039,7 @@ impl Render for SettingsPanel {
                 .child(self.heading(t("desktop.settings.shell.title")))
                 .child(line(
                     t("desktop.settings.core.current"),
-                    shown_version(crate::about::LIBRARY_VERSION),
+                    shown_version(&crate::about::current_library_line()),
                 ));
             let core = v_flex()
                 .gap_1()

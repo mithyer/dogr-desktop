@@ -8,6 +8,11 @@
 //! of `HEAD`, with a `+` when the working tree has uncommitted changes, the same label the iOS app shows. No git, or
 //! no commit, means no variable and the settings page shows only the version. `DOGR_GIT_COMMIT` in the environment of the
 //! build wins (a build from a source archive can pass the label in).
+//!
+//! The `dogr-shell` library gets the same kind of label (`DOGR_SHELL_GIT_COMMIT`, read by `src/about.rs`) from its own
+//! checkout in `dogr-shell/`: the library's version number in `Cargo.toml` is raised rarely, so the commit is what tells
+//! two builds of the library apart. No checkout of its own (a source archive) means no variable, and the settings page
+//! shows only the library's version; `DOGR_SHELL_GIT_COMMIT` in the environment of the build wins here too.
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -40,6 +45,29 @@ fn commit_label(manifest: &std::path::Path) -> Option<String> {
     let dirty = git(manifest, &["--no-optional-locks", "status", "--porcelain"])
         .is_some_and(|s| !s.is_empty());
     Some(if dirty { format!("{commit}+") } else { commit })
+}
+
+/// Finds the commit label of the `dogr-shell` library checkout that this build links: six characters of its `HEAD`, `+`
+/// when its tree is not clean.
+///
+/// # Parameters
+/// - `manifest`: the crate's folder; the library is two folders up, in `dogr-shell/`.
+///
+/// # Returns
+/// The label, or `None` when the folder is missing or is not the root of a checkout of its own.
+// TEST:about::tests[the_library_line_has_the_version_and_the_commit]
+fn library_commit_label(manifest: &std::path::Path) -> Option<String> {
+    let dir = manifest.join("../../dogr-shell").canonicalize().ok()?;
+    // Without a repository of its own (a source archive of the desktop) git would walk up to the desktop's repository
+    // and answer with the desktop's commit, which would be shown as the library's. So the folder must be the root of
+    // its own checkout.
+    let top = PathBuf::from(git(&dir, &["rev-parse", "--show-toplevel"])?)
+        .canonicalize()
+        .ok()?;
+    if top != dir {
+        return None;
+    }
+    commit_label(&dir)
 }
 
 /// Compile Windows resources: the Explorer/GPUI icon and the build identity used by the desktop packager.
@@ -94,6 +122,7 @@ fn embed_windows_icon(manifest: &std::path::Path) {
 /// TEST:i18n::tests[switching_the_language_changes_the_texts]
 fn main() {
     println!("cargo:rerun-if-env-changed=DOGR_GIT_COMMIT");
+    println!("cargo:rerun-if-env-changed=DOGR_SHELL_GIT_COMMIT");
     println!("cargo:rerun-if-env-changed=DOGR_STRINGS_CSV");
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     // Only a native Windows build needs an executable icon; other platforms bundle their icons separately.
@@ -127,6 +156,28 @@ fn main() {
         .or_else(|| commit_label(&manifest));
     if let Some(commit) = commit {
         println!("cargo:rustc-env=DOGR_GIT_COMMIT={commit}");
+    }
+    // The library's label changes with its own commits (its reflog grows) and with edits of the code this build links
+    // (the `+`); only files that exist are watched, because Cargo treats a missing one as changed on every build.
+    let shell_dir = manifest.join("../../dogr-shell");
+    if let Some(log) = git(&shell_dir, &["rev-parse", "--git-path", "logs/HEAD"]) {
+        let log = shell_dir.join(log);
+        if log.exists() {
+            println!("cargo:rerun-if-changed={}", log.display());
+        }
+    }
+    for tracked in ["src", "Cargo.toml"] {
+        println!(
+            "cargo:rerun-if-changed={}",
+            shell_dir.join(tracked).display()
+        );
+    }
+    let shell_commit = std::env::var("DOGR_SHELL_GIT_COMMIT")
+        .ok()
+        .filter(|c| !c.is_empty())
+        .or_else(|| library_commit_label(&manifest));
+    if let Some(shell_commit) = shell_commit {
+        println!("cargo:rustc-env=DOGR_SHELL_GIT_COMMIT={shell_commit}");
     }
     let source = std::env::var_os("DOGR_STRINGS_CSV")
         .map(PathBuf::from)
