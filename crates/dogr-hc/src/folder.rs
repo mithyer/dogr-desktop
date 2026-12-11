@@ -193,7 +193,7 @@ mod tests {
             stdout: text.to_owned(),
             ..ExecResult::default()
         };
-        assert_eq!(read_home(&said("/Users/ray")).unwrap(), "/Users/ray");
+        assert_eq!(read_home(&said("/Users/user")).unwrap(), "/Users/user");
         // A slash at the end and a line end are dropped; the root stays the root.
         assert_eq!(read_home(&said("/home/a/\n")).unwrap(), "/home/a");
         assert_eq!(read_home(&said("/")).unwrap(), "/");
@@ -220,7 +220,7 @@ mod tests {
         assert!(starts_at_home("~"));
         assert!(starts_at_home("~/work"));
         assert!(starts_at_home("  ~/work  "));
-        assert!(!starts_at_home("~ray/work"));
+        assert!(!starts_at_home("~user/work"));
         assert!(!starts_at_home("/a/~/b"));
         assert!(!starts_at_home("work/~"));
         assert!(!starts_at_home(""));
@@ -228,17 +228,17 @@ mod tests {
 
     #[test]
     fn a_leading_tilde_becomes_the_home_folder() {
-        assert_eq!(expand_home("~", "/Users/ray"), "/Users/ray");
-        assert_eq!(expand_home("~/", "/Users/ray"), "/Users/ray");
+        assert_eq!(expand_home("~", "/Users/user"), "/Users/user");
+        assert_eq!(expand_home("~/", "/Users/user"), "/Users/user");
         assert_eq!(
-            expand_home("~/work/app", "/Users/ray"),
-            "/Users/ray/work/app"
+            expand_home("~/work/app", "/Users/user"),
+            "/Users/user/work/app"
         );
-        assert_eq!(expand_home("~//work/", "/Users/ray/"), "/Users/ray/work/");
+        assert_eq!(expand_home("~//work/", "/Users/user/"), "/Users/user/work/");
         assert_eq!(expand_home("~/x", "/"), "/x");
         // Anything that does not start at home is left as typed (spaces around it go).
         assert_eq!(expand_home(" /a/b ", "/h"), "/a/b");
-        assert_eq!(expand_home("~ray/x", "/h"), "~ray/x");
+        assert_eq!(expand_home("~user/x", "/h"), "~user/x");
     }
 
     #[test]

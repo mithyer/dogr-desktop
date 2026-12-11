@@ -1,6 +1,8 @@
 # Direct distribution via dogr.dev: plan and decisions
 
-> Status on 2026-12-03: **the first Apple Silicon preview is published and independently verified** at [GitHub Releases](https://github.com/mithyer/dogr-desktop-publish/releases/tag/v0.1.0-arm64-preview.47071776904.1). It includes offline third-party notices and source information. The owner accepted the unresolved Apple SDK-derived binding question for this preview; this is not legal clearance. The preview is ad-hoc signed and not notarized; separate signed Apple Silicon and Intel releases, Intel runtime verification, automatic updates, and `dogr.dev` changes remain future work.
+> Status on 2026-12-11 (open-source migration): **`mithyer/dogr-desktop` is configured for standalone Apache-2.0 release builds and publishing.** Releases, downloads, and stable macOS update feeds (`update/<target>.json` and `download/<target>.json` on branch `release-feeds`) consolidate into `mithyer/dogr-desktop`; the separate `distribution/dogr-desktop-publish` submodule has been removed. Passing `--open` to `tools/desktop-publish.py` dispatches the unified five-target GitHub Actions matrix (`macos-arm64`, `macos-x86_64`, `windows-x86_64`, `linux-x86_64`, `linux-arm64`) and creates one combined GitHub Release per tag.
+
+> Historical status on 2026-12-03 (before the 2026-12-11 migration): the first ad-hoc Apple Silicon preview was published to the former `mithyer/dogr-desktop-publish` repository (`v0.1.0-arm64-preview.47071776904.1`), including offline third-party notices and source information. The owner accepted the unresolved Apple SDK-derived binding question for that preview; this is not legal clearance.
 
 On 2026-12-02, the owner decided to distribute Dogr Desktop directly from `dogr.dev` rather than through the Mac App Store (see [mac-app-store.md](mac-app-store.md) for the paused MAS assessment). Direct distribution uses `Developer ID Application` signing, Hardened Runtime, and Apple notarization, avoiding App Sandbox restrictions on `hc`, system `ssh`, `~/.ssh`, `launchctl`, local shells, and `hc update`.
 
@@ -8,8 +10,8 @@ On 2026-12-02, the owner decided to distribute Dogr Desktop directly from `dogr.
 
 | Item | Decision | Details and notes |
 | --- | --- | --- |
-| 1. CPU architectures | **Separate Apple Silicon (`arm64`) and Intel (`x86_64`) packages** | The owner replaced the earlier Universal plan on 2026-12-03; verify Intel execution on `mb17` before describing it as tested |
-| 2. Package hosting | **GitHub Releases in public `mithyer/dogr-desktop-publish`** | A public submodule of private `mithyer/dogr-desktop`; preview artifacts are ad-hoc signed, while the eventual release requires signing, notarization, and update metadata |
+| 1. CPU architectures | **Separate Apple Silicon (`arm64`) and Intel (`x86_64`) packages** | The owner replaced the earlier Universal plan on 2026-12-03; verify Intel execution on an Intel macOS host before describing it as tested |
+| 2. Package hosting | **GitHub Releases consolidated into `mithyer/dogr-desktop` (migrated 2026-12-11 from `mithyer/dogr-desktop-publish`)** | Preview artifacts may be ad-hoc signed, while stable releases require signing, notarization, and `release-feeds` update metadata |
 | 3. Desktop auto-update | **Full in-app auto-update** | Automatic check, download, signature verification, replacement, and relaunch (Sparkle 2 vs self-built updater to be chosen at implementation) |
 | 4. `dogr.dev` entry | **Side-by-side Mobile + macOS download on the homepage** | Add macOS download alongside iOS/iPadOS on the landing page, plus `/get/mac` redirect, screenshots, 12-language strings, and privacy policy updates |
 
@@ -25,7 +27,7 @@ On 2026-12-02, the owner decided to distribute Dogr Desktop directly from `dogr.
 | Installed Rust targets | `aarch64-apple-darwin` and `x86_64-apple-darwin` are installed for the pinned toolchain; the installed app was not changed by the Intel test | `rustup target list --installed`, `file /Applications/Dogr.app/Contents/MacOS/dogr-app` |
 | Build-time input snapshots | The private desktop repository tracks `resources/strings.csv`, `resources/themes/`, and `resources/app-icon.svg`; `DOGR_STRINGS_CSV`, `DOGR_THEMES_DIR`, and `DOGR_APP_ICON` can select other inputs. The parity fixtures are tracked too. | [crates/dogr-app/build.rs](../crates/dogr-app/build.rs), [crates/dogr-theme/build.rs](../crates/dogr-theme/build.rs), [tools/package-macos.sh](../tools/package-macos.sh) |
 | Cross-compile readiness in build scripts | `ghostty-sys` maps `x86_64-apple-darwin` to Zig `-Dtarget=x86_64-macos` and passes `-isysroot`. The current Dogr dependency graph enables `gpui-fast-apple`'s `runtime_shaders`: its build script uses `cbindgen` and stitches shader source for runtime compilation instead of invoking `metal` / `metallib`. A fresh Apple Silicon app build succeeded with the separate Xcode Metal Toolchain uninstalled; the Intel dependency graph and cross-build were later verified, but Intel runtime was not. | [crates/ghostty-sys/build.rs](../crates/ghostty-sys/build.rs), `cargo tree -p dogr-app -e features -i gpui-fast-apple`, cached `gpui-fast-apple-0.1.19/build.rs`; see [design.md](design.md#external-build-worktree-owners-decision-and-verification-2026-12-03) |
-| Repository visibility | `mithyer/dogr-desktop` and `mithyer/herdogr` are private; `mithyer/dogr-desktop-publish` is public and contains a minimal README | `gh repo view` on 2026-12-03 |
+| Repository visibility | Migrating `mithyer/dogr-desktop` from private to public Apache-2.0 (`LICENSE` added, `distribution/dogr-desktop-publish` detached on 2026-12-11); `mithyer/herdogr` stays private | `git submodule` / `LICENSE` on 2026-12-11 |
 | `dogr.dev` website | `/get` redirects (302, `no-store`) to the iOS App Store; `page.html`, `strings.csv`, and `pages/privacy.html` cover iPhone/iPad only | [../dogr/worker.js](../../dogr/worker.js), [../dogr/site/page.html](../../dogr/site/page.html), [../dogr/site/pages/privacy.html](../../dogr/site/pages/privacy.html) |
 
 ## Apple Silicon preview (owner's decision, 2026-12-03)
@@ -132,7 +134,7 @@ python3 tools/desktop-publish.py publish --output /path/to/output \
 
 Select `--architecture arm64` or `--architecture x86_64` for the corresponding legacy output directory; the default is
 `arm64`. Filenames contain `macos-arm64` or `macos-x86_64`. Each release needs its own tag; the publisher does not add
-assets to an existing release. Intel execution on `mb17` is not yet verified.
+assets to an existing release. Intel execution on an Intel macOS host was not yet verified when separate builds began.
 
 To package both existing local apps in one request, give each a platform-qualified name. The results go into separate
 `macos-arm64/` and `macos-x86_64/` directories under the output root:
@@ -172,31 +174,27 @@ and SHA-256) in the public repository. Only the web site reads it, to send the W
 the app does not. The version in it must be higher than the one already there, like an update file. To discard a local
 preview, remove its output directory; the packager does not install or run the executable.
 
-For the mb17 Windows VM build and release procedure, see the [parent wiki runbook](https://github.com/mithyer/herdogr/blob/feature/ios-v0.8/dogr-desktop-windows-release.md)
-(`dogr-desktop-windows-release.md` in a local checkout of the parent repository).
+For a standalone Windows VM build and release procedure, see the `dogr-desktop-windows-release.md` runbook in a local checkout of the parent wiki repository.
+
+### Open-source consolidation, `--open`, and Linux packages (2026-12-11)
+
+- **Consolidated repository and `--open`**: `tools/desktop-publish.py` supports `--open`, which targets open-source `mithyer/dogr-desktop` on orphan metadata branch `release-feeds` without requiring a local `.dogr-local.json`, implies `--github`, and defaults `--architecture` to all five targets (`macos-arm64`, `macos-x86_64`, `windows-x86_64`, `linux-x86_64`, `linux-arm64`). When `--publish` is supplied, all selected targets share one GitHub Release for `--tag` (using GitHub's built-in `GITHUB_TOKEN` scoped to the publish job after every matrix artifact verifies). Setting `latest` applies only when stable signed macOS targets are present.
+- **Linux `.tar.gz` packages (`tools/linux_package.py`)**: Ubuntu CI jobs (`ubuntu-22.04` for `linux-x86_64` and `ubuntu-22.04-arm` for `linux-arm64`) run `cargo test --locked --workspace` natively, build `dogr-app` with the embedded `DOGR-BUILD` stamp, and stage portable `.tar.gz` archives containing `dogr/bin/dogr`, `.desktop` metadata, icon SVG, `install.sh`, `build-info.json`, `LICENSE`, and `Third-Party-Notices.html`. Windows and Linux preview releases write `download/<target>.json` to `release-feeds` and are marked prerelease.
+- **Third-party inventory**: `resources/third-party-notices.json` covers all five Cargo target graphs (623 locked packages, 369 deduplicated notice texts) and is verified offline in `verify` and `--portable-verify`.
 
 ### Local macOS release (2026-12-08)
 
 When the owner explicitly asks for a local macOS release, this signed, notarized and verified path may be used instead of
-GitHub builds. Public upload still uses `tools/desktop-publish.py`; a manual upload does not replace its checks. The source
-repository is private, so its Actions minutes are limited (the free plan gives 2000 a month, counted ten
-times for macOS and twice for Windows). On 2026-12-05 a run stopped at once with "recent account payments have failed
-or your spending limit needs to be increased". Version 0.2.2 was therefore built, signed, notarized and published from
-the owner's Mac, with the same tools and the same checks as the GitHub run. The 0.2.3 release followed this path
-from `7f7b988c100a`: both macOS packages and their stable update files were verified after publication. Both 0.2.4
-stable feeds were later verified at `33ce90c72d4889e246b5f3703e6313525c7eea17`. Windows cannot be built on this Mac:
-its local route uses the existing mb17 Windows x64 VM, the pinned SSH host key and the native offline tools on
-`E:\DogrBuild`. The operational recipe is the parent wiki's `dogr-desktop-windows-release` page; keep new source
-bundles and outputs separate from 0.2.2, check the exact commit and Ghostty revision, and hold the existing native
-build lock before reusing its clean workspace. The 0.2.6 lockfile changes only Dogr's own version from the verified
-Windows 0.2.2 dependency set, so the offline dependency snapshot does not need to change. All three 0.2.5 public
-releases and update/download records were verified on 2026-12-08 at `08e033ddb58a2f94a02167ebdfc17945c24d880b`.
-The owner selected the same local three-target route for 0.2.6, with no source push: macOS is stable and Windows
-remains a preview. All three packages passed verification and publication completed at 14:07:37 UTC+8 on
-2026-12-08. An independent check at 14:37 confirmed all three public releases and update/download records at
-`fc4cfe889f4a35b780368322f0a8d9cb0a865a7a`; both stable macOS feeds also match the twelve-language short-note file.
-Both macOS applications and DMGs were accepted by Apple. The publication flow downloaded every uploaded asset
-and compared its bytes before making each draft public. No local installation or source push was performed.
+GitHub builds. Public upload still uses `tools/desktop-publish.py`; a manual upload does not replace its checks. Previously,
+when the repository was private with limited GitHub Actions minutes, versions 0.2.2 through 0.2.6 were built, signed,
+notarized and published locally from the owner's Mac with the same checks (before the 2026-12-11 migration to
+`mithyer/dogr-desktop`). Windows cannot be built on this Mac: its local route used a dedicated Windows x64 VM with a pinned
+SSH host key and native offline build tools (local paths omitted from public docs). Keep new source bundles and outputs
+separate, check exact commits and Ghostty revisions, and hold any VM build lock before reusing a clean workspace.
+All three 0.2.5 and 0.2.6 releases and their update/download records were verified after publication on 2026-12-08
+(`08e033ddb58a2f94a02167ebdfc17945c24d880b` and `fc4cfe889f4a35b780368322f0a8d9cb0a865a7a`). Both macOS applications and DMGs
+were accepted by Apple, and publication downloaded every asset and compared bytes before publishing. No local installation or
+source push was performed.
 
 The 0.2.6 ARM wait initially lost its TLS connection after Apple had accepted the job. The continuation checked the
 exact original ZIP checksum and Apple's CodeDirectory hash before adopting that ticket, without a duplicate upload.
@@ -239,23 +237,24 @@ macos-x86_64 --tag <tag> ...`. The publisher cannot resume a half-finished relea
 
 The source repository's **default branch** must already contain `.github/workflows/macos-publish.yml`; GitHub does not
 register a manually dispatched workflow from a feature branch alone. Push the chosen source branch or tag separately,
-keep the local checkout clean and authenticate `gh` for the private source repository. The command does **not** push
+keep the local checkout clean and authenticate `gh` for `mithyer/dogr-desktop`. The command does **not** push
 code. It resolves the current branch and commit, confirms the remote ref still names that exact commit, reads the app
 version from that commit, and prints the newly created run URL. `--ref`, `--commit` and `--version` can select or check
 an already-pushed snapshot. A branch that advances before the workflow starts fails its own commit check.
 
 ```sh
-# Build, sign and notarize both packages; keep the seven-day Actions artifacts private.
-python3 tools/desktop-publish.py package --github --architecture macos-arm64,macos-x86_64
+# Build, sign, notarize, and package all five open-source targets without creating a Release (dry run):
+python3 tools/desktop-publish.py package --open
 
-# This explicitly publishes separate public releases after every requested package verifies.
-python3 tools/desktop-publish.py package --github --architecture macos-arm64,macos-x86_64 --publish
+# Build, verify, and publish one combined GitHub Release plus release-feeds metadata:
+python3 tools/desktop-publish.py package --open --publish
 ```
 
 The macOS matrix entries run on Apple Silicon runners, cross-compiling the Intel target; this does not test on an Intel
 Mac. GitHub repository secrets `DOGR_SIGN_P12_BASE64`, `DOGR_SIGN_P12_PASSWORD`, `ASC_NOTARY_P8_BASE64`,
-`ASC_NOTARY_KEY_ID` and `ASC_NOTARY_ISSUER_ID` are needed even for a private macOS build because it signs and notarizes the
-packages. `DOGR_PUBLISH_TOKEN`, scoped to the public release repository, is exposed only to the final publication step.
+`ASC_NOTARY_KEY_ID` and `ASC_NOTARY_ISSUER_ID` are used by the macOS build/sign step. On open-source `mithyer/dogr-desktop`,
+the `publish` job uses `secrets.GITHUB_TOKEN` with `contents: write` (or `DOGR_PUBLISH_TOKEN` when targeting an external
+repository override) only after every selected matrix job succeeds and passes offline notice and package verification.
 The public certificate fingerprint defaults to the tested identity and can be changed through the non-secret GitHub
 Actions variable `DOGR_SIGN_IDENTITY`. No private key or password belongs in the config, command line or Git.
 
@@ -287,7 +286,7 @@ checksums and the two minimum deployment targets passed the publisher's independ
 `1bd1043ab00141041480f3e0faa04ea67b156a0a68d8bc79c0db7425e20f75f6`. The test did not install, launch or publish an
 app; its scratch assets at `/tmp/dogr-universal-notarized-3wd4ox2r` may be removed when no longer needed. An early copy of its release notes incorrectly said Intel was unsupported; the generator was fixed
 and the scratch artifact must not be published. The owner later chose separate architecture packages; the real Intel
-run on `mb17` and a public Intel release remain unverified.
+run on an Intel Mac and a public Intel release remained unverified at that time.
 
 **Separate-package checks (2026-12-03):** the previously built thin `arm64` and `x86_64` inputs passed real metadata,
 architecture, minimum OS and ad-hoc signature checks; each was rejected when presented as the other architecture. The
@@ -303,8 +302,8 @@ sets of linked native package identifiers. These checks are not a legal opinion.
 
 ### 1. Separate builds: Intel verification after the Apple Silicon preview
 
-#### Why verify on `mb17` first
-- `mb17` (`169.254.57.69` in `~/.ssh/config`) is an Intel x86_64 Mac. Building and launching `Dogr.app` on `mb17` verifies both:
+#### Why verify on an Intel Mac first
+- An Intel `x86_64` Mac host (reached over SSH) verifies both:
   1. Compilation of the full dependency graph for `x86_64-apple-darwin` (Rust toolchain + `ghostty-sys` via Zig 0.17.1 `x86_64-macos` + `bindgen`, `gpui-fast-apple` Metal shaders, `ring`, `core-foundation-sys`).
   2. Real runtime behaviour on Intel macOS (Metal GPU rendering, windowing, `hc`, and `ssh`), which cannot be confirmed purely by cross-compiling on Apple Silicon.
 
@@ -313,20 +312,20 @@ sets of linked native package identifiers. These checks are not a legal opinion.
 
 | Topic | Details |
 | --- | --- |
-| Cross-compiling on an `arm64` macOS runner (`macos-26`) | `collie` already cross-compiles `macos-x64` on `macos-26` (see [../collie/.github/workflows/dogr-release.yml](../../collie/.github/workflows/dogr-release.yml); `macos-15` had severe capacity shortages, while `macos-26` allocated runners reliably). One `macos-26` job can build `aarch64-apple-darwin` and cross-build `x86_64-apple-darwin` separately, avoiding retired/scarce Intel runners. The full Intel cross-build succeeded; run the Intel app on `mb17` to verify runtime. |
+| Cross-compiling on an `arm64` macOS runner (`macos-26`) | `collie` already cross-compiles `macos-x64` on `macos-26` (see [../collie/.github/workflows/dogr-release.yml](../../collie/.github/workflows/dogr-release.yml); `macos-15` had severe capacity shortages, while `macos-26` allocated runners reliably). One `macos-26` job can build `aarch64-apple-darwin` and cross-build `x86_64-apple-darwin` separately, avoiding retired/scarce Intel runners. The full Intel cross-build succeeded; run the Intel app on an Intel Mac to verify runtime. |
 | Native Intel runner (`macos-15-intel`) | If an Intel runner is available when needed, it can build `x86_64-apple-darwin` natively and upload its own separate artifact. Keep cross-compilation on `macos-26` as the primary CI target so builds do not break if GitHub retires Intel runners. |
-| Private-repo build inputs | CI in `mithyer/dogr-desktop` needs a recursive checkout for `vendor/ghostty`, the checked-in `resources/` snapshot, and `tools/install-zig.sh` (Zig `0.17.1`). It does not need the parent repository. |
-| Private-repo Actions minutes & secrets | Because `mithyer/dogr-desktop` is private, macOS runners consume the account's Actions quota or paid minutes; check current GitHub billing before repeated cold builds. The preview uses only the scoped publication token above. A future notarized release also needs separate signing and Apple notarization credentials. |
+| Standalone build inputs | CI in `mithyer/dogr-desktop` needs a recursive checkout for `vendor/ghostty` and `dogr-shell`, the checked-in `resources/` snapshot, and `tools/install-zig.sh` (Zig `0.17.1`). It does not need the parent `herdogr-v2` repository. |
+| Runner minutes & secrets | On open-source public repositories GitHub Actions provides standard hosted runners (including `ubuntu-22.04-arm`); macOS signing and notarization still require repository secrets (`DOGR_SIGN_P12_BASE64`, etc.). Note that forks do not receive repository secrets on dispatch/PRs. |
 
-### 2. Public distribution repo (`mithyer/dogr-desktop-publish`) and signing/notarization
+### 2. Consolidated public repository (`mithyer/dogr-desktop`) and signing/notarization
 
-- **Repo role**: `mithyer/dogr-desktop-publish` is public and stores GitHub Releases and a minimal `README.md`. The preview is an unnotarized, ad-hoc-signed exception; the eventual separate releases need signed and notarized assets, SHA-256 checksums, and update metadata. Source stays in private `mithyer/dogr-desktop`.
+- **Repo role**: Following the 2026-12-11 migration from the earlier `mithyer/dogr-desktop-publish` repository, `mithyer/dogr-desktop` itself hosts public Releases and the `release-feeds` metadata branch alongside the Apache-2.0 source tree.
 - **Signing and notarization pipeline** (adaptable from the local reference `herdr-app/scripts/mac-sign`, `macos-entitlements.plist`, and `mac-dmg`):
   1. Create a **`Developer ID Application`** certificate under team `7X9CQ3AD4W` (Account Holder action in Apple Developer portal, export `.p12` with private key for Keychain / CI).
   2. Package each architecture's `Dogr.app` separately, complete `Info.plist` (`NSHumanReadableCopyright`, verified `LSMinimumSystemVersion`, monotonic version/build metadata if needed by updater).
   3. Sign `Dogr.app` (and any embedded frameworks/helpers inside out) with `codesign --force --options runtime --timestamp --sign "Developer ID Application: ..."` and an entitlements plist (no App Sandbox; keep `allow-jit` out unless `dogr-kit` QuickJS is enabled later; verify `hc`, `ssh`, `~/.ssh`, and user notifications work under Hardened Runtime).
   4. Package `.dmg` (plain styled volume or `create-dmg` with background artwork), sign the `.dmg`, submit via `xcrun notarytool submit --wait` (using ASC API key `dogr`), `xcrun stapler staple`, and verify with `spctl --assess --type open --context context:primary-signature --verbose=2`.
-  5. Smoke-test on another Mac (e.g. `mb17` or a browser-downloaded file carrying `com.apple.quarantine`) to confirm Gatekeeper opens it cleanly without warnings.
+  5. Smoke-test on another Mac (e.g. an Intel Mac or a browser-downloaded file carrying `com.apple.quarantine`) to confirm Gatekeeper opens it cleanly without warnings.
 
 ### 3. Full auto-update (`dogr-desktop`)
 
@@ -334,8 +333,8 @@ Two implementation choices will be compared when work starts:
 
 | Approach | How it works | Pros | Cons |
 | --- | --- | --- | --- |
-| **Sparkle 2** (`Sparkle.framework`) | Embed `Sparkle.framework` in `Dogr.app/Contents/Frameworks/`; host EdDSA-signed `appcast.xml` + `.zip`/`.dmg` in `dogr-desktop-publish` Releases | Battle-tested macOS bundle swap, delta updates, authorization prompt for `/Applications`, built-in release notes & background scheduling | macOS-only (Linux/Windows need another updater later); requires embedding & signing nested framework/XPC services and Rust FFI/Obj-C bridge |
-| **Self-built Rust updater** (extending the pattern in `crates/dogr-hc/src/update.rs`) | Fetch a signed `latest.json` from `dogr-desktop-publish` Releases, download `.zip`/`.tar.gz`, verify SHA-256 + Ed25519 + `codesign` Team ID, replace `.app`, relaunch | Reuses Rust codebase; single architecture across macOS/Linux/Windows later; no external framework bundling/XPC signing | Must carefully implement atomic `.app` swap, `/Applications` write-permission handling, quarantine cleanup, and rollback |
+| **Sparkle 2** (`Sparkle.framework`) | Embed `Sparkle.framework` in `Dogr.app/Contents/Frameworks/`; host EdDSA-signed `appcast.xml` + `.zip`/`.dmg` in `dogr-desktop` Releases | Battle-tested macOS bundle swap, delta updates, authorization prompt for `/Applications`, built-in release notes & background scheduling | macOS-only (Linux/Windows need another updater later); requires embedding & signing nested framework/XPC services and Rust FFI/Obj-C bridge |
+| **Self-built Rust updater** (extending the pattern in `crates/dogr-hc/src/update.rs`) | Fetch `update/<target>.json` from `mithyer/dogr-desktop` `release-feeds`, download `.zip`, verify SHA-256 + `codesign` Team ID + Gatekeeper, replace `.app`, relaunch | Reuses Rust codebase; single architecture across platforms; no external framework bundling/XPC signing | Must carefully implement atomic `.app` swap, `/Applications` write-permission handling, quarantine cleanup, and rollback |
 
 - Regardless of approach, **Settings** should surface version, update check ("Check for updates"), and auto-update status, and **clean-Mac onboarding** (when `hc` is missing) should point clearly to installing `herdr-core` (already partially handled by the setup page).
 
@@ -343,7 +342,7 @@ Two implementation choices will be compared when work starts:
 
 | Target | Planned changes |
 | --- | --- |
-| [../dogr/worker.js](../../dogr/worker.js) | Add `/get/mac` (302 `private, no-store`) pointing to the latest `Dogr.dmg` asset on `mithyer/dogr-desktop-publish` Releases (mirroring `/get` -> App Store) |
+| [../dogr/worker.js](../../dogr/worker.js) | Add `/get/mac` (302 `private, no-store`) pointing to the latest `Dogr.dmg` asset on `mithyer/dogr-desktop` Releases (mirroring `/get` -> App Store) |
 | [../dogr/site/page.html](../../dogr/site/page.html) & `style.css` | Hero dual download block: keep iOS/iPadOS QR + App Store badge, add macOS `.dmg` download choices (`/get/mac`, noting the two architectures and `herdr-core` requirement); add `macOS` badge; add isolated `DOGR_SESSION=scratch` desktop screenshot(s) under `../dogr/site/img/` |
 | [../dogr/site/i18n/strings.csv](../../dogr/site/i18n/strings.csv) | Add/update all new homepage and macOS strings in **all 12 languages** (`build-site.mjs` and `tests/site.test.mjs` fail on missing keys or mismatched markup/numbers) |
 | [../dogr/site/whatsnew-1.json](../../dogr/site/whatsnew-1.json) & `whatsnew.html` | Clarify iOS (`0.7`+) vs macOS (`0.1`+) version lines so desktop downloads and mobile release notes are clearly distinguished |
@@ -353,24 +352,24 @@ Two implementation choices will be compared when work starts:
 
 The Apple Silicon preview above is the first approved trial. The remaining work below is not completed by that preview.
 
-### Phase 1: `x86_64` verification on `mb17` and separate binaries
-1. Check `mb17` over SSH (`rustup`, Xcode Command Line Tools, Zig `0.17.1`, `herdr-core`) and run `cargo build --release -p dogr-app` on `mb17` to confirm native `x86_64` build and runtime on Intel hardware.
-2. The `--target x86_64-apple-darwin` cross-build succeeded on the Apple Silicon Mac; verify the resulting Intel app on `mb17`.
+### Phase 1: `x86_64` verification on an Intel Mac and separate binaries
+1. Check an Intel Mac (`rustup`, Xcode Command Line Tools, Zig `0.17.1`, `herdr-core`) and run `cargo build --release -p dogr-app` there to confirm native `x86_64` build and runtime on Intel hardware.
+2. The `--target x86_64-apple-darwin` cross-build succeeded on the Apple Silicon Mac; verify the resulting Intel app on Intel macOS hardware.
 3. Package, sign and notarize each architecture separately while keeping `tools/release-macos.py` fast for local dev installs.
 
-### Phase 2: Signing, notarization, and `dogr-desktop-publish`
+### Phase 2: Signing, notarization, and consolidated `dogr-desktop` releases
 1. **Verified 2026-12-03:** the owner created a usable `Developer ID Application` certificate for team `7X9CQ3AD4W`, and the existing local App Store Connect credential submitted a scratch app to Apple. Submission `d54f601e-f8d2-4000-8e1b-3adcf561db87` was accepted. The copied app used Hardened Runtime and a secure timestamp; stapling, ticket validation, strict signature verification and `spctl --assess --type execute` passed with `source=Notarized Developer ID`. This is a local Apple Silicon test, not a published or installed release.
 2. The isolated test used a temporary keychain and removed it after signing; it did not change the login keychain's access rules. Its scratch files are under `/tmp/dogr-notary-clean-982k5t3f` and can be removed when no longer needed. A first interrupted signing attempt left an invalid scratch copy under `/tmp/dogr-notary-check-mujedfiz`; it was not installed or published.
 3. **Verified locally 2026-12-03:** `tools/macos-notarized.py` staged the independently verified public preview, inserted the offline notices before signing, used a disposable keychain, and submitted both app and signed disk image with `notarytool`. Apple accepted app submission `2def999a-6d4f-4669-9b89-9056b163a073` and DMG submission `56e4c1f0-8557-431c-97b3-d39f2539f0ee`. The stapled app passed `codesign --verify --deep --strict` and `spctl --assess --type execute`; the stapled DMG passed `codesign --verify --strict`, `hdiutil verify`, and ticket validation. The ZIP's app ticket and signature passed independently and its two notice copies matched. No app was installed or launched. Private scratch outputs are under `/tmp/dogr-notarized-pipeline-juxa8jm1` and may be removed when no longer needed.
 4. `.github/workflows/macos-arm64-notarized-test.yml` builds an exact arm64 commit and runs that script only after an explicit dispatch or a `[notarize-preview-test]` push to a `publish/arm64-notarized-*` branch. It keeps the result as a private Actions artifact for seven days; it does not publish a Release or install an app. The source build runs before secrets are exposed. The signing step uses a temporary keychain, adds it to the runner's search list, restores that list and deletes its key and API credential files on exit. Tests: `python3 tools/test-macos-notarized.py`. **Verified 2026-12-03:** hosted run `47095443361` built commit `af96ec6c809e1c4b3780b2900722bbff9c3815d1`, signed and notarized both app and DMG, and saved the private artifact. The independently downloaded DMG (SHA-256 `2101938e856a8fa351c839f38f03547cba7bdd8b830585ee76b53fafd147dee5`) and ZIP (SHA-256 `9c9420ff402e031306c001e0a65f556626ccdb5f5178bfb68ed8b3a1289d18da`) passed checksum, signature and ticket verification; the ZIP app passed Gatekeeper and carried the expected source commit, arm64 architecture and matching offline notices. The private download is under `/tmp/dogr-hosted-notarized-srw5_k8e`; remove it only when no longer needed.
-5. The private `mithyer/dogr-desktop` Actions secrets are `DOGR_SIGN_P12_BASE64`, `DOGR_SIGN_P12_PASSWORD`, `ASC_NOTARY_P8_BASE64`, `ASC_NOTARY_KEY_ID`, and `ASC_NOTARY_ISSUER_ID`; they are distinct from the existing scoped `DOGR_PUBLISH_TOKEN`. The signed workflow must not print their values. Rotate the original exported certificate and its password because that local file was previously accessible to other users and its password was disclosed; update the CI secrets after rotation. To stop CI signing, disable the workflow and remove or rotate these secrets; revoking the certificate or API key also affects every other use, so inspect those uses first.
-6. Reuse public `mithyer/dogr-desktop-publish` for a signed release only after the private hosted test passes, then test Gatekeeper on `mb17` with a quarantined `.dmg`. Extend or replace the public preview workflow for separate signed releases after evaluating the Actions minute budget and caching.
+5. `mithyer/dogr-desktop` Actions secrets are `DOGR_SIGN_P12_BASE64`, `DOGR_SIGN_P12_PASSWORD`, `ASC_NOTARY_P8_BASE64`, `ASC_NOTARY_KEY_ID`, and `ASC_NOTARY_ISSUER_ID` (plus optional `DOGR_PUBLISH_TOKEN` if targeting another repo). The signed workflow must not print their values. Rotate the original exported certificate and its password if previously exposed locally and update CI secrets after rotation. To stop CI signing, disable the workflow and remove or rotate these secrets; revoking the certificate or API key also affects every other use, so inspect those uses first.
+6. Test Gatekeeper on an Intel Mac with a quarantined `.dmg` from consolidated `mithyer/dogr-desktop` Releases.
 
 ### Phase 3: Desktop auto-update
-0. **Step 1 built (2026-12-04): the update file and the check.** `tools/desktop-publish.py` writes `update/<target>.json` on the `main` branch of the public repository after a stable release is public (never for a prerelease, never with a version that is not higher); the app reads it 30 s after the start and every 6 h and says in the settings (and with a dot on the gear) that a newer version exists, with a button that opens the release page. Details, privacy note and rollback: `docs/design.md`, "Looking for a newer Dogr". The first stable release must be published before any app can see an update.
-0b. **Steps 2 and 3 built (2026-12-04): the install.** A self-built updater, no Sparkle. "Update now" (settings or the reminder in the window's bottom right corner) downloads the ZIP the file names, compares its size and SHA-256, unpacks it next to the installed app and accepts it only when its identifier and version match, its code signature is whole, its Developer ID team is `7X9CQ3AD4W` and Gatekeeper says "Notarized Developer ID"; "Restart now" swaps the app (the old one stays as `.Dogr-previous.app`) and starts it again. Details, rollback and what is not yet verified: `docs/design.md`, "Installing a newer Dogr". A real upgrade between two signed, notarized releases (item 2 below) is still to be run.
+0. **Step 1 built (2026-12-04, migrated to `release-feeds` on 2026-12-11):** `tools/desktop-publish.py` writes `update/<target>.json` on the `release-feeds` branch of `mithyer/dogr-desktop` after a stable release is public (never for a prerelease, never with a version that is not higher); the app reads it 30 s after the start and every 6 h and says in the settings (and with a dot on the gear) that a newer version exists, with a button that opens the release page. Details, privacy note and rollback: `docs/design.md`, "Looking for a newer Dogr".
+0b. **Steps 2 and 3 built (2026-12-04):** a self-built updater, no Sparkle. "Update now" downloads the ZIP, checks size, SHA-256, identifier, version, code signature, Developer ID team `7X9CQ3AD4W` and Gatekeeper "Notarized Developer ID"; "Restart now" swaps the app (the old one stays as `.Dogr-previous.app`) and starts it again. Details, rollback and what is not yet verified: `docs/design.md`, "Installing a newer Dogr". A real upgrade between two signed, notarized releases (item 2 below) is still to be run.
 1. ~~Finalize Sparkle 2 vs self-built Rust updater~~ Decided and built: self-built (item 0b).
-2. Test an end-to-end upgrade from an older signed version to a newer signed version via `dogr-desktop-publish` Releases.
+2. Test an end-to-end upgrade from an older signed version to a newer signed version via `mithyer/dogr-desktop` Releases.
 
 ### Phase 4: `dogr.dev` website update
 1. Capture sanitized macOS screenshots from `DOGR_SESSION=scratch` and `DOGR_CONFIG_DIR` scratch folder.

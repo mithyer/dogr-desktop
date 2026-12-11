@@ -135,7 +135,7 @@ Ask with one `ask_user_question` call (the owner's rule: every option with its r
 - Library live tests and the benchmark start their own scratch instances. They need two programs:
 
   ```sh
-  export DOGR_SHELL_HC=/Users/ray/.local/bin/hc
+  export DOGR_SHELL_HC=~/.local/bin/hc
   export DOGR_SHELL_REX="/tmp/dogr-rex/app/Rex Server.rex/Contents/MacOS/rex"   # extracted Rex 1.0.1, not installed system wide
   cd dogr-shell
   cargo test --locked --workspace

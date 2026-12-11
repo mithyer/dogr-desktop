@@ -2,12 +2,12 @@
 
 ## Project summary
 
-Dogr Desktop is the desktop sibling of the Dogr iOS app. It is a native GPUI app, macOS first, with Linux and
-Windows to follow, for terminals and coding agents that run on this computer or on machines reached over SSH.
-The repository is a submodule of `herdogr-v2` (path `dogr-desktop/`); the iOS app, Collie (the web UI and bridge for
-terminal agents) and the Chinese wiki live there. The design, the decisions and the verification records of the desktop app
-are in `docs/design.md` in this repository (moved here from the parent repository on 2026-11-28); read it first. The
-parent repository's `home.md` gives the overview of the whole Dogr project.
+Dogr Desktop is the open-source (Apache-2.0) desktop sibling of the Dogr iOS app. It is a native GPUI app targeting
+macOS, Windows, and Linux for terminals and coding agents that run on this computer or on machines reached over SSH.
+The repository (`mithyer/dogr-desktop`) is also referenced as a submodule of `herdogr-v2` (path `dogr-desktop/`); the
+iOS app, Collie (the web UI and bridge for terminal agents) and the Chinese wiki live there. The design, the decisions
+and the verification records of the desktop app are in `docs/design.md` in this repository (moved here from the parent
+repository on 2026-11-28); read it first. The parent repository's `home.md` gives the overview of the whole Dogr project.
 
 The app does not run terminals itself. A local [herdr-core](https://github.com/herdrdev/herdr-core) (`hc`) runs them
 and keeps the connections to other machines (the system `ssh` binary, as in
@@ -46,10 +46,10 @@ Every other feature of the iOS app is wanted on the desktop; when one is not cle
 ## Layout (planned)
 
 ```text
-Cargo.toml, rust-toolchain.toml   # one workspace; Rust 1.100.1; Zig 0.17.1 builds libghostty (ghostty-sys); tools/install-zig.sh puts it in tools/zig/ and .cargo/config.toml points ZIG there
+Cargo.toml, rust-toolchain.toml, LICENSE  # one workspace (Apache-2.0); Rust 1.100.1; Zig 0.17.1 builds libghostty (ghostty-sys); tools/install-zig.sh puts it in tools/zig/ and .cargo/config.toml points ZIG there
 vendor/ghostty/                   # git submodule (ghostty-org/ghostty, shallow, tag vt-1.0.2 = libghostty-vt 1.0.2; herdr-app is still on an older commit, so vt.rs is ported by hand); clone with --recursive
 docs/design.md                    # design, decisions, verification results, cleanup rules, rollback and risks (English; keep it current, see rule 11)
-tools/                            # clean-target.sh (+ test): cleanup of build output, run by the post-commit hook, see rule 10; install-external-target.py (+ test): moves a clone's cargo target folder (and its nested dogr-shell workspace) to the external build disk and turns on the shared sccache cache, see rule 10; install-zig.sh: the project-local Zig 0.17.1 (SHA-256 checked, `tools/zig/` is git-ignored); build-external-macos.py (+ test): the owner's external build queue, see rule 10; release-macos.py: the local macOS release ("rl", see rule 12) with package-macos.sh (the bundle step) and test-release-macos.py; macos-preview.py (+ test): the ad-hoc Apple Silicon preview packages and draft-first GitHub publication, see docs/direct-release.md; pi-render-cost.mjs: manual measurement of what one render of the pi agent costs with a long transcript (docs/design.md, "Lag with a long transcript"); check-core-update.py (+ test-check-core-update.py): reads a new herdr-core release against what the app uses and moves the recommended version only when nothing is wrong (docs/design.md, "Checking a new herdr-core release")
+tools/                            # clean-target.sh (+ test): cleanup of build output, run by the post-commit hook, see rule 10; install-external-target.py (+ test): moves a clone's cargo target folder (and its nested dogr-shell workspace) to the external build disk and turns on the shared sccache cache, see rule 10; install-zig.sh: the project-local Zig 0.17.1 (SHA-256 checked, `tools/zig/` is git-ignored); build-external-macos.py (+ test): the owner's external build queue, see rule 10; release-macos.py: the local macOS release ("rl", see rule 12) with package-macos.sh (the bundle step) and test-release-macos.py; desktop-publish.py (+ test): unified multi-platform GitHub Actions and local release publisher (`--open`), with macos-notarized.py, windows_package.py, linux_package.py (+ tests), and third_party_credits.py; macos-preview.py (+ test): ad-hoc Apple Silicon preview packages, see docs/direct-release.md; pi-render-cost.mjs: manual measurement of what one render of the pi agent costs with a long transcript (docs/design.md, "Lag with a long transcript"); check-core-update.py (+ test-check-core-update.py): reads a new herdr-core release against what the app uses and moves the recommended version only when nothing is wrong (docs/design.md, "Checking a new herdr-core release")
 crates/dogr-app/                  # the binary: window, three-column screen (machines, spaces, terminal), the way to herdr-core through the library (session.rs: one connection and its watch, backend.rs: one `Handle` (the library's `Terminals`) per connection, the registry that finds it by the id every machine and pane carries, the three questions the screens ask of it instead of a backend's name (`arranges`, `start_support`, `kind_of`) and the address of a pane on its backend, attached_io.rs: one attachment per terminal with its attach options for either backend, layout_io.rs: the layout calls of a backend that arranges its own windows, pump.rs: the attachment's blocking stream moved into the window's async world with a rest between bursts, identity.rs: the text keys of a machine and a pane in the saved file, world_view.rs: small reading helpers over the library's world, version_note.rs: the reminder that a connected backend is older than the version the library was tested with, as plain data), settings page with the interface scale and the terminal text size, and the remembered window size (settings.rs, settings_panel.rs; the size is noted in ui/chrome_area.rs), the theme drop-down with its colour strips and Light/Dark boxes (theme_picker.rs), the pop-up control every panel opens in and the hint bubble that takes no click (pop_window.rs), the colours, delay and cut-text test of the hover hints (hover_tip.rs) and their wiring for buttons and for cut text (ui/hover_area.rs), the install page that stands in for the terminal while no herdr-core can be used (setup.rs: the plain data, ui/setup_area.rs: the page, its installer and the file chooser), the "Update now" of the settings' herdr-core section: ui/core_update_area.rs, the plan of the agent dots on a machine card (agent_dots.rs; the rows are as long as the card is wide, and the idle dots of a row are stacked) and the status dot with its blinking working form and dimmed idle form (status_dot.rs); the note "another window sets this terminal's size" as plain data (size_note.rs: when a difference between the core's size and this window's grid has lasted long enough to show); the search panel (goto.rs: what its "Go to" page lists (machines, workspaces, tabs, panes, agents and the quick commands) and how a typed text ranks it, as plain data; ui/search_area.rs: the panel, its pages, its keys and the jump); the commands page of that panel (commands.rs: which commands exist and work now, their shortcuts and how typed words rank them, as plain data; ui/commands_area.rs: the list and the running of a command); the find page of that panel (find.rs: the line that counts the matches, as plain data; ui/find_area.rs: what the page shows of the search, its words kept per pane and its steps); local notifications: the rules and the memory of each agent pane as plain data (notify.rs) and the once-a-second look that posts them (ui/notify_area.rs); machine groups as plain data (groups.rs: groups, listings, machine pictures, merged lists) with their windows and the merged list's drawing (ui/groups_area.rs); the memory of finished-but-unseen agents (unseen.rs: the marks; seen_share.rs and ui/seen_area.rs: the `dogr-seen` document of each machine, in which the windows of one core record what they showed, so that looking at an agent in one window clears its ready dot in the others); the pane chosen when the window was closed, kept in `workspace.json` and brought back at the next start (choice.rs: when to keep and when to wait; model.rs `Model::restore`; ui/choice_area.rs: the wiring, which also keeps the pane chosen last in each card, `Store::set_last_pane`, so that a card's click goes back to it); cards kept without a terminal after their last terminal closed: the rules as plain data (hollow.rs) and the wiring that puts an empty space back into every world (ui/hollow_area.rs); the cards, urgency list and git lines of the workspace column as plain data (workspaces.rs) and their drawing and pop-ups (ui/spaces_area.rs); what the header plus and the card plus offer, as plain data (menu.rs), and their two pop-ups (ui/new_area.rs); moving cards and tab groups by hand: the rules (reorder.rs) and the drag wiring (ui/drag_area.rs); the split layout rules, swapping two panes included (split.rs), and the terminal column that draws them with the two split buttons, each pane's top line with the buttons that show while the pointer is on it: swap, float, split right, split down, close, and the sets of a floating window, and the right-click menu of a pane with the same buttons (ui/terminal_area.rs); the big preview of a clicked terminal picture (ui/preview_area.rs; it also opens the small pictures beside an agent's `read` lines, whose files come from read_source.rs: this computer's disk, or the pane's machine through `machine.exec`; wired per frame by `set_read_context` in ui/terminal_area.rs); changing a workspace's folder: what the page offers and accepts as plain data (folder.rs), the page and the person's folder laid over every world (ui/folder_area.rs; kept in workspace.json, never written to the core's layout document); the top edge of the window: the see-through title bar, the 28 px strip with the window buttons' room, the app icon, "Dogr" and the settings gear, and the window drag (ui/chrome_area.rs); floating terminals: a pane lifted into a window over the pane area, or a quick-command terminal started from the bar (ui/float_area.rs; the quick commands list in quick.rs, its edit dialog in quick_panel.rs, the built-in lazygit and yazi with their installed-check and install scripts in tools.rs); the pictures of the programs (icons.rs, assets/program-icons: herdr-app's SVG files, drawn as mask or image, squared when served); Dogr's own names, order and splits in `workspace.json` (store.rs); the look for a newer Dogr in a small update file at a fixed address, as plain data and one `curl` call (app_update.rs: the file's rules, the version order, the states; ui/app_update_area.rs: the timer and the wiring; the settings' "Updates" section, the dot on the gear and the reminder in the window's bottom right corner show the answer; the install of a newer Dogr: download with `curl`, size and SHA-256 against the file, unpack next to the installed app, the checks of its signature (same identifier and version, Developer ID team, notarized by Gatekeeper), then the swap at "Restart now" with the old app kept as `.Dogr-previous.app` (app_install.rs, with sha256.rs for the checksum; update_toast.rs: what the reminder says and which buttons it has, as plain data)); the `dgr` command line of the library, carried by this program: the program answers as `dgr` when started under that name, and the links that make it findable (dgr_tool.rs: the terminal folder `<settings folder>/bin/dgr` whose `PATH` every terminal of this computer starts with, the person's link `~/.local/bin/dgr` that a settings button makes; the settings rows are in settings_panel.rs); texts from strings.csv
 crates/ghostty-sys/               # generated bindings to libghostty-vt (build.rs runs Zig on vendor/ghostty; from herdr-app)
 crates/dogr-theme/                # themes: herdr-app's colour code (from herdr-app), the named colours, and the catalog of the shipped themes (embedded by build.rs, no GPUI)
@@ -72,7 +72,7 @@ The reserved Collie JS core and pane page are not built or committed here.
 `dogr-shell/` is the public, Apache-2.0-licensed `mithyer/dogr-shell` repository. Develop and commit library changes
 inside it, following its own `AGENTS.md`, then update the Git pointer here when needed. It has its own Cargo build
 and is not a member of this workspace. The desktop depends on it as a path dependency (the `herdr` and `rex` features, see `Cargo.toml`) and uses its types
-directly. Keep private desktop code and fixtures out of the public repository.
+directly. Keep personal or unreviewed fixtures out of the public repository (see "Local environment notes").
 
 ## Rules
 
@@ -189,72 +189,81 @@ directly. Keep private desktop code and fixtures out of the public repository.
     page shows it with the commit. Never install over `/Applications/Dogr.app` by another way. Tests:
     `python3 tools/test-release-macos.py`; `shellcheck -s sh tools/*.sh tools/hooks/*` covers the bundle script.
     Public releases on GitHub are rule 13; neither path replaces the installed application by itself.
-13. **Public desktop releases use `tools/desktop-publish.py`.** GitHub builds are the default; when the owner explicitly
-    asks for a local macOS build and publication, follow the signed and notarized local procedure in
-    `docs/direct-release.md` ("Local macOS release"). Never replace its checks with a manual upload.
-    The Windows x64 preview target is `windows-x86_64`. It may be selected alone or alongside the macOS targets.
-    Windows builds natively on `windows-2022`; its unsigned portable ZIP has no installer or automatic update feed.
-    The Windows release is always a GitHub pre-release and never "latest", whatever `publish.prerelease` says (that
-    setting decides only about the macOS targets), so one run can publish macOS stable and Windows as a preview. Windows
-    has no update file; its release instead writes `download/windows-x86_64.json` in the public repository, which only
-    the web site reads. Omit `--publish` to build private test artifacts only. Keep the registered workflow filename `.github/workflows/macos-publish.yml`.
-    When the owner asks to publish the macOS app ("publish", "release to GitHub") without specifying a local build, run this
-    from the worktree whose branch is to be published:
+13. **Public desktop releases use `tools/desktop-publish.py`.** GitHub builds are the default via `--open`, which targets
+    the open-source `mithyer/dogr-desktop` repository and orphan `release-feeds` branch without needing a local
+    `.dogr-local.json`, implies `--github`, and defaults `--architecture` to all five supported targets: `macos-arm64`,
+    `macos-x86_64`, `windows-x86_64`, `linux-x86_64`, and `linux-arm64`. When the owner explicitly asks for a local macOS
+    build and publication, follow the signed and notarized local procedure in `docs/direct-release.md` ("Local macOS
+    release"). Never replace its checks with a manual upload.
+    The Windows target is `windows-x86_64` (`windows-2022`, unsigned portable ZIP via `tools/windows_package.py`) and the
+    Linux targets are `linux-x86_64` (`ubuntu-22.04`) and `linux-arm64` (`ubuntu-22.04-arm`, portable `.tar.gz` via
+    `tools/linux_package.py`). Windows and Linux releases currently act as previews (written to `download/<target>.json`
+    on `release-feeds`, prerelease when published standalone); `publish.prerelease` governs the macOS targets (`latest` is
+    marked true on a unified release only when stable signed macOS targets are included). Omit `--publish` to run a dry-run
+    build that saves seven-day workflow artifacts only. Keep the registered workflow filename
+    `.github/workflows/macos-publish.yml`.
+    When the owner asks to publish to GitHub without specifying a local build, run this from the worktree whose branch
+    is to be published:
 
     ```text
-    python3 tools/desktop-publish.py package --github --publish --architecture macos-arm64,macos-x86_64
+    python3 tools/desktop-publish.py package --open --publish
     ```
 
-    Add `windows-x86_64` to `--architecture` when the owner wants Windows in the same run (tags `<base>-windows-x86_64`).
+    Pass `--architecture macos-arm64,macos-x86_64` (or any comma-separated subset of the five targets) when only specific
+    platforms are requested.
 
     - **What it does.** It builds nothing locally and sends no credentials. It dispatches
-      `.github/workflows/macos-publish.yml` in the private source repository: one `macos-26` job per architecture builds a
-      thin package, signs it with the Developer ID certificate, notarizes it and verifies it (about 20 minutes each).
-      Only when every selected architecture has verified, the publish job makes one release per architecture in the
-      public `mithyer/dogr-desktop-publish`: as a draft first, with the uploaded bytes downloaded and compared, then
-      public. Tags are `<base>-macos-arm64` and `<base>-macos-x86_64`; `--tag <base>` (for example `v0.2.0`, needs
-      `--publish`) sets the base, otherwise one is made from the version, the commit and the run. Each release holds a
-      DMG, a ZIP, `SHA256SUMS` and the release notes. `--architecture macos-arm64` (or `macos-x86_64`) selects one.
-      Without `--publish` the run only keeps private artifacts for 7 days: use it as a dry run.
+      `.github/workflows/macos-publish.yml` in `mithyer/dogr-desktop`: one `macos-26` job per macOS architecture builds a
+      thin package, signs it with the Developer ID certificate, notarizes it and verifies it; `windows-2022` tests, builds,
+      and packages `windows-x86_64`; `ubuntu-22.04` and `ubuntu-22.04-arm` run `cargo test --locked --workspace`, build
+      `dogr-app` with its embedded `DOGR-BUILD` stamp, and stage portable `.tar.gz` packages. Only after every selected
+      target passes local verification and offline `check-credits` does the `publish` job (`ubuntu-24.04`) create **one
+      unified draft GitHub Release** for `--tag` (marking the exact verified source commit SHA), upload all selected
+      packages and `SHA256SUMS`, download and byte-verify every uploaded asset, publish that release, and write
+      `update/<target>.json` (for stable macOS targets) and `download/<target>.json` (for Windows/Linux targets) to the
+      orphan `release-feeds` branch (creating the orphan branch automatically if missing). `--tag <tag>` (for example
+      `v0.3.0`, requires `--publish`) sets the tag; otherwise one is generated from version, commit, and run.
     - **Before running.** (1) Commit: the script refuses a checkout with uncommitted changes, and builds the checked-out
       branch and commit (`--ref` and `--commit` select others). (2) The commit must be on GitHub: the script refuses when
       `origin/<branch>` does not point at it. Pushing is the owner's decision (rule 2): when it is not pushed, ask before
-      pushing that one branch, and never force-push. (3) The workflow must exist on the default branch of the private
-      repository (it does, on `main`). (4) The released version is the one in `crates/dogr-app/Cargo.toml`; the owner
-      decides when it changes (rule 12).
-    - **Preview or stable** is decided by `publish.prerelease` in the machine configuration (`.dogr-local.json`; the
-      current value on a machine is a local note). A preview is marked pre-release, is never "latest" and writes no update
-      file. A stable release (`false`) also writes `update/<target>.json` in the public repository, which is what makes
-      the apps' update check offer it (`docs/design.md`, "Looking for a newer Dogr"); its version must be higher than
-      the one already in that file. When the request does not say which one is wanted, ask; never edit the
-      configuration unasked (a one-off settings file given with `--config` is fine when the owner asks for a stable release
-      while the shared one says `true`). `latest` stays `false`, because the architectures are separate releases.
+      pushing that one branch, and never force-push. (3) The workflow must exist on the default branch (`main`). (4) The
+      released version is the one in `crates/dogr-app/Cargo.toml`; the owner decides when it changes (rule 12).
+    - **Preview or stable** is decided by `publish.prerelease` in `.dogr-local.json` when present (or `true` when omitted
+      in pure `--open` mode without a config; pass `--config` to select stable `prerelease: false` for one run without
+      changing shared defaults). A stable macOS release updates `update/<target>.json` on `release-feeds` (which the
+      in-app updater reads from `mithyer/dogr-desktop` `release-feeds`, `docs/design.md`, "Looking for a newer Dogr") and
+      marks the unified release `latest`.
     - **After it starts** it prints `GitHub build started: <run URL>`. Tell the owner and give the URL, then return: do
       not wait for or poll the run (the same as rule 12). For an explicit status request use
       `gh run view <id> -R mithyer/dogr-desktop`. If the script says "dispatch was not confirmed", look at the Actions
       list before trying again, as a run may exist.
-    - **Credentials.** GitHub builds use the private repository's Actions secrets (`DOGR_SIGN_P12_BASE64`,
-      `DOGR_SIGN_P12_PASSWORD`, `ASC_NOTARY_P8_BASE64`, `ASC_NOTARY_KEY_ID`, `ASC_NOTARY_ISSUER_ID`,
-      `DOGR_PUBLISH_TOKEN`). An explicitly authorized local release uses the keychain and protected temporary key file
-      described in `docs/direct-release.md`; remove the temporary key afterwards. Never print, commit or paste credentials
-      (rule 4).
-    - **When part of it fails.** A failed build or check for any architecture stops all publication. A release that is
-      public but whose update file failed is completed with `python3 tools/desktop-publish.py feed --tag <tag> ...` (same
-      arguments as the publish step; it writes only that file).
-    - **Local public macOS release.** When the owner explicitly asks for it, build both requested architectures from the
+    - **Credentials.** macOS signing and notarization use Actions secrets (`DOGR_SIGN_P12_BASE64`, `DOGR_SIGN_P12_PASSWORD`,
+      `ASC_NOTARY_P8_BASE64`, `ASC_NOTARY_KEY_ID`, `ASC_NOTARY_ISSUER_ID`). On open-source `mithyer/dogr-desktop`, `publish`
+      uses the workflow's scoped `secrets.GITHUB_TOKEN` (`contents: write`, granted only to the `publish` job after all builds
+      pass; optional `DOGR_PUBLISH_TOKEN` is used only when targeting a separate override repository). Local signed macOS
+      releases use the login keychain and temporary API key removed afterward (`docs/direct-release.md`). Never print,
+      commit, or paste credentials (rule 4).
+    - **When part of it fails.** A failed build or check for any selected target stops all publication. If a release became
+      public but writing `release-feeds` failed, complete the feeds with `python3 tools/desktop-publish.py feed --tag <tag> ...`
+      (same arguments as publish; writes only feed metadata).
+    - **Local public macOS release.** When the owner explicitly asks for it, build both macOS architectures from the
       same clean commit in the external build worktree under its lock, package, sign, notarize and verify them with
       `tools/desktop-publish.py`, and publish with that tool as described in `docs/direct-release.md`. Use the owner's
       chosen stable or preview channel, and do not change the shared configuration to select it. A local release never
       installs over `/Applications/Dogr.app`. An explicitly authorized ad-hoc Apple Silicon preview follows
-      `.github/workflows/macos-arm64-preview.yml` and `docs/direct-release.md`. Intel execution has not yet been
-      verified on an Intel Mac.
-    - **Notices.** Public packages include the offline `Third-Party-Notices.html` beside and inside the app;
-      `tools/third_party_credits.py` checks the reviewed inventory in `resources/third-party-notices.json` against locked
-      dependencies, native build inputs and bundled licenses. Do not bypass `check-credits`: review and update the
-      notices when those inputs change. The owner accepted the unresolved Apple SDK-derived binding question for the
-      first preview; this is not legal clearance (see `docs/direct-release.md`).
+      `.github/workflows/macos-arm64-preview.yml` and `docs/direct-release.md`. Intel execution was verified on Intel
+      macOS hardware on 2026-12-11 (`docs/design.md`), while signed release Gatekeeper verification on Intel stays tracked
+      in `docs/direct-release.md`.
+    - **Notices.** Public packages include the offline `Third-Party-Notices.html` beside and inside the app (and `LICENSE`
+      in Linux `.tar.gz` archives); `tools/third_party_credits.py` checks the reviewed inventory in
+      `resources/third-party-notices.json` against locked dependencies across all five targets (`aarch64-apple-darwin`,
+      `x86_64-apple-darwin`, `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`), native build
+      inputs and bundled licenses. Do not bypass `check-credits`: review and update the notices when those inputs change.
+      The owner accepted the unresolved Apple SDK-derived binding question for previews; this is not legal clearance (see
+      `docs/direct-release.md`).
     - Tests: `python3 tools/test-desktop-publish.py`, `python3 tools/test-macos-notarized.py`,
-      `python3 tools/test-macos-preview.py`, `python3 tools/test-third-party-credits.py`, `python3 tools/test-windows-package.py`.
+      `python3 tools/test-macos-preview.py`, `python3 tools/test-third-party-credits.py`,
+      `python3 tools/test-windows-package.py`, `python3 tools/test-linux-package.py`.
 
 ## Safety when testing
 

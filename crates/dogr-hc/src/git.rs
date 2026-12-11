@@ -597,12 +597,12 @@ mod tests {
 
     #[test]
     fn only_plain_absolute_folders_are_asked() {
-        assert!(askable("/Users/ray/project"));
+        assert!(askable("/Users/user/project"));
         assert!(!askable("project"));
         assert!(!askable("~/project"));
         assert!(!askable(""));
         assert!(!askable("/tmp/a\nb"));
-        assert!(!askable("C:\\Users\\ray"));
+        assert!(!askable("C:\\Users\\user"));
     }
 
     #[test]

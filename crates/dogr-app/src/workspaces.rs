@@ -428,7 +428,7 @@ pub fn exact_age_text(now_ms: u64, since_ms: u64) -> Option<String> {
 /// The last part of a folder path.
 ///
 /// # Parameters
-/// - `path`: the folder, such as `/Users/ray/code/herdr`.
+/// - `path`: the folder, such as `/Users/user/code/herdr`.
 ///
 /// # Returns
 /// `herdr`; `/` for the root; `~` for home; empty for an empty path.
@@ -1216,8 +1216,8 @@ mod tests {
 
     #[test]
     fn folder_tails() {
-        assert_eq!(folder_tail("/Users/ray/code/herdr"), "herdr");
-        assert_eq!(folder_tail("/Users/ray/code/herdr/"), "herdr");
+        assert_eq!(folder_tail("/Users/user/code/herdr"), "herdr");
+        assert_eq!(folder_tail("/Users/user/code/herdr/"), "herdr");
         assert_eq!(folder_tail("/"), "/");
         assert_eq!(folder_tail("~"), "~");
         assert_eq!(folder_tail("  "), "");
@@ -1318,7 +1318,7 @@ mod tests {
         // A folder or a prompt is not a title.
         p.title = Some("~/code/herdr".into());
         assert_eq!(agent_title(&p, &t), None);
-        p.title = Some("ray@mac".into());
+        p.title = Some("user@host".into());
         assert_eq!(agent_title(&p, &t), None);
         // A tab named after the program says nothing either.
         let same = named_tab("3", "Claude");
@@ -1368,9 +1368,9 @@ mod tests {
     #[test]
     fn a_shell_shows_its_folder() {
         let t = tab("1", Vec::new());
-        let mut p = pane("t1", SHELL_AGENT, AgentStatus::Unknown, "/Users/ray");
-        p.title = Some("ray@mac: ~".into());
-        assert_eq!(row_title(&p, &t, None), "ray");
+        let mut p = pane("t1", SHELL_AGENT, AgentStatus::Unknown, "/Users/user");
+        p.title = Some("user@host: ~".into());
+        assert_eq!(row_title(&p, &t, None), "user");
         p.name = Some("logs".into());
         assert_eq!(row_title(&p, &t, None), "logs");
         let home = pane("t2", SHELL_AGENT, AgentStatus::Unknown, "~");
