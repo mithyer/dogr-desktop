@@ -239,6 +239,33 @@ def writes_small_file(config: dict, target: str, *, preview: bool | None = None)
     return not is_preview
 
 
+# What the owner still has to do on dogr.dev once a stable release is public. The tool only lists it: the site lives in the
+# parent repository (`dogr/`), and its edit, push and deploy need the owner's own permission.
+# TEST:tools/test-desktop-publish.py[PublishTests.test_a_stable_release_lists_the_site_follow_ups]
+def stable_follow_ups(config: dict, targets: list[str], version: str, publishing: bool) -> list[str]:
+    """List the manual steps that follow a stable public release.
+
+    Args:
+        config: Validated release settings.
+        targets: Canonical targets of the run.
+        version: Version of the release (from `Cargo.toml`).
+        publishing: True when the run is going to publish (a dry run publishes nothing).
+
+    Returns:
+        Lines to print, or an empty list for a dry run and for a preview (a preview is not announced on the site).
+    """
+    if not publishing or release_is_preview(config, targets):
+        return []
+    return [
+        f"After the release of {version} is public, update dogr.dev/desktop (the owner decides; nothing here does it):",
+        f"  1. Add {version} with its notes in all twelve languages to dogr/site/desktop-whatsnew-1.json; its newest"
+        " entry is the version shown on the page.",
+        "  2. Run `node --test tests/site.test.mjs` in dogr/, then deploy with `npx wrangler@4 deploy` (needs permission).",
+        "  3. Check that /get/mac, /get/windows and /get/linux lead to this release: dogr/desktop-download.js still names"
+        " the older repository for macOS and Windows.",
+    ]
+
+
 def small_file_folder(target: str) -> str:
     """Name the folder of the feed branch that holds the small JSON file of a target."""
     return "download" if (target == windows_package.TARGET or is_linux_target(target)) else "update"
@@ -930,6 +957,8 @@ def main() -> int:
                 release_tag(args.tag)
             url = dispatch_github(repository, ref, config, targets, version, commit, args.publish, args.tag or "")
             print(f"GitHub build started: {url}")
+            for line in stable_follow_ups(config, targets, version, args.publish):
+                print(line)
             return 0
         if args.ref:
             raise ValueError("--ref is only used for GitHub builds")

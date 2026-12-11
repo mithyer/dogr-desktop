@@ -198,8 +198,9 @@ directly. Keep personal or unreviewed fixtures out of the public repository (see
     The Windows target is `windows-x86_64` (`windows-2022`, unsigned portable ZIP via `tools/windows_package.py`) and the
     Linux targets are `linux-x86_64` (`ubuntu-22.04`) and `linux-arm64` (`ubuntu-22.04-arm`, portable `.tar.gz` via
     `tools/linux_package.py`). Windows and Linux releases currently act as previews (written to `download/<target>.json`
-    on `release-feeds`, prerelease when published standalone); `publish.prerelease` governs the macOS targets (`latest` is
-    marked true on a unified release only when stable signed macOS targets are included). Omit `--publish` to run a dry-run
+    on `release-feeds`, prerelease when published standalone); `publish.prerelease` governs the macOS targets (a unified
+    release is marked `latest` only when `publish.latest` is true, and the tool accepts that only together with
+    `prerelease: false` and a signed macOS target in the selection). Omit `--publish` to run a dry-run
     build that saves seven-day workflow artifacts only. Keep the registered workflow filename
     `.github/workflows/macos-publish.yml`.
     When the owner asks to publish to GitHub without specifying a local build, run this from the worktree whose branch
@@ -231,8 +232,25 @@ directly. Keep personal or unreviewed fixtures out of the public repository (see
     - **Preview or stable** is decided by `publish.prerelease` in `.dogr-local.json` when present (or `true` when omitted
       in pure `--open` mode without a config; pass `--config` to select stable `prerelease: false` for one run without
       changing shared defaults). A stable macOS release updates `update/<target>.json` on `release-feeds` (which the
-      in-app updater reads from `mithyer/dogr-desktop` `release-feeds`, `docs/design.md`, "Looking for a newer Dogr") and
-      marks the unified release `latest`.
+      in-app updater reads from `mithyer/dogr-desktop` `release-feeds`, `docs/design.md`, "Looking for a newer Dogr").
+      **`latest` is not automatic:** the unified release is marked latest only when `publish.latest` is `true`, and the
+      tool refuses `latest: true` together with `prerelease: true`. The shared configuration stays `prerelease: true`,
+      `latest: false`, so a preview can never become a stable release by accident. For a stable release make a one-off
+      file and pass it with `--config` (the shared file is not changed; the windows and linux files in the same
+      release are unsigned portable archives and are published as part of that stable release):
+
+      ```text
+      python3 -c "import json;d=json.load(open('.dogr-local.json'));d['publish'].update(prerelease=False,latest=True);json.dump({'publish':d['publish']},open('/tmp/dogr-stable.json','w'))"
+      python3 tools/desktop-publish.py package --open --publish --config /tmp/dogr-stable.json --tag v<version>
+      ```
+    - **After a stable release is public, remind the owner of the dogr.dev follow-ups** (a stable run prints them under
+      the run URL, `stable_follow_ups` in `tools/desktop-publish.py`; a preview prints nothing). Say them again in every
+      report of that release's result, and do not do them unasked, because the site is in the parent repository's `dogr/`
+      submodule and its push and deploy are the owner's decision: (1) add the version and its notes in all twelve languages
+      to `dogr/site/desktop-whatsnew-1.json` (its newest entry is the version the `/desktop` page shows; there is no
+      generator for it), (2) run `node --test tests/site.test.mjs` in `dogr/` and deploy with `npx wrangler@4 deploy`,
+      (3) check that `/get/mac`, `/get/windows` and `/get/linux` lead to this release (`dogr/desktop-download.js` names
+      the older `dogr-desktop-publish` repository for macOS and Windows until it is changed).
     - **After it starts** it prints `GitHub build started: <run URL>`. Tell the owner and give the URL, then return: do
       not wait for or poll the run (the same as rule 12). For an explicit status request use
       `gh run view <id> -R mithyer/dogr-desktop`. If the script says "dispatch was not confirmed", look at the Actions

@@ -107,6 +107,21 @@ class PublishTests(unittest.TestCase):
                                         "0.2.6", "a" * 40, all_targets, "v0.2.6", True)
             release.assert_not_called()
 
+    # TEST:tools/desktop-publish.py[stable_follow_ups,release_is_preview]
+    def test_a_stable_release_lists_the_site_follow_ups(self):
+        """Only a published stable release lists the dogr.dev steps; a preview and a dry run stay silent."""
+        all_targets = list(publish.ALL_TARGETS)
+        stable = {"prerelease": False, "latest": True}
+        lines = publish.stable_follow_ups(stable, all_targets, "0.3.1", True)
+        self.assertIn("0.3.1", lines[0])
+        self.assertTrue(any("desktop-whatsnew-1.json" in line for line in lines))
+        self.assertTrue(any("desktop-download.js" in line for line in lines))
+        # A dry run publishes nothing, and a preview is not announced on the site.
+        self.assertEqual(publish.stable_follow_ups(stable, all_targets, "0.3.1", False), [])
+        self.assertEqual(publish.stable_follow_ups({"prerelease": True, "latest": False}, all_targets, "0.3.1", True), [])
+        # No signed macOS build in the selection makes the release a preview as well.
+        self.assertEqual(publish.stable_follow_ups(stable, ["linux-x86_64"], "0.3.1", True), [])
+
     # TEST:tools/desktop-publish.py[release_is_preview,writes_small_file,publish_targets,publish_feed,feed_document]
     def test_windows_and_linux_always_get_download_files(self):
         """Stable runs write update/ for macOS and download/ for Windows & Linux; preview runs write only download/."""
