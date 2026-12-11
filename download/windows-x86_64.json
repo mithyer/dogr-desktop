@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "target": "windows-x86_64",
+  "version": "0.3.0",
+  "tag": "v0.3.0",
+  "commit": "ea655ed824bdac39050ca08c5cc16af51b43d16f",
+  "published": "2026-12-11T13:10:04Z",
+  "zip": {
+    "name": "Dogr-0.3.0-ea655ed824bd-windows-x86_64.zip",
+    "size": 15859763,
+    "sha256": "55c1ad08a1c134e6346be1630cea22c2eac6965ccaddba4a25ff20e56a9327cf"
+  }
+}
