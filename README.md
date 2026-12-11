@@ -33,7 +33,7 @@ Dogr Desktop does not run terminals and does not speak to a backend itself. Ever
 | Backend | How Dogr Desktop reaches it | What is different |
 |---|---|---|
 | [herdr-core](https://github.com/herdrdev/herdr-core) | The core of this computer, by session name. Its other machines are reached by the core itself, over the system `ssh`. | The window edits the layout and keeps it in a core document shared by every window. Adds Git worktrees, the Git lines on workspace cards, and starting a coding agent in a folder you choose. |
-| [Rex](https://www.superlogical.com/rex/docs/reference/api) | A Rex server on this computer or over SSH. | The server owns the layout of its windows, so splits, swaps and new windows are requests to the server. A terminal is restored from a snapshot when you attach. A new terminal starts the server's own shell. |
+| [Rex](https://www.superlogical.com/rex/docs/reference/api) | A Rex server on this computer (macOS and Linux) or over SSH (every system, Windows included, through a loopback port). | The server owns the layout of its windows, so splits, swaps and new windows are requests to the server. A terminal is restored from a snapshot when you attach. A new terminal starts the server's own shell. |
 
 You choose the backend for each machine when you add it. If you want to bring your own backend, `dogr-shell` is built for that: implement its traits, and say what the backend cannot do.
 

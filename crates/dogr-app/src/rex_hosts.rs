@@ -11,6 +11,7 @@
 //! address later without every name, colour and choice saved under the machine's key being lost.
 // TEST:rex_hosts::tests (this file), store::tests[the_first_rex_host_makes_format_3_and_keeps_the_format_2_file_once]
 use dogr_shell::ConnectionId;
+use dogr_shell::rex::percent_decode;
 use dogr_shell::ssh::SshTarget;
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +47,40 @@ pub enum EndpointKind {
     Local,
     /// A server on another computer, over `ssh`.
     Ssh,
+}
+
+/// Whether a Rex server of this kind can be reached from a system.
+///
+/// A server on another computer is reached through an `ssh` forward, which every system can open (the library ends it in
+/// a socket where there are Unix sockets and in a port of `127.0.0.1` elsewhere). A server on this computer listens on a
+/// Unix socket, which only a Unix system can dial.
+///
+/// # Parameters
+/// - `kind`: where the server is.
+/// - `local_supported`: whether this system can dial a Unix socket (`rex_probe::SUPPORTED`).
+///
+/// # Returns
+/// `true` when the server can be kept and connected on this system.
+// TEST:rex_hosts::tests[a_local_server_needs_a_system_with_unix_sockets, the_first_choice_is_one_that_works]
+pub const fn usable(kind: EndpointKind, local_supported: bool) -> bool {
+    matches!(kind, EndpointKind::Ssh) || local_supported
+}
+
+/// The kind the add page offers first: the usual "this computer", or "another computer" where the first cannot work, so
+/// that the person does not start on a dead end.
+///
+/// # Parameters
+/// - `local_supported`: whether this system can dial a Unix socket (`rex_probe::SUPPORTED`).
+///
+/// # Returns
+/// The kind to choose at the start.
+// TEST:rex_hosts::tests[the_first_choice_is_one_that_works]
+pub const fn first_kind(local_supported: bool) -> EndpointKind {
+    if local_supported {
+        EndpointKind::Local
+    } else {
+        EndpointKind::Ssh
+    }
 }
 
 /// Why a text is not an endpoint. The window turns each into a text of its own language.
@@ -240,53 +275,6 @@ pub fn parse_endpoint(kind: EndpointKind, text: &str) -> Result<Endpoint, Endpoi
     }
 }
 
-/// Decodes `%XX` escapes in a Rex endpoint path as UTF-8.
-///
-/// Reuses `dogr_shell::rex::percent_decode` on Unix; non-Unix builds use an identical fallback because
-/// `dogr_shell::rex`'s tunnel module is Unix-only.
-///
-/// # Parameters
-/// - `text`: raw endpoint text to decode.
-///
-/// # Returns
-/// The decoded UTF-8 string, or `None` when any escape or UTF-8 byte sequence is invalid.
-// TEST:rex_hosts::tests[a_local_endpoint_is_an_absolute_short_path, a_saved_encoded_socket_is_repaired]
-#[cfg(unix)]
-fn percent_decode(text: &str) -> Option<String> {
-    dogr_shell::rex::percent_decode(text)
-}
-
-/// Decodes `%XX` escapes in a Rex endpoint path as UTF-8.
-///
-/// Non-Unix fallback matching `dogr_shell::rex::percent_decode` so platform-neutral endpoint parsing and tests
-/// build and run on Windows.
-///
-/// # Parameters
-/// - `text`: raw endpoint text to decode.
-///
-/// # Returns
-/// The decoded UTF-8 string, or `None` when any escape or UTF-8 byte sequence is invalid.
-// TEST:rex_hosts::tests[a_local_endpoint_is_an_absolute_short_path, a_saved_encoded_socket_is_repaired]
-#[cfg(not(unix))]
-fn percent_decode(text: &str) -> Option<String> {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            // Require two valid hex digits rather than treating a malformed escape as literal.
-            let digits = bytes.get(i + 1..i + 3)?;
-            let hex = std::str::from_utf8(digits).ok()?;
-            out.push(u8::from_str_radix(hex, 16).ok()?);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).ok()
-}
-
 /// The name a new server gets when the person gave none.
 ///
 /// # Parameters
@@ -439,6 +427,25 @@ mod tests {
             new_host(EndpointKind::Local, "rex.sock", "", &[kept], 9),
             Err(NewHostError::Endpoint(EndpointError::NotAbsolute))
         );
+    }
+
+    #[test]
+    fn a_local_server_needs_a_system_with_unix_sockets() {
+        // Another computer is reached through ssh, which every system has.
+        assert!(usable(EndpointKind::Ssh, true));
+        assert!(usable(EndpointKind::Ssh, false));
+        assert!(usable(EndpointKind::Local, true));
+        // Windows: no Unix socket to dial, so this computer's server cannot be kept.
+        assert!(!usable(EndpointKind::Local, false));
+    }
+
+    #[test]
+    fn the_first_choice_is_one_that_works() {
+        assert_eq!(first_kind(true), EndpointKind::Local);
+        assert_eq!(first_kind(false), EndpointKind::Ssh);
+        for local_supported in [true, false] {
+            assert!(usable(first_kind(local_supported), local_supported));
+        }
     }
 
     fn host(id: &str, endpoint: Endpoint) -> RexHost {

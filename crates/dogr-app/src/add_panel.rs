@@ -13,6 +13,11 @@
 //! Dogr starts a Rex server only after one of those two buttons was pressed (library decisions D25 and D53). The
 //! look, the install and the start run programs, so they run off the window's thread.
 //!
+//! A server on this computer needs a Unix socket, so a system without them (Windows) cannot keep one: there the choice
+//! "This computer" stays in the panel but only says that it is not available, and nothing can be added with it. A Rex
+//! server on another computer (ssh) is added on every system, and is what the panel offers first on such a system
+//! ([`crate::rex_hosts::usable`], [`crate::rex_hosts::first_kind`]).
+//!
 //! For herdr-core the core does the work (`machine.add` runs the system `ssh`, as herdr-app does). Whatever needs a person, such as a
 //! password, a new host key or installing `hc` on the other machine, cannot be answered through a call, so the panel
 //! offers to run `hc machine add ...` in a terminal pane instead ([`AddEvent::RunInTerminal`]).
@@ -22,7 +27,9 @@
 use crate::backend::Handle;
 use crate::i18n::t;
 use crate::palette::Palette;
-use crate::rex_hosts::{EndpointError, EndpointKind, NewHostError, RexHost, new_host};
+use crate::rex_hosts::{
+    EndpointError, EndpointKind, NewHostError, RexHost, first_kind, new_host, usable,
+};
 use crate::rex_install::{self, Problem};
 use crate::rex_probe::{self, RexProbe};
 use dogr_hc::machines::{
@@ -176,7 +183,8 @@ impl AddPanel {
             connection,
             palette,
             base: Base::Core,
-            rex_kind: EndpointKind::Local,
+            // On a system that cannot keep a server of this computer the panel starts at the kind that works.
+            rex_kind: first_kind(rex_probe::SUPPORTED),
             rex_hosts,
             rex_error: None,
             rex_probe: None,
@@ -264,8 +272,13 @@ impl AddPanel {
     ///
     /// # Parameters
     /// - `cx`: the panel's context.
-    // TEST:rex_hosts::tests[a_new_host_is_named_and_checked_against_the_list]
+    // TEST:rex_hosts::tests[a_new_host_is_named_and_checked_against_the_list, a_local_server_needs_a_system_with_unix_sockets]
     fn submit_rex(&mut self, cx: &mut Context<Self>) {
+        // Enter in a field reaches here too, so the disabled button is not the only guard: a server of this computer
+        // is never kept where this system cannot dial it.
+        if !usable(self.rex_kind, rex_probe::SUPPORTED) {
+            return;
+        }
         let endpoint = match self.rex_kind {
             EndpointKind::Local => self.socket.read(cx).value().to_string(),
             EndpointKind::Ssh => self.target.read(cx).value().to_string(),
@@ -487,6 +500,16 @@ impl AddPanel {
     /// - `p`: the colours.
     /// - `cx`: the panel's context (the buttons listen through it).
     fn rex_local_notice(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+        // A system that cannot dial a Unix socket (Windows) has nothing to look for, install or start: say it plainly
+        // and point at the choice that works, with none of the buttons below.
+        if !rex_probe::SUPPORTED {
+            return v_flex().gap_1().child(
+                div()
+                    .text_xs()
+                    .text_color(p.blocked)
+                    .child(t("desktop.add.rex.local.unavailable")),
+            );
+        }
         let idle = self.rex_work.is_none();
         let words = match (self.rex_work, &self.rex_probe) {
             (Some(RexWork::Installing), _) => t("desktop.add.rex.install.busy"),
@@ -670,6 +693,8 @@ impl Render for AddPanel {
         // While an install or a start runs, every control is dead: the inputs are disabled, the buttons too, and a veil
         // over the whole panel takes the clicks. Closing is held back by the window (`DogrApp::close_pop`).
         let working = self.is_working();
+        // The choice "This computer" on a system that cannot keep it: the fields and the add button stay dead.
+        let blocked = rex && !usable(self.rex_kind, rex_probe::SUPPORTED);
         let veil = self.rex_work.map(|work| {
             let words = match work {
                 RexWork::Installing => t("desktop.add.rex.install.busy"),
@@ -766,8 +791,8 @@ impl Render for AddPanel {
                             .children(hosts),
                     )
             }))
-            .child(Input::new(first_input).disabled(working))
-            .child(Input::new(&self.name).disabled(working))
+            .child(Input::new(first_input).disabled(working || blocked))
+            .child(Input::new(&self.name).disabled(working || blocked))
             // A Rex server has no session to name here: the server's own sessions are what its card lists.
             .children((!rex).then(|| Input::new(&self.session).disabled(working)))
             .children(words.map(|key| div().text_xs().text_color(p.blocked).child(t(key))))
@@ -815,7 +840,7 @@ impl Render for AddPanel {
                                 t("common.add")
                             })
                             .loading(self.busy && !rex)
-                            .disabled(working)
+                            .disabled(working || blocked)
                             .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
                     ),
             )
@@ -949,8 +974,13 @@ mod tests {
             // A key that is missing from the table would be shown as the key itself.
             crate::i18n::twelve_texts(key).unwrap_or_else(|why| panic!("{error:?}: {why}"));
         }
-        // The two hints are chosen in an `if`, which the scan of literal calls does not see.
-        for key in ["desktop.add.rex.hint.local", "desktop.add.rex.hint.ssh"] {
+        // The hints are chosen in an `if`, which the scan of literal calls does not see.
+        for key in [
+            "desktop.add.rex.hint.local",
+            "desktop.add.rex.hint.ssh",
+            // Shown instead of the hint where this computer's server cannot be kept (Windows).
+            "desktop.add.rex.local.unavailable",
+        ] {
             crate::i18n::twelve_texts(key).unwrap();
         }
     }

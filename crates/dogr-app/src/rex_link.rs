@@ -5,9 +5,11 @@
 //! runs on a thread of its own and tells the window by [`LinkEvent`]s. The window decides what to do with them (see
 //! `ui/rex_area.rs`); this module never touches a screen.
 //!
-//! Only Unix can open the connection: the library's socket and forward code is Unix-only. Elsewhere [`start`] answers
-//! at once that the server cannot be reached on this system, so the same list works everywhere and nothing is
-//! compiled out of the shared code (rule 6 of `AGENTS.md`: the difference sits in this one module).
+//! A server on another computer (an `ssh` forward) opens on every system. Where there are no Unix sockets (Windows)
+//! the library ends the forward in a port of `127.0.0.1` instead of a socket (library decision D56). A server on this
+//! computer is a Unix socket and opens only on Unix; elsewhere [`start`] answers at once that it cannot be reached on
+//! this system, so the same list works everywhere and nothing is compiled out of the shared code (rule 6 of
+//! `AGENTS.md`: the difference sits in this one module).
 // TEST:rex_link::tests (this file)
 use crate::rex_hosts::RexHost;
 use dogr_shell::live::Live;
@@ -233,11 +235,12 @@ fn follow(
 ///
 /// # Errors
 /// The library's errors: the address could not be used, `ssh` could not log in (an unknown or changed host key
-/// included), no Rex server answers there, or the server is of a revision this app does not speak.
-#[cfg(unix)]
+/// included), no Rex server answers there, or the server is of a revision this app does not speak. A server on this
+/// computer on a system without Unix sockets is an `Unsupported` error (see [`open_local`]).
+// TEST:rex_link::tests[an_unreachable_socket_is_a_failed_attempt]
 fn connect(host: &RexHost, epoch: u64) -> Result<Linked, Error> {
     use crate::rex_hosts::Endpoint;
-    use dogr_shell::rex::{self, RemoteSocket, RexConnection, TunnelOptions, UnixDialer};
+    use dogr_shell::rex::{self, RemoteSocket, TunnelOptions};
     use dogr_shell::ssh::SshTarget;
     let options = rex::OpenOptions {
         client_name: CLIENT_NAME.to_owned(),
@@ -246,15 +249,13 @@ fn connect(host: &RexHost, epoch: u64) -> Result<Linked, Error> {
     };
     let id = host.connection_id();
     let live = match &host.endpoint {
-        Endpoint::Local { socket } => {
-            // A record that an earlier build saved percent-encoded is repaired here, without rewriting the file.
-            let socket = crate::rex_hosts::socket_to_dial(socket);
-            let connection = RexConnection::open(Arc::new(UnixDialer::new(socket)), options)?;
-            RexLive::new(connection, id)
-        }
+        Endpoint::Local { socket } => RexLive::new(open_local(socket, options)?, id),
         Endpoint::Ssh { target } => {
             let target = SshTarget::parse(target)?;
             // The user's own `ssh` configuration and keys; the remote socket is found by asking the server's own tool.
+            // `local_end` stays `Auto`: the library ends the forward in a socket on Unix and in a port of 127.0.0.1
+            // where there are no Unix sockets (Windows). The port is open to every process of this computer while the
+            // forward lives (library decision D56); the window shows nothing of it and never writes it to a file.
             let tunnel = TunnelOptions {
                 remote: RemoteSocket::Discover,
                 ..TunnelOptions::default()
@@ -279,21 +280,46 @@ fn connect(host: &RexHost, epoch: u64) -> Result<Linked, Error> {
     })
 }
 
-/// The system cannot open a Rex connection (the library's socket and forward code is Unix-only).
+/// Opens the connection to the Rex server on this computer, which listens on a Unix socket.
+///
+/// # Parameters
+/// - `socket`: the path as the record keeps it (a record that an earlier build saved percent-encoded is repaired here,
+///   without rewriting the file).
+/// - `options`: what the handshake says about this app.
+///
+/// # Returns
+/// The open connection.
+///
+/// # Errors
+/// The library's errors: nothing listens on the socket, or the server speaks another revision.
+// TEST:rex_link::tests[an_unreachable_socket_is_a_failed_attempt]
+#[cfg(unix)]
+fn open_local(
+    socket: &str,
+    options: dogr_shell::rex::OpenOptions,
+) -> Result<dogr_shell::rex::RexConnection, Error> {
+    let socket = crate::rex_hosts::socket_to_dial(socket);
+    dogr_shell::rex::RexConnection::open(
+        Arc::new(dogr_shell::rex::UnixDialer::new(socket)),
+        options,
+    )
+}
+
+/// The system has no Unix sockets, so a Rex server on this computer cannot be reached (the add page says so and does not
+/// keep such a server; this answer is for a record that came from somewhere else).
 ///
 /// # Errors
 /// Always, with a text that says so.
+// TEST:rex_link::tests[an_unreachable_socket_is_a_failed_attempt]
 #[cfg(not(unix))]
-fn connect(_host: &RexHost, _epoch: u64) -> Result<Linked, Error> {
+fn open_local(
+    _socket: &str,
+    _options: dogr_shell::rex::OpenOptions,
+) -> Result<dogr_shell::rex::RexConnection, Error> {
     Err(Error::new(
         dogr_shell::ErrorKind::Unsupported,
         crate::i18n::t("desktop.rex.unavailable").to_string(),
     ))
-}
-
-/// Whether this system can open a Rex connection at all (the add page offers the choice only where it can).
-pub const fn available() -> bool {
-    cfg!(unix)
 }
 
 #[cfg(test)]
@@ -332,10 +358,5 @@ mod tests {
             _ => panic!("expected a failed attempt"),
         }
         drop(attempt);
-    }
-
-    #[test]
-    fn availability_follows_the_platform() {
-        assert_eq!(available(), cfg!(unix));
     }
 }
