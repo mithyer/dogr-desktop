@@ -43,8 +43,9 @@ const MIN_COLS: usize = 4;
 /// The fewest rows of free room a picture needs (a picture one row high is an icon nobody can see).
 const MIN_ROWS: usize = 2;
 
-/// Space kept free above and below a picture inside its rows, in logical pixels.
-const INSET: f32 = 3.0;
+/// Space kept free above and below a picture inside its rows, as a share of one row's height (so that it follows the
+/// text size). A picture as high as its rows would touch the block's edges.
+const INSET_ROWS: f32 = 0.4;
 
 /// The largest width or height of a picture that is decoded, in pixels (a bigger one is refused, not decoded).
 const MAX_SIDE: u32 = 20_000;
@@ -323,7 +324,7 @@ pub fn place(
 ) -> Bounds<Pixels> {
     let (cw, ch) = (f32::from(cell.width), f32::from(cell.height));
     let room_w = cw * anchor.cols as f32;
-    let room_h = (ch * anchor.rows as f32 - 2.0 * INSET).max(1.0);
+    let room_h = (ch * (anchor.rows as f32 - 2.0 * INSET_ROWS)).max(1.0);
     let scale = scale.max(0.1);
     // One pixel of the picture on one device pixel is the biggest it gets.
     let (w, h) = (
@@ -725,7 +726,7 @@ mod tests {
         // A wide picture is limited by the height (three rows, less the insets), at one device pixel per pixel or less.
         let b = place(&anchor, (800, 400), cell(), 2.0);
         assert!((f32::from(b.size.width) / f32::from(b.size.height) - 2.0).abs() < 0.01);
-        assert!((f32::from(b.size.height) - (48.0 - 6.0)).abs() < 0.01);
+        assert!((f32::from(b.size.height) - (48.0 - 2.0 * 0.4 * 16.0)).abs() < 0.01);
         assert_eq!(f32::from(b.origin.x), 8.0 * 16.0);
         // Centred in the three rows.
         let free = 48.0 - f32::from(b.size.height);
