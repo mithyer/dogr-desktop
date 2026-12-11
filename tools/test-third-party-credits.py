@@ -101,6 +101,22 @@ class CreditsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "multiversion"):
                 credits.verify_inventory(self.data, ROOT, include_intel=True)
 
+    # TEST:tools/third_party_credits.py[verify_inventory,runtime_dependencies]
+    def test_linux_dependencies_are_checked_for_linux_packages(self):
+        """Both Linux architectures verify against their own reviewed target graphs."""
+        self.graph.stop()
+        for target in credits.LINUX_TARGETS:
+            with self.subTest(target=target):
+                def graph(_root, asked=credits.TARGET, expected=target):
+                    """Return a Linux-only dependency only for the selected Linux target."""
+                    return {("gpui-fast-linux", "0.1.19")} if asked == expected else {("dogr-app", APP_VERSION)}
+                with mock.patch.object(credits, "runtime_dependencies", side_effect=graph):
+                    credits.verify_inventory(self.data, ROOT, linux_target=target)
+                    modified = deepcopy(self.data)
+                    modified["packages"] = [item for item in modified["packages"] if item["name"] != "gpui-fast-linux"]
+                    with self.assertRaisesRegex(ValueError, "gpui-fast-linux"):
+                        credits.verify_inventory(modified, ROOT, linux_target=target)
+
     def test_rejects_tampered_or_generic_only_notices(self):
         """A modified original or a generic license without attribution is insufficient."""
         digest = next(iter(self.data["texts"]))

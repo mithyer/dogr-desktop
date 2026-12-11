@@ -55,7 +55,11 @@ until curl -fsSL -C - --max-time 600 -o "$tmp/zig.tar.xz" "https://ziglang.org/d
     fi
 done
 
-got="$(shasum -a 256 "$tmp/zig.tar.xz" | cut -d' ' -f1)"
+if command -v sha256sum >/dev/null 2>&1; then
+    got="$(sha256sum "$tmp/zig.tar.xz" | cut -d' ' -f1)"
+else
+    got="$(shasum -a 256 "$tmp/zig.tar.xz" | cut -d' ' -f1)"
+fi
 if [ "$got" != "$sha" ]; then
     echo "install-zig: checksum mismatch (got $got, expected $sha)" >&2
     exit 1

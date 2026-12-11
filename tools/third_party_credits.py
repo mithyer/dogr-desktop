@@ -23,6 +23,9 @@ from urllib.parse import quote, urlsplit
 TARGET = "aarch64-apple-darwin"
 INTEL_TARGET = "x86_64-apple-darwin"
 WINDOWS_TARGET = "x86_64-pc-windows-msvc"
+LINUX_X64_TARGET = "x86_64-unknown-linux-gnu"
+LINUX_ARM64_TARGET = "aarch64-unknown-linux-gnu"
+LINUX_TARGETS = (LINUX_X64_TARGET, LINUX_ARM64_TARGET)
 # The preview bundle and its two download formats use the same visible page name.
 CREDITS_NAME = "Third-Party-Notices.html"
 # Restrict dependency identifiers before turning them into source URLs or HTML anchors.
@@ -144,15 +147,15 @@ def runtime_dependencies(root: Path, target: str = TARGET) -> set[tuple[str, str
 
     Args:
         root: Root of the source checkout, after its locked Cargo dependencies have been fetched.
-        target: The macOS or Windows Cargo target to inspect.
+        target: The macOS, Windows or Linux Cargo target to inspect.
 
     Returns:
         The unique ``(name, version)`` pairs printed by Cargo, including workspace crates.
     """
-    if target not in (TARGET, INTEL_TARGET, WINDOWS_TARGET):
+    if target not in (TARGET, INTEL_TARGET, WINDOWS_TARGET, *LINUX_TARGETS):
         raise ValueError("unsupported release dependency target")
-    # Include the Windows build dependencies as well, since the SDK and native tool paths differ there.
-    edges = "normal,build" if target == WINDOWS_TARGET else "normal"
+    # Include build dependencies on Windows and Linux so native SDK, pkg-config and scanner crates stay reviewed.
+    edges = "normal,build" if target in (WINDOWS_TARGET, *LINUX_TARGETS) else "normal"
     result = subprocess.run(
         ["cargo", "tree", "--locked", "--offline", "--target", target, "-p", "dogr-app",
          "-e", edges, "--prefix", "none", "--format", "{p}"],
@@ -172,7 +175,7 @@ def runtime_dependencies(root: Path, target: str = TARGET) -> set[tuple[str, str
 # Fail closed when a source, attribution, packaged notice, or required source link changes.
 # TEST:tools/test-third-party-credits.py[CreditsTests]
 def verify_inventory(data: dict[str, Any], root: Path, include_intel: bool = False,
-                     *, windows: bool = False) -> None:
+                     *, windows: bool = False, linux_target: str | None = None) -> None:
     """Verify the notice inventory against the exact dependency and asset inputs.
 
     Args:
@@ -180,10 +183,13 @@ def verify_inventory(data: dict[str, Any], root: Path, include_intel: bool = Fal
         root: Root of the source checkout whose release is being prepared.
         include_intel: Also require every Intel runtime dependency to have reviewed notices.
         windows: Check the Windows release graph instead of requiring macOS dependencies on that runner.
+        linux_target: Check one Linux Cargo target graph (`x86_64-unknown-linux-gnu` or `aarch64-unknown-linux-gnu`).
 
     Returns:
         None. An incomplete or stale inventory raises ValueError.
     """
+    if windows and linux_target is not None:
+        raise ValueError("cannot verify Windows and Linux release graphs at the same time")
     if data.get("schema") != 1 or data.get("target") != TARGET:
         raise ValueError("the third-party notice inventory has the wrong schema or target")
     inputs = data.get("inputs")
@@ -271,6 +277,12 @@ def verify_inventory(data: dict[str, Any], root: Path, include_intel: bool = Fal
         if WINDOWS_TARGET not in additional:
             raise ValueError("the third-party inventory has not been reviewed for Windows")
         dependencies = runtime_dependencies(root, WINDOWS_TARGET)
+    elif linux_target is not None:
+        if linux_target not in LINUX_TARGETS:
+            raise ValueError(f"unsupported Linux release dependency target: {linux_target}")
+        if linux_target not in additional:
+            raise ValueError(f"the third-party inventory has not been reviewed for {linux_target}")
+        dependencies = runtime_dependencies(root, linux_target)
     else:
         dependencies = runtime_dependencies(root)
         if include_intel:
