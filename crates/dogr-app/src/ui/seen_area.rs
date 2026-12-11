@@ -36,7 +36,10 @@ impl DogrApp {
             return;
         }
         self.seen_flushed_at = Some(Instant::now());
-        for job in self.unseen.jobs(&self.model.world.machines) {
+        // The writer's cut for old records is made from the wall clock; the statuses it is compared with are the core's
+        // own unix milliseconds.
+        let now_ms = crate::store::now_secs().saturating_mul(1000);
+        for job in self.unseen.jobs(&self.model.world.machines, now_ms) {
             // The connection that owns the document answers the write; none open, nothing is written (it stays pending).
             let Some(handle) = self.handles.of_machine(&job.owner) else {
                 continue;
@@ -50,7 +53,7 @@ impl DogrApp {
             let work = cx.background_spawn(async move { background.save(handle.as_ref()) });
             cx.spawn(async move |this, cx| {
                 let result = work.await;
-                let _ = this.update(cx, |app, _| {
+                let _ = this.update(cx, |app, cx| {
                     app.seen_writes.remove(&owner_key);
                     // A failed write leaves the records pending; the next round tries again.
                     if result.is_some() {
@@ -59,6 +62,12 @@ impl DogrApp {
                         // next change.
                         if let Some(feed) = &app.feed {
                             feed.refresh();
+                        }
+                        // A record noted while this write ran waits for no timer: send it now (only after a success, so
+                        // a machine that fails is not asked again in a tight loop; the throttle is lifted for it).
+                        if app.unseen.has_pending() {
+                            app.seen_flushed_at = None;
+                            app.flush_seen(cx);
                         }
                     }
                 });

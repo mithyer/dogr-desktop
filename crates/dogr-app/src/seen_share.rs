@@ -2,10 +2,14 @@
 //!
 //! A finished turn is news only until somebody looks at the terminal. Each window used to keep that memory for itself, so
 //! two windows (two computers, or a window left open next to the one in use) disagreed about which agents are "ready".
-//! The core keeps one small document per machine, `dogr-seen`, that maps a terminal's address to the time (the core's own
-//! `status_ms`, so no clock of ours is involved) of the status the terminal had when a window last showed it. A window
-//! that sees a record at least as new as a finish drops its own mark of that finish; a window that starts later reads the
-//! records to learn what finished while it was away.
+//! The core keeps one small document per machine, `dogr-seen`, with two maps from a terminal's address to a time (the
+//! core's own `status_ms`, so no clock of ours is involved) of the status the terminal had:
+//!
+//! - `seen`: a window **showed** the terminal in that status. A window that holds a mark of a finish that is not newer
+//!   than this drops the mark.
+//! - `base`: a window **found** the terminal in that status and nobody had said anything about it yet. It is a floor
+//!   for a window that starts later ("what finished after this is news") and never clears a mark: the window that
+//!   wrote it did not show anything.
 //!
 //! This file is plain data and the compare-and-set write; the rules of what counts as seen are in `unseen.rs`, the wiring
 //! (when to write, on which thread) in `ui/seen_area.rs`.
@@ -25,9 +29,13 @@ const SCHEMA: u32 = 1;
 const ATTEMPTS: usize = 4;
 /// A document call must not wait for an unreachable machine indefinitely.
 const TIMEOUT: Duration = Duration::from_secs(3);
-/// The most records a document keeps; the oldest are dropped first (a record of a terminal that is gone is dropped
+/// The most terminals a document keeps records of; the oldest are dropped first (a terminal that is gone is dropped
 /// earlier, see [`Job::merged`]).
 pub const MAX_ENTRIES: usize = 2000;
+/// How long the record of a terminal that the writer does not see is kept: a day. The writer's picture of the machine
+/// can be a moment old, so a terminal that was just created by another window must not lose its record for being
+/// missing from it; only a record that has also been quiet for this long is dropped as the record of a gone terminal.
+pub const PRUNE_AFTER_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// The stored format. Unknown fields are ignored, so a later Dogr may add some; a different `schema` makes the document
 /// unusable here and it is never written over.
@@ -35,9 +43,47 @@ pub const MAX_ENTRIES: usize = 2000;
 struct Wire {
     /// The version of the Dogr format.
     schema: u32,
-    /// For each terminal address of the machine, the `status_ms` its status had when it was last shown.
+    /// For each terminal address of the machine, the `status_ms` its status had when a window last showed it.
     #[serde(default)]
     seen: BTreeMap<String, u64>,
+    /// For each terminal address, the `status_ms` of the status a window found when nobody had said anything yet.
+    #[serde(default)]
+    base: BTreeMap<String, u64>,
+}
+
+/// The two maps of one document, by terminal address.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Records {
+    /// The status that was shown (see the module's text).
+    pub seen: BTreeMap<String, u64>,
+    /// The status that was found first (see the module's text).
+    pub base: BTreeMap<String, u64>,
+}
+
+impl Records {
+    /// The newest time that either map holds for an address, 0 for none.
+    ///
+    /// # Parameters
+    /// - `address`: the terminal's address.
+    fn newest(&self, address: &str) -> u64 {
+        let seen = self.seen.get(address).copied().unwrap_or(0);
+        let base = self.base.get(address).copied().unwrap_or(0);
+        seen.max(base)
+    }
+
+    /// Every address either map knows, once.
+    fn addresses(&self) -> BTreeSet<String> {
+        self.seen.keys().chain(self.base.keys()).cloned().collect()
+    }
+
+    /// Drops an address from both maps.
+    ///
+    /// # Parameters
+    /// - `address`: the terminal's address.
+    fn remove(&mut self, address: &str) {
+        self.seen.remove(address);
+        self.base.remove(address);
+    }
 }
 
 /// Reads the records out of a document.
@@ -49,19 +95,24 @@ struct Wire {
 /// The records (empty for a document nobody wrote yet), or `None` when the format is not one this Dogr can read: such a
 /// document is neither used nor overwritten.
 // TEST:seen_share::tests[a_document_of_another_format_is_not_read, a_document_nobody_wrote_is_empty]
-fn decode(doc: &Document) -> Option<BTreeMap<String, u64>> {
+fn decode(doc: &Document) -> Option<Records> {
     if doc.version == 0 && doc.value.is_null() {
-        return Some(BTreeMap::new());
+        return Some(Records::default());
     }
     let wire: Wire = serde_json::from_value(doc.value.clone()).ok()?;
-    (doc.version != 0 && wire.schema == SCHEMA).then_some(wire.seen)
+    (doc.version != 0 && wire.schema == SCHEMA).then_some(Records {
+        seen: wire.seen,
+        base: wire.base,
+    })
 }
 
 /// What the documents of all machines say, in the keys the window uses.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shared {
-    /// The record of each terminal by the terminal's key ([`pane_key_in`]).
+    /// The `seen` record of each terminal by the terminal's key ([`pane_key_in`]).
     pub seen: HashMap<String, u64>,
+    /// The `base` record of each terminal by the terminal's key.
+    pub base: HashMap<String, u64>,
     /// The machines whose document can be read and written now. A machine that is not here (a Rex server, a machine that
     /// does not answer, a document of another format) keeps its marks to this window.
     pub owners: HashSet<ScopedMachineId>,
@@ -87,8 +138,11 @@ pub fn read(documents: &DocumentSnapshot) -> Shared {
             continue;
         };
         let machine = machine_key(&entry.machine);
-        for (address, since) in records {
-            shared.seen.insert(pane_key_in(&machine, &address), since);
+        for (address, at) in records.seen {
+            shared.seen.insert(pane_key_in(&machine, &address), at);
+        }
+        for (address, at) in records.base {
+            shared.base.insert(pane_key_in(&machine, &address), at);
         }
         shared.owners.insert(entry.machine.clone());
     }
@@ -100,11 +154,14 @@ pub fn read(documents: &DocumentSnapshot) -> Shared {
 pub struct Job {
     /// The machine whose core holds the document.
     pub owner: ScopedMachineId,
-    /// The records to put in: terminal address to the `status_ms` that was shown.
-    pub entries: BTreeMap<String, u64>,
-    /// The addresses of the terminals the machine has now; a record of any other address is dropped when the document is
-    /// written. Empty means "unknown": nothing is dropped.
+    /// The statuses this window showed: terminal address to the `status_ms` that was shown.
+    pub seen: BTreeMap<String, u64>,
+    /// The statuses this window found first: terminal address to the `status_ms` that was found.
+    pub base: BTreeMap<String, u64>,
+    /// The addresses of the terminals the machine has now. Empty means "unknown": nothing is dropped.
     pub alive: BTreeSet<String>,
+    /// A record of an address that is not in `alive` is dropped when it is older than this (a `status_ms`; 0 drops none).
+    pub prune_before: u64,
 }
 
 /// Distinguishes a version race (read again now) from a failed write (try later).
@@ -156,6 +213,16 @@ impl Job {
     }
 
     /// Runs the compare-and-set loop over the supplied read and write operations.
+    ///
+    /// # Parameters
+    /// - `read`: reads the document now; `None` when it could not be read.
+    /// - `write`: writes the given value over the given version; a [`WriteFailure::Conflict`] means read again.
+    ///
+    /// # Returns
+    /// The document that holds everything of this job (the one that was read when it already did, else the one that was
+    /// written), or `None` when nothing could be written: no read, an unusable format, a failed write or [`ATTEMPTS`]
+    /// lost races.
+    // TEST:seen_share::tests[nothing_is_written_when_the_document_already_says_it, a_conflict_reads_again_and_keeps_the_newer_records, a_failed_write_or_an_unreadable_document_stays_pending, the_conflict_loop_gives_up_after_a_few_tries]
     fn merge_save(
         &self,
         mut read: impl FnMut() -> Option<Document>,
@@ -170,7 +237,8 @@ impl Job {
             }
             let value = serde_json::to_value(Wire {
                 schema: SCHEMA,
-                seen: next,
+                seen: next.seen,
+                base: next.base,
             })
             .ok()?;
             match write(doc.version, value) {
@@ -183,26 +251,44 @@ impl Job {
 
     /// The records that follow from the document's current ones.
     ///
-    /// The newer time wins for each address (a time never goes back: somebody may have looked later than we did), the
-    /// records of terminals that are gone are dropped, and what is over [`MAX_ENTRIES`] goes oldest first.
+    /// The newer time wins for each address in each map (a time never goes back: somebody may have looked later than we
+    /// did). The records of a terminal that is not in `alive` are dropped only when they are also older than
+    /// `prune_before`: `alive` is this window's picture of the machine, which can be a moment behind another window that
+    /// has just created a terminal, so a missing address alone proves nothing. What is over [`MAX_ENTRIES`] goes oldest
+    /// first.
     ///
     /// # Parameters
     /// - `current`: the records now in the document.
-    // TEST:seen_share::tests[the_newer_time_wins, records_of_gone_terminals_are_dropped, the_document_stays_small]
-    fn merged(&self, current: &BTreeMap<String, u64>) -> BTreeMap<String, u64> {
+    ///
+    /// # Returns
+    /// The records to write.
+    // TEST:seen_share::tests[the_newer_time_wins, records_of_gone_terminals_are_dropped, a_terminal_the_writer_has_not_seen_yet_keeps_its_record, the_document_stays_small]
+    fn merged(&self, current: &Records) -> Records {
         let mut next = current.clone();
-        for (address, since) in &self.entries {
-            let at = next.entry(address.clone()).or_default();
-            *at = (*at).max(*since);
+        for (address, at) in &self.seen {
+            let known = next.seen.entry(address.clone()).or_default();
+            *known = (*known).max(*at);
+        }
+        for (address, at) in &self.base {
+            let known = next.base.entry(address.clone()).or_default();
+            *known = (*known).max(*at);
         }
         if !self.alive.is_empty() {
-            next.retain(|address, _| self.alive.contains(address));
+            for address in next.addresses() {
+                if !self.alive.contains(&address) && next.newest(&address) < self.prune_before {
+                    next.remove(&address);
+                }
+            }
         }
-        if next.len() > MAX_ENTRIES {
-            let mut by_time: Vec<(u64, String)> =
-                next.iter().map(|(a, t)| (*t, a.clone())).collect();
+        let addresses = next.addresses();
+        if addresses.len() > MAX_ENTRIES {
+            let mut by_time: Vec<(u64, String)> = addresses
+                .into_iter()
+                .map(|address| (next.newest(&address), address))
+                .collect();
             by_time.sort();
-            for (_, address) in by_time.into_iter().take(next.len() - MAX_ENTRIES) {
+            let surplus = by_time.len() - MAX_ENTRIES;
+            for (_, address) in by_time.into_iter().take(surplus) {
                 next.remove(&address);
             }
         }
@@ -217,33 +303,53 @@ mod tests {
     use dogr_shell::herdr::WatchedDocument;
     use serde_json::{Value, json};
 
-    /// A document as the core stores it.
-    fn doc(version: u64, seen: Value) -> Document {
+    /// A document as the core stores it, with a `seen` map and a `base` map.
+    fn doc2(version: u64, seen: Value, base: Value) -> Document {
         let value = if version == 0 {
             Value::Null
         } else {
-            json!({"schema": SCHEMA, "seen": seen})
+            json!({"schema": SCHEMA, "seen": seen, "base": base})
         };
         Document { version, value }
     }
 
-    /// A job for the machine "this" with these records.
-    fn job(entries: &[(&str, u64)], alive: &[&str]) -> Job {
-        Job {
-            owner: t::machine_id("this"),
-            entries: entries.iter().map(|(a, s)| (a.to_string(), *s)).collect(),
-            alive: alive.iter().map(|a| a.to_string()).collect(),
+    /// A document with only a `seen` map.
+    fn doc(version: u64, seen: Value) -> Document {
+        doc2(version, seen, json!({}))
+    }
+
+    /// A map of records from pairs.
+    fn map(pairs: &[(&str, u64)]) -> BTreeMap<String, u64> {
+        pairs.iter().map(|(a, s)| (a.to_string(), *s)).collect()
+    }
+
+    /// Records with these two maps.
+    fn records_of(seen: &[(&str, u64)], base: &[(&str, u64)]) -> Records {
+        Records {
+            seen: map(seen),
+            base: map(base),
         }
     }
 
-    /// The records of a document.
+    /// A job for the machine "this" with these `seen` records, these terminals alive and nothing old enough to prune.
+    fn job(entries: &[(&str, u64)], alive: &[&str]) -> Job {
+        Job {
+            owner: t::machine_id("this"),
+            seen: map(entries),
+            base: BTreeMap::new(),
+            alive: alive.iter().map(|a| a.to_string()).collect(),
+            prune_before: 0,
+        }
+    }
+
+    /// The `seen` records of a document.
     fn records(doc: &Document) -> Vec<(String, u64)> {
-        decode(doc).unwrap().into_iter().collect()
+        decode(doc).unwrap().seen.into_iter().collect()
     }
 
     #[test]
     fn a_document_nobody_wrote_is_empty() {
-        assert_eq!(decode(&doc(0, Value::Null)), Some(BTreeMap::new()));
+        assert_eq!(decode(&doc(0, Value::Null)), Some(Records::default()));
     }
 
     #[test]
@@ -265,6 +371,8 @@ mod tests {
             value: json!({"schema": 1, "seen": {"t1": 5}, "more": true}),
         };
         assert_eq!(records(&extra), vec![("t1".to_string(), 5)]);
+        // A document written before `base` existed reads as having none.
+        assert_eq!(decode(&extra).unwrap().base, BTreeMap::new());
     }
 
     #[test]
@@ -277,7 +385,7 @@ mod tests {
                 WatchedDocument {
                     machine: machine.id.clone(),
                     name: SEEN_DOCUMENT.to_owned(),
-                    document: Some(doc(2, json!({"t1": 100, "box/t2": 7}))),
+                    document: Some(doc2(2, json!({"t1": 100, "box/t2": 7}), json!({"t3": 40}))),
                 },
                 // Another document of the same machine is not this one.
                 WatchedDocument {
@@ -291,6 +399,8 @@ mod tests {
         assert_eq!(shared.seen.get(&t::pane_key("this", "t1")), Some(&100));
         assert_eq!(shared.seen.get(&t::pane_key("this", "box/t2")), Some(&7));
         assert_eq!(shared.seen.len(), 2);
+        assert_eq!(shared.base.get(&t::pane_key("this", "t3")), Some(&40));
+        assert_eq!(shared.base.len(), 1);
         assert!(shared.owners.contains(&machine.id));
         // A machine whose document could not be read takes no part and nothing is written to it.
         let unread = DocumentSnapshot {
@@ -307,40 +417,73 @@ mod tests {
 
     #[test]
     fn the_newer_time_wins() {
-        let current = BTreeMap::from([("t1".to_string(), 500), ("t2".to_string(), 10)]);
-        let next = job(&[("t1", 300), ("t2", 20), ("t3", 1)], &[]).merged(&current);
+        let current = records_of(&[("t1", 500), ("t2", 10)], &[("t1", 400), ("t4", 8)]);
+        let mut job = job(&[("t1", 300), ("t2", 20), ("t3", 1)], &[]);
+        job.base = map(&[("t4", 9), ("t5", 2)]);
+        let next = job.merged(&current);
         assert_eq!(
-            next.into_iter().collect::<Vec<_>>(),
+            next.seen.into_iter().collect::<Vec<_>>(),
             vec![
                 ("t1".to_string(), 500),
                 ("t2".to_string(), 20),
                 ("t3".to_string(), 1)
             ]
         );
+        // The two maps are kept apart: a `base` time never becomes a `seen` time.
+        assert_eq!(
+            next.base.into_iter().collect::<Vec<_>>(),
+            vec![
+                ("t1".to_string(), 400),
+                ("t4".to_string(), 9),
+                ("t5".to_string(), 2)
+            ]
+        );
     }
 
     #[test]
     fn records_of_gone_terminals_are_dropped() {
-        let current = BTreeMap::from([("t1".to_string(), 5), ("t8".to_string(), 6)]);
-        let next = job(&[("t2", 9)], &["t1", "t2"]).merged(&current);
+        // t8 is gone and quiet since long before the cut; t1 is alive.
+        let current = records_of(&[("t1", 5), ("t8", 6)], &[("t8", 4), ("t7", 3)]);
+        let mut job = job(&[("t2", 90)], &["t1", "t2"]);
+        job.prune_before = 50;
+        let next = job.merged(&current);
         assert_eq!(
-            next.keys().cloned().collect::<Vec<_>>(),
+            next.seen.keys().cloned().collect::<Vec<_>>(),
             vec!["t1".to_string(), "t2".to_string()]
         );
+        // The `base` record of a gone terminal goes too.
+        assert!(next.base.is_empty());
         // With no list of what exists nothing is dropped.
-        assert_eq!(job(&[], &[]).merged(&current).len(), 2);
+        job.alive.clear();
+        assert_eq!(job.merged(&current).addresses().len(), 4);
+    }
+
+    #[test]
+    fn a_terminal_the_writer_has_not_seen_yet_keeps_its_record() {
+        // Another window created t9 and recorded it a moment ago; this writer's list of terminals is older than that.
+        let current = records_of(&[("t9", 1_000)], &[]);
+        let mut job = job(&[("t1", 900)], &["t1"]);
+        job.prune_before = 100;
+        let next = job.merged(&current);
+        assert_eq!(next.seen.get("t9"), Some(&1_000));
+        // Only a record that is also older than the cut is dropped.
+        job.prune_before = 2_000;
+        assert!(!job.merged(&current).seen.contains_key("t9"));
     }
 
     #[test]
     fn the_document_stays_small() {
-        let current: BTreeMap<String, u64> = (0..MAX_ENTRIES as u64)
-            .map(|n| (format!("t{n}"), n + 10))
-            .collect();
+        let current = Records {
+            seen: (0..MAX_ENTRIES as u64)
+                .map(|n| (format!("t{n}"), n + 10))
+                .collect(),
+            base: BTreeMap::new(),
+        };
         let next = job(&[("new", 1_000_000)], &[]).merged(&current);
-        assert_eq!(next.len(), MAX_ENTRIES);
-        assert!(next.contains_key("new"));
+        assert_eq!(next.addresses().len(), MAX_ENTRIES);
+        assert!(next.seen.contains_key("new"));
         // The oldest went.
-        assert!(!next.contains_key("t0"));
+        assert!(!next.seen.contains_key("t0"));
     }
 
     #[test]

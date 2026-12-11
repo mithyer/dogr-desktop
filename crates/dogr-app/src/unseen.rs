@@ -6,10 +6,16 @@
 //! survive a restart.
 //!
 //! What a window showed is shared with the other windows of the same core through the `dogr-seen` document of each
-//! machine (`seen_share.rs`): a record says "somebody showed this terminal when its status had this `status_ms`". A mark
-//! of a finish that is not newer than a record goes away, so looking at an agent on one computer clears the green dot on
-//! the other; and a window that starts later marks the agents that finished since the record. Machines without documents
-//! (Rex servers), a core that cannot be read, and terminals that report no time keep the plain per-window behaviour.
+//! machine (`seen_share.rs`). It holds two kinds of record, both a terminal's `status_ms`:
+//!
+//! - a **seen** record: "somebody showed this terminal when its status had this time". A mark of a finish that is not
+//!   newer than a seen record goes away, so looking at an agent on one computer clears the green dot on the other.
+//! - a **base** record: "somebody found this terminal in this status and nobody had said anything yet". It is only a
+//!   floor for a window that starts later, which marks the agents that finished after it. It never clears a mark: the
+//!   window that wrote it showed nothing, and the window that saw the finish live still owes the person that news.
+//!
+//! Machines without documents (Rex servers), a core that cannot be read, and terminals that report no time keep the plain
+//! per-window behaviour.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -18,7 +24,7 @@ use dogr_shell::{Machine, Pane, ScopedMachineId};
 
 use crate::agent_dots::Level;
 use crate::identity::{machine_key, pane_key_in};
-use crate::seen_share::{Job, Shared};
+use crate::seen_share::{Job, PRUNE_AFTER_MS, Shared};
 use crate::world_view::{MachineView, PaneView};
 
 /// What the last update saw of a pane.
@@ -33,16 +39,46 @@ struct Last {
     target: Option<(ScopedMachineId, String)>,
 }
 
-/// A record of what this window showed that the document does not hold yet.
+/// The records of one pane that the document does not hold yet.
 #[derive(Clone, Debug, PartialEq)]
 struct Pending {
-    /// The machine whose document gets it.
+    /// The machine whose document gets them.
     owner: ScopedMachineId,
     /// The terminal's address on that machine.
     address: String,
-    /// The `status_ms` that was shown.
-    since: u64,
+    /// The `status_ms` of the status that was shown, when that is waiting to be written.
+    seen: Option<u64>,
+    /// The `status_ms` of the status that was found first, when that is waiting to be written.
+    base: Option<u64>,
 }
+
+impl Pending {
+    /// Forgets what the document holds now: a part that is not newer than what it says no longer waits.
+    ///
+    /// # Parameters
+    /// - `seen`: the document's `seen` time for the terminal, if it has one.
+    /// - `base`: the document's `base` time for the terminal, if it has one.
+    fn settle(&mut self, seen: Option<u64>, base: Option<u64>) {
+        if let (Some(waiting), Some(held)) = (self.seen, seen)
+            && waiting <= held
+        {
+            self.seen = None;
+        }
+        if let (Some(waiting), Some(held)) = (self.base, base)
+            && waiting <= held
+        {
+            self.base = None;
+        }
+    }
+
+    /// Whether nothing is waiting any more.
+    fn is_empty(&self) -> bool {
+        self.seen.is_none() && self.base.is_none()
+    }
+}
+
+/// The records of one machine that a write holds: the `seen` records and the `base` records, each by terminal address.
+type Written = (BTreeMap<String, u64>, BTreeMap<String, u64>);
 
 /// The marks, and what is known of every pane from the last time it was looked at, to see a change.
 #[derive(Debug, Default)]
@@ -51,8 +87,10 @@ pub struct Unseen {
     last: HashMap<String, Last>,
     /// The panes that finished a turn out of sight, with the core's time of that finish (0 when it gave none).
     marked: HashMap<String, u64>,
-    /// The newest record of each pane: the document's, or this window's own that the document may not hold yet.
+    /// The newest `seen` record of each pane: the document's, or this window's own that the document may not hold yet.
     seen: HashMap<String, u64>,
+    /// The newest `base` record of each pane, likewise.
+    base: HashMap<String, u64>,
     /// The machines whose document takes part (see [`Shared::owners`]).
     owners: HashSet<ScopedMachineId>,
     /// The records waiting to be written, by pane key.
@@ -76,22 +114,48 @@ impl Unseen {
             let known = self.seen.entry(key.clone()).or_default();
             *known = (*known).max(at);
             // The document holds what was to be written: nothing more to send for that pane.
-            if self.pending.get(&key).is_some_and(|p| p.since <= at) {
-                self.pending.remove(&key);
+            if let Some(pending) = self.pending.get_mut(&key) {
+                pending.settle(Some(at), None);
             }
         }
+        for (key, at) in shared.base {
+            let known = self.base.entry(key.clone()).or_default();
+            *known = (*known).max(at);
+            if let Some(pending) = self.pending.get_mut(&key) {
+                pending.settle(None, Some(at));
+            }
+        }
+        self.pending.retain(|_, pending| !pending.is_empty());
         self.owners = shared.owners;
+    }
+
+    /// The oldest time from which a finish of a pane counts as news to a window that did not see it happen: the newer of
+    /// the pane's two records.
+    ///
+    /// # Parameters
+    /// - `key`: the pane's key.
+    ///
+    /// # Returns
+    /// `None` when nobody has said anything about the pane.
+    fn floor(&self, key: &str) -> Option<u64> {
+        self.seen
+            .get(key)
+            .copied()
+            .into_iter()
+            .chain(self.base.get(key).copied())
+            .max()
     }
 
     /// Takes in a new picture of the world.
     ///
     /// A pane is marked when its program goes from working to done or idle and the pane is not the one on the screen
-    /// (unless a record says somebody showed it since). A mark goes when the pane is chosen, when its program works or
-    /// waits again (a new turn), when a record shows that another window looked at the finish, and when the pane is gone.
-    /// Plain shells are never marked.
+    /// (unless a `seen` record says somebody showed it since). A mark goes when the pane is chosen, when its program
+    /// works or waits again (a new turn), when a `seen` record shows that another window looked at the finish, and when
+    /// the pane is gone. Plain shells are never marked. A `base` record never ends a mark: it only says that a window
+    /// found the pane in that status, not that anybody looked at the finish.
     ///
-    /// A pane seen for the first time is marked when a record is older than its status (it finished after the last look
-    /// of any window), and gets a first record when there is none, so that a window that starts later can tell.
+    /// A pane seen for the first time is marked when its records are older than its status (it finished after the last
+    /// look of any window), and gets a `base` record when it has none, so that a window that starts later can tell.
     ///
     /// # Parameters
     /// - `machines`: every machine of the world.
@@ -117,32 +181,45 @@ impl Unseen {
             // A pane takes part in the sharing when its machine keeps the document and the core gave a time to compare.
             let target = (since > 0 && self.owners.contains(owner))
                 .then(|| (owner.clone(), pane.id.0.native.clone()));
-            let record = target.as_ref().and_then(|_| self.seen.get(&key).copied());
+            // What a window showed of this pane, and the floor of what is old news (the newer of both kinds of record).
+            let shown = target.as_ref().and_then(|_| self.seen.get(&key).copied());
+            let floor = target.as_ref().and_then(|_| self.floor(&key));
             let previous = self.last.get(&key).map(|l| l.status);
-            // Whether this window puts a record of this status into the shared document.
-            let mut write = false;
             if selected == Some(key.as_str()) {
                 // The pane on the screen is being looked at: whatever it says is seen.
                 self.marked.remove(&key);
-                write = target.is_some() && record.is_none_or(|r| r < since);
+                if let Some(target) = &target
+                    && shown.is_none_or(|r| r < since)
+                {
+                    self.record_seen(&key, target, since);
+                }
             } else {
                 match facts.status {
                     // A new turn, or a question: whatever was finished before is old news. The first record of such a
                     // pane is the time its work started, so the finish that follows is newer than it.
                     AgentStatus::Working | AgentStatus::Blocked => {
                         self.marked.remove(&key);
-                        write = target.is_some() && record.is_none();
+                        if let Some(target) = &target
+                            && floor.is_none()
+                        {
+                            self.record_base(&key, target, since);
+                        }
                     }
                     AgentStatus::Done | AgentStatus::Idle => {
                         if previous == Some(AgentStatus::Working) {
-                            // The finish was seen here as it happened: news unless a window looked at it already.
-                            if record.is_none_or(|r| r < since) {
+                            // The finish was seen here as it happened: news unless a window showed it already. A `base`
+                            // record of the same time does not count: it was written by a window that showed nothing.
+                            if shown.is_none_or(|r| r < since) {
                                 self.marked.insert(key.clone(), since);
                             }
-                        } else if target.is_some() && !self.marked.contains_key(&key) {
-                            match record {
-                                // Nobody has said anything about this pane yet: from now on it has a baseline.
-                                None => write = true,
+                        } else if let Some(target) = &target
+                            && !self.marked.contains_key(&key)
+                        {
+                            match floor {
+                                // Nobody has said anything about this pane yet: from now on it has a baseline. It is a
+                                // `base` record because this window showed nothing: a mark that another window holds
+                                // for this very finish must stay.
+                                None => self.record_base(&key, target, since),
                                 // First seen by this window, and it finished after the last look of any window. A change
                                 // this window watched without a finish after work (a turn it did not see) is not marked:
                                 // the windows that saw the work mark it themselves.
@@ -155,9 +232,6 @@ impl Unseen {
                     }
                     AgentStatus::Unknown => {}
                 }
-            }
-            if write && let Some(target) = &target {
-                self.record(&key, target, since);
             }
             self.last.insert(
                 key.clone(),
@@ -172,9 +246,10 @@ impl Unseen {
         // Panes that are gone take their record with them.
         self.last.retain(|a, _| present.contains(a));
         self.seen.retain(|a, _| present.contains(a));
+        self.base.retain(|a, _| present.contains(a));
         self.pending.retain(|a, _| present.contains(a));
-        // A mark of a finish that a record covers is over: another window looked at it. A mark with no time (0) cannot be
-        // compared and stays until the pane is chosen.
+        // A mark of a finish that a `seen` record covers is over: another window looked at it. A mark with no time (0)
+        // cannot be compared and stays until the pane is chosen.
         let seen = &self.seen;
         self.marked.retain(|a, at| {
             present.contains(a) && (*at == 0 || seen.get(a).is_none_or(|record| record < &*at))
@@ -201,34 +276,62 @@ impl Unseen {
                 .then(|| (target.clone(), last.since))
         });
         if let Some((target, since)) = due {
-            self.record(key, &target, since);
+            self.record_seen(key, &target, since);
         }
         was
     }
 
-    /// Notes that this window showed a pane with this status, to be written to the shared document.
+    /// Notes that this window showed a pane with this status, to be written to the shared document as a `seen` record.
     ///
     /// # Parameters
     /// - `key`: the pane's key.
     /// - `target`: the machine and the terminal address the record goes under.
     /// - `since`: the core's time of the status that was shown.
-    fn record(&mut self, key: &str, target: &(ScopedMachineId, String), since: u64) {
+    // TEST:unseen[a_pane_on_the_screen_leaves_a_record]
+    fn record_seen(&mut self, key: &str, target: &(ScopedMachineId, String), since: u64) {
         let known = self.seen.entry(key.to_owned()).or_default();
         if *known >= since {
             return;
         }
         *known = since;
-        self.pending.insert(
-            key.to_owned(),
-            Pending {
+        self.pending_of(key, target).seen = Some(since);
+    }
+
+    /// Notes that this window found a pane in this status when nobody had said anything about it, to be written to the
+    /// shared document as a `base` record. Unlike [`Unseen::record_seen`] it never ends a mark, here or in another window.
+    ///
+    /// # Parameters
+    /// - `key`: the pane's key.
+    /// - `target`: the machine and the terminal address the record goes under.
+    /// - `since`: the core's time of the status that was found.
+    // TEST:unseen[a_first_look_leaves_a_record, a_baseline_of_another_window_does_not_clear_a_mark]
+    fn record_base(&mut self, key: &str, target: &(ScopedMachineId, String), since: u64) {
+        let known = self.base.entry(key.to_owned()).or_default();
+        if *known >= since {
+            return;
+        }
+        *known = since;
+        self.pending_of(key, target).base = Some(since);
+    }
+
+    /// The waiting records of a pane, made empty when there are none yet.
+    ///
+    /// # Parameters
+    /// - `key`: the pane's key.
+    /// - `target`: the machine and the terminal address the records go under.
+    fn pending_of(&mut self, key: &str, target: &(ScopedMachineId, String)) -> &mut Pending {
+        self.pending
+            .entry(key.to_owned())
+            .or_insert_with(|| Pending {
                 owner: target.0.clone(),
                 address: target.1.clone(),
-                since,
-            },
-        );
+                seen: None,
+                base: None,
+            })
     }
 
     /// Whether there is a record that the shared documents do not hold yet.
+    // TEST:unseen[a_pane_on_the_screen_leaves_a_record, a_record_in_the_document_ends_the_wait_to_write_it]
     pub fn has_pending(&self) -> bool {
         !self.pending.is_empty()
     }
@@ -237,21 +340,28 @@ impl Unseen {
     ///
     /// # Parameters
     /// - `machines`: every machine of the world (what terminals exist is told to the writer so that it can drop the
-    ///   records of terminals that are gone).
-    // TEST:unseen[a_pane_on_the_screen_leaves_a_record, a_machine_without_a_document_keeps_its_marks_to_itself]
-    pub fn jobs(&self, machines: &[Machine]) -> Vec<Job> {
-        let mut by_owner: BTreeMap<ScopedMachineId, BTreeMap<String, u64>> = BTreeMap::new();
+    ///   records of terminals that are gone, see [`Job::merged`]).
+    /// - `now_ms`: the time now in unix milliseconds, from which the writer's cut for dropping old records is made.
+    ///
+    /// # Returns
+    /// One job for each machine that has records waiting and takes part.
+    // TEST:unseen[a_pane_on_the_screen_leaves_a_record, a_machine_without_a_document_keeps_its_marks_to_itself, a_job_names_the_terminals_that_exist_and_the_cut_for_old_records]
+    pub fn jobs(&self, machines: &[Machine], now_ms: u64) -> Vec<Job> {
+        let mut by_owner: BTreeMap<ScopedMachineId, Written> = BTreeMap::new();
         for pending in self.pending.values() {
             if self.owners.contains(&pending.owner) {
-                by_owner
-                    .entry(pending.owner.clone())
-                    .or_default()
-                    .insert(pending.address.clone(), pending.since);
+                let (seen, base) = by_owner.entry(pending.owner.clone()).or_default();
+                if let Some(at) = pending.seen {
+                    seen.insert(pending.address.clone(), at);
+                }
+                if let Some(at) = pending.base {
+                    base.insert(pending.address.clone(), at);
+                }
             }
         }
         by_owner
             .into_iter()
-            .map(|(owner, entries)| {
+            .map(|(owner, (seen, base))| {
                 let alive = machines
                     .iter()
                     .filter(|machine| machine.id == owner)
@@ -260,8 +370,10 @@ impl Unseen {
                     .collect();
                 Job {
                     owner,
-                    entries,
+                    seen,
+                    base,
                     alive,
+                    prune_before: now_ms.saturating_sub(PRUNE_AFTER_MS),
                 }
             })
             .collect()
@@ -274,12 +386,16 @@ impl Unseen {
     // TEST:unseen[a_record_in_the_document_ends_the_wait_to_write_it]
     pub fn acknowledge(&mut self, job: &Job) {
         let machine = machine_key(&job.owner);
-        for (address, since) in &job.entries {
+        for address in job.seen.keys().chain(job.base.keys()) {
             let key = pane_key_in(&machine, address);
-            if self.pending.get(&key).is_some_and(|p| p.since <= *since) {
-                self.pending.remove(&key);
+            if let Some(pending) = self.pending.get_mut(&key) {
+                pending.settle(
+                    job.seen.get(address).copied(),
+                    job.base.get(address).copied(),
+                );
             }
         }
+        self.pending.retain(|_, pending| !pending.is_empty());
     }
 
     /// Whether a pane finished a turn the person has not seen.
@@ -337,7 +453,7 @@ mod tests {
     use std::collections::HashSet;
 
     use super::{Level, Unseen};
-    use crate::seen_share::Shared;
+    use crate::seen_share::{PRUNE_AFTER_MS, Shared};
 
     /// The key of a pane of these tests by its address.
     fn k(address: &str) -> String {
@@ -480,23 +596,41 @@ mod tests {
         )]
     }
 
-    /// What the documents say: the machine "this" takes part and holds these records (address, time).
+    /// What the documents say: the machine "this" takes part and holds these `seen` records (address, time).
     fn shared(records: &[(&str, u64)]) -> Shared {
-        Shared {
-            seen: records
+        shared_with_base(records, &[])
+    }
+
+    /// Like [`shared`], with `base` records as well.
+    fn shared_with_base(seen: &[(&str, u64)], base: &[(&str, u64)]) -> Shared {
+        let keyed = |records: &[(&str, u64)]| {
+            records
                 .iter()
                 .map(|(address, since)| (k(address), *since))
-                .collect(),
+                .collect()
+        };
+        Shared {
+            seen: keyed(seen),
+            base: keyed(base),
             owners: HashSet::from([t::machine_id("this")]),
         }
     }
 
-    /// The records a window would write now, by address.
+    /// The `seen` records a window would write now, by address.
     fn pending(unseen: &Unseen, machines: &[Machine]) -> Vec<(String, u64)> {
         unseen
-            .jobs(machines)
+            .jobs(machines, 0)
             .into_iter()
-            .flat_map(|job| job.entries)
+            .flat_map(|job| job.seen)
+            .collect()
+    }
+
+    /// The `base` records a window would write now, by address.
+    fn pending_base(unseen: &Unseen, machines: &[Machine]) -> Vec<(String, u64)> {
+        unseen
+            .jobs(machines, 0)
+            .into_iter()
+            .flat_map(|job| job.base)
             .collect()
     }
 
@@ -574,15 +708,17 @@ mod tests {
         unseen.set_shared(shared(&[]));
         unseen.update(&done, None);
         assert!(!unseen.is_unseen(&k("t1")));
+        // What it found is a baseline, not a look: it is written as `base` and nothing as `seen`.
         assert_eq!(
-            pending(&unseen, &done),
+            pending_base(&unseen, &done),
             vec![("t1".to_string(), 200), ("t2".to_string(), 150)]
         );
+        assert!(pending(&unseen, &done).is_empty());
         // A pane that is working and has a record is not written again until somebody looks at it.
         let mut known = Unseen::new();
         known.set_shared(shared(&[("t2", 100)]));
         known.update(&done, None);
-        assert_eq!(pending(&known, &done), vec![("t1".to_string(), 200)]);
+        assert_eq!(pending_base(&known, &done), vec![("t1".to_string(), 200)]);
     }
 
     #[test]
@@ -605,7 +741,7 @@ mod tests {
         assert!(drawn.see(&k("t1")));
         assert_eq!(pending(&drawn, &done), vec![("t1".to_string(), 200)]);
         // The same status is not recorded twice.
-        for job in drawn.jobs(&done) {
+        for job in drawn.jobs(&done, 0) {
             drawn.acknowledge(&job);
         }
         assert!(!drawn.has_pending());
@@ -627,7 +763,7 @@ mod tests {
         let mut busy = Unseen::new();
         busy.set_shared(shared(&[("t1", 100)]));
         busy.update(&done, Some(&k("t1")));
-        let job = busy.jobs(&done).pop().unwrap();
+        let job = busy.jobs(&done, 0).pop().unwrap();
         let newer = world_at(&[("t1", "claude", AgentStatus::Working, 300)]);
         busy.update(&newer, Some(&k("t1")));
         busy.acknowledge(&job);
@@ -661,9 +797,9 @@ mod tests {
         // A record of a machine that does not take part (another machine's key) changes nothing.
         unseen.set_shared(Shared {
             seen: [(k("t1"), 500)].into(),
-            owners: HashSet::new(),
+            ..Shared::default()
         });
-        assert!(unseen.jobs(&done).is_empty());
+        assert!(unseen.jobs(&done, 0).is_empty());
         // A status without a time cannot be compared, so it is not shared either.
         let mut timeless = Unseen::new();
         timeless.set_shared(shared(&[]));
@@ -682,9 +818,83 @@ mod tests {
         assert!(unseen.has_pending());
         unseen.update(&world_at(&[("t2", "pi", AgentStatus::Idle, 5)]), None);
         // Only the new pane's first record is waiting.
-        assert_eq!(
-            pending(&unseen, &world_at(&[("t2", "pi", AgentStatus::Idle, 5)])),
-            vec![("t2".to_string(), 5)]
+        let only = world_at(&[("t2", "pi", AgentStatus::Idle, 5)]);
+        assert!(pending(&unseen, &only).is_empty());
+        assert_eq!(pending_base(&unseen, &only), vec![("t2".to_string(), 5)]);
+    }
+
+    #[test]
+    fn a_baseline_of_another_window_does_not_clear_a_mark() {
+        // This window saw the work end; the record of its own first look has not reached the document yet. Another
+        // window starts, finds the agent done and writes the baseline of that very finish.
+        let mut unseen = Unseen::new();
+        unseen.set_shared(shared(&[]));
+        unseen.update(
+            &world_at(&[("t1", "claude", AgentStatus::Working, 100)]),
+            None,
         );
+        let done = world_at(&[("t1", "claude", AgentStatus::Done, 200)]);
+        unseen.update(&done, None);
+        assert!(unseen.is_unseen(&k("t1")));
+        unseen.set_shared(shared_with_base(&[], &[("t1", 200)]));
+        assert!(!unseen.update(&done, None));
+        // Nobody showed the finish, so the person still has news.
+        assert!(unseen.is_unseen(&k("t1")));
+        // Somebody showing it ends the mark, as before.
+        unseen.set_shared(shared_with_base(&[("t1", 200)], &[("t1", 200)]));
+        assert!(unseen.update(&done, None));
+        assert!(!unseen.is_unseen(&k("t1")));
+    }
+
+    #[test]
+    fn a_baseline_does_not_hide_a_live_finish() {
+        // The document already holds a baseline of the finish's own time when this window sees the work end.
+        let mut unseen = Unseen::new();
+        unseen.set_shared(shared_with_base(&[], &[("t1", 100)]));
+        unseen.update(
+            &world_at(&[("t1", "claude", AgentStatus::Working, 100)]),
+            None,
+        );
+        unseen.set_shared(shared_with_base(&[], &[("t1", 200)]));
+        unseen.update(&world_at(&[("t1", "claude", AgentStatus::Done, 200)]), None);
+        assert!(unseen.is_unseen(&k("t1")));
+    }
+
+    #[test]
+    fn a_window_that_starts_later_reads_a_baseline_as_a_floor() {
+        let done = world_at(&[("t1", "claude", AgentStatus::Done, 200)]);
+        // The baseline is the finish itself: it was already there when somebody first found it, nothing to mark.
+        let mut found = Unseen::new();
+        found.set_shared(shared_with_base(&[], &[("t1", 200)]));
+        assert!(!found.update(&done, None));
+        // The baseline is older than the finish: the agent finished after it, and nobody has looked.
+        let mut late = Unseen::new();
+        late.set_shared(shared_with_base(&[], &[("t1", 100)]));
+        assert!(late.update(&done, None));
+        assert!(late.is_unseen(&k("t1")));
+        // Either kind of record is enough to know the pane: no baseline is written on top of it.
+        assert!(pending_base(&late, &done).is_empty());
+        let mut shown = Unseen::new();
+        shown.set_shared(shared_with_base(&[("t1", 200)], &[("t1", 100)]));
+        assert!(!shown.update(&done, None));
+        assert!(!shown.has_pending());
+    }
+
+    #[test]
+    fn a_job_names_the_terminals_that_exist_and_the_cut_for_old_records() {
+        let done = world_at(&[("t1", "claude", AgentStatus::Done, 200)]);
+        let mut unseen = Unseen::new();
+        unseen.set_shared(shared(&[]));
+        unseen.update(&done, None);
+        let now = 5 * PRUNE_AFTER_MS;
+        let job = unseen.jobs(&done, now).pop().unwrap();
+        assert_eq!(
+            job.alive.into_iter().collect::<Vec<_>>(),
+            vec!["t1".to_string()]
+        );
+        // Only a record quiet for a whole day may be dropped.
+        assert_eq!(job.prune_before, 4 * PRUNE_AFTER_MS);
+        // A clock that has not got that far drops nothing.
+        assert_eq!(unseen.jobs(&done, 1).pop().unwrap().prune_before, 0);
     }
 }

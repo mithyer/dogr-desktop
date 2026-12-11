@@ -958,14 +958,6 @@ impl DogrApp {
         // The split layouts follow the panes (a closed pane leaves its tree, a pane made elsewhere joins it).
         self.settle_splits();
         self.flush_shared_layout(cx);
-        // Which agent panes finished while nobody looked (the chosen pane is looked at), and what the other windows
-        // looked at (their records come with the documents, which `Update::Documents` brings through here too).
-        self.take_in_seen();
-        self.unseen.update(
-            &self.model.world.machines,
-            self.model.selection.pane.as_deref(),
-        );
-        self.flush_seen(cx);
         self.refresh_git(cx);
         self.resolve_pending(cx);
         // The floating terminal follows the world (a lifted pane that is gone, a quick terminal that ended).
@@ -977,6 +969,16 @@ impl DogrApp {
         }
         // The pane of the last time comes back as soon as its machine is there; what the app picked is kept.
         self.settle_choice(cx);
+        // Which agent panes finished while nobody looked (the chosen pane is looked at), and what the other windows
+        // looked at (their records come with the documents, which `Update::Documents` brings through here too). This
+        // comes after the choice has settled, so the pane that is about to be on the screen is already the chosen one and
+        // is not marked, nor is a record of the previous choice left in the document.
+        self.take_in_seen();
+        self.unseen.update(
+            &self.model.world.machines,
+            self.model.selection.pane.as_deref(),
+        );
+        self.flush_seen(cx);
         let alive: HashSet<String> = self.model.pane_keys().into_iter().collect();
         // A quick terminal is in no space, so the world's pane list does not hold it: its screen stays while it floats.
         let floating: Vec<String> = self
