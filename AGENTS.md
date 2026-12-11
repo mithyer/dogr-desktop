@@ -247,6 +247,23 @@ directly. Keep private desktop code and fixtures out of the public repository.
 - Never stop, restart or send keys to a herdr-core session or an app of the owner that is already running (the
   `default` session, Herdr.app). Use an isolated core session with scratch `XDG_*` directories and an isolated app
   home (`HC_SESSION`, `HERDR_APP_HOME`), and stop what you started.
+- **Live verification runs on `mb17` (owner's decision of 2026-12-11), not on the owner's own Mac.** Anything that needs a
+  running herdr-core, a Rex server, an SSH machine or the app's window (the `#[ignore]` live tests, `cargo run -p dogr-app`,
+  a look at the settings page or a reminder) is done on the host `mb17` (a macOS 15 Intel machine, `x86_64`; its notes are in
+  the wiki's `route-server/mb17/`). Reach it with `ssh ray@10.0.0.3` (the `mb17` alias in `~/.ssh/config` names its old LAN
+  address `169.254.57.69`, which timed out on 2026-12-11; the host key is the same, so add `-o HostKeyAlias=169.254.57.69`
+  to check it against the known entry instead of loosening the check). `mb17` also hosts the route-server VM, so **never
+  compile there**: cross-build here (`cargo build -p dogr-app --target x86_64-apple-darwin`, about 2 minutes warm), copy the
+  binary to `/tmp/dogr-verify/` on `mb17` and run it with a scratch `HOME`, `XDG_*`, `DOGR_CONFIG_DIR` and `PATH`. An older
+  real herdr-core for such a run comes from the official script with `HC_VERSION=<version> HOME=<scratch>`, and an update
+  that must fail is made with `HERDR_RELEASES_URL=http://127.0.0.1:9` (the core's own update call honours it). Limits found
+  on 2026-12-11: a screenshot taken over SSH shows only the wallpaper and the menu bar, the accessibility tree of a Dogr
+  window holds only its frame, and an Apple-events request to Terminal waits for a permission dialog on the screen (kill
+  it); so the content of the window is looked at by the owner on `mb17`'s screen. Offline checks (`cargo fmt`, `clippy`, `cargo test --workspace`) may still run here. The
+  isolation rules of this section apply on `mb17` too (scratch session, scratch `HOME` and `XDG_*`, `DOGR_SESSION=scratch`,
+  `DOGR_CONFIG_DIR`), and what you started there is stopped and removed afterwards (compare `ps` before and after). If
+  `mb17` cannot be reached, say so and report the check as not done; do not fall back to the owner's Mac without asking.
+  Report where a check ran ("mb17" or "offline").
 - Never run a bare herdr-app binary (no arguments) with the real home: it opens a second window on the owner's real
   setup. Dogr Desktop (`cargo run -p dogr-app`) connects to the owner's own core by default (since 2026-11-29: the
   session `default`, or the session name saved in the settings), which attaches to and resizes real terminals. A run

@@ -1410,6 +1410,19 @@ runtime check is not claimed.
 | Tests | `session[the_update_button_is_offered_for_an_older_core_of_the_persons_own]`; the panel state helper of `settings_panel::tests` carries the new field. |
 | Not checked in a real window | The button, the busy and failure texts and the Copy of the command were not looked at in a window, and no real older core was updated (the owner checks). A macOS note from herdr-core's own update message: terminals made before an update of the app bundle may need to be recreated if macOS privacy access is broken. |
 
+### The settings show the library version, and a failed start-up update has a reminder (2026-12-11)
+
+| Item | Detail |
+|---|---|
+| What the owner asked | The settings show the version of `dogr-shell` in use, and the herdr-core version in use and the recommended one. When the core is older than recommended it is updated by itself; when that fails, a reminder in the bottom right corner of the window says so and says the person can update by hand with the button in the settings. |
+| Already there | The herdr-core section with "Recommended version" and "Current version", the automatic update at the start, and the "Update now" button with the command for doing it by hand (see the section before). |
+| New: library version | A small section "dogr-shell" above the herdr-core section with one row, the library's own constant `dogr_shell::tested::LIBRARY_VERSION` (`about::LIBRARY_VERSION`). One new text key, `desktop.settings.shell.title` (the name, the same in all twelve languages); the row label reuses `desktop.settings.core.current`. |
+| New: reminder | `core_toast::plan` (plain data) shows a card only for `Upgrade::Failed`: the sentence `desktop.core.updateFailedStatus` (current and recommended version), the reason in small text (three lines at most), "Open Settings" (`add.scan.openSettings`) and a close cross. Closing it, or opening the settings from it, silences it until the next start (`core_toast_dismissed`, in memory only). A temporary session, a good update and an up-to-date core show nothing. |
+| Where it stands | `DogrApp::toasts` (`ui/core_update_area.rs`) is the one corner: the core card on top of the "newer Dogr" card, one column with a gap, so the two never overlap. Both cards are drawn by `DogrApp::toast_card` (`ui/app_update_area.rs`); `update_toast` no longer places itself. The status line over the terminal column stays as it was. |
+| Tests | `core_toast::tests[only_a_failed_update_shows_the_reminder, a_closed_reminder_stays_closed]`, `about::tests[the_library_version_is_three_numbers]`. |
+| Verified on mb17 (2026-12-11) | An x86_64 debug build (cross-built on the Apple Silicon Mac with `--target x86_64-apple-darwin`; nothing is compiled on `mb17`) ran there against a scratch `HOME` with a real herdr-core 0.1.13 (older than the recommended 0.1.23) and `HERDR_RELEASES_URL` pointing at a closed port, so `hc update` fails the way a network failure does (`{"error":{"kind":"unavailable","message":"cannot download ..."}}`, checked by hand). The window opened (title "Dogr") and `hc connect`/`hc serve` ran from the scratch folder. |
+| Not checked in a real window | What the cards and the new settings row look like. Screenshots taken over SSH on `mb17` show only the wallpaper and the menu bar (no screen-recording permission for the SSH session), and the accessibility tree of the window holds only its frame, so the content cannot be read remotely. The owner looks at the screen, or grants the permission. |
+
 ### The folded side columns stay folded (2026-12-02)
 
 | Item | Decision |
