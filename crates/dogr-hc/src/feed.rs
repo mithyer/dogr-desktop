@@ -14,6 +14,12 @@ use std::time::Duration;
 /// The name of Dogr's own layout document on every machine (what `store::layout` reads and writes).
 pub const DOCUMENT: &str = "dogr-workspaces";
 
+/// The name of Dogr's document of "who looked at which terminal" on every machine (what `seen_share` reads and writes):
+/// the one thing every window that follows the same core agrees on, so a finished turn that one window showed is not news
+/// in the others. It is a document of its own, not a field of [`DOCUMENT`], because an older Dogr reads that one strictly
+/// and would take a new field for a format it cannot use.
+pub const SEEN_DOCUMENT: &str = "dogr-seen";
+
 /// The label that names a terminal's space (herdr-app's own). The library reads it to put a terminal in a workspace; the
 /// window writes it onto the terminals it starts.
 pub const SPACE_LABEL: &str = "herdr.space";
@@ -70,7 +76,7 @@ impl Feed {
     ) -> Result<(Feed, World, DocumentSnapshot), Error> {
         let mut config = WatchConfig::new(crate::link::connection_id(), epoch);
         config.unplaced_label = Some(FLOAT_LABEL.to_owned());
-        config.documents = vec![DOCUMENT.to_owned()];
+        config.documents = vec![DOCUMENT.to_owned(), SEEN_DOCUMENT.to_owned()];
         let watch = Arc::new(Watch::start(connection, config)?);
         let world = watch.world();
         let documents = watch.documents();
@@ -188,9 +194,10 @@ mod tests {
 
     #[test]
     fn the_float_label_and_the_document_name_are_the_ones_the_files_use() {
-        // These two texts are written into the owner's core (a label on a terminal, a document name): changing them would
+        // These texts are written into the owner's core (a label on a terminal, two document names): changing them would
         // strand what is already there.
         assert_eq!(FLOAT_LABEL, "dogr.float");
         assert_eq!(DOCUMENT, "dogr-workspaces");
+        assert_eq!(SEEN_DOCUMENT, "dogr-seen");
     }
 }

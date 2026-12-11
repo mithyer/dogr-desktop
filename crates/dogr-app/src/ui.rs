@@ -87,6 +87,7 @@ mod preview_area;
 mod rex_area;
 mod rex_edit_area;
 mod search_area;
+mod seen_area;
 mod setup_area;
 mod spaces_area;
 mod terminal_area;
@@ -278,6 +279,10 @@ pub struct DogrApp {
     layout_writes: HashSet<String>,
     /// Retries durable layout edits after a transient write or connection failure.
     _layout_retry: Option<Task<()>>,
+    /// Machines with a write of the "who looked at which terminal" records in progress (`ui/seen_area.rs`).
+    seen_writes: HashSet<String>,
+    /// When the records were last offered for writing, to keep a failing core from being asked at every frame.
+    seen_flushed_at: Option<std::time::Instant>,
     /// Whether the core is a scratch one (decides the shell a new space starts).
     scratch: bool,
     /// The core's version, the one this app recommends and what the start did about an older core (settings page).
@@ -667,6 +672,8 @@ impl DogrApp {
             core_world: empty_world(),
             layout_writes: HashSet::new(),
             _layout_retry: None,
+            seen_writes: HashSet::new(),
+            seen_flushed_at: None,
             scratch: true,
             core_versions: session::CoreVersions::default(),
             core_update: session::CoreUpdate::default(),
@@ -820,6 +827,14 @@ impl DogrApp {
                 app.start_git_timer(cx);
                 app.start_notify_timer(cx);
                 app.flush_shared_layout(cx);
+                // The marks of the agents start from what the other windows recorded: what finished while this window was
+                // closed is news, what a window already showed is not.
+                app.take_in_seen();
+                app.unseen.update(
+                    &app.model.world.machines,
+                    app.model.selection.pane.as_deref(),
+                );
+                app.flush_seen(cx);
                 app.start_layout_retry(cx);
                 app.start_blink_timer(cx);
                 app.start_age_timer(cx);
@@ -943,11 +958,14 @@ impl DogrApp {
         // The split layouts follow the panes (a closed pane leaves its tree, a pane made elsewhere joins it).
         self.settle_splits();
         self.flush_shared_layout(cx);
-        // Which agent panes finished while nobody looked (the chosen pane is looked at).
+        // Which agent panes finished while nobody looked (the chosen pane is looked at), and what the other windows
+        // looked at (their records come with the documents, which `Update::Documents` brings through here too).
+        self.take_in_seen();
         self.unseen.update(
             &self.model.world.machines,
             self.model.selection.pane.as_deref(),
         );
+        self.flush_seen(cx);
         self.refresh_git(cx);
         self.resolve_pending(cx);
         // The floating terminal follows the world (a lifted pane that is gone, a quick terminal that ended).
@@ -2991,6 +3009,8 @@ impl Render for DogrApp {
         for address in self.shown_panes() {
             self.unseen.see(&address);
         }
+        // What this window shows is offered to the other windows (nothing happens unless a record is new).
+        self.flush_seen(cx);
         // A divider that was dragged is written once the pointer is let go.
         if !cx.has_active_drag() {
             self.finish_divider_drag(cx);

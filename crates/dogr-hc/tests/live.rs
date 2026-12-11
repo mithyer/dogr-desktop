@@ -14,7 +14,7 @@
 //! `test-<pid>`, the four `XDG_*` folders, `HOME` and `ZDOTDIR` under `/tmp/dogr-hc-test-<pid>`; the owner's
 //! `default` session and Herdr.app are never touched, and the folder is removed when the test ends.
 use dogr_hc::facts::{AgentStatus, PaneFacts, SHELL_AGENT};
-use dogr_hc::feed::{DOCUMENT, Feed, Update};
+use dogr_hc::feed::{DOCUMENT, Feed, SEEN_DOCUMENT, Update};
 use dogr_hc::git::{fetch, list_worktrees};
 use dogr_hc::link;
 use dogr_hc::machines::{AddRequest, add_machine};
@@ -692,6 +692,33 @@ fn a_machine_is_added_listed_used_and_removed() {
     direct_follow.documents_until(
         |d| d.get(&direct_host, DOCUMENT) == Some(&saved),
         "the direct feed to see the owning core's Dogr document",
+    );
+    // The "who looked at which terminal" document is a second name of the same watch: both feeds read it on its own, and
+    // writing it leaves the layout document as it was.
+    let seen_before = connection
+        .get(&looped, SEEN_DOCUMENT, CallOptions::default())
+        .expect("read the remote seen document");
+    assert_eq!(seen_before.version, 0);
+    assert!(seen_before.value.is_null());
+    let seen_saved = connection
+        .compare_set(
+            &looped,
+            SEEN_DOCUMENT,
+            seen_before.version,
+            &json!({"schema": 1, "seen": {"t1": 5}}),
+            CallOptions::default(),
+        )
+        .expect("write the seen document to the owner by id");
+    follow.documents_until(
+        |d| {
+            d.get(&looped, SEEN_DOCUMENT) == Some(&seen_saved)
+                && d.get(&looped, DOCUMENT) == Some(&saved)
+        },
+        "the first feed to see the seen document next to the layout document",
+    );
+    direct_follow.documents_until(
+        |d| d.get(&direct_host, SEEN_DOCUMENT) == Some(&seen_saved),
+        "the direct feed to see the seen document",
     );
     let conflict = connection
         .compare_set(

@@ -53,7 +53,11 @@ impl DogrApp {
             loop {
                 cx.background_executor().timer(RETRY).await;
                 if this
-                    .update(cx, |app, cx| app.flush_shared_layout(cx))
+                    .update(cx, |app, cx| {
+                        app.flush_shared_layout(cx);
+                        // The records of what this window showed ride the same timer (`ui/seen_area.rs`).
+                        app.flush_seen(cx);
+                    })
                     .is_err()
                 {
                     break;
