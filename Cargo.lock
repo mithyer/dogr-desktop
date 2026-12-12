@@ -1434,7 +1434,7 @@ dependencies = [
 
 [[package]]
 name = "dogr-app"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "async-channel",
  "csv",
