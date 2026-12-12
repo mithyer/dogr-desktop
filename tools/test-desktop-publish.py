@@ -677,6 +677,10 @@ class PublishTests(unittest.TestCase):
         self.assertIn("needs: [prepare, build]", text)
         self.assertIn("if: ${{ inputs.publish }}", text)
         self.assertLess(text.index("Verify every downloaded package"), text.index("DOGR_PUBLISH_TOKEN"))
+        # A lone artifact is placed in its target folder after the download and before the checks read it.
+        self.assertLess(text.index("Download all selected private package artifacts"),
+                        text.index("tools/place-lone-artifact.sh"))
+        self.assertLess(text.index("tools/place-lone-artifact.sh"), text.index("Verify every downloaded package"))
         self.assertIn("inputs.repository == github.repository && github.token", text)
         self.assertIn("--portable-verify", text)
         self.assertIn("x86_64-unknown-linux-gnu", text)
@@ -868,6 +872,57 @@ class PublishTests(unittest.TestCase):
               mock.patch.object(publish, "publish_feeds") as feeds):
             self.assertEqual(publish.main(), 1)
         feeds.assert_not_called()
+
+
+class PlaceLoneArtifactTests(unittest.TestCase):
+    """tools/place-lone-artifact.sh gives one downloaded artifact the same layout as several."""
+
+    SCRIPT = Path(__file__).with_name("place-lone-artifact.sh")
+
+    def run_script(self, folder: Path, targets: str) -> subprocess.CompletedProcess:
+        """Run the script on a folder with the target list, returning the finished process."""
+        return subprocess.run(["sh", str(self.SCRIPT), str(folder), targets], capture_output=True, text=True)
+
+    # TEST:tools/place-lone-artifact.sh
+    def test_a_lone_artifact_moves_into_its_target_folder(self):
+        """The three files of one downloaded artifact end up in `<folder>/<target>/`, hidden files included."""
+        with tempfile.TemporaryDirectory(prefix="dogr-place-test-") as temp:
+            folder = Path(temp)
+            names = ("Dogr-1.0.0-windows-x86_64.zip", "SHA256SUMS", "release-notes.md", ".hidden")
+            for name in names:
+                (folder / name).write_bytes(name.encode())
+            result = self.run_script(folder, "windows-x86_64")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual({p.name for p in folder.iterdir()}, {"windows-x86_64"})
+            self.assertEqual({p.name for p in (folder / "windows-x86_64").iterdir()}, set(names))
+            self.assertEqual((folder / "windows-x86_64" / "SHA256SUMS").read_bytes(), b"SHA256SUMS")
+
+    # TEST:tools/place-lone-artifact.sh
+    def test_several_targets_and_an_existing_target_folder_are_left_alone(self):
+        """Several targets already have one folder each, and a second run changes nothing."""
+        with tempfile.TemporaryDirectory(prefix="dogr-place-test-") as temp:
+            folder = Path(temp)
+            for target in ("macos-arm64", "windows-x86_64"):
+                (folder / target).mkdir()
+                (folder / target / "SHA256SUMS").write_bytes(b"x")
+            self.assertEqual(self.run_script(folder, "macos-arm64,windows-x86_64").returncode, 0)
+            self.assertEqual(self.run_script(folder, "windows-x86_64").returncode, 0)
+            self.assertEqual({p.name for p in folder.iterdir()}, {"macos-arm64", "windows-x86_64"})
+            self.assertTrue((folder / "windows-x86_64" / "SHA256SUMS").is_file())
+
+    # TEST:tools/place-lone-artifact.sh
+    def test_wrong_calls_fail_without_moving_anything(self):
+        """An empty folder, a missing folder and a target name that is a path all fail."""
+        with tempfile.TemporaryDirectory(prefix="dogr-place-test-") as temp:
+            folder = Path(temp)
+            self.assertEqual(self.run_script(folder, "windows-x86_64").returncode, 1)
+            self.assertEqual(list(folder.iterdir()), [])
+            self.assertEqual(self.run_script(folder / "missing", "windows-x86_64").returncode, 1)
+            (folder / "SHA256SUMS").write_bytes(b"x")
+            for bad in ("", "..", "../escape", "a/b", ".hidden", "with space"):
+                with self.subTest(target=bad):
+                    self.assertEqual(self.run_script(folder, bad).returncode, 1)
+            self.assertEqual({p.name for p in folder.iterdir()}, {"SHA256SUMS"})
 
 
 if __name__ == "__main__":

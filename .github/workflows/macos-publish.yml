@@ -344,6 +344,12 @@ jobs:
         with:
           path: ${{ runner.temp }}/dogr-packages
 
+      # The download action unpacks a lone artifact straight into the folder, but the publisher reads one folder per
+      # target (a run of one platform failed here on 2026-12-12). This makes the one-artifact layout the same.
+      - name: Put a lone artifact in its target folder
+        shell: bash
+        run: sh tools/place-lone-artifact.sh "$RUNNER_TEMP/dogr-packages" "$DOGR_NORMALIZED_TARGETS"
+
       # No publication token is available until every downloaded artifact has passed all checks.
       - name: Verify every downloaded package
         shell: bash

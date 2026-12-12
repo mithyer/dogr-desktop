@@ -266,6 +266,18 @@ subset; GitHub cannot make several releases transactional. If a later upload or 
 may already be public and a draft may remain. Check the run log and release page before retrying or cleaning up. If the
 initial dispatch response is lost, inspect Actions before retrying because a run may already have started.
 
+**A run of one platform (fixed 2026-12-12).** `actions/download-artifact` unpacks into the chosen folder itself when
+exactly one artifact exists, and into one sub-folder per artifact when there are several; a pattern does not change
+this. The publisher reads `<folder>/<target>/` whenever a target is named in full, so the first single-platform
+GitHub release (run 48917267981, `windows-x86_64`, version 0.3.2) built and tested fine and then stopped in the publish
+job with "Windows assets are missing or are symlinks". Nothing was published (no Release, no tag, `release-feeds`
+unchanged), because verification comes before the publication token. The workflow now runs
+`tools/place-lone-artifact.sh` after the download, which moves a lone artifact into `<folder>/<target>/` (tests:
+`PlaceLoneArtifactTests` in `tools/test-desktop-publish.py`). The same package from the failed run passes
+`desktop-publish.py verify --portable-verify` after the move and fails with the original message before it. The
+later steps (draft, upload, byte comparison, public edit, feed) use the same folders and are exercised by a
+single-platform run for the first time, so read the run log of the next one.
+
 **Verification status (2026-12-04):** the multi-target command, publication ordering and workflow planning have been
 exercised with isolated tests and the workflow has passed actionlint. The new workflow has not yet been registered or
 run on GitHub; no new public release was made for this change. The older, single-architecture hosted signing test
