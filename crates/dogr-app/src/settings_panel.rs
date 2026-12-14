@@ -10,7 +10,7 @@
 // TEST:settings_panel::tests (this file)
 use crate::app_install::{Install, Problem as InstallProblem, Step as InstallStep};
 use crate::app_update::{Problem as AppProblem, Status as AppUpdate};
-use crate::dgr_tool::{self, LinkState};
+use crate::dgrs_tool::{self, LinkState};
 use crate::i18n::{LANGUAGES, t, tf};
 use crate::notify::{self, Field, Rules};
 use crate::palette::Palette;
@@ -321,44 +321,44 @@ fn restart_needed(state: &PanelState) -> bool {
         || (chosen == SessionKind::Own && state.settings.session_name != state.session_name_in_use)
 }
 
-/// Looks at the person's link to `dgr` ([`dgr_tool::person_state`]); a few file calls, made only when the panel is built
+/// Looks at the person's link to `dgrs` ([`dgrs_tool::person_state`]); a few file calls, made only when the panel is built
 /// or shown again.
-fn look_at_dgr() -> LinkState {
-    match dgr_tool::home_and_exe() {
-        Some((home, exe)) => dgr_tool::person_state(Some(&home), Some(&exe)),
+fn look_at_dgrs() -> LinkState {
+    match dgrs_tool::home_and_exe() {
+        Some((home, exe)) => dgrs_tool::person_state(Some(&home), Some(&exe)),
         None => LinkState::Unavailable,
     }
 }
 
-/// Why the last change of the person's `dgr` link failed, stored so the panel translates every cause instead of showing
+/// Why the last change of the person's `dgrs` link failed, stored so the panel translates every cause instead of showing
 /// a literal sentence.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum DgrFailure {
-    /// Something other than a link to Dogr sits at `~/.local/bin/dgr`.
+    /// Something other than a link to Dogr sits at `~/.local/bin/dgrs`.
     Blocked,
     /// An I/O error with its system kind text.
     Io(String),
 }
 
-/// Turns a link change outcome into a panel failure; `Unavailable` hides the whole section through `look_at_dgr`.
+/// Turns a link change outcome into a panel failure; `Unavailable` hides the whole section through `look_at_dgrs`.
 ///
 /// # Parameters
 /// - `result`: what `install_person_link` or `remove_person_link` returned.
-// TEST:settings_panel::tests[the_dgr_section_follows_the_link_state_and_translates_failures]
-fn dgr_failure_of(result: Result<(), dgr_tool::LinkError>) -> Option<DgrFailure> {
+// TEST:settings_panel::tests[the_dgrs_section_follows_the_link_state_and_translates_failures]
+fn dgrs_failure_of(result: Result<(), dgrs_tool::LinkError>) -> Option<DgrFailure> {
     match result {
-        Ok(()) | Err(dgr_tool::LinkError::Unavailable) => None,
-        Err(dgr_tool::LinkError::Blocked) => Some(DgrFailure::Blocked),
-        Err(dgr_tool::LinkError::Io(error)) => Some(DgrFailure::Io(error.kind().to_string())),
+        Ok(()) | Err(dgrs_tool::LinkError::Unavailable) => None,
+        Err(dgrs_tool::LinkError::Blocked) => Some(DgrFailure::Blocked),
+        Err(dgrs_tool::LinkError::Io(error)) => Some(DgrFailure::Io(error.kind().to_string())),
     }
 }
 
-/// What the settings' `dgr` section shows for the link state and the last failure.
+/// What the settings' `dgrs` section shows for the link state and the last failure.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct DgrPlan {
     /// Translation key for the status line under the hint.
     status_key: &'static str,
-    /// Optional target path shown as the second placeholder after `~/.local/bin/dgr`.
+    /// Optional target path shown as the second placeholder after `~/.local/bin/dgrs`.
     target: Option<String>,
     /// Whether the status line itself is drawn in the failure colour (when a click found it blocked).
     status_blocked: bool,
@@ -370,39 +370,39 @@ struct DgrPlan {
     failure: Option<(&'static str, String)>,
 }
 
-/// Plans what the `dgr` section shows for a link state and optional failure.
+/// Plans what the `dgrs` section shows for a link state and optional failure.
 ///
 /// # Parameters
-/// - `state`: what is at `~/.local/bin/dgr`.
+/// - `state`: what is at `~/.local/bin/dgrs`.
 /// - `failure`: the last failure from clicking a link button, if any.
 ///
 /// # Returns
 /// `None` when links are not offered (`Unavailable`), else the keys and buttons to draw.
-// TEST:settings_panel::tests[the_dgr_section_follows_the_link_state_and_translates_failures]
-fn dgr_plan(state: &LinkState, failure: Option<&DgrFailure>) -> Option<DgrPlan> {
+// TEST:settings_panel::tests[the_dgrs_section_follows_the_link_state_and_translates_failures]
+fn dgrs_plan(state: &LinkState, failure: Option<&DgrFailure>) -> Option<DgrPlan> {
     let (status_key, target, make_key, remove) = match state {
         LinkState::Unavailable => return None,
         LinkState::Missing => (
-            "desktop.settings.dgr.missing",
+            "desktop.settings.dgrs.missing",
             None,
-            Some("desktop.settings.dgr.link"),
+            Some("desktop.settings.dgrs.link"),
             false,
         ),
-        LinkState::Linked => ("desktop.settings.dgr.linked", None, None, true),
+        LinkState::Linked => ("desktop.settings.dgrs.linked", None, None, true),
         LinkState::Other(target) => (
-            "desktop.settings.dgr.other",
+            "desktop.settings.dgrs.other",
             Some(target.display().to_string()),
-            Some("desktop.settings.dgr.relink"),
+            Some("desktop.settings.dgrs.relink"),
             true,
         ),
         LinkState::Dangling(target) => (
-            "desktop.settings.dgr.dangling",
+            "desktop.settings.dgrs.dangling",
             Some(target.display().to_string()),
-            Some("desktop.settings.dgr.relink"),
+            Some("desktop.settings.dgrs.relink"),
             true,
         ),
         // The person's own file or link: said, and left alone (no button).
-        LinkState::Blocked => ("desktop.settings.dgr.blocked", None, None, false),
+        LinkState::Blocked => ("desktop.settings.dgrs.blocked", None, None, false),
     };
     let (status_blocked, failure) = match failure {
         None => (false, None),
@@ -411,11 +411,11 @@ fn dgr_plan(state: &LinkState, failure: Option<&DgrFailure>) -> Option<DgrPlan> 
         Some(DgrFailure::Blocked) => (
             false,
             Some((
-                "desktop.settings.dgr.blocked",
-                dgr_tool::PERSON_LINK_TEXT.to_owned(),
+                "desktop.settings.dgrs.blocked",
+                dgrs_tool::PERSON_LINK_TEXT.to_owned(),
             )),
         ),
-        Some(DgrFailure::Io(why)) => (false, Some(("desktop.settings.dgr.failed", why.clone()))),
+        Some(DgrFailure::Io(why)) => (false, Some(("desktop.settings.dgrs.failed", why.clone()))),
     };
     Some(DgrPlan {
         status_key,
@@ -439,11 +439,11 @@ pub struct SettingsPanel {
     languages: Entity<SelectState<gpui_kit::component::select::SearchableVec<Choice>>>,
     /// The field for the name of the session of the person's own core (empty means `default`).
     session_name: Entity<InputState>,
-    /// What is at the person's link to the `dgr` command ([`dgr_tool`]), looked at when the panel opens, whenever it is
+    /// What is at the person's link to the `dgrs` command ([`dgrs_tool`]), looked at when the panel opens, whenever it is
     /// shown again and after each change of the link.
-    dgr: LinkState,
+    dgrs: LinkState,
     /// Why the last change of the link failed, kept until the next try or until the link state changes.
-    dgr_failure: Option<DgrFailure>,
+    dgrs_failure: Option<DgrFailure>,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPanel {}
@@ -526,28 +526,28 @@ impl SettingsPanel {
             themes,
             languages,
             session_name,
-            dgr: look_at_dgr(),
-            dgr_failure: None,
+            dgrs: look_at_dgrs(),
+            dgrs_failure: None,
         }
     }
 
-    /// Makes the person's link to `dgr` point at this app, or removes it, and looks at it again.
+    /// Makes the person's link to `dgrs` point at this app, or removes it, and looks at it again.
     ///
     /// The link is the person's own file, so nothing is written unless the button was pressed, and a file that is not a link
-    /// to a Dogr is never touched ([`dgr_tool::install_person_link`]).
+    /// to a Dogr is never touched ([`dgrs_tool::install_person_link`]).
     ///
     /// # Parameters
     /// - `make`: `true` to make or repoint the link, `false` to remove it.
     /// - `cx`: the panel's context.
-    // TEST:dgr_tool::tests[a_link_is_made_replaced_and_removed_but_a_file_is_never_touched]
-    fn change_dgr_link(&mut self, make: bool, cx: &mut Context<Self>) {
-        let result = match dgr_tool::home_and_exe() {
-            Some((home, exe)) if make => dgr_tool::install_person_link(&home, &exe),
-            Some((home, exe)) => dgr_tool::remove_person_link(&home, &exe),
-            None => Err(dgr_tool::LinkError::Unavailable),
+    // TEST:dgrs_tool::tests[a_link_is_made_replaced_and_removed_but_a_file_is_never_touched]
+    fn change_dgrs_link(&mut self, make: bool, cx: &mut Context<Self>) {
+        let result = match dgrs_tool::home_and_exe() {
+            Some((home, exe)) if make => dgrs_tool::install_person_link(&home, &exe),
+            Some((home, exe)) => dgrs_tool::remove_person_link(&home, &exe),
+            None => Err(dgrs_tool::LinkError::Unavailable),
         };
-        self.dgr_failure = dgr_failure_of(result);
-        self.dgr = look_at_dgr();
+        self.dgrs_failure = dgrs_failure_of(result);
+        self.dgrs = look_at_dgrs();
         cx.notify();
     }
 
@@ -625,10 +625,10 @@ impl SettingsPanel {
         }
         self.state = state;
         // Someone may have made or removed the link in a terminal meanwhile; clear a stale failure if the state changed.
-        let latest = look_at_dgr();
-        if latest != self.dgr {
-            self.dgr = latest;
-            self.dgr_failure = None;
+        let latest = look_at_dgrs();
+        if latest != self.dgrs {
+            self.dgrs = latest;
+            self.dgrs_failure = None;
         }
         cx.notify();
     }
@@ -658,17 +658,17 @@ impl SettingsPanel {
         }
     }
 
-    /// The rows about the `dgr` command under the library's version: what it is, what is at the person's link and the
+    /// The rows about the `dgrs` command under the library's version: what it is, what is at the person's link and the
     /// buttons that make, repoint or remove it. Nothing where links are not made (not a Unix system).
     ///
     /// # Parameters
     /// - `cx`: the panel's context (the buttons listen to it).
-    // TEST:settings_panel::tests[the_dgr_section_follows_the_link_state_and_translates_failures]
-    fn dgr_rows(&self, cx: &mut Context<Self>) -> Vec<Div> {
-        let Some(plan) = dgr_plan(&self.dgr, self.dgr_failure.as_ref()) else {
+    // TEST:settings_panel::tests[the_dgrs_section_follows_the_link_state_and_translates_failures]
+    fn dgrs_rows(&self, cx: &mut Context<Self>) -> Vec<Div> {
+        let Some(plan) = dgrs_plan(&self.dgrs, self.dgrs_failure.as_ref()) else {
             return Vec::new();
         };
-        let here = dgr_tool::PERSON_LINK_TEXT;
+        let here = dgrs_tool::PERSON_LINK_TEXT;
         let status_text = match &plan.target {
             Some(target) => tf(plan.status_key, &[&here, target]),
             None => tf(plan.status_key, &[&here]),
@@ -681,24 +681,24 @@ impl SettingsPanel {
             h_flex()
                 .gap_2()
                 .children(plan.make_key.map(|label| {
-                    Button::new("dgr-link")
+                    Button::new("dgrs-link")
                         .outline()
                         .small()
                         .label(t(label))
-                        .on_click(cx.listener(|this, _, _, cx| this.change_dgr_link(true, cx)))
+                        .on_click(cx.listener(|this, _, _, cx| this.change_dgrs_link(true, cx)))
                 }))
                 .children(plan.remove.then(|| {
-                    Button::new("dgr-unlink")
+                    Button::new("dgrs-unlink")
                         .outline()
                         .small()
-                        .label(t("desktop.settings.dgr.unlink"))
-                        .on_click(cx.listener(|this, _, _, cx| this.change_dgr_link(false, cx)))
+                        .label(t("desktop.settings.dgrs.unlink"))
+                        .on_click(cx.listener(|this, _, _, cx| this.change_dgrs_link(false, cx)))
                 }))
         });
         let failure = plan
             .failure
             .map(|(key, arg)| self.hint(tf(key, &[&arg])).text_color(self.palette.blocked));
-        let mut rows = vec![self.hint(t("desktop.settings.dgr.hint")), status];
+        let mut rows = vec![self.hint(t("desktop.settings.dgrs.hint")), status];
         rows.extend(buttons);
         rows.extend(failure);
         rows
@@ -1229,7 +1229,7 @@ impl Render for SettingsPanel {
                     t("desktop.settings.core.current"),
                     shown_version(&crate::about::current_library_line()),
                 ))
-                .children(self.dgr_rows(cx));
+                .children(self.dgrs_rows(cx));
             let core = v_flex()
                 .gap_1()
                 .child(self.heading(t("desktop.settings.core.title")))
@@ -1430,11 +1430,11 @@ impl Render for SettingsPanel {
 mod tests {
     use super::{
         AppProblem, AppUpdate, DgrFailure, ENDONYMS, Install, InstallProblem, InstallStep,
-        PanelState, core_note, dgr_failure_of, dgr_plan, install_note, language_choices, position,
-        restart_needed, shown_session_name, shown_version, update_note,
+        PanelState, core_note, dgrs_failure_of, dgrs_plan, install_note, language_choices,
+        position, restart_needed, shown_session_name, shown_version, update_note,
     };
     use crate::app_update::{Asset, Offer};
-    use crate::dgr_tool::{LinkError, LinkState};
+    use crate::dgrs_tool::{LinkError, LinkState};
     use crate::i18n::LANGUAGES;
     use crate::session::{CoreUpdate, CoreVersions, Upgrade};
     use crate::settings::{DEFAULT_SESSION, SYSTEM_LANGUAGE, SessionKind, Settings};
@@ -1624,38 +1624,38 @@ mod tests {
     }
 
     #[test]
-    fn the_dgr_section_follows_the_link_state_and_translates_failures() {
+    fn the_dgrs_section_follows_the_link_state_and_translates_failures() {
         use std::path::PathBuf;
-        assert_eq!(dgr_plan(&LinkState::Unavailable, None), None);
+        assert_eq!(dgrs_plan(&LinkState::Unavailable, None), None);
 
-        let missing = dgr_plan(&LinkState::Missing, None).unwrap();
-        assert_eq!(missing.status_key, "desktop.settings.dgr.missing");
-        assert_eq!(missing.make_key, Some("desktop.settings.dgr.link"));
+        let missing = dgrs_plan(&LinkState::Missing, None).unwrap();
+        assert_eq!(missing.status_key, "desktop.settings.dgrs.missing");
+        assert_eq!(missing.make_key, Some("desktop.settings.dgrs.link"));
         assert!(!missing.remove);
         assert!(!missing.status_blocked);
 
-        let linked = dgr_plan(&LinkState::Linked, None).unwrap();
-        assert_eq!(linked.status_key, "desktop.settings.dgr.linked");
+        let linked = dgrs_plan(&LinkState::Linked, None).unwrap();
+        assert_eq!(linked.status_key, "desktop.settings.dgrs.linked");
         assert_eq!(linked.make_key, None);
         assert!(linked.remove);
 
         let old = PathBuf::from("/old/Dogr.app/Contents/MacOS/dogr-app");
-        let other = dgr_plan(&LinkState::Other(old.clone()), None).unwrap();
-        assert_eq!(other.status_key, "desktop.settings.dgr.other");
+        let other = dgrs_plan(&LinkState::Other(old.clone()), None).unwrap();
+        assert_eq!(other.status_key, "desktop.settings.dgrs.other");
         assert_eq!(
             other.target.as_deref(),
             Some("/old/Dogr.app/Contents/MacOS/dogr-app")
         );
-        assert_eq!(other.make_key, Some("desktop.settings.dgr.relink"));
+        assert_eq!(other.make_key, Some("desktop.settings.dgrs.relink"));
         assert!(other.remove);
 
-        let dangling = dgr_plan(&LinkState::Dangling(old), None).unwrap();
-        assert_eq!(dangling.status_key, "desktop.settings.dgr.dangling");
-        assert_eq!(dangling.make_key, Some("desktop.settings.dgr.relink"));
+        let dangling = dgrs_plan(&LinkState::Dangling(old), None).unwrap();
+        assert_eq!(dangling.status_key, "desktop.settings.dgrs.dangling");
+        assert_eq!(dangling.make_key, Some("desktop.settings.dgrs.relink"));
         assert!(dangling.remove);
 
-        let blocked = dgr_plan(&LinkState::Blocked, None).unwrap();
-        assert_eq!(blocked.status_key, "desktop.settings.dgr.blocked");
+        let blocked = dgrs_plan(&LinkState::Blocked, None).unwrap();
+        assert_eq!(blocked.status_key, "desktop.settings.dgrs.blocked");
         assert_eq!(blocked.make_key, None);
         assert!(!blocked.remove);
         assert!(!blocked.status_blocked);
@@ -1663,26 +1663,26 @@ mod tests {
 
         // A blocked failure highlights the translated status line instead of showing a hardcoded English reason.
         assert_eq!(
-            dgr_failure_of(Err(LinkError::Blocked)),
+            dgrs_failure_of(Err(LinkError::Blocked)),
             Some(DgrFailure::Blocked)
         );
         let blocked_after_click =
-            dgr_plan(&LinkState::Blocked, Some(&DgrFailure::Blocked)).unwrap();
+            dgrs_plan(&LinkState::Blocked, Some(&DgrFailure::Blocked)).unwrap();
         assert!(blocked_after_click.status_blocked);
         assert_eq!(blocked_after_click.failure, None);
 
         // An I/O error passes its system error kind into the translated failure sentence.
         let io_err = LinkError::Io(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
-        let failure = dgr_failure_of(Err(io_err)).unwrap();
-        let failed = dgr_plan(&LinkState::Missing, Some(&failure)).unwrap();
+        let failure = dgrs_failure_of(Err(io_err)).unwrap();
+        let failed = dgrs_plan(&LinkState::Missing, Some(&failure)).unwrap();
         assert!(!failed.status_blocked);
         assert!(matches!(
             failed.failure,
-            Some(("desktop.settings.dgr.failed", _))
+            Some(("desktop.settings.dgrs.failed", _))
         ));
 
         // Unavailable never leaves a misleading blocked error behind.
-        assert_eq!(dgr_failure_of(Err(LinkError::Unavailable)), None);
-        assert_eq!(dgr_failure_of(Ok(())), None);
+        assert_eq!(dgrs_failure_of(Err(LinkError::Unavailable)), None);
+        assert_eq!(dgrs_failure_of(Ok(())), None);
     }
 }

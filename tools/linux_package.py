@@ -61,7 +61,11 @@ install -m 0644 "$here/dev.dogr.desktop.desktop" "$apps_dir/dev.dogr.desktop.des
 install -m 0644 "$here/LICENSE" "$lib_dir/LICENSE"
 install -m 0644 "$here/Third-Party-Notices.html" "$lib_dir/Third-Party-Notices.html"
 ln -sf "$lib_dir/dogr-app" "$bin_dir/dogr-app"
-ln -sf "$lib_dir/dogr-app" "$bin_dir/dgr"
+ln -sf "$lib_dir/dogr-app" "$bin_dir/dgrs"
+# Dogr 0.3.x named the command-line tool `dgr`; the old link of ours goes, a file or a link to another program stays.
+if [ -L "$bin_dir/dgr" ] && [ "$(readlink "$bin_dir/dgr")" = "$lib_dir/dogr-app" ]; then
+    rm -f "$bin_dir/dgr"
+fi
 
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$apps_dir" >/dev/null 2>&1 || true
@@ -69,7 +73,7 @@ fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f -t "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor" >/dev/null 2>&1 || true
 fi
-echo "Installed Dogr to $bin_dir/dogr-app (and $bin_dir/dgr)"
+echo "Installed Dogr to $bin_dir/dogr-app (and $bin_dir/dgrs)"
 """
 
 
@@ -174,7 +178,7 @@ def release_notes(target: str, version: str, commit: str) -> bytes:
     return (f"# Dogr {version} for Linux {label}\n\n"
             f"Source commit: `{commit}`.\n\n"
             f"Portable unsigned archive. Extract `{archive}` and run `./dogr/dogr-app`, "
-            "or run `./dogr/install.sh` to install `dogr-app`, `dgr` and the desktop entry under `~/.local`.\n"
+            "or run `./dogr/install.sh` to install `dogr-app`, `dgrs` and the desktop entry under `~/.local`.\n"
             "Automatic in-app updates are not included. See `Third-Party-Notices.html` for credits.\n").encode("utf-8")
 
 

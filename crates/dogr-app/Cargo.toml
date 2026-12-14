@@ -22,7 +22,7 @@ sys-locale.workspace = true
 # Carries an attachment's stream from its reader thread into the window's async tasks (pump.rs).
 async-channel.workspace = true
 
-# The `dgr` command line, carried by this program (dgr_tool.rs). Windows has no `dgr` link and a window program there cannot
+# The `dgrs` command line, carried by this program (dgrs_tool.rs). Windows has no `dgrs` link and a window program there cannot
 # print to a console, so it is left out.
 [target.'cfg(unix)'.dependencies]
 dogr-shell-cli.workspace = true

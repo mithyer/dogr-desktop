@@ -13,7 +13,7 @@ pub mod choice;
 pub mod commands;
 pub mod community;
 pub mod core_toast;
-pub mod dgr_tool;
+pub mod dgrs_tool;
 pub mod find;
 pub mod folder;
 pub mod goto;

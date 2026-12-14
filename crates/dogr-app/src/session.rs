@@ -376,13 +376,13 @@ pub fn terminal_env() -> BTreeMap<String, String> {
 /// - `argv`: the program and its arguments; empty means the machine's own shell.
 /// - `cwd`: the working directory there.
 /// - `labels`: the labels to put on the terminal (the space and the tab it belongs to).
-/// - `path`: the `PATH` for a terminal on this computer ([`crate::dgr_tool::path_for_local_terminals`]), so that `dgr` is
+/// - `path`: the `PATH` for a terminal on this computer ([`crate::dgrs_tool::path_for_local_terminals`]), so that `dgrs` is
 ///   found there; `None` for every other machine (this computer's folders mean nothing there) and where the tool cannot be
 ///   offered. It is the whole value: the core replaces its own `PATH` with it, and keeps every other variable.
 ///
 /// # Returns
 /// The options for `Terminals::run`.
-// TEST:session::tests[a_new_terminal_is_started_kept_and_sized_like_before, a_backend_that_applies_nothing_gets_only_what_was_asked, a_local_terminal_gets_the_path_with_the_dgr_folder]
+// TEST:session::tests[a_new_terminal_is_started_kept_and_sized_like_before, a_backend_that_applies_nothing_gets_only_what_was_asked, a_local_terminal_gets_the_path_with_the_dgrs_folder]
 pub fn start_options(
     support: StartSupport,
     target: ScopedMachineId,
@@ -536,7 +536,7 @@ mod tests {
     }
 
     #[test]
-    fn a_local_terminal_gets_the_path_with_the_dgr_folder() {
+    fn a_local_terminal_gets_the_path_with_the_dgrs_folder() {
         let target = ScopedMachineId::new(ConnectionId::new("core"), MachineId::new("studio"));
         let path = Some("/c/bin:/usr/bin".to_owned());
         let with = |support, path: Option<String>| {

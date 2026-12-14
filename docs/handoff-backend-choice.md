@@ -16,7 +16,7 @@ The owner wants two things (design section 1 of the library):
 
 1. In Dogr Desktop, when a person creates a machine, they can choose the **base**: herdr-core (what the app uses today) or
    Rex. The UI above the choice is the same for both.
-2. The library's command-line tool, `dgr`, measures the supported bases against each other. **Goal 2 is done** (M4, see
+2. The library's command-line tool, `dgrs`, measures the supported bases against each other. **Goal 2 is done** (M4, see
    section 2). Goal 1 is M5 and is the work of this handoff.
 
 M5 gate (library design, section 14): *one machine of each backend works in the same UI.* M5 also needs the client to read
@@ -26,7 +26,7 @@ the `Restore` item that Rex sends before live output.
 
 | Area | State |
 |---|---|
-| Library `dogr-shell` (public repository `mithyer/dogr-shell`) | M1 to M4 done: model, herdr-core adapter and services, Rex adapter (control, world watch, attachments with snapshot restore item, input, resize, size ownership), Rex over SSH (system `ssh`, one forward of the server socket), the `dgr` tool with `info`, `world`, `watch`, `bench run`, `bench compare`. Tests, clippy and fmt pass. |
+| Library `dogr-shell` (public repository `mithyer/dogr-shell`) | M1 to M4 done: model, herdr-core adapter and services, Rex adapter (control, world watch, attachments with snapshot restore item, input, resize, size ownership), Rex over SSH (system `ssh`, one forward of the server socket), the `dgrs` tool with `info`, `world`, `watch`, `bench run`, `bench compare`. Tests, clippy and fmt pass. |
 | First benchmark numbers | `dogr-shell/docs/design.md` section 12.4 (local socket, release build, Apple M3, one run each). Both backends are about 1 ms to first byte on an empty terminal; with history they do different work (Rex's snapshot grows with scrollback and cannot be limited). |
 | Desktop side of M5 | **Not started.** The window knows only herdr-core. No Rex code, no `Restore` handling, no backend choice. |
 | Snapshot restore spike (M3 gate, desktop test tree) | **Not done.** The restore was proved by a C program against real captures (`dogr-shell/docs/rex-live-research.md` section 3), not by a Rust test in this repository. |
@@ -118,7 +118,7 @@ Ask with one `ask_user_question` call (the owner's rule: every option with its r
 1. Owner decisions A to D. Merge and move the pointer (section 2). Run the library's checks and this repository's
    (`cargo fmt --check`, `cargo clippy --workspace --all-targets`, `cargo test --workspace`).
 2. If A is 1: add the trait to the library with tests, switch `cli/src/live.rs` to it, keep the benchmark's records
-   unchanged (run `dgr bench run echo-latency --backend rex` before and after; the schema must not change).
+   unchanged (run `dgrs bench run echo-latency --backend rex` before and after; the schema must not change).
 3. Offline restore spike in `dogr-term` (synthetic snapshot built by a fixture helper; no Rex bytes in the repository, library Q6).
    Cases: alternate screen, Unicode, scrollback, a non-ground parser continuation, a kitty image, a bounded decode, a
    refused damaged input.

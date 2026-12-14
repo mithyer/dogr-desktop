@@ -19,7 +19,7 @@ use crate::agent_dots::{self, DotPlan, Level, MAX_ROWS};
 use crate::attached_io::{self, AttachedIo, Opened};
 use crate::backend;
 use crate::choice::ChoiceMemory;
-use crate::dgr_tool;
+use crate::dgrs_tool;
 use crate::i18n::{t, tf};
 use crate::icons::{ROW_SIDE, branch_icon, fork_icon, pencil_icon, program_icon, swap_icon};
 use crate::identity;
@@ -1306,9 +1306,9 @@ impl DogrApp {
             done(self, Err(t("desktop.rex.notConnected").to_string()), cx);
             return;
         };
-        // `dgr` is found in terminals of this computer only: another machine has no such folder.
+        // `dgrs` is found in terminals of this computer only: another machine has no such folder.
         let path = (!launch_is_remote(&self.model.world, &launch.machine))
-            .then(dgr_tool::path_for_local_terminals)
+            .then(dgrs_tool::path_for_local_terminals)
             .flatten();
         // What the backend applies is asked of the handle, never read from the backend's name.
         let options = session::start_options(

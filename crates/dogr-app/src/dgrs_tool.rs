@@ -1,25 +1,29 @@
-//! The `dgr` command-line tool carried by this app (docs/design.md, "The `dgr` command ships inside the app").
+//! The `dgrs` command-line tool carried by this app (docs/design.md, "The `dgrs` command ships inside the app").
 //!
-//! `dgr` is the command line of the `dogr-shell` library. It is not a second program in the app: the app's own executable
-//! carries it, and answers as `dgr` when it is started under that name (the library's `command::is_program_name`, design
-//! D55 of the library). A symbolic link named `dgr` to the app's executable is therefore the tool, which is why the
+//! `dgrs` is the command line of the `dogr-shell` library. It is not a second program in the app: the app's own executable
+//! carries it, and answers as `dgrs` when it is started under that name (the library's `command::is_program_name`, design
+//! D55 of the library). A symbolic link named `dgrs` to the app's executable is therefore the tool, which is why the
 //! signature and the notarization of the app stay as they are.
 //!
 //! Two kinds of link exist, and they never touch a file the person owns without being asked:
-//! - the **terminal folder**, `<settings folder>/bin/dgr`, ensured by the app itself when a terminal starts on this
+//! - the **terminal folder**, `<settings folder>/bin/dgrs`, ensured by the app itself when a terminal starts on this
 //!   computer; its folder is put in front of `PATH` for those terminals only, so a program or an agent that runs in Dogr
-//!   finds `dgr` without any setup;
-//! - the **person's link**, `~/.local/bin/dgr`, made only when the person presses the button of the settings page, so
+//!   finds `dgrs` without any setup;
+//! - the **person's link**, `~/.local/bin/dgrs`, made only when the person presses the button of the settings page, so
 //!   that terminals outside Dogr can use the tool too.
 //!
 //! Everything here is plain data and plain file calls (no window), so it is tested on its own.
-// TEST:dgr_tool::tests (this file)
+// TEST:dgrs_tool::tests (this file)
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 
 /// The name of the link, and of the tool.
-pub const LINK_NAME: &str = "dgr";
+pub const LINK_NAME: &str = "dgrs";
+
+/// The name the tool had in Dogr 0.3.0 to 0.3.3 (`dgr`). The app no longer answers to it, so a link of ours that still
+/// has this name would open a second window of the app instead of running the tool; [`remove_old_link`] takes it away.
+const OLD_LINK_NAME: &str = "dgr";
 
 /// The file name of the app's own executable; a link to a file of this name counts as a link to a Dogr.
 const PROGRAM_NAME: &str = "dogr-app";
@@ -95,8 +99,8 @@ fn is_dogr_program(path: &Path) -> bool {
 ///
 /// # Returns
 /// The state the settings page shows. A link counts as ours only when it points at a program named like ours: a link
-/// to some other file, even a program called `dgr`, belongs to the person and is left alone.
-// TEST:dgr_tool::tests[the_state_follows_what_is_at_the_place]
+/// to some other file, even a program called `dgrs`, belongs to the person and is left alone.
+// TEST:dgrs_tool::tests[the_state_follows_what_is_at_the_place]
 pub fn classify(found: &Found, exe: &Path) -> LinkState {
     match found {
         Found::Nothing => LinkState::Missing,
@@ -135,7 +139,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 ///
 /// # Returns
 /// What is there; an unreadable place counts as something else, so it is never written over.
-// TEST:dgr_tool::tests[a_link_is_made_replaced_and_removed_but_a_file_is_never_touched]
+// TEST:dgrs_tool::tests[a_link_is_made_replaced_and_removed_but_a_file_is_never_touched]
 pub fn inspect(link: &Path) -> Found {
     let Ok(meta) = std::fs::symlink_metadata(link) else {
         // Nothing there; a place that cannot be read for another reason is reported as in the way.
@@ -160,19 +164,19 @@ pub fn inspect(link: &Path) -> Found {
     Found::Link { target, exists }
 }
 
-/// The person's link: `~/.local/bin/dgr`, the folder where `hc` and `rex` are installed too.
+/// The person's link: `~/.local/bin/dgrs`, the folder where `hc` and `rex` are installed too.
 ///
 /// # Parameters
 /// - `home`: the person's home folder.
 ///
 /// # Returns
-/// The path `~/.local/bin/dgr` under `home`.
+/// The path `~/.local/bin/dgrs` under `home`.
 pub fn person_link(home: &Path) -> PathBuf {
     home.join(".local").join("bin").join(LINK_NAME)
 }
 
 /// The person's link as the settings page names it (the same on every computer, so the home folder stays out of it).
-pub const PERSON_LINK_TEXT: &str = "~/.local/bin/dgr";
+pub const PERSON_LINK_TEXT: &str = "~/.local/bin/dgrs";
 
 /// The person's home folder and this program, which the settings page needs to look at the link or to change it.
 ///
@@ -197,7 +201,7 @@ pub fn home_and_exe() -> Option<(PathBuf, PathBuf)> {
 ///
 /// # Returns
 /// The state; [`LinkState::Unavailable`] where links cannot be made or there is no home folder.
-// TEST:dgr_tool::tests[a_link_is_made_replaced_and_removed_but_a_file_is_never_touched]
+// TEST:dgrs_tool::tests[a_link_is_made_replaced_and_removed_but_a_file_is_never_touched]
 pub fn person_state(home: Option<&Path>, exe: Option<&Path>) -> LinkState {
     match (cfg!(unix), home, exe) {
         (true, Some(home), Some(exe)) => classify(&inspect(&person_link(home)), exe),
@@ -207,7 +211,7 @@ pub fn person_state(home: Option<&Path>, exe: Option<&Path>) -> LinkState {
 
 /// Makes a symbolic link, replacing a link that is there.
 ///
-/// The new link is made beside the old one and moved over it, so a program that is just looking for `dgr` finds the old
+/// The new link is made beside the old one and moved over it, so a program that is just looking for `dgrs` finds the old
 /// link or the new one, never a gap.
 ///
 /// # Parameters
@@ -246,17 +250,24 @@ fn put_link(_target: &Path, _link: &Path) -> io::Result<()> {
 /// # Returns
 /// `Ok` when the link points at this program afterwards. [`LinkError::Blocked`] when something that is not a link to a
 /// Dogr is there: it is never replaced.
-// TEST:dgr_tool::tests[a_link_is_made_replaced_and_removed_but_a_file_is_never_touched]
+// TEST:dgrs_tool::tests[a_link_is_made_replaced_and_removed_but_a_file_is_never_touched]
 pub fn install_person_link(home: &Path, exe: &Path) -> Result<(), LinkError> {
     let link = person_link(home);
-    match classify(&inspect(&link), exe) {
+    let result = match classify(&inspect(&link), exe) {
         LinkState::Linked => Ok(()),
         LinkState::Missing | LinkState::Other(_) | LinkState::Dangling(_) => {
             put_link(exe, &link).map_err(LinkError::Io)
         }
         LinkState::Blocked => Err(LinkError::Blocked),
         LinkState::Unavailable => Err(LinkError::Unavailable),
+    };
+    // The link of the old name goes once the new one is in place (best effort: the new link is what the person asked for).
+    if result.is_ok()
+        && let Some(folder) = link.parent()
+    {
+        let _ = remove_old_link(folder, exe);
     }
+    result
 }
 
 /// Removes the person's link when it is a link to a Dogr (this copy or another).
@@ -267,20 +278,49 @@ pub fn install_person_link(home: &Path, exe: &Path) -> Result<(), LinkError> {
 ///
 /// # Returns
 /// `Ok` when no link of ours is left. [`LinkError::Blocked`] when something else is there.
-// TEST:dgr_tool::tests[a_link_is_made_replaced_and_removed_but_a_file_is_never_touched]
+// TEST:dgrs_tool::tests[a_link_is_made_replaced_and_removed_but_a_file_is_never_touched]
 pub fn remove_person_link(home: &Path, exe: &Path) -> Result<(), LinkError> {
     let link = person_link(home);
-    match classify(&inspect(&link), exe) {
+    let result = match classify(&inspect(&link), exe) {
         LinkState::Missing => Ok(()),
         LinkState::Linked | LinkState::Other(_) | LinkState::Dangling(_) => {
             std::fs::remove_file(&link).map_err(LinkError::Io)
         }
         LinkState::Blocked => Err(LinkError::Blocked),
         LinkState::Unavailable => Err(LinkError::Unavailable),
+    };
+    // "No link of ours is left" includes the link the tool had under its old name.
+    if result.is_ok()
+        && let Some(folder) = link.parent()
+    {
+        let _ = remove_old_link(folder, exe);
+    }
+    result
+}
+
+/// Takes away a link named like the tool's old name (`dgr`) when it is a link to a Dogr program.
+///
+/// A link to any copy of Dogr counts (this one, another that is still there, or one that is gone); a file, or a link to
+/// some other program (a `dgr` the person built), is left alone, the same rule as for the new link.
+///
+/// # Parameters
+/// - `folder`: the folder that holds the link (the terminal folder, or `~/.local/bin`).
+/// - `exe`: this program.
+///
+/// # Returns
+/// `Ok` when no link of ours with the old name is left; the error of the file call when removing it failed.
+// TEST:dgrs_tool::tests[the_old_dgr_link_of_ours_is_taken_away_and_nothing_else]
+pub fn remove_old_link(folder: &Path, exe: &Path) -> io::Result<()> {
+    let old = folder.join(OLD_LINK_NAME);
+    match classify(&inspect(&old), exe) {
+        LinkState::Linked | LinkState::Other(_) | LinkState::Dangling(_) => {
+            std::fs::remove_file(&old)
+        }
+        _ => Ok(()),
     }
 }
 
-/// Makes the terminal folder's link: `<settings folder>/bin/dgr` pointing at this program.
+/// Makes the terminal folder's link: `<settings folder>/bin/dgrs` pointing at this program.
 ///
 /// It is made again whenever it points elsewhere, so a copy of Dogr that moved, or a build run from another folder, is
 /// the one the terminals it starts find.
@@ -291,7 +331,7 @@ pub fn remove_person_link(home: &Path, exe: &Path) -> Result<(), LinkError> {
 ///
 /// # Returns
 /// The folder to put in front of `PATH`.
-// TEST:dgr_tool::tests[the_terminal_folder_holds_a_link_to_this_program]
+// TEST:dgrs_tool::tests[the_terminal_folder_holds_a_link_to_this_program]
 pub fn prepare_terminal_folder(config_dir: &Path, exe: &Path) -> io::Result<PathBuf> {
     let folder = config_dir.join("bin");
     let link = folder.join(LINK_NAME);
@@ -299,6 +339,9 @@ pub fn prepare_terminal_folder(config_dir: &Path, exe: &Path) -> io::Result<Path
     if !right {
         put_link(exe, &link)?;
     }
+    // A link of the old name (Dogr 0.3.0 to 0.3.3 made one here) would open a second window; a failure to remove it
+    // must not keep a terminal from starting.
+    let _ = remove_old_link(&folder, exe);
     Ok(folder)
 }
 
@@ -313,7 +356,7 @@ pub fn prepare_terminal_folder(config_dir: &Path, exe: &Path) -> io::Result<Path
 ///
 /// # Returns
 /// The new value, or `None` when it cannot be written as text (the terminal then keeps what the core has).
-// TEST:dgr_tool::tests[the_terminal_path_puts_the_folder_first_once]
+// TEST:dgrs_tool::tests[the_terminal_path_puts_the_folder_first_once]
 pub fn terminal_path(folder: &Path, path: Option<&OsStr>) -> Option<String> {
     let rest: Vec<PathBuf> = path
         .filter(|p| !p.is_empty())
@@ -338,7 +381,7 @@ pub fn terminal_path(folder: &Path, path: Option<&OsStr>) -> Option<String> {
 ///
 /// # Returns
 /// The `PATH` with `<config_dir>/bin` first, or `None` when the folder or link could not be made.
-// TEST:dgr_tool::tests[the_terminal_folder_holds_a_link_to_this_program]
+// TEST:dgrs_tool::tests[the_terminal_folder_holds_a_link_to_this_program]
 pub fn path_for_local_terminals_in(
     config_dir: Option<&Path>,
     exe: Option<&Path>,
@@ -356,7 +399,7 @@ pub fn path_for_local_terminals_in(
 ///
 /// # Returns
 /// The new `PATH` value, or `None` when the folder cannot be prepared.
-// TEST:dgr_tool::tests[the_terminal_folder_holds_a_link_to_this_program]
+// TEST:dgrs_tool::tests[the_terminal_folder_holds_a_link_to_this_program]
 pub fn path_for_local_terminals() -> Option<String> {
     let config_dir = dogr_platform::dirs::config_dir()?;
     let exe = std::env::current_exe().ok()?;
@@ -367,10 +410,10 @@ pub fn path_for_local_terminals() -> Option<String> {
     )
 }
 
-/// Whether the current invocation should run the embedded `dgr` CLI instead of opening the desktop window.
+/// Whether the current invocation should run the embedded `dgrs` CLI instead of opening the desktop window.
 ///
-/// On Unix, launching through a symlink named `dgr` triggers CLI mode; additionally, on Linux `std::env::current_exe()`
-/// resolves `/proc/self/exe` past the symlink to `dogr-app`, so `dgr bench run` spawns `<exe> probe ...` with
+/// On Unix, launching through a symlink named `dgrs` triggers CLI mode; additionally, on Linux `std::env::current_exe()`
+/// resolves `/proc/self/exe` past the symlink to `dogr-app`, so `dgrs bench run` spawns `<exe> probe ...` with
 /// `argv[0] == "dogr-app"`. Accepting the internal `probe` subcommand keeps benchmarking working without needing
 /// `--probe-path`.
 ///
@@ -380,29 +423,29 @@ pub fn path_for_local_terminals() -> Option<String> {
 ///
 /// # Returns
 /// `true` when the CLI should handle the process.
-// TEST:dgr_tool::tests[started_as_dgr_or_probe_runs_the_cli]
+// TEST:dgrs_tool::tests[started_as_dgrs_or_probe_runs_the_cli]
 #[cfg(unix)]
 pub fn should_run_cli(argv0: &OsStr, first_arg: Option<&OsStr>) -> bool {
     dogr_shell_cli::command::is_program_name(argv0) || first_arg == Some(OsStr::new("probe"))
 }
 
-/// Runs the command line when this process was started as `dgr` or as a benchmark `probe`; call it first thing in
+/// Runs the command line when this process was started as `dgrs` or as a benchmark `probe`; call it first thing in
 /// `main`, before the app does anything of its own (it starts no thread, opens no window and reads no setting).
 ///
 /// # Returns
 /// The exit status when the CLI ran; `None` for an ordinary start of the app.
-// TEST:dgr_tool::tests[started_as_dgr_or_probe_runs_the_cli]
+// TEST:dgrs_tool::tests[started_as_dgrs_or_probe_runs_the_cli]
 #[cfg(unix)]
-pub fn run_if_started_as_dgr() -> Option<u8> {
+pub fn run_if_started_as_dgrs() -> Option<u8> {
     let mut args = std::env::args_os();
     let argv0 = args.next()?;
     let first_arg = args.next();
     should_run_cli(&argv0, first_arg.as_deref()).then(dogr_shell_cli::command::run)
 }
 
-/// Windows has no `dgr` link: the app is a window program there and cannot print to a console.
+/// Windows has no `dgrs` link: the app is a window program there and cannot print to a console.
 #[cfg(not(unix))]
-pub fn run_if_started_as_dgr() -> Option<u8> {
+pub fn run_if_started_as_dgrs() -> Option<u8> {
     None
 }
 
@@ -423,7 +466,8 @@ mod tests {
         /// # Parameters
         /// - `name`: a name that is different in every test.
         fn new(name: &str) -> Scratch {
-            let path = std::env::temp_dir().join(format!("dogr-dgr-{name}-{}", std::process::id()));
+            let path =
+                std::env::temp_dir().join(format!("dogr-dgrs-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&path);
             std::fs::create_dir_all(&path).unwrap();
             Scratch(path)
@@ -439,10 +483,10 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
-    fn started_as_dgr_or_probe_runs_the_cli() {
-        assert!(should_run_cli(OsStr::new("dgr"), None));
+    fn started_as_dgrs_or_probe_runs_the_cli() {
+        assert!(should_run_cli(OsStr::new("dgrs"), None));
         assert!(should_run_cli(
-            OsStr::new("/home/user/.local/bin/dgr"),
+            OsStr::new("/home/user/.local/bin/dgrs"),
             Some(OsStr::new("version"))
         ));
         assert!(should_run_cli(
@@ -491,13 +535,13 @@ mod tests {
             classify(&link("/old/Dogr.app/Contents/MacOS/dogr-app", false), exe),
             LinkState::Dangling(PathBuf::from("/old/Dogr.app/Contents/MacOS/dogr-app"))
         );
-        // A link to a program of the person's own (a `dgr` built from the library) is theirs, and in the way.
+        // A link to a program of the person's own (a `dgrs` built from the library) is theirs, and in the way.
         assert_eq!(
-            classify(&link("/Users/a/src/target/release/dgr", true), exe),
+            classify(&link("/Users/a/src/target/release/dgrs", true), exe),
             LinkState::Blocked
         );
         assert_eq!(
-            classify(&link("/Users/a/src/target/release/dgr", false), exe),
+            classify(&link("/Users/a/src/target/release/dgrs", false), exe),
             LinkState::Blocked
         );
     }
@@ -586,6 +630,81 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names, [OsString::from(LINK_NAME)]);
+    }
+
+    /// Makes a link named like the old tool (`dgr`) in `folder` that points at `target`.
+    #[cfg(unix)]
+    fn old_link(folder: &Path, target: &Path) -> PathBuf {
+        std::fs::create_dir_all(folder).unwrap();
+        let link = folder.join(OLD_LINK_NAME);
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        link
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_old_dgr_link_of_ours_is_taken_away_and_nothing_else() {
+        let scratch = Scratch::new("old");
+        let exe = program(&scratch.0, "new/Dogr.app/Contents/MacOS");
+        let other = program(&scratch.0, "old/Dogr.app/Contents/MacOS");
+        let folder = scratch.0.join("bin");
+
+        // A link to this program, to another copy, and to a copy that is gone: all three are ours and go.
+        let link = old_link(&folder, &exe);
+        remove_old_link(&folder, &exe).unwrap();
+        assert!(std::fs::symlink_metadata(&link).is_err());
+        old_link(&folder, &other);
+        remove_old_link(&folder, &exe).unwrap();
+        assert!(std::fs::symlink_metadata(&link).is_err());
+        let gone = scratch.0.join("gone/Dogr.app/Contents/MacOS/dogr-app");
+        old_link(&folder, &gone);
+        remove_old_link(&folder, &exe).unwrap();
+        assert!(std::fs::symlink_metadata(&link).is_err());
+        // Nothing there is fine too.
+        remove_old_link(&folder, &exe).unwrap();
+
+        // A `dgr` the person built (a link to some other program) and a plain file are left as they are.
+        let own = scratch.0.join("src/target/release/dgr");
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::fs::write(&own, b"x").unwrap();
+        old_link(&folder, &own);
+        remove_old_link(&folder, &exe).unwrap();
+        assert_eq!(std::fs::read_link(&link).unwrap(), own);
+        std::fs::remove_file(&link).unwrap();
+        std::fs::write(&link, b"#!/bin/sh\n").unwrap();
+        remove_old_link(&folder, &exe).unwrap();
+        assert_eq!(std::fs::read(&link).unwrap(), b"#!/bin/sh\n");
+        std::fs::remove_file(&link).unwrap();
+
+        // The terminal folder: starting a terminal makes the new link and takes the old one away.
+        let config = scratch.0.join("config");
+        let terminal_folder = config.join("bin");
+        let stale = old_link(&terminal_folder, &other);
+        prepare_terminal_folder(&config, &exe).unwrap();
+        assert_eq!(
+            std::fs::read_link(terminal_folder.join(LINK_NAME)).unwrap(),
+            exe
+        );
+        assert!(std::fs::symlink_metadata(&stale).is_err());
+
+        // The person's link: pressing the button, either way, takes the old one away too.
+        let home = scratch.0.join("home");
+        let bin = person_link(&home).parent().unwrap().to_path_buf();
+        let stale = old_link(&bin, &other);
+        install_person_link(&home, &exe).unwrap();
+        assert!(std::fs::symlink_metadata(&stale).is_err());
+        let stale = old_link(&bin, &other);
+        remove_person_link(&home, &exe).unwrap();
+        assert!(std::fs::symlink_metadata(&stale).is_err());
+        assert_eq!(person_state(Some(&home), Some(&exe)), LinkState::Missing);
+        // A blocked new name keeps the old link too: the person's own file there is a reason to change nothing.
+        let stale = old_link(&bin, &other);
+        std::fs::write(person_link(&home), b"#!/bin/sh\n").unwrap();
+        assert!(matches!(
+            install_person_link(&home, &exe),
+            Err(LinkError::Blocked)
+        ));
+        assert!(std::fs::symlink_metadata(&stale).is_ok());
     }
 
     #[test]

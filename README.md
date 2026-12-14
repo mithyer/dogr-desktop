@@ -21,14 +21,14 @@ Dogr Desktop is the desktop sibling of the Dogr iOS app. It is a native [GPUI](h
 | Pictures | Pictures a program draws show in the terminal, with a large preview on a click. A small picture appears beside the `read <image>` line of a coding agent that has read an image, and a larger one when you point at the line. Paste files, folders and screenshots with Cmd+V. |
 | Stays alive | Closing the window does not stop your terminals. The backend keeps them running, and Dogr comes back to the pane you used last. |
 | Look | Herdr theme files (light or dark), a scalable interface, 12 languages. |
-| `dgr` in every terminal | The `dgr` command line of `dogr-shell` is on the `PATH` of every terminal Dogr opens on this computer, so a script or an agent can start, read and drive terminals of the same backend. |
+| `dgrs` in every terminal | The `dgrs` command line of `dogr-shell` is on the `PATH` of every terminal Dogr opens on this computer, so a script or an agent can start, read and drive terminals of the same backend. |
 | Updates | The Mac app tells you in the window's corner when a newer version is out and installs only a package signed by the developer and checked by Apple. |
 
 ## Built on dogr-shell
 
 Dogr Desktop does not run terminals and does not speak to a backend itself. Everything that touches a backend goes through [**dogr-shell**](https://github.com/mithyer/dogr-shell), a separate Apache-2.0 Rust library that is included here as the `dogr-shell/` submodule.
 
-**dogr-shell is the backend adapter for ADEs.** It gives you one model of machines, workspaces, tabs and panes, and one set of terminal commands, over whichever terminal backend sits underneath. Change the backend and what stands above it stays the same. It depends on no UI toolkit and is not itself an ADE, a user interface or a terminal emulator: it is the layer an ADE stands on. It ships with a command-line tool, `dgr`, which can start, type into, read and wait for terminals on either backend (`--json` for scripts and agents), run the same benchmark scenarios on each backend, and start isolated scratch backends for tests.
+**dogr-shell is the backend adapter for ADEs.** It gives you one model of machines, workspaces, tabs and panes, and one set of terminal commands, over whichever terminal backend sits underneath. Change the backend and what stands above it stays the same. It depends on no UI toolkit and is not itself an ADE, a user interface or a terminal emulator: it is the layer an ADE stands on. It ships with a command-line tool, `dgrs`, which can start, type into, read and wait for terminals on either backend (`--json` for scripts and agents), run the same benchmark scenarios on each backend, and start isolated scratch backends for tests.
 
 | Backend | How Dogr Desktop reaches it | What is different |
 |---|---|---|

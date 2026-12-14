@@ -9,15 +9,15 @@ Written 2026-12-10, for whoever does the work in `dogr-desktop/`. Checked agains
 ## 1. Goal
 
 The window runs on the library's types since M2e, but it still talks to the two backends through two different paths. The
-owner's wish (2026-12-10) is to use the latest `dgr` surface for **all** operations, and to take the "is a newer core
+owner's wish (2026-12-10) is to use the latest `dgrs` surface for **all** operations, and to take the "is a newer core
 available" reminder from the library's tested versions (`dogr_shell::tested`).
 
-"The `dgr` surface" means the library that `dgr` is built on, **not** the `dgr` program. The window never starts `dgr`. (Since 2026-12-11 the app's own program also answers as `dgr` when it is started through a link of that name, so people and agents in a terminal can use it; see `design.md`, "The `dgr` command ships inside the app". That does not change how the window talks to a backend.)
+"The `dgrs` surface" means the library that `dgrs` is built on, **not** the `dgrs` program. The window never starts `dgrs`. (Since 2026-12-11 the app's own program also answers as `dgrs` when it is started through a link of that name, so people and agents in a terminal can use it; see `design.md`, "The `dgrs` command ships inside the app". That does not change how the window talks to a backend.)
 
 | Way to use it | What it is | Verdict |
 |---|---|---|
-| A. Call the library traits (`Live`, `Terminals`) in process | One object per connection, `Arc<dyn Terminals>`; every command of `dgr` is a method of it | **Chosen.** One code path for both backends; `dgr` and the window run the same calls, so a problem seen in the window can be repeated with `dgr` on the same session |
-| B. Start `dgr` for each operation and read its JSON | One process per call | Rejected. A terminal stream at keyboard speed, a long-lived watch and the pool of connections do not fit one process per call; each call would also pay a start-up and a new connection |
+| A. Call the library traits (`Live`, `Terminals`) in process | One object per connection, `Arc<dyn Terminals>`; every command of `dgrs` is a method of it | **Chosen.** One code path for both backends; `dgrs` and the window run the same calls, so a problem seen in the window can be repeated with `dgrs` on the same session |
+| B. Start `dgrs` for each operation and read its JSON | One process per call | Rejected. A terminal stream at keyboard speed, a long-lived watch and the pool of connections do not fit one process per call; each call would also pay a start-up and a new connection |
 
 What stays outside the library on purpose (it is not an operation on a backend):
 
@@ -32,7 +32,7 @@ What stays outside the library on purpose (it is not an operation on a backend):
 | Piece | What the desktop can rely on |
 |---|---|
 | `Live` (`src/live.rs`) | `kind`, `route`, `watch(epoch)`, `start(&StartOptions)`, `attach(&Terminal, Size, &AttachOptions)`, `stop`, `close`. Implemented by `HerdrLive` and `RexLive` |
-| `Terminals: Live` (`src/commands/mod.rs:81`) | `info`, `supports(CommandName)`, `terminal(text)`, `list`, `get`, `run`, `kill`, `rm`, `label`, `keep`, `send`, `keys`, `interrupt`, `read`, `wait`, `layout`, `machines`, `machine_add`, `machine_rm`, `machine_connect`, `machine_rename`, `exec`, `read_file`, `document`, `document_set`, `edit_file`, `write_file`, `put`, and `execute(&Command)` for a whole request. Object safe (`Box<dyn Terminals>` is what `dgr` holds) |
+| `Terminals: Live` (`src/commands/mod.rs:81`) | `info`, `supports(CommandName)`, `terminal(text)`, `list`, `get`, `run`, `kill`, `rm`, `label`, `keep`, `send`, `keys`, `interrupt`, `read`, `wait`, `layout`, `machines`, `machine_add`, `machine_rm`, `machine_connect`, `machine_rename`, `exec`, `read_file`, `document`, `document_set`, `edit_file`, `write_file`, `put`, and `execute(&Command)` for a whole request. Object safe (`Box<dyn Terminals>` is what `dgrs` holds) |
 | `Terminal` | `Terminal::Herdr(PaneId)` or `Terminal::Rex{session, block}`; one address type for both |
 | `StreamItem` (`src/stream.rs:74`) | `Restore` (Rex only, first and at most once), `Output`, `Resize`, `Theme`, `InputFailed`, `Exited`, `Ended`. One item type for both backends |
 | `ErrorKind`, `ActionRequired` | `ErrorKind`: `Closed`, `Timeout`, `Unsupported`, `NotFound`, `Conflict`, `Protocol`, `LimitExceeded`, `OutcomeUnknown`, `Transport`, `Cancelled`. `ActionRequired` (what a person must do about a machine failure; `non_exhaustive`, so keep a catch-all arm): `NameTaken`, `AlreadyAdded`, `BackendMissing`, `Incompatible`, `InvalidInput`, `FileExists`, `LoginNeeded`, `AuthFailed`, `HostKey`, `Unreachable`, `Other(text)` |
