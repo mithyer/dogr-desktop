@@ -151,28 +151,54 @@ otherwise a unique base is generated. Multi-target releases append `-macos-arm64
 The local publication step also needs the narrowly scoped `GH_TOKEN` in its environment. The existing `publish`
 operation accepts the same comma-separated targets and output root, with an explicit tag base.
 
-### Windows x64 previews (2026-12-05)
+### Windows x64 installer, portable ZIP and SignPath signing (updated 2026-12-14)
 
-`tools/desktop-publish.py` is the shared entry point for macOS and Windows. For a private Windows build:
+`tools/desktop-publish.py` is the shared entry point for macOS, Windows and Linux. For a private Windows build:
 
 ```sh
 python3 tools/desktop-publish.py package --github --architecture windows-x86_64
 ```
 
-Use `--architecture macos-arm64,macos-x86_64,windows-x86_64` to request all three in one run. Each target has its
-own artifact. The Windows job runs on `windows-2022`; it does not receive Apple signing credentials. Its unsigned
-portable ZIP contains `Dogr.exe`, `build-info.json` and `Third-Party-Notices.html`. The executable requires the
-Microsoft Visual C++ x64 Redistributable. For a local build, use the same target with `--app path/to/dogr-app.exe`,
-`--output`, `--version` and `--commit`. The executable must already contain the matching release identity.
+Use `--architecture macos-arm64,macos-x86_64,windows-x86_64` (or `--open`, which includes Linux too) to request
+multiple targets in one run. Each target has its own artifact. The Windows job runs on `windows-2022` (which ships
+Inno Setup 6); it does not receive Apple signing credentials. Each Windows package directory contains:
 
-Without `--publish`, no GitHub Release is created; private artifacts expire in seven days. The Windows release is
-always a GitHub pre-release and is never marked latest (the ZIP is unsigned, with no installer or updater), whatever
-`prerelease` says; that setting then decides only about the macOS targets. One run can therefore publish the macOS
-releases as stable and Windows as a preview (decision of 2026-12-05). Windows has no update feed. After its release is
-public, the publisher writes `download/windows-x86_64.json` (schema 1: version, tag, commit, and the ZIP's name, size
-and SHA-256) in the public repository. Only the web site reads it, to send the Windows download button to the newest ZIP;
-the app does not. The version in it must be higher than the one already there, like an update file. To discard a local
-preview, remove its output directory; the packager does not install or run the executable.
+- `Dogr-<version>-<commit12>-windows-x86_64-setup.exe`: per-user Inno Setup 6 installer (`tools/windows-installer.iss`)
+  that installs into `%LOCALAPPDATA%\Programs\Dogr` without administrator elevation, registers Start Menu and optional
+  Desktop shortcuts plus an uninstaller, closes/restarts running `Dogr.exe` on upgrades, and checks the registry for
+  the Microsoft Visual C++ 2015–2022 x64 Redistributable (`14.40+`), downloading `vc_redist.x64.exe` from Microsoft's
+  official HTTPS endpoint (`https://aka.ms/vs/17/release/vc_redist.x64.exe`), verifying its Microsoft Authenticode
+  signature, and running `/install /quiet /norestart` only when missing.
+- `Dogr-<version>-<commit12>-windows-x86_64.zip`: portable ZIP containing `Dogr.exe`, `build-info.json` and
+  `Third-Party-Notices.html`.
+- `SHA256SUMS` and `release-notes.md` covering both files.
+
+For a local Windows build, use the same target with `--app path/to/dogr-app.exe` (and optional `--windows-installer`
+/ `--windows-signed`), `--output`, `--version` and `--commit`. The executable must already contain the matching
+release identity.
+
+**SignPath Foundation open-source code signing:** `.github/workflows/macos-publish.yml` reserves SignPath integration
+using `SignPath/github-action-submit-signing-request@v3`, gated on repository variable `SIGNPATH_PROJECT_SLUG`. When
+`SIGNPATH_PROJECT_SLUG` is empty, the Windows job emits unsigned packages and verifies empty Authenticode tables. When
+`SIGNPATH_PROJECT_SLUG` is configured (together with secret `SIGNPATH_API_TOKEN`, `SIGNPATH_ORGANIZATION_ID`, optional
+`SIGNPATH_SIGNING_POLICY`, and optional `SIGNPATH_EXE_CONFIG` / `SIGNPATH_UNINSTALLER_CONFIG` /
+`SIGNPATH_INSTALLER_CONFIG`), the workflow:
+
+1. Signs `Dogr.exe` with SignPath and checks `Get-AuthenticodeSignature` is `Valid`;
+2. Packages the signed `Dogr.exe` into the portable ZIP and compiles the Inno Setup installer (including optional
+   two-pass uninstaller stub signing via `SignedUninstaller=yes` and `tools/windows-sign-hook.ps1` when
+   `SIGNPATH_UNINSTALLER_CONFIG` is set);
+3. Signs the installer executable with SignPath and verifies `Get-AuthenticodeSignature`;
+4. Runs `desktop-publish.py verify --windows-signed` in both the `build` and `publish` jobs so unsigned Windows
+   binaries are rejected.
+
+Without `--publish`, no GitHub Release is created; private artifacts expire in seven days. Standalone Windows-only
+releases remain marked prerelease and are never marked latest (`release_is_preview`); multi-platform releases that
+include stable macOS targets publish all targets together. Windows still has no in-app updater yet (waiting on
+SignPath certificate enrollment and client verification). After publication, the publisher writes
+`download/windows-x86_64.json` (schema 1: version, tag, commit, `installer`, and `zip`, each with `name`, `size`, and
+`sha256`) to `release-feeds`. Only the website reads it for `/get/windows`. To discard a local build, remove its
+output directory; the packager does not install or run the executable.
 
 For a standalone Windows VM build and release procedure, see the `dogr-desktop-windows-release.md` runbook in a local checkout of the parent wiki repository.
 

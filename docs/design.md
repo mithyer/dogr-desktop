@@ -2271,6 +2271,19 @@ The owner decided to open-source `mithyer/dogr-desktop` under Apache-2.0, consol
 
 **Remaining remote/CI steps outside local commits:** flip `mithyer/dogr-desktop` GitHub repository visibility to public, confirm branch protection and Apple signing/notarization Actions secrets, push commits, run `desktop-publish.py package --open` (dry run) and `--open --publish`, update local `.dogr-local.json` (`repository` / `target_branch`), and update `dogr.dev` download endpoints as needed.
 
+## Windows Inno Setup installer and SignPath readiness (2026-12-14)
+
+The owner chose **SignPath Foundation** (free open-source code signing) and an **Inno Setup** per-user installer (`%LOCALAPPDATA%\Programs\Dogr`, no administrator prompt, downloading the Microsoft Visual C++ x64 Redistributable only when missing) alongside the portable ZIP, and asked to land packaging, SignPath policy declarations and CI hooks first while wiring the Windows in-app updater after SignPath approves the project.
+
+| Area | Change implemented | Local verification state |
+|---|---|---|
+| Open-source signing policy | Added `## Code signing policy` to [`README.md`](../README.md) with the SignPath.io / SignPath Foundation attribution, `windows-2022` GitHub-hosted runner provenance, maintainer roles (`@mithyer`), and link to `https://dogr.dev/privacy/` | Inspected offline (`tools/check-english.py`, `git diff --check`) |
+| Inno Setup installer | Added [`tools/windows-installer.iss`](../tools/windows-installer.iss) (per-user `{localappdata}\Programs\Dogr`, 12 built-in Inno Setup languages matching Dogr, `CloseApplicationsFilter=Dogr.exe` / `RestartApplications=yes`, registry check for VS 2022 x64 runtime `14.40+` with on-demand HTTPS download from `aka.ms`, Microsoft Authenticode verification, silent `/install /quiet /norestart`, and `SignedUninstaller` toggle) plus [`tools/windows-sign-hook.ps1`](../tools/windows-sign-hook.ps1) | Script rules checked by `test-windows-package.py`; **not yet compiled by `ISCC.exe` or executed on Windows** (waits on next `windows-2022` CI run and real Windows verification) |
+| Dual packaging & signing verification | Updated [`tools/windows_package.py`](../tools/windows_package.py) and [`tools/desktop-publish.py`](../tools/desktop-publish.py) to build and verify both `Dogr-<version>-<commit12>-windows-x86_64-setup.exe` and `.zip`, accept `--windows-installer` and `--windows-signed`, and write both `installer` and `zip` entries to `download/windows-x86_64.json` | Verified offline with mocked `compile_installer` and inert PE32/PE32+ fixtures (`test-windows-package.py` 6 tests, `test-desktop-publish.py` 43 tests) |
+| GitHub Actions SignPath hooks | Updated [`.github/workflows/macos-publish.yml`](../.github/workflows/macos-publish.yml) with `actions: read` on `build` and `SIGNPATH_PROJECT_SLUG`-gated SignPath signing steps (`Dogr.exe`, optional `.e32` uninstaller stub, and `-setup.exe`), cleaning `signpath-*` artifacts before `place-lone-artifact.sh` and passing `--windows-signed` when enabled | Workflow assertions verified by `test-desktop-publish.py`; live GitHub Actions execution & SignPath approval pending |
+
+**Not changed yet (waiting on SignPath approval):** `crates/dogr-app/src/app_update.rs` and `app_install.rs` still gate `target_name()` to macOS only until SignPath issues the project's certificate and the Windows installer/updater path is tested on real Windows hardware.
+
 ## blaze investigation (2026-11-27, reading documents plus a trial on this machine; kept as a record, the project has decided not to use it any more)
 
 Conclusion: after switching to the previous release, `blaze check` works, but `blaze build`, `run` and `test` still do not; the newest version (v2) cannot be used at all on this computer.
