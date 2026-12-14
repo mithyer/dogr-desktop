@@ -3,8 +3,9 @@
 //! herdr-core keeps its own list of machines and reaches them itself. A Rex server does not: it never proxies another
 //! server, so the window must remember each Rex server it connects to and connect to it by itself (library question
 //! Q2). This module is that memory's data and rules: what a record holds, which endpoints are accepted, and how a new
-//! record gets its id. It has no window code, and nothing here starts a connection (a Rex server is never started by
-//! this app either: library decision D25). The records are saved in `workspace.json`, format 3 (`crate::store`).
+//! record gets its id. It has no window code, and nothing here starts a connection or a server (the start of a missing
+//! Rex server of this computer is in `crate::rex_probe` and is asked for by `crate::rex_link`). The records are saved in
+//! `workspace.json`, format 3 (`crate::store`).
 //!
 //! A record's `id` is made once, when the server is added, and never changes. The id of the connection (and so the key
 //! of the server's machine, `crate::identity`) is built from it, not from the address, so the person can correct an

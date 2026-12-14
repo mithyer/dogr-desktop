@@ -110,12 +110,21 @@ impl Drop for Attempt {
 /// # Parameters
 /// - `host`: the server's record (a copy is kept by the thread).
 /// - `attempt`: the number of this attempt; a retry uses a higher one. It is also the epoch of the world's watch.
+/// - `revive`: whether a Rex server of this computer that is not running may be started before the attempt gives up.
+///   Only the moments the person can see (the app opening, its window coming back to the front, the person's own
+///   retry) say yes; the timer of the automatic retries says no, so a server the person stopped on purpose is not
+///   started again behind their back. It has no effect on a server of another computer.
 /// - `out`: where the events go; the thread ends when every receiver is gone.
 ///
 /// # Returns
 /// The running attempt. Keep it for as long as the connection is wanted; dropping it ends everything.
 // TEST:rex_link::tests[an_unreachable_socket_is_a_failed_attempt]
-pub fn start(host: RexHost, attempt: u64, out: async_channel::Sender<LinkEvent>) -> Attempt {
+pub fn start(
+    host: RexHost,
+    attempt: u64,
+    revive: bool,
+    out: async_channel::Sender<LinkEvent>,
+) -> Attempt {
     let failure_out = out.clone();
     let failure_host = host.id.clone();
     let stop = Arc::new(AtomicBool::new(false));
@@ -126,7 +135,7 @@ pub fn start(host: RexHost, attempt: u64, out: async_channel::Sender<LinkEvent>)
         .name("dogr-rex-link".to_owned())
         .spawn(move || {
             let id = host.id.clone();
-            match connect(&host, attempt) {
+            match connect(&host, attempt, revive) {
                 Err(error) => {
                     let _ = out.send_blocking(LinkEvent::Failed {
                         host: id,
@@ -229,6 +238,7 @@ fn follow(
 /// # Parameters
 /// - `host`: the server's record.
 /// - `epoch`: the epoch the world's watch carries.
+/// - `revive`: whether a missing Rex server of this computer may be started (see [`start`]).
 ///
 /// # Returns
 /// The open connection, its watch and what the server said about itself.
@@ -238,7 +248,7 @@ fn follow(
 /// included), no Rex server answers there, or the server is of a revision this app does not speak. A server on this
 /// computer on a system without Unix sockets is an `Unsupported` error (see [`open_local`]).
 // TEST:rex_link::tests[an_unreachable_socket_is_a_failed_attempt]
-fn connect(host: &RexHost, epoch: u64) -> Result<Linked, Error> {
+fn connect(host: &RexHost, epoch: u64, revive: bool) -> Result<Linked, Error> {
     use crate::rex_hosts::Endpoint;
     use dogr_shell::rex::{self, RemoteSocket, TunnelOptions};
     use dogr_shell::ssh::SshTarget;
@@ -249,7 +259,14 @@ fn connect(host: &RexHost, epoch: u64) -> Result<Linked, Error> {
     };
     let id = host.connection_id();
     let live = match &host.endpoint {
-        Endpoint::Local { socket } => RexLive::new(open_local(socket, options)?, id),
+        Endpoint::Local { socket } => RexLive::new(
+            // A server of this computer that is not running is started once, then the socket is dialled again.
+            open_or_revive(
+                || open_local(socket, options.clone()),
+                || revive && crate::rex_probe::revive_here(),
+            )?,
+            id,
+        ),
         Endpoint::Ssh { target } => {
             let target = SshTarget::parse(target)?;
             // The user's own `ssh` configuration and keys; the remote socket is found by asking the server's own tool.
@@ -278,6 +295,35 @@ fn connect(host: &RexHost, epoch: u64) -> Result<Linked, Error> {
         watch,
         facts,
     })
+}
+
+/// Opens something, and when that fails tries to bring the server back and opens it once more.
+///
+/// # Parameters
+/// - `open`: opens the connection (called a second time only after a revival).
+/// - `revive`: tries to start the missing server; `true` when one was started now.
+///
+/// # Returns
+/// The opened thing. When nothing was revived the error is the first one; after a revival it is the error of the second
+/// try, because that is the one that is about the server as it is now.
+///
+/// # Errors
+/// The errors of `open`.
+// TEST:rex_link::tests[a_revived_server_is_dialled_again, a_server_that_cannot_be_revived_is_dialled_once]
+fn open_or_revive<T>(
+    mut open: impl FnMut() -> Result<T, Error>,
+    revive: impl FnOnce() -> bool,
+) -> Result<T, Error> {
+    match open() {
+        Ok(opened) => Ok(opened),
+        Err(first) => {
+            if revive() {
+                open()
+            } else {
+                Err(first)
+            }
+        }
+    }
 }
 
 /// Opens the connection to the Rex server on this computer, which listens on a Unix socket.
@@ -341,7 +387,7 @@ mod tests {
             },
             host_id: None,
         };
-        let attempt = start(host, 7, out);
+        let attempt = start(host, 7, false, out);
         let event = events
             .recv_blocking()
             .expect("the thread must tell what happened");
@@ -358,5 +404,53 @@ mod tests {
             _ => panic!("expected a failed attempt"),
         }
         drop(attempt);
+    }
+
+    /// After a revival the connection is opened a second time, and its answer is the one that counts.
+    // TEST:rex_link::tests[a_revived_server_is_dialled_again]
+    #[test]
+    fn a_revived_server_is_dialled_again() {
+        let mut tries = 0;
+        let opened = open_or_revive(
+            || {
+                tries += 1;
+                if tries == 1 {
+                    Err(Error::new(
+                        dogr_shell::ErrorKind::Transport,
+                        "nobody listens",
+                    ))
+                } else {
+                    Ok(tries)
+                }
+            },
+            || true,
+        );
+        assert_eq!(opened.ok(), Some(2));
+    }
+
+    /// Without a revival the connection is dialled once and the first error stays; a connection that opens at the first
+    /// try never asks for a revival.
+    // TEST:rex_link::tests[a_server_that_cannot_be_revived_is_dialled_once]
+    #[test]
+    fn a_server_that_cannot_be_revived_is_dialled_once() {
+        let mut tries = 0;
+        let failed: Result<u32, Error> = open_or_revive(
+            || {
+                tries += 1;
+                Err(Error::new(
+                    dogr_shell::ErrorKind::Transport,
+                    "nobody listens",
+                ))
+            },
+            || false,
+        );
+        assert_eq!(tries, 1);
+        assert_eq!(
+            failed.err().map(|error| error.message),
+            Some("nobody listens".to_owned())
+        );
+        let opened: Result<u32, Error> =
+            open_or_revive(|| Ok(1), || panic!("revived an open connection"));
+        assert_eq!(opened.ok(), Some(1));
     }
 }

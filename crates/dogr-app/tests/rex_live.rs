@@ -152,7 +152,7 @@ fn a_rex_server_is_connected_started_attached_typed_into_and_closed() {
 
     // 1. The connection thread opens the server and reports its first world.
     let (out, events) = async_channel::unbounded();
-    let attempt = rex_link::start(host.clone(), 1, out);
+    let attempt = rex_link::start(host.clone(), 1, false, out);
     let (linked, first): (Linked, World) =
         wait_for(&events, "the connection", |event| match event {
             LinkEvent::Linked {
@@ -341,7 +341,7 @@ fn rex_layout_edits_go_through_the_window_calls() {
         host_id: None,
     };
     let (out, events) = async_channel::unbounded();
-    let attempt = rex_link::start(host.clone(), 1, out);
+    let attempt = rex_link::start(host.clone(), 1, false, out);
     let (linked, first): (Linked, World) =
         wait_for(&events, "the connection", |event| match event {
             LinkEvent::Linked {

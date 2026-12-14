@@ -6,8 +6,10 @@
 //! D51). The answer is a plain [`RexProbe`] that the page says in its own words: fill the socket in, say that the
 //! server is not running, or say that Rex is not installed.
 //!
-//! Dogr never starts a Rex server by itself (D25). The one exception is [`start_here`], which the page's "Start the
-//! server" and "Install and start" buttons call after the person pressed them (library decision D53).
+//! A look never starts a Rex server (D25). Dogr starts one in two places only (library decision D53): [`start_here`],
+//! which the page's "Start the server" and "Install and start" buttons call after the person pressed them, and
+//! [`revive`], which a connection to the Rex server of this computer calls when the server is not running (owner's
+//! decision of 2026-12-14: when the app opens, when its window comes back to the front, and when the person retries).
 //!
 //! The library looks for the program in `PATH` and in `~/.local/bin`. This module adds the copy that Rex's macOS app
 //! carries inside itself, because a person who installed only the app has no `rex` in `PATH`. That path is taken from
@@ -180,11 +182,140 @@ pub fn start_here() -> RexProbe {
     RexProbe::Failed
 }
 
+/// Starts a Rex server when, and only when, the look says that none is running.
+///
+/// # Parameters
+/// - `program`: the `rex` program, or `None` when there is none on this computer.
+/// - `ask`: asks that program where its server listens (the library's `local_socket`; a closure so a test needs no
+///   program).
+/// - `start`: starts the server (the library's `start_server`; a closure for the same reason).
+///
+/// # Returns
+/// `true` only when a server was missing and the start succeeded, so that opening the connection again is worth a try.
+/// `false` when there is no program, when a server already answers (whatever went wrong with the connection is not
+/// cured by a start), when the look failed for another reason, and when the start failed.
+// TEST:rex_probe::tests[a_missing_server_is_started, a_running_server_is_left_alone, no_program_starts_nothing, a_failed_look_starts_nothing, a_failed_start_is_not_a_revival]
+pub fn revive(
+    program: Option<&Path>,
+    ask: impl FnOnce(&Path) -> Result<PathBuf, Error>,
+    start: impl FnOnce(&Path) -> Result<PathBuf, Error>,
+) -> bool {
+    let Some(program) = program else {
+        return false;
+    };
+    match ask(program) {
+        // `NotFound` is the library's word for "`rex server status` says no server is running".
+        Err(error) if error.kind == ErrorKind::NotFound => start(program).is_ok(),
+        _ => false,
+    }
+}
+
+/// Starts the Rex server of this computer when it is not running (see [`revive`]). Runs the `rex` program, so it
+/// blocks: call it off the window's thread. The look comes first and starts nothing, and `rex server start` leaves a
+/// running server as it is, so a call that finds a server is harmless.
+///
+/// # Returns
+/// `true` when a server was missing and is running now.
+// TEST:rex_probe::tests (the parts: `revive`; the look and the start are tested in the library, `rex_local`)
+#[cfg(unix)]
+pub fn revive_here() -> bool {
+    revive(
+        locate_program().as_deref(),
+        |program| dogr_shell::rex::local::local_socket(program, ASK_TIMEOUT, None),
+        |program| dogr_shell::rex::local::start_server(program, START_TIMEOUT, None),
+    )
+}
+
+/// The system cannot start a local Rex server (see [`SUPPORTED`]).
+///
+/// # Returns
+/// Always `false`.
+#[cfg(not(unix))]
+pub fn revive_here() -> bool {
+    false
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{RexProbe, answer, app_programs};
+    use super::{RexProbe, answer, app_programs, revive};
     use dogr_shell::{Error, ErrorKind};
     use std::path::{Path, PathBuf};
+
+    /// A socket path for the closures of the `revive` tests.
+    fn socket() -> PathBuf {
+        PathBuf::from("/Users/x/Library/Application Support/rex/server.sock")
+    }
+
+    /// A missing server is started, with the same program the look used.
+    // TEST:rex_probe::tests[a_missing_server_is_started]
+    #[test]
+    fn a_missing_server_is_started() {
+        let revived = revive(
+            Some(Path::new("/bin/rex")),
+            |_| Err(Error::new(ErrorKind::NotFound, "no Rex server is running")),
+            |program| {
+                assert_eq!(program, Path::new("/bin/rex"));
+                Ok(socket())
+            },
+        );
+        assert!(revived);
+    }
+
+    /// A server that answers is never started again: the connection failed for another reason.
+    // TEST:rex_probe::tests[a_running_server_is_left_alone]
+    #[test]
+    fn a_running_server_is_left_alone() {
+        let revived = revive(
+            Some(Path::new("/bin/rex")),
+            |_| Ok(socket()),
+            |_| panic!("started a server that was running"),
+        );
+        assert!(!revived);
+    }
+
+    /// Without a program nothing is asked and nothing is started.
+    // TEST:rex_probe::tests[no_program_starts_nothing]
+    #[test]
+    fn no_program_starts_nothing() {
+        let revived = revive(
+            None,
+            |_| panic!("asked without a program"),
+            |_| panic!("started without a program"),
+        );
+        assert!(!revived);
+    }
+
+    /// A look that failed for any reason but "not running" starts nothing: the state of the server is not known.
+    // TEST:rex_probe::tests[a_failed_look_starts_nothing]
+    #[test]
+    fn a_failed_look_starts_nothing() {
+        for kind in [
+            ErrorKind::Timeout,
+            ErrorKind::Transport,
+            ErrorKind::Protocol,
+            ErrorKind::Unsupported,
+            ErrorKind::Cancelled,
+        ] {
+            let revived = revive(
+                Some(Path::new("/bin/rex")),
+                |_| Err(Error::new(kind, "x")),
+                |_| panic!("started after a look that failed: {kind:?}"),
+            );
+            assert!(!revived, "{kind:?}");
+        }
+    }
+
+    /// A start that fails is no revival, so the caller keeps the first error of the connection.
+    // TEST:rex_probe::tests[a_failed_start_is_not_a_revival]
+    #[test]
+    fn a_failed_start_is_not_a_revival() {
+        let revived = revive(
+            Some(Path::new("/bin/rex")),
+            |_| Err(Error::new(ErrorKind::NotFound, "no Rex server is running")),
+            |_| Err(Error::new(ErrorKind::Transport, "start failed")),
+        );
+        assert!(!revived);
+    }
 
     #[test]
     fn no_program_is_not_installed() {

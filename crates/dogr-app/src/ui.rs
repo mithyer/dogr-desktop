@@ -412,6 +412,8 @@ pub struct DogrApp {
     clock: std::time::Instant,
     /// Keeps the once-a-second look of the notifications alive.
     _notify_timer: Option<Task<()>>,
+    /// Keeps the watch on the window coming to the front alive (see `watch_foreground` in `ui/rex_area.rs`).
+    _foreground: Option<Subscription>,
     /// The timer that redraws the window while a working status dot is on show (see `start_blink_timer`).
     _blink_timer: Option<Task<()>>,
     /// The timer that draws the window every 30 s so that the times of the pane rows move on (see `start_age_timer`).
@@ -733,6 +735,7 @@ impl DogrApp {
             window_active: false,
             clock: std::time::Instant::now(),
             _notify_timer: None,
+            _foreground: None,
             _blink_timer: None,
             _age_timer: None,
             app_update: crate::app_update::target_name().map(|_| crate::app_update::Status::Idle),

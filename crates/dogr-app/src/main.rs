@@ -127,29 +127,36 @@ fn main() {
             })
             .detach();
             let session = session.clone();
-            gpui_kit::open_window(ui::window_options(window_size, cx), cx, move |_, cx| {
-                cx.new(|cx| {
-                    let backend = match session.borrow().as_ref() {
-                        Some(scratch) => session::start_scratch(scratch),
-                        None => session::start_user(&session_name),
-                    };
-                    DogrApp::new(
-                        backend,
-                        Startup {
-                            settings,
-                            config_dir,
-                            settings_broken,
-                            store,
-                            store_broken,
-                            catalog,
-                            tokens,
-                            session_in_use: kind,
-                            session_name_in_use: session_name,
-                        },
-                        cx,
-                    )
-                })
-            })
+            gpui_kit::open_window(
+                ui::window_options(window_size, cx),
+                cx,
+                move |window, cx| {
+                    let app = cx.new(|cx| {
+                        let backend = match session.borrow().as_ref() {
+                            Some(scratch) => session::start_scratch(scratch),
+                            None => session::start_user(&session_name),
+                        };
+                        DogrApp::new(
+                            backend,
+                            Startup {
+                                settings,
+                                config_dir,
+                                settings_broken,
+                                store,
+                                store_broken,
+                                catalog,
+                                tokens,
+                                session_in_use: kind,
+                                session_name_in_use: session_name,
+                            },
+                            cx,
+                        )
+                    });
+                    // The window coming back to the front looks at the connections that were lost meanwhile.
+                    app.update(cx, |app, cx| app.watch_foreground(window, cx));
+                    app
+                },
+            )
             .expect("window");
         });
 }

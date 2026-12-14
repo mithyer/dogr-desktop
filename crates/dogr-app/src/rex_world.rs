@@ -92,11 +92,48 @@ pub fn merged(core: &World, servers: &[(&RexHost, &Slot)]) -> World {
     world
 }
 
+/// How long a new connection attempt is left alone before the window coming back to the front may replace it, so that
+/// switching to the window and away again quickly does not start one attempt after another.
+pub const FOREGROUND_GAP: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether the window coming back to the front should open a server's connection again at once, instead of waiting for
+/// the timer of the automatic retries.
+///
+/// # Parameters
+/// - `slot`: what is known about the server now.
+/// - `since_attempt`: how long ago the newest attempt started.
+///
+/// # Returns
+/// `true` for a server that could not be reached or was lost, once its newest attempt is older than [`FOREGROUND_GAP`].
+/// An attempt that is still running, an open connection and a server that answers with another identity are left as
+/// they are (the last one needs the person to look at it).
+// TEST:rex_world::tests[coming_back_retries_only_a_failed_server_after_a_gap]
+pub fn retry_on_return(slot: &Slot, since_attempt: std::time::Duration) -> bool {
+    matches!(slot, Slot::Failed(_)) && since_attempt >= FOREGROUND_GAP
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::rex_hosts::Endpoint;
     use crate::testing as t;
+    use std::time::Duration;
+
+    /// Only a failed or lost server is opened again when the window returns, and not twice in quick succession.
+    // TEST:rex_world::tests[coming_back_retries_only_a_failed_server_after_a_gap]
+    #[test]
+    fn coming_back_retries_only_a_failed_server_after_a_gap() {
+        let long = FOREGROUND_GAP + Duration::from_secs(1);
+        let failed = Slot::Failed("nobody listens".to_owned());
+        assert!(retry_on_return(&failed, long));
+        assert!(retry_on_return(&failed, FOREGROUND_GAP));
+        // A look that came right after the last attempt waits for it.
+        assert!(!retry_on_return(&failed, Duration::from_secs(1)));
+        // Nothing else is touched: an attempt that runs, an open connection, a server that is not the one that was kept.
+        assert!(!retry_on_return(&Slot::Connecting, long));
+        assert!(!retry_on_return(&Slot::Live(t::world(vec![])), long));
+        assert!(!retry_on_return(&Slot::Other("another".to_owned()), long));
+    }
 
     /// A server record.
     ///

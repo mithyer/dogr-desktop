@@ -7,7 +7,10 @@
 //! ([`HostLink`]), and lays the servers' machines over the core's world ([`DogrApp::with_rex`]).
 //!
 //! A server that cannot be reached still has its card (with the reason), is tried again every [`RETRY_AFTER`], and
-//! never changes the core's machines. A server that answers with another identity than the record kept is not used at
+//! never changes the core's machines. A Rex server of this computer that is not running is started (owner's decision of
+//! 2026-12-14) at the moments the person can see: when the app opens, when its window comes back to the front, and
+//! when they press the card's retry. The timer's retries never start one, so a server stopped on purpose stays stopped
+//! while the window is open in the background. A server that answers with another identity than the record kept is not used at
 //! all and is not retried: someone has to look at it.
 use super::*;
 use crate::rex_hosts::{self, RexHost, Seen};
@@ -31,6 +34,8 @@ pub(super) struct HostLink {
     linked: Option<Linked>,
     /// The timer of the next try after a failure.
     retry: Option<Task<()>>,
+    /// When the newest attempt started (the window coming back to the front leaves a fresh attempt alone).
+    started: std::time::Instant,
 }
 
 /// Every server's link and the channel their threads report on.
@@ -85,7 +90,8 @@ impl DogrApp {
             .map(|host| host.id.clone())
             .collect();
         for id in ids {
-            self.connect_rex_host(&id, cx);
+            // The app is opening: a Rex server of this computer that is not running is started now.
+            self.connect_rex_host(&id, true, cx);
         }
         // No connection may be left behind when the window goes: the ones that run `ssh` would keep its process.
         cx.on_app_quit(|this, _| {
@@ -99,8 +105,10 @@ impl DogrApp {
     ///
     /// # Parameters
     /// - `id`: the record's id.
+    /// - `revive`: whether a Rex server of this computer that is not running may be started (the app opening, the
+    ///   window coming back to the front, the person's own retry); the timer's retries pass `false`.
     /// - `cx`: the view context.
-    pub(super) fn connect_rex_host(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(super) fn connect_rex_host(&mut self, id: &str, revive: bool, cx: &mut Context<Self>) {
         let Some(host) = self.store.rex_hosts().iter().find(|h| h.id == id).cloned() else {
             return;
         };
@@ -109,7 +117,7 @@ impl DogrApp {
         // The terminals attached through the old connection end with it; they are attached again through the new one.
         self.handles.remove(&rex_hosts::connection_of(id));
         self.forget_rex_terminals(id);
-        let running = rex_link::start(host, attempt, self.rex.sender.clone());
+        let running = rex_link::start(host, attempt, revive, self.rex.sender.clone());
         // Replacing the link drops the old attempt and the old timer: its connection closes and its events go stale.
         self.rex.links.insert(
             id.to_owned(),
@@ -119,9 +127,45 @@ impl DogrApp {
                 running: Some(running),
                 linked: None,
                 retry: None,
+                started: std::time::Instant::now(),
             },
         );
         self.rex_changed(cx);
+    }
+
+    /// Starts watching the window: every time it comes to the front the connections that were lost are looked at
+    /// ([`DogrApp::rex_foreground`]). Call it once, when the window is made.
+    ///
+    /// # Parameters
+    /// - `window`: the window to watch.
+    /// - `cx`: the view context.
+    pub fn watch_foreground(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self._foreground = Some(cx.observe_window_activation(window, |app, window, cx| {
+            // The same callback runs when the window goes to the back; only the way to the front matters here.
+            if window.is_window_active() {
+                app.rex_foreground(cx);
+            }
+        }));
+    }
+
+    /// The window came back to the front: every server that is lost or could not be reached is opened again now (and a
+    /// Rex server of this computer that is not running is started), instead of the person waiting for the timer. A
+    /// server whose connection is open is left alone: its follow-up already knows when the line breaks.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    // TEST:rex_world::tests[coming_back_retries_only_a_failed_server_after_a_gap]; the wiring is checked against a scratch Rex server
+    pub(super) fn rex_foreground(&mut self, cx: &mut Context<Self>) {
+        let due: Vec<String> = self
+            .rex
+            .links
+            .iter()
+            .filter(|(_, link)| rex_world::retry_on_return(&link.slot, link.started.elapsed()))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in due {
+            self.connect_rex_host(&id, true, cx);
+        }
     }
 
     /// Takes one report of a connection thread.
@@ -207,7 +251,8 @@ impl DogrApp {
                     .get(&wait_id)
                     .is_some_and(|link| link.attempt == attempt);
                 if current {
-                    app.connect_rex_host(&wait_id, cx);
+                    // The timer never starts a server: one that was stopped on purpose stays stopped.
+                    app.connect_rex_host(&wait_id, false, cx);
                 }
             });
         });
@@ -304,7 +349,8 @@ impl DogrApp {
         let Some(host) = rex_hosts::host_of(machine).map(str::to_owned) else {
             return false;
         };
-        self.connect_rex_host(&host, cx);
+        // The person pressed retry: they want it connected, so a missing local server is started.
+        self.connect_rex_host(&host, true, cx);
         true
     }
 
@@ -321,7 +367,7 @@ impl DogrApp {
             return;
         }
         self.flush_store();
-        self.connect_rex_host(&id, cx);
+        self.connect_rex_host(&id, true, cx);
     }
 
     /// Removes a Rex server from the list: its record, its connection and everything the window kept for its machine.

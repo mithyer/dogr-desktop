@@ -10,8 +10,9 @@
 //! its socket is filled in; when it is not, or Rex is not installed at all, the panel says so and offers what helps:
 //! "Start the server" for an installed Rex whose server is off, and for a missing Rex "Install and start" (on macOS:
 //! only the small `rex` program is downloaded, [`crate::rex_install`]) and the page that tells how to install it.
-//! Dogr starts a Rex server only after one of those two buttons was pressed (library decisions D25 and D53). The
-//! look, the install and the start run programs, so they run off the window's thread.
+//! The panel itself starts a Rex server only after one of those two buttons was pressed (library decisions D25 and
+//! D53); a server that is already in the list is also started by the window when it is not running (see
+//! [`crate::rex_probe::revive`]). The look, the install and the start run programs, so they run off the window's thread.
 //!
 //! A server on this computer needs a Unix socket, so a system without them (Windows) cannot keep one: there the choice
 //! "This computer" stays in the panel but only says that it is not available, and nothing can be added with it. A Rex
