@@ -1,13 +1,13 @@
 {
   "schema": 1,
   "target": "linux-x86_64",
-  "version": "0.3.1",
-  "tag": "v0.3.1",
-  "commit": "617a5fbf7a82f9524ae41dfc545bf39fc91fa6ff",
-  "published": "2026-12-11T14:15:37Z",
+  "version": "0.3.3",
+  "tag": "v0.3.3",
+  "commit": "8dfb1e7a5b6cb9d60eb9609b154d9902481793df",
+  "published": "2026-12-14T07:13:16Z",
   "tar_gz": {
-    "name": "Dogr-0.3.1-617a5fbf7a82-linux-x86_64.tar.gz",
-    "size": 26667685,
-    "sha256": "d1cc3eb558c9a91cf0e8fbac78c72c274c557e8d4d31a719dc28baf2dd79a8de"
+    "name": "Dogr-0.3.3-8dfb1e7a5b6c-linux-x86_64.tar.gz",
+    "size": 26693561,
+    "sha256": "a21b6d44655c2c8cfd9713f59a385556999eadbb1421cbab6a80073cf1e843c0"
   }
 }
