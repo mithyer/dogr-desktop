@@ -1,13 +1,13 @@
 {
   "schema": 1,
   "target": "windows-x86_64",
-  "version": "0.3.3",
-  "tag": "v0.3.3",
-  "commit": "8dfb1e7a5b6cb9d60eb9609b154d9902481793df",
-  "published": "2026-12-14T07:13:15Z",
+  "version": "0.3.4",
+  "tag": "v0.3.4",
+  "commit": "87647a2a7c372d42651f4b2ca8f806b7e68500b3",
+  "published": "2026-12-14T08:47:28Z",
   "zip": {
-    "name": "Dogr-0.3.3-8dfb1e7a5b6c-windows-x86_64.zip",
-    "size": 15962714,
-    "sha256": "2331035a505d1707b4f73cd800735cb908910570ba277127bb85139a1fe58dd1"
+    "name": "Dogr-0.3.4-87647a2a7c37-windows-x86_64.zip",
+    "size": 15991629,
+    "sha256": "3387584f9dfa4914962ef0b7e88a50f26299475e54013578d3a0a9e9420e211f"
   }
 }
