@@ -1,6 +1,9 @@
-# Verify a Windows executable has group icon ID 1, without loading it as code.
-# Executable: path to the release binary; throws on a missing or invalid resource.
-param([Parameter(Mandatory)][string]$Executable)
+# Verify a Windows executable has group icon ID 1 and matching VS_VERSION_INFO, without loading it as code.
+# Executable: path to the release binary; ExpectedVersion: optional version string to match ProductVersion.
+param(
+  [Parameter(Mandatory)][string]$Executable,
+  [string]$ExpectedVersion = ''
+)
 $ErrorActionPreference = 'Stop'
 $exe = (Resolve-Path -LiteralPath $Executable).Path
 # Load the file as data, not code; check the exact group icon GPUI loads from the executable.
@@ -24,4 +27,11 @@ try {
   }
 } finally {
   [void][DogrIconResource]::FreeLibrary($module)
+}
+$info = (Get-Item -LiteralPath $exe).VersionInfo
+if ($info.ProductName -ne 'Dogr') {
+  throw "Unexpected ProductName resource: '$($info.ProductName)'"
+}
+if ($ExpectedVersion -and $info.ProductVersion -ne $ExpectedVersion) {
+  throw "Unexpected ProductVersion resource: '$($info.ProductVersion)' (expected '$ExpectedVersion')"
 }

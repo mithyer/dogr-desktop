@@ -168,12 +168,17 @@ class WindowsPackageTests(unittest.TestCase):
             "VerifyMicrosoftSignature",
             "/install /quiet /norestart",
             "O=Microsoft Corporation",
+            "AddBackslash(CompilerPath)",
+            r"Languages\Unofficial\ChineseSimplified.isl",
         ):
             self.assertIn(expected, script)
         for lang in ("Default.isl", "German.isl", "Spanish.isl", "Korean.isl", "Japanese.isl",
                      "ChineseSimplified.isl", "ChineseTraditional.isl", "Russian.isl", "Italian.isl",
                      "French.isl", "BrazilianPortuguese.isl", "Turkish.isl"):
             self.assertIn(lang, script)
+        build_rs = (package.TOOLS_DIR.parent / "crates/dogr-app/build.rs").read_text(encoding="utf-8")
+        for token in ("1 VERSIONINFO", 'VALUE "ProductName", "Dogr"', 'VALUE "ProductVersion", "{version}"'):
+            self.assertIn(token, build_rs)
 
 
 if __name__ == "__main__":

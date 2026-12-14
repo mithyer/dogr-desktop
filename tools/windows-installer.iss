@@ -60,18 +60,63 @@ SignedUninstaller=no
 #endif
 
 [Languages]
+; Support both `Languages\` (Inno Setup 6.5+) and `Languages\Unofficial\` (older 6.x installs such as GitHub windows-2022).
 Name: "en"; MessagesFile: "compiler:Default.isl"
+#if FileExists(AddBackslash(CompilerPath) + "Languages\German.isl")
 Name: "de"; MessagesFile: "compiler:Languages\German.isl"
+#elif FileExists(AddBackslash(CompilerPath) + "Languages\Unofficial\German.isl")
+Name: "de"; MessagesFile: "compiler:Languages\Unofficial\German.isl"
+#endif
+#if FileExists(AddBackslash(CompilerPath) + "Languages\Spanish.isl")
 Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
+#elif FileExists(AddBackslash(CompilerPath) + "Languages\Unofficial\Spanish.isl")
+Name: "es"; MessagesFile: "compiler:Languages\Unofficial\Spanish.isl"
+#endif
+#if FileExists(AddBackslash(CompilerPath) + "Languages\Korean.isl")
 Name: "ko"; MessagesFile: "compiler:Languages\Korean.isl"
+#elif FileExists(AddBackslash(CompilerPath) + "Languages\Unofficial\Korean.isl")
+Name: "ko"; MessagesFile: "compiler:Languages\Unofficial\Korean.isl"
+#endif
+#if FileExists(AddBackslash(CompilerPath) + "Languages\Japanese.isl")
 Name: "ja"; MessagesFile: "compiler:Languages\Japanese.isl"
+#elif FileExists(AddBackslash(CompilerPath) + "Languages\Unofficial\Japanese.isl")
+Name: "ja"; MessagesFile: "compiler:Languages\Unofficial\Japanese.isl"
+#endif
+#if FileExists(AddBackslash(CompilerPath) + "Languages\ChineseSimplified.isl")
 Name: "zh"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+#elif FileExists(AddBackslash(CompilerPath) + "Languages\Unofficial\ChineseSimplified.isl")
+Name: "zh"; MessagesFile: "compiler:Languages\Unofficial\ChineseSimplified.isl"
+#endif
+#if FileExists(AddBackslash(CompilerPath) + "Languages\ChineseTraditional.isl")
 Name: "zh_tw"; MessagesFile: "compiler:Languages\ChineseTraditional.isl"
+#elif FileExists(AddBackslash(CompilerPath) + "Languages\Unofficial\ChineseTraditional.isl")
+Name: "zh_tw"; MessagesFile: "compiler:Languages\Unofficial\ChineseTraditional.isl"
+#endif
+#if FileExists(AddBackslash(CompilerPath) + "Languages\Russian.isl")
 Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
+#elif FileExists(AddBackslash(CompilerPath) + "Languages\Unofficial\Russian.isl")
+Name: "ru"; MessagesFile: "compiler:Languages\Unofficial\Russian.isl"
+#endif
+#if FileExists(AddBackslash(CompilerPath) + "Languages\Italian.isl")
 Name: "it"; MessagesFile: "compiler:Languages\Italian.isl"
+#elif FileExists(AddBackslash(CompilerPath) + "Languages\Unofficial\Italian.isl")
+Name: "it"; MessagesFile: "compiler:Languages\Unofficial\Italian.isl"
+#endif
+#if FileExists(AddBackslash(CompilerPath) + "Languages\French.isl")
 Name: "fr"; MessagesFile: "compiler:Languages\French.isl"
+#elif FileExists(AddBackslash(CompilerPath) + "Languages\Unofficial\French.isl")
+Name: "fr"; MessagesFile: "compiler:Languages\Unofficial\French.isl"
+#endif
+#if FileExists(AddBackslash(CompilerPath) + "Languages\BrazilianPortuguese.isl")
 Name: "pt"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
+#elif FileExists(AddBackslash(CompilerPath) + "Languages\Unofficial\BrazilianPortuguese.isl")
+Name: "pt"; MessagesFile: "compiler:Languages\Unofficial\BrazilianPortuguese.isl"
+#endif
+#if FileExists(AddBackslash(CompilerPath) + "Languages\Turkish.isl")
 Name: "tr"; MessagesFile: "compiler:Languages\Turkish.isl"
+#elif FileExists(AddBackslash(CompilerPath) + "Languages\Unofficial\Turkish.isl")
+Name: "tr"; MessagesFile: "compiler:Languages\Unofficial\Turkish.isl"
+#endif
 
 [CustomMessages]
 VcDownloadTitle=Installing prerequisites

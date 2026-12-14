@@ -254,7 +254,7 @@ jobs:
           cargo test --locked --workspace --no-fail-fast --target $env:DOGR_TRIPLE
           cargo build --release --locked --target $env:DOGR_TRIPLE -p dogr-app
           $exe = "target/$env:DOGR_TRIPLE/release/dogr-app.exe"
-          ./tools/check-windows-icon.ps1 -Executable $exe
+          ./tools/check-windows-icon.ps1 -Executable $exe -ExpectedVersion $env:DOGR_VERSION
           if ([string]::IsNullOrEmpty($env:SIGNPATH_PROJECT)) {
             python tools/desktop-publish.py package --config "$env:RUNNER_TEMP/dogr-publish.json" `
               --architecture $env:DOGR_TARGET --app $exe --output target/release-packages `

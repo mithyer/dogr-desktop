@@ -95,14 +95,47 @@ fn embed_windows_icon(manifest: &std::path::Path) {
     // A stale executable must not acquire a new commit or version simply by being renamed or zipped.
     let commit = git(manifest, &["rev-parse", "HEAD"]).unwrap_or_default();
     let version = std::env::var("CARGO_PKG_VERSION").expect("package version");
+    let major = std::env::var("CARGO_PKG_VERSION_MAJOR").expect("major version");
+    let minor = std::env::var("CARGO_PKG_VERSION_MINOR").expect("minor version");
+    let patch = std::env::var("CARGO_PKG_VERSION_PATCH").expect("patch version");
     let profile = std::env::var("PROFILE").expect("Cargo profile");
     let stamp = format!("DOGR-BUILD:{version}:{commit}:{profile}\0");
     std::fs::write(out.join("dogr-build.bin"), stamp).expect("write Windows package identity");
-    std::fs::write(
-        out.join("dogr.rc"),
-        "1 ICON \"dogr.ico\"\n2 RCDATA \"dogr-build.bin\"\n",
-    )
-    .expect("write Windows resource script");
+    // Embed VS_VERSION_INFO alongside icon and build stamp so Windows Explorer and SignPath file-metadata policies see matching ProductName and ProductVersion.
+    let rc_script = format!(
+        r#"1 ICON "dogr.ico"
+2 RCDATA "dogr-build.bin"
+1 VERSIONINFO
+FILEVERSION {major},{minor},{patch},0
+PRODUCTVERSION {major},{minor},{patch},0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "Dogr"
+            VALUE "FileDescription", "Dogr Desktop"
+            VALUE "FileVersion", "{version}"
+            VALUE "InternalName", "Dogr.exe"
+            VALUE "LegalCopyright", "Copyright (c) Dogr contributors (Apache-2.0)"
+            VALUE "OriginalFilename", "Dogr.exe"
+            VALUE "ProductName", "Dogr"
+            VALUE "ProductVersion", "{version}"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
+"#
+    );
+    std::fs::write(out.join("dogr.rc"), rc_script).expect("write Windows resource script");
     let status = Command::new(rc)
         .current_dir(&out)
         .args(["/nologo", "/fo", "dogr.res", "dogr.rc"])
