@@ -472,7 +472,8 @@ def _verify_macos_portable(archive: Path, expected_credits: bytes, version: str,
 # Verify packages and metadata before creating any public draft.
 # TEST:tools/test-desktop-publish.py[PublishTests.test_publication_checks_assets_before_network,PublishTests.test_portable_macos_verification_checks_plist_and_macho]
 def verify_assets(config: dict, output: Path, version: str, commit: str,
-                  architecture: str = "arm64", *, portable_macos: bool = False) -> list[Path]:
+                  architecture: str = "arm64", *, portable_macos: bool = False,
+                  windows_signed: bool = False) -> list[Path]:
     """Check a platform package's checksums, metadata, signature and offline notices.
 
     Args:
@@ -483,11 +484,14 @@ def verify_assets(config: dict, output: Path, version: str, commit: str,
         architecture: `arm64`, `x86_64`, `windows-x86_64`, `linux-x86_64` or `linux-arm64`.
         portable_macos: When True, verify macOS ZIP notices, Info.plist and Mach-O headers without macOS tools
             (used on the Linux CI `publish` runner after the `macos-26` job verified codesign/spctl/DMG).
+        windows_signed: When True, require Authenticode signatures on Windows binaries and installers.
 
     Returns:
         Verified platform-specific assets and checksum file.
     """
     if architecture == windows_package.TARGET:
+        if windows_signed:
+            return windows_package.verify_assets(REPO, output, version, commit, signed=True)
         return windows_package.verify_assets(REPO, output, version, commit)
     if is_linux_target(architecture):
         return linux_package.verify_assets(REPO, output, version, commit, architecture)
@@ -547,7 +551,7 @@ def verify_assets(config: dict, output: Path, version: str, commit: str,
 def _target_assets(target: str, version: str, commit: str) -> tuple[str, ...]:
     """Return the package archive filename(s) expected for one canonical target."""
     if target == windows_package.TARGET:
-        return (windows_package.asset_name(version, commit),)
+        return (windows_package.installer_name(version, commit), windows_package.asset_name(version, commit))
     if is_linux_target(target):
         return (linux_package.asset_name(target, version, commit),)
     return signed.preview.asset_names(version, commit, TARGETS[target][0])
@@ -566,7 +570,8 @@ def _target_platform_label(target: str) -> str:
 
 # TEST:tools/test-desktop-publish.py[PublishTests.test_unified_release_stages_all_targets_and_checks_download]
 def publish_combined(config: dict, targets: list[str], outputs: dict[str, Path],
-                     version: str, commit: str, tag: str, *, portable_macos: bool = False) -> str:
+                     version: str, commit: str, tag: str, *, portable_macos: bool = False,
+                     windows_signed: bool = False) -> str:
     """Verify all selected targets, stage one combined Release and publish after byte comparison.
 
     Args:
@@ -599,7 +604,7 @@ def publish_combined(config: dict, targets: list[str], outputs: dict[str, Path],
         for target in targets:
             directory = outputs[target]
             verified = verify_assets(config, directory, version, commit, TARGETS[target][0],
-                                     portable_macos=portable_macos)
+                                     portable_macos=portable_macos, windows_signed=windows_signed)
             notes = directory / "release-notes.md"
             if not notes.is_file() or notes.is_symlink():
                 raise ValueError("release notes are missing or are a symlink")
@@ -716,7 +721,11 @@ def feed_document(target: str, version: str, commit: str, tag: str, directory: P
     document = {"schema": FEED_SCHEMA, "target": target, "version": version, "tag": tag, "commit": commit,
                 "published": published}
     if target == windows_package.TARGET:
-        return {**document, "zip": entry(windows_package.asset_name(version, commit))}
+        return {
+            **document,
+            "installer": entry(windows_package.installer_name(version, commit)),
+            "zip": entry(windows_package.asset_name(version, commit)),
+        }
     if is_linux_target(target):
         return {**document, "tar_gz": entry(linux_package.asset_name(target, version, commit))}
     if summary := read_update_summary(version):
@@ -838,21 +847,24 @@ def release_tag(base: str) -> str:
 # Verify all target outputs before allowing any release operation.
 # TEST:tools/test-desktop-publish.py[PublishTests.test_multi_target_verification_failure_never_publishes]
 def verify_targets(config: dict, output: Path, version: str, commit: str,
-                   targets: list[str], grouped: bool, *, portable_macos: bool = False) -> None:
+                   targets: list[str], grouped: bool, *, portable_macos: bool = False,
+                   windows_signed: bool = False) -> None:
     """Verify every independently packaged target without contacting GitHub."""
     for target in targets:
         verify_assets(config, output_directory(output, target, grouped), version, commit,
-                      TARGETS[target][0], portable_macos=portable_macos)
+                      TARGETS[target][0], portable_macos=portable_macos, windows_signed=windows_signed)
 
 
 # Complete all verification and feed order checks before creating the unified Release.
 # TEST:tools/test-desktop-publish.py[PublishTests.test_multi_target_package_verifies_every_target_before_publication,PublishTests.test_multi_target_verification_failure_never_publishes]
 def publish_targets(config: dict, output: Path, version: str, commit: str, targets: list[str],
-                    tag: str, grouped: bool, *, portable_macos: bool = False) -> None:
+                    tag: str, grouped: bool, *, portable_macos: bool = False,
+                    windows_signed: bool = False) -> None:
     """Verify every target, publish one unified GitHub Release and write its feed descriptors."""
     check_publish_selection(config, targets)
     resolved_tag = release_tag(tag)
-    verify_targets(config, output, version, commit, targets, grouped, portable_macos=portable_macos)
+    verify_targets(config, output, version, commit, targets, grouped,
+                   portable_macos=portable_macos, windows_signed=windows_signed)
     preview = release_is_preview(config, targets)
     writers = [target for target in targets if writes_small_file(config, target, preview=preview)]
     if any(is_macos_target(target) for target in writers):
@@ -862,7 +874,7 @@ def publish_targets(config: dict, output: Path, version: str, commit: str, targe
 
     outputs = {target: output_directory(output, target, grouped) for target in targets}
     published_tag = publish_combined(config, targets, outputs, version, commit, resolved_tag,
-                                     portable_macos=portable_macos)
+                                     portable_macos=portable_macos, windows_signed=windows_signed)
     print(f"Published release: {published_tag} ({', '.join(targets)})", flush=True)
 
     if writers:
@@ -881,13 +893,15 @@ def publish_targets(config: dict, output: Path, version: str, commit: str, targe
 # The recovery path when a release is public but one or more feed files could not be written.
 # TEST:tools/test-desktop-publish.py[PublishTests.test_feed_operation_writes_only_for_stable_releases]
 def publish_feeds(config: dict, output: Path, version: str, commit: str, targets: list[str],
-                  tag: str, grouped: bool, *, portable_macos: bool = False) -> None:
+                  tag: str, grouped: bool, *, portable_macos: bool = False,
+                  windows_signed: bool = False) -> None:
     """Write the small JSON files of an already public release."""
     preview = release_is_preview(config, targets)
     if any(not writes_small_file(config, target, preview=preview) for target in targets):
         raise ValueError("preview releases have no update file; set prerelease to false for a stable release")
     resolved_tag = release_tag(tag)
-    verify_targets(config, output, version, commit, targets, grouped, portable_macos=portable_macos)
+    verify_targets(config, output, version, commit, targets, grouped,
+                   portable_macos=portable_macos, windows_signed=windows_signed)
     ensure_feed_branch(config)
     for target in targets:
         publish_feed(config, target, version, commit, resolved_tag, output_directory(output, target, grouped),
@@ -898,7 +912,8 @@ def publish_feeds(config: dict, output: Path, version: str, commit: str, targets
 # A failed build or signature check for any target prevents all publication.
 # TEST:tools/test-desktop-publish.py[PublishTests.test_multi_target_package_verifies_every_target_before_publication]
 def package_targets(config: dict, apps: dict[str, Path], output: Path, version: str, commit: str,
-                    targets: list[str], publish_directly: bool, tag: str, grouped: bool) -> None:
+                    targets: list[str], publish_directly: bool, tag: str, grouped: bool,
+                    *, windows_installer: Path | None = None, windows_signed: bool = False) -> None:
     """Package independent local apps and optionally publish them as one unified Release."""
     if publish_directly:
         check_publish_selection(config, targets)
@@ -906,13 +921,22 @@ def package_targets(config: dict, apps: dict[str, Path], output: Path, version: 
     for target in targets:
         directory = output_directory(output, target, grouped)
         if target == windows_package.TARGET:
-            windows_package.package(REPO, apps[target], directory, version, commit)
+            if windows_installer is not None or windows_signed:
+                windows_package.package(
+                    REPO, apps[target], directory, version, commit,
+                    installer=windows_installer, require_signed=windows_signed,
+                )
+            else:
+                windows_package.package(REPO, apps[target], directory, version, commit)
         elif is_linux_target(target):
             linux_package.package(REPO, apps[target], directory, version, commit, target)
         else:
             package(config, apps[target], directory, version, commit, TARGETS[target][0])
     if publish_directly:
-        publish_targets(config, output, version, commit, targets, tag, grouped)
+        if windows_signed:
+            publish_targets(config, output, version, commit, targets, tag, grouped, windows_signed=True)
+        else:
+            publish_targets(config, output, version, commit, targets, tag, grouped)
 
 
 # Keep private credentials out of command-line arguments and error output.
@@ -928,6 +952,8 @@ def main() -> int:
     parser.add_argument("--open", action="store_true", help="build and publish through the open-source GitHub repository (defaults to all macOS, Windows and Linux targets)")
     parser.add_argument("--publish", action="store_true", help="publish after all requested packages verify")
     parser.add_argument("--portable-verify", action="store_true", help="verify macOS ZIP structure/Mach-O without Apple tools (for Linux CI publish jobs)")
+    parser.add_argument("--windows-installer", type=Path, help="pre-built (and optionally signed) Windows Inno Setup installer")
+    parser.add_argument("--windows-signed", action="store_true", help="require Authenticode signatures on Windows binaries and installers")
     parser.add_argument("--ref", help="already-pushed GitHub branch or tag (default: current branch)")
     parser.add_argument("--output", type=Path, help="local output directory; not used for GitHub builds")
     parser.add_argument("--version", help="expected version (default for GitHub: source manifest)")
@@ -943,8 +969,8 @@ def main() -> int:
         grouped = len(targets) > 1 or architecture_arg in TARGETS
         use_github = args.github or args.open
         if use_github:
-            if args.operation != "package" or args.app or args.output or args.portable_verify:
-                raise ValueError("--github/--open packages remotely and does not accept --app, --output or --portable-verify")
+            if args.operation != "package" or args.app or args.output or args.portable_verify or args.windows_installer or args.windows_signed:
+                raise ValueError("--github/--open packages remotely and does not accept local package inputs or verification flags")
             if args.tag and not args.publish:
                 raise ValueError("--tag requires --publish for a GitHub build")
             if args.publish:
@@ -970,25 +996,35 @@ def main() -> int:
                 raise ValueError("--tag requires --publish when packaging")
             if args.portable_verify:
                 raise ValueError("--portable-verify is only used with verify, publish or feed")
+            if args.windows_installer is not None and windows_package.TARGET not in targets:
+                raise ValueError("--windows-installer requires the windows-x86_64 target")
             apps = app_inputs(args.app, targets)
             tag = args.tag or f"v{args.version}-{args.commit[:12]}-{uuid.uuid4().hex[:8]}"
-            package_targets(config, apps, args.output, args.version, args.commit, targets, args.publish, tag, grouped)
+            extra = {}
+            if args.windows_installer is not None:
+                extra["windows_installer"] = args.windows_installer
+            if args.windows_signed:
+                extra["windows_signed"] = True
+            package_targets(config, apps, args.output, args.version, args.commit, targets, args.publish, tag, grouped, **extra)
         elif args.operation == "verify":
-            if args.app or args.publish or args.tag:
-                raise ValueError("verify does not accept --app, --publish or --tag")
+            if args.app or args.publish or args.tag or args.windows_installer is not None:
+                raise ValueError("verify does not accept --app, --publish, --tag or --windows-installer")
+            extra = {"windows_signed": True} if args.windows_signed else {}
             verify_targets(config, args.output, args.version, args.commit, targets, grouped,
-                           portable_macos=args.portable_verify)
+                           portable_macos=args.portable_verify, **extra)
             print("All requested packages verified")
         elif args.operation == "feed":
-            if args.app or args.publish or not args.tag:
-                raise ValueError("feed requires --tag and does not accept --app or --publish")
+            if args.app or args.publish or not args.tag or args.windows_installer is not None:
+                raise ValueError("feed requires --tag and does not accept --app, --publish or --windows-installer")
+            extra = {"windows_signed": True} if args.windows_signed else {}
             publish_feeds(config, args.output, args.version, args.commit, targets, args.tag, grouped,
-                          portable_macos=args.portable_verify)
+                          portable_macos=args.portable_verify, **extra)
         else:
-            if args.app or args.publish or not args.tag:
-                raise ValueError("publish requires --tag and does not accept --app or --publish")
+            if args.app or args.publish or not args.tag or args.windows_installer is not None:
+                raise ValueError("publish requires --tag and does not accept --app, --publish or --windows-installer")
+            extra = {"windows_signed": True} if args.windows_signed else {}
             publish_targets(config, args.output, args.version, args.commit, targets, args.tag, grouped,
-                            portable_macos=args.portable_verify)
+                            portable_macos=args.portable_verify, **extra)
         return 0
     except (OSError, ValueError, RuntimeError, dogr_config.ConfigError, subprocess.SubprocessError) as error:
         print(f"desktop-publish: {error}", file=sys.stderr)

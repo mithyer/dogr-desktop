@@ -133,6 +133,9 @@ jobs:
     needs: prepare
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
@@ -241,6 +244,7 @@ jobs:
           CARGO_INCREMENTAL: '0'
           CARGO_PROFILE_DEV_DEBUG: '0'
           CARGO_PROFILE_TEST_DEBUG: '0'
+          SIGNPATH_PROJECT: ${{ vars.SIGNPATH_PROJECT_SLUG }}
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -251,9 +255,143 @@ jobs:
           cargo build --release --locked --target $env:DOGR_TRIPLE -p dogr-app
           $exe = "target/$env:DOGR_TRIPLE/release/dogr-app.exe"
           ./tools/check-windows-icon.ps1 -Executable $exe
+          if ([string]::IsNullOrEmpty($env:SIGNPATH_PROJECT)) {
+            python tools/desktop-publish.py package --config "$env:RUNNER_TEMP/dogr-publish.json" `
+              --architecture $env:DOGR_TARGET --app $exe --output target/release-packages `
+              --version $env:DOGR_VERSION --commit $env:DOGR_COMMIT
+          } else {
+            New-Item -ItemType Directory -Force -Path target/win-sign/exe | Out-Null
+            Copy-Item -LiteralPath $exe -Destination target/win-sign/exe/Dogr.exe
+          }
+
+      - name: Upload unsigned Dogr.exe for SignPath
+        id: signpath_upload_exe
+        if: runner.os == 'Windows' && vars.SIGNPATH_PROJECT_SLUG != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signpath-windows-exe
+          path: target/win-sign/exe/Dogr.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign Dogr.exe with SignPath
+        if: runner.os == 'Windows' && vars.SIGNPATH_PROJECT_SLUG != ''
+        uses: SignPath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID || secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_EXE_CONFIG }}
+          github-artifact-id: ${{ steps.signpath_upload_exe.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: target/win-signed/exe
+
+      - name: Compile Windows installer from signed Dogr.exe
+        if: runner.os == 'Windows' && vars.SIGNPATH_PROJECT_SLUG != ''
+        env:
+          SIGNPATH_UNINST_CONFIG: ${{ vars.SIGNPATH_UNINSTALLER_CONFIG }}
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $signedExeItem = Get-ChildItem -LiteralPath target/win-signed/exe -Filter 'Dogr.exe' -Recurse | Select-Object -First 1
+          if (-not $signedExeItem) { throw 'Signed Dogr.exe is missing' }
+          $signedExe = $signedExeItem.FullName
+          $sig = Get-AuthenticodeSignature -LiteralPath $signedExe
+          $sig | Format-List Status, StatusMessage, SignerCertificate
+          if ($sig.Status -ne 'Valid') { throw 'Signed Dogr.exe did not verify cleanly' }
+          python tools/windows_package.py stage --exe $signedExe --out target/win-stage `
+            --version $env:DOGR_VERSION --commit $env:DOGR_COMMIT --signed
+          if ([string]::IsNullOrEmpty($env:SIGNPATH_UNINST_CONFIG)) {
+            python tools/windows_package.py compile-installer --staging target/win-stage `
+              --out target/win-installer --version $env:DOGR_VERSION --commit $env:DOGR_COMMIT
+          } else {
+            python tools/windows_package.py compile-installer --staging target/win-stage `
+              --out target/win-installer-pass1 --version $env:DOGR_VERSION --commit $env:DOGR_COMMIT `
+              --uninstaller-dir target/win-uninst
+            $stub = Get-ChildItem -LiteralPath target/win-uninst -Filter 'uninst-*.e32' | Select-Object -First 1
+            if (-not $stub) { throw 'Inno Setup did not emit an uninstaller stub for SignPath' }
+            New-Item -ItemType Directory -Force -Path target/win-sign/uninst | Out-Null
+            Copy-Item -LiteralPath $stub.FullName -Destination "target/win-sign/uninst/$($stub.BaseName).exe"
+          }
+
+      - name: Upload unsigned uninstaller stub for SignPath
+        id: signpath_upload_uninst
+        if: runner.os == 'Windows' && vars.SIGNPATH_PROJECT_SLUG != '' && vars.SIGNPATH_UNINSTALLER_CONFIG != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signpath-windows-uninstaller
+          path: target/win-sign/uninst/uninst-*.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign uninstaller stub with SignPath
+        if: runner.os == 'Windows' && vars.SIGNPATH_PROJECT_SLUG != '' && vars.SIGNPATH_UNINSTALLER_CONFIG != ''
+        uses: SignPath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID || secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_UNINSTALLER_CONFIG }}
+          github-artifact-id: ${{ steps.signpath_upload_uninst.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: target/win-signed/uninst
+
+      - name: Recompile Windows installer with signed uninstaller
+        if: runner.os == 'Windows' && vars.SIGNPATH_PROJECT_SLUG != '' && vars.SIGNPATH_UNINSTALLER_CONFIG != ''
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $signedStub = Get-ChildItem -LiteralPath target/win-signed/uninst -Filter 'uninst-*.exe' -Recurse | Select-Object -First 1
+          if (-not $signedStub) { throw 'Signed uninstaller stub is missing' }
+          $sig = Get-AuthenticodeSignature -LiteralPath $signedStub.FullName
+          $sig | Format-List Status, StatusMessage, SignerCertificate
+          if ($sig.Status -ne 'Valid') { throw 'Signed uninstaller stub did not verify cleanly' }
+          Copy-Item -LiteralPath $signedStub.FullName -Destination "target/win-uninst/$($signedStub.BaseName).e32" -Force
+          python tools/windows_package.py compile-installer --staging target/win-stage `
+            --out target/win-installer --version $env:DOGR_VERSION --commit $env:DOGR_COMMIT `
+            --uninstaller-dir target/win-uninst
+
+      - name: Upload unsigned Windows installer for SignPath
+        id: signpath_upload_installer
+        if: runner.os == 'Windows' && vars.SIGNPATH_PROJECT_SLUG != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signpath-windows-installer
+          path: target/win-installer/Dogr-*-windows-x86_64-setup.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign Windows installer with SignPath
+        if: runner.os == 'Windows' && vars.SIGNPATH_PROJECT_SLUG != ''
+        uses: SignPath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID || secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_INSTALLER_CONFIG }}
+          github-artifact-id: ${{ steps.signpath_upload_installer.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: target/win-signed/installer
+
+      - name: Package signed Windows release
+        if: runner.os == 'Windows' && vars.SIGNPATH_PROJECT_SLUG != ''
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $signedExeItem = Get-ChildItem -LiteralPath target/win-signed/exe -Filter 'Dogr.exe' -Recurse | Select-Object -First 1
+          if (-not $signedExeItem) { throw 'Signed Dogr.exe is missing' }
+          $signedInstaller = Get-ChildItem -LiteralPath target/win-signed/installer -Filter 'Dogr-*-windows-x86_64-setup.exe' -Recurse | Select-Object -First 1
+          if (-not $signedInstaller) { throw 'Signed Windows installer is missing' }
+          $sig = Get-AuthenticodeSignature -LiteralPath $signedInstaller.FullName
+          $sig | Format-List Status, StatusMessage, SignerCertificate
+          if ($sig.Status -ne 'Valid') { throw 'Signed Windows installer did not verify cleanly' }
           python tools/desktop-publish.py package --config "$env:RUNNER_TEMP/dogr-publish.json" `
-            --architecture $env:DOGR_TARGET --app $exe --output target/release-packages `
-            --version $env:DOGR_VERSION --commit $env:DOGR_COMMIT
+            --architecture $env:DOGR_TARGET --app $signedExeItem.FullName `
+            --windows-installer $signedInstaller.FullName --windows-signed `
+            --output target/release-packages --version $env:DOGR_VERSION --commit $env:DOGR_COMMIT
 
       - name: Install pinned Linux build dependencies
         if: runner.os == 'Linux'
@@ -287,13 +425,18 @@ jobs:
             --output target/release-packages --version "$DOGR_VERSION" --commit "$DOGR_COMMIT"
 
       - name: Verify the package before saving
+        env:
+          SIGNPATH_PROJECT: ${{ vars.SIGNPATH_PROJECT_SLUG }}
         shell: python
         run: |
           import os, pathlib, subprocess, sys
           config = pathlib.Path(os.environ['RUNNER_TEMP']) / 'dogr-publish.json'
-          subprocess.run([sys.executable, 'tools/desktop-publish.py', 'verify', '--config', str(config),
-                          '--architecture', os.environ['DOGR_TARGET'], '--output', 'target/release-packages',
-                          '--version', os.environ['DOGR_VERSION'], '--commit', os.environ['DOGR_COMMIT']], check=True)
+          cmd = [sys.executable, 'tools/desktop-publish.py', 'verify', '--config', str(config),
+                 '--architecture', os.environ['DOGR_TARGET'], '--output', 'target/release-packages',
+                 '--version', os.environ['DOGR_VERSION'], '--commit', os.environ['DOGR_COMMIT']]
+          if os.environ.get('SIGNPATH_PROJECT'):
+              cmd.append('--windows-signed')
+          subprocess.run(cmd, check=True)
 
       - name: Save private package artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -348,10 +491,14 @@ jobs:
       # target (a run of one platform failed here on 2026-12-12). This makes the one-artifact layout the same.
       - name: Put a lone artifact in its target folder
         shell: bash
-        run: sh tools/place-lone-artifact.sh "$RUNNER_TEMP/dogr-packages" "$DOGR_NORMALIZED_TARGETS"
+        run: |
+          rm -rf "$RUNNER_TEMP/dogr-packages"/signpath-*
+          sh tools/place-lone-artifact.sh "$RUNNER_TEMP/dogr-packages" "$DOGR_NORMALIZED_TARGETS"
 
       # No publication token is available until every downloaded artifact has passed all checks.
       - name: Verify every downloaded package
+        env:
+          SIGNPATH_PROJECT: ${{ vars.SIGNPATH_PROJECT_SLUG }}
         shell: bash
         run: |
           set -euo pipefail
@@ -362,8 +509,10 @@ jobs:
                     'latest': os.environ['DOGR_LATEST'] == 'true'}
           (pathlib.Path(os.environ['RUNNER_TEMP']) / 'dogr-publish.json').write_text(json.dumps({'publish': config}))
           PY
+          extra=""
+          if [ -n "${SIGNPATH_PROJECT:-}" ]; then extra="--windows-signed"; fi
           python3 tools/desktop-publish.py verify --config "$RUNNER_TEMP/dogr-publish.json" \
-            --portable-verify --architecture "$DOGR_NORMALIZED_TARGETS" \
+            --portable-verify $extra --architecture "$DOGR_NORMALIZED_TARGETS" \
             --output "$RUNNER_TEMP/dogr-packages" --version "$DOGR_VERSION" --commit "$DOGR_COMMIT"
 
       # Each release is draft-first and its uploaded bytes are downloaded and checked before making it public.
@@ -372,10 +521,13 @@ jobs:
         env:
           GH_TOKEN: ${{ inputs.repository == github.repository && github.token || secrets.DOGR_PUBLISH_TOKEN || github.token }}
           DOGR_RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          SIGNPATH_PROJECT: ${{ vars.SIGNPATH_PROJECT_SLUG }}
         run: |
           set -euo pipefail
           test -n "$GH_TOKEN"
+          extra=""
+          if [ -n "${SIGNPATH_PROJECT:-}" ]; then extra="--windows-signed"; fi
           python3 tools/desktop-publish.py publish --config "$RUNNER_TEMP/dogr-publish.json" \
-            --portable-verify --architecture "$DOGR_NORMALIZED_TARGETS" \
+            --portable-verify $extra --architecture "$DOGR_NORMALIZED_TARGETS" \
             --output "$RUNNER_TEMP/dogr-packages" --version "$DOGR_VERSION" \
             --commit "$DOGR_COMMIT" --tag "$DOGR_RELEASE_TAG" | tee -a "$GITHUB_STEP_SUMMARY"

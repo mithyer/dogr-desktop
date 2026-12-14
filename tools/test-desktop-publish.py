@@ -191,21 +191,26 @@ class PublishTests(unittest.TestCase):
             outputs = {t: root / t for t in targets}
             for t, dir_path in outputs.items():
                 dir_path.mkdir()
-                asset_name = publish._target_assets(t, version, commit)[0]
-                asset = dir_path / asset_name
-                asset.write_bytes(f"bytes-{t}".encode())
+                names = publish._target_assets(t, version, commit)
+                for asset_name in names:
+                    asset = dir_path / asset_name
+                    asset.write_bytes(f"bytes-{asset_name}".encode())
                 (dir_path / "SHA256SUMS").write_text(
-                    f"{publish.signed.preview.sha256(asset)}  {asset_name}\n", encoding="utf-8"
+                    "".join(
+                        f"{publish.signed.preview.sha256(dir_path / asset_name)}  {asset_name}\n"
+                        for asset_name in names
+                    ),
+                    encoding="utf-8",
                 )
                 (dir_path / "release-notes.md").write_text(f"# Notes for {t}\n", encoding="utf-8")
 
             calls, created_args, edited_args, uploaded = [], [], [], {}
 
             def fake_verify(_cfg, directory, _v, _c, arch, **_kw):
-                """Return the dummy archive and checksum path for each test target."""
+                """Return the dummy archive(s) and checksum path for each test target."""
                 target_name = arch if arch in ("windows-x86_64", "linux-x86_64", "linux-arm64") else f"macos-{arch}"
-                name = publish._target_assets(target_name, version, commit)[0]
-                return [directory / name, directory / "SHA256SUMS"]
+                names = publish._target_assets(target_name, version, commit)
+                return [*(directory / name for name in names), directory / "SHA256SUMS"]
 
             def fake_run(*args):
                 """Simulate `gh release` draft creation, download verification and edit."""
@@ -243,12 +248,12 @@ class PublishTests(unittest.TestCase):
             self.assertIn("--latest=true", edited_args)
             self.assertNotIn("--prerelease", created_args)
             self.assertEqual(set(uploaded), {
-                publish._target_assets("macos-arm64", version, commit)[0],
-                publish._target_assets("windows-x86_64", version, commit)[0],
-                publish._target_assets("linux-x86_64", version, commit)[0],
+                *publish._target_assets("macos-arm64", version, commit),
+                *publish._target_assets("windows-x86_64", version, commit),
+                *publish._target_assets("linux-x86_64", version, commit),
                 "SHA256SUMS",
             })
-            self.assertEqual(len(uploaded["SHA256SUMS"].decode().strip().splitlines()), 3)
+            self.assertEqual(len(uploaded["SHA256SUMS"].decode().strip().splitlines()), 5)
 
     # TEST:tools/desktop-publish.py[verify_assets,_verify_macos_portable]
     def test_portable_macos_verification_checks_plist_and_macho(self):
@@ -687,6 +692,12 @@ class PublishTests(unittest.TestCase):
         self.assertIn("aarch64-unknown-linux-gnu", text)
         self.assertIn("workflow_dispatch:", text)
         self.assertIn("github.sha", text)
+        # SignPath stays gated on SIGNPATH_PROJECT_SLUG, drops intermediate artifacts before place-lone-artifact,
+        # and enforces --windows-signed during verification when enabled.
+        self.assertIn("SignPath/github-action-submit-signing-request@", text)
+        self.assertIn("SIGNPATH_PROJECT_SLUG", text)
+        self.assertIn("--windows-signed", text)
+        self.assertLess(text.index("signpath-*"), text.index("tools/place-lone-artifact.sh"))
 
     # TEST:tools/desktop-publish.py[parse_version]
     def test_feed_versions_are_three_plain_numbers(self):
@@ -711,6 +722,12 @@ class PublishTests(unittest.TestCase):
             (root / linux_name).write_bytes(b"tar bytes")
             linux_doc = publish.feed_document("linux-x86_64", "1.0.0", "a" * 40, "v1.0.0", root,
                                               "2026-12-04T10:00:00Z")
+            win_setup = publish.windows_package.installer_name("1.0.0", "a" * 40)
+            win_zip = publish.windows_package.asset_name("1.0.0", "a" * 40)
+            (root / win_setup).write_bytes(b"setup bytes")
+            (root / win_zip).write_bytes(b"zip win")
+            win_doc = publish.feed_document("windows-x86_64", "1.0.0", "a" * 40, "v1.0.0", root,
+                                            "2026-12-04T10:00:00Z")
         self.assertEqual(set(document), {"schema", "target", "version", "tag", "commit", "published", "zip", "dmg"})
         self.assertEqual((document["schema"], document["target"], document["version"], document["tag"]),
                          (1, "macos-arm64", "1.0.0", "v1.0.0"))
@@ -718,6 +735,9 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(document["dmg"]["size"], 9)
         self.assertEqual(set(linux_doc), {"schema", "target", "version", "tag", "commit", "published", "tar_gz"})
         self.assertEqual(linux_doc["tar_gz"]["name"], linux_name)
+        self.assertEqual(set(win_doc), {"schema", "target", "version", "tag", "commit", "published", "installer", "zip"})
+        self.assertEqual(win_doc["installer"]["name"], win_setup)
+        self.assertEqual(win_doc["zip"]["name"], win_zip)
         self.assertNotIn("http", json.dumps(document))
 
     # TEST:tools/desktop-publish.py[feed_document,read_update_summary]
@@ -734,6 +754,7 @@ class PublishTests(unittest.TestCase):
                 for name in publish.signed.preview.asset_names(version, commit, architecture):
                     (root / name).write_bytes(b"archive")
             windows = publish.windows_package.TARGET
+            (root / publish.windows_package.installer_name(version, commit)).write_bytes(b"setup")
             (root / publish.windows_package.asset_name(version, commit)).write_bytes(b"archive")
             (root / publish.linux_package.asset_name("linux-x86_64", version, commit)).write_bytes(b"archive")
             with mock.patch.object(publish, "REPO", root):
@@ -872,6 +893,33 @@ class PublishTests(unittest.TestCase):
               mock.patch.object(publish, "publish_feeds") as feeds):
             self.assertEqual(publish.main(), 1)
         feeds.assert_not_called()
+
+    # TEST:tools/desktop-publish.py[main,verify_assets,package_targets]
+    def test_windows_signed_and_installer_flags(self):
+        """Windows signing and prebuilt installer CLI options forward cleanly and validate targets."""
+        cmd = ["desktop-publish.py", "package", "--architecture", "windows-x86_64",
+               "--app", "/tmp/dogr-app.exe", "--windows-installer", "/tmp/setup.exe",
+               "--windows-signed", "--output", "/tmp/out", "--version", "1.0.0", "--commit", "a" * 40]
+        with (mock.patch.object(sys, "argv", cmd), mock.patch.object(publish, "load_config", return_value={}),
+              mock.patch.object(publish, "package_targets") as pkg):
+            self.assertEqual(publish.main(), 0)
+        pkg.assert_called_once_with(
+            {}, {"windows-x86_64": Path("/tmp/dogr-app.exe")}, Path("/tmp/out"),
+            "1.0.0", "a" * 40, ["windows-x86_64"], False, mock.ANY, True,
+            windows_installer=Path("/tmp/setup.exe"), windows_signed=True,
+        )
+        verify_cmd = ["desktop-publish.py", "verify", "--architecture", "windows-x86_64",
+                      "--windows-signed", "--output", "/tmp/out", "--version", "1.0.0", "--commit", "a" * 40]
+        with (mock.patch.object(sys, "argv", verify_cmd), mock.patch.object(publish, "load_config", return_value={}),
+              mock.patch.object(publish, "verify_targets") as ver):
+            self.assertEqual(publish.main(), 0)
+        ver.assert_called_once_with({}, Path("/tmp/out"), "1.0.0", "a" * 40, ["windows-x86_64"], True,
+                                    portable_macos=False, windows_signed=True)
+        bad_cmd = ["desktop-publish.py", "package", "--architecture", "linux-x86_64",
+                   "--app", "/tmp/dogr", "--windows-installer", "/tmp/setup.exe",
+                   "--output", "/tmp/out", "--version", "1.0.0", "--commit", "a" * 40]
+        with mock.patch.object(sys, "argv", bad_cmd), mock.patch.object(publish, "load_config", return_value={}):
+            self.assertEqual(publish.main(), 1)
 
 
 class PlaceLoneArtifactTests(unittest.TestCase):
