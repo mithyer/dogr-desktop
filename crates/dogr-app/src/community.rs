@@ -59,9 +59,11 @@ pub const ROW_GAP: f32 = 8.0;
 /// The height of the repository line, in logical pixels at a scale of 100 %.
 pub const SOURCE_ROW: f32 = 22.0;
 
-/// The height of the whole footer (its top border included), in logical pixels at a scale of 100 %. The pop window
-/// reserves exactly this room under the scrolling page, so every box in the footer has a fixed height.
-pub const FOOTER_HEIGHT: f32 = 1.0 + PAD_Y + QR_SIDE + ROW_GAP + SOURCE_ROW + PAD_Y;
+/// The height of the footer's content (the two paddings, the QR codes, the gap and the repository line), in logical
+/// pixels at a scale of 100 %. The card around it (its border, its ground and its corners) is drawn by the pop window,
+/// which adds the two border lines and reserves exactly this room under the scrolling page, so every box in the footer
+/// has a fixed height.
+pub const FOOTER_CONTENT: f32 = PAD_Y + QR_SIDE + ROW_GAP + SOURCE_ROW + PAD_Y;
 
 /// The address as people read it: without the scheme, and without a trailing slash.
 ///
@@ -80,7 +82,7 @@ pub fn shown(url: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{FOOTER_HEIGHT, GROUPS, SOURCE_URL, shown};
+    use super::{FOOTER_CONTENT, GROUPS, SOURCE_URL, shown};
     use std::collections::HashSet;
 
     #[test]
@@ -114,7 +116,7 @@ mod tests {
 
     #[test]
     fn the_footer_is_as_high_as_its_parts() {
-        // The border, two paddings, the QR code, the gap and the repository line.
-        assert_eq!(FOOTER_HEIGHT, 1.0 + 10.0 + 100.0 + 8.0 + 22.0 + 10.0);
+        // Two paddings, the QR code, the gap and the repository line.
+        assert_eq!(FOOTER_CONTENT, 10.0 + 100.0 + 8.0 + 22.0 + 10.0);
     }
 }

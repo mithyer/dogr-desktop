@@ -3,23 +3,30 @@
 //!
 //! The settings page scrolls, and a QR code that sits at the end of a long page is never found. So the foot is given to
 //! the pop window as a separate part ([`PopWindow::footer`]): it stays in sight under the scrolling page whatever the
-//! scroll position. What goes in it (addresses, QR codes, sizes) is plain data in `crate::community`.
+//! scroll position. The pop window draws it as a card of its own (border, ground, rounded corners) with a transparent
+//! gap between it and the settings panel; this file only fills the card. What goes in it (addresses, QR codes, sizes) is
+//! plain data in `crate::community`.
 //!
 //! Layout (at a scale of 100 %, 560 wide):
 //!
 //! ```text
-//! ------------------------------------------------------------
-//! [QR 100x100]  Discord            [QR 100x100]  Telegram
-//!               Questions, ideas …               Questions, ideas …
-//!               discord.gg/…                     t.me/herdogr
-//! Open source · Apache-2.0                 github.com/mithyer/dogr-desktop
-//! ------------------------------------------------------------
+//! +----------------------------------------------------------+
+//! |                    settings panel                        |
+//! +----------------------------------------------------------+
+//!                   (transparent gap)
+//! +----------------------------------------------------------+
+//! | [QR 100x100]  Discord            [QR 100x100]  Telegram  |
+//! |               Questions, ideas …               Questions |
+//! |               discord.gg/…                     t.me/…    |
+//! | Open source (Apache-2.0)       github.com/mithyer/dogr-… |
+//! +----------------------------------------------------------+
 //! ```
 //!
 //! A click on a QR code or on an address line opens the address in the system's way (the Discord or Telegram app when it
 //! is installed, else the browser); a phone scans the code instead.
 use super::*;
-use crate::community::{self, FOOTER_HEIGHT, GROUPS, Group, QR_SIDE, SOURCE_LINK_ID, SOURCE_URL};
+use crate::community::{self, FOOTER_CONTENT, GROUPS, Group, QR_SIDE, SOURCE_LINK_ID, SOURCE_URL};
+use crate::pop_window::BORDER;
 
 /// Hands an address to the system's default handler.
 ///
@@ -30,11 +37,13 @@ fn open_address(url: &'static str) {
 }
 
 impl DogrApp {
-    /// The foot of the settings page and its height.
+    /// The content of the foot of the settings page and the height of the card the pop window puts it in.
     ///
     /// # Returns
-    /// The element, and its height in logical pixels at the interface scale in use. Every box inside has a fixed height
-    /// that adds up to it, so the pop window can reserve exactly this room under the scrolling page.
+    /// The element (it fills the card, which has a fixed height), and the card's height in logical pixels: the content at
+    /// the interface scale in use plus the card's two border lines, which the pop window draws and which do not scale.
+    /// Every box inside has a fixed height that adds up to the content, so the pop window can reserve exactly this room
+    /// under the scrolling page.
     // TEST:community::tests[the_footer_is_as_high_as_its_parts]; the drawing is checked in a real window
     pub(super) fn community_footer(&self) -> (AnyElement, f32) {
         let p = &self.palette;
@@ -59,18 +68,17 @@ impl DogrApp {
             )
             .child(self.community_address(SOURCE_LINK_ID, SOURCE_URL));
         let footer = v_flex()
-            .w_full()
-            .h(self.ui(FOOTER_HEIGHT))
-            .flex_none()
+            .size_full()
             .px(self.ui(16.0))
             .py(self.ui(community::PAD_Y))
             .gap(self.ui(community::ROW_GAP))
-            .border_t_1()
-            .border_color(p.border)
             .overflow_hidden()
             .child(groups)
             .child(source);
-        (footer.into_any_element(), self.scaled(FOOTER_HEIGHT))
+        (
+            footer.into_any_element(),
+            self.scaled(FOOTER_CONTENT) + 2.0 * BORDER,
+        )
     }
 
     /// One group: its QR code on the left, and on the right its name, one line about it and its address.

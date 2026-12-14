@@ -15,8 +15,8 @@
 use crate::hover_tip::Kind;
 use crate::palette::Palette;
 use gpui_kit::base::{Align, POPUP_PRIORITY, Placement, Positioner, ResolvedPosition};
-use gpui_kit::component::h_flex;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarAxis, ScrollbarMode};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -55,17 +55,27 @@ pub const DIALOG_MARGIN: f32 = 24.0;
 /// How strongly the veil behind a centred dialog hides the window (the canvas colour at this opacity).
 pub const DIALOG_VEIL: f32 = 0.6;
 
+/// The transparent gap between a dialog's panel and its footer card (not scaled with the interface, like
+/// [`DIALOG_MARGIN`]): the window behind the veil shows through it, so the footer reads as a card of its own.
+pub const FOOTER_GAP: f32 = 10.0;
+
 /// The most height the scrolling part of a dialog may take.
 ///
 /// # Parameters
-/// - `max_height`: the dialog's height limit ([`dialog_size`]), borders included.
-/// - `footer_height`: the height of the footer under the page (0 when there is none).
+/// - `max_height`: the height limit of the whole dialog ([`dialog_size`]): the panel, the gap and the footer card.
+/// - `footer_height`: the height of the footer card under the panel, its two border lines included (0 when there is
+///   none, and then there is no gap either).
 ///
 /// # Returns
-/// What is left for the page after the two border lines and the footer; never negative.
+/// What is left for the page after the panel's two border lines, the gap and the footer card; never negative.
 // TEST:pop_window::tests[a_footer_takes_its_room_from_the_page]
 fn scroll_limit(max_height: f32, footer_height: f32) -> f32 {
-    (max_height - 2.0 * BORDER - footer_height).max(0.0)
+    let below = if footer_height > 0.0 {
+        footer_height + FOOTER_GAP
+    } else {
+        0.0
+    };
+    (max_height - 2.0 * BORDER - below).max(0.0)
 }
 
 /// The most of the window's height a centred dialog may take; a page that is taller scrolls, with a scroll bar that
@@ -706,13 +716,15 @@ impl PopWindow {
         }
     }
 
-    /// Puts a part under the page that does not scroll with it: the page scrolls in the room above, the part stays
-    /// in sight. Only a dialog ([`PopWindow::centered`]) shows it; a small window at its trigger leaves it out.
+    /// Puts a card under the panel that does not scroll with the page: the page scrolls in the panel, the card stays in
+    /// sight. The card has its own border, ground and rounded corners, and a transparent gap ([`FOOTER_GAP`]) separates
+    /// it from the panel. Only a dialog ([`PopWindow::centered`]) shows it; a small window at its trigger leaves it out.
     ///
     /// # Parameters
-    /// - `footer`: what to show. It must be exactly `height` high (a fixed height, no wrapping that grows it): the page
-    ///   above is limited to the room that is left, and a taller footer would push the panel past its limit.
-    /// - `height`: the footer's height in logical pixels, its top border included.
+    /// - `footer`: what to put in the card; it fills the card (give it no border or ground of its own). The card is
+    ///   exactly `height` high, so the content must not need more room: it is clipped, not grown.
+    /// - `height`: the card's height in logical pixels, its two border lines ([`BORDER`]) included. The page above is
+    ///   limited to the room that is left, so a wrong value pushes the dialog past its limit.
     // TEST:pop_window::tests[a_footer_takes_its_room_from_the_page]
     pub fn footer(mut self, footer: impl IntoElement, height: f32) -> Self {
         self.footer = Some((footer.into_any_element(), height));
@@ -886,7 +898,7 @@ impl PopWindow {
             .bg(p.popover)
             .text_color(p.foreground)
             // The page and its scroll bar share a box that is exactly as high as the page, so the bar covers the page
-            // only and not the footer under it.
+            // only and not the footer card under it.
             .child(
                 div()
                     .relative()
@@ -907,15 +919,34 @@ impl PopWindow {
                                 .mode(ScrollbarMode::Always),
                         ),
                     ),
-            )
-            .children(footer);
-        let shell = div()
+            );
+        // The footer is a card of its own under the panel, as wide as it. The gap between them belongs to no card: it
+        // has no hit area, so a click in it reaches the veil and closes the dialog like a click beside the dialog.
+        let footer = footer.map(|element| {
+            div()
+                .id("pop-window-footer")
+                .w(px(width))
+                .h(px(footer_height))
+                .flex_none()
+                .rounded(px(CORNER_RADIUS))
+                .border_1()
+                .border_color(p.border)
+                .bg(p.popover)
+                .text_color(p.foreground)
+                .overflow_hidden()
+                .occlude()
+                .shadow_lg()
+                .child(element)
+        });
+        // Each card occludes and casts its shadow on its own, not the box around both (which would also take the gap).
+        let panel = panel.occlude().shadow_lg();
+        let shell = v_flex()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .on_action(move |_: &ClosePop, window, cx| close(window, cx))
-            .occlude()
-            .shadow_lg()
-            .child(panel);
+            .gap(px(FOOTER_GAP))
+            .child(panel)
+            .children(footer);
         let close = self.on_close;
         let veil = div()
             .id("pop-window-backdrop")
@@ -948,9 +979,9 @@ impl PopWindow {
 mod tests {
     // Named imports, not `super::*`: the glob would bring in gpui's own `test` macro and shadow `#[test]`.
     use super::{
-        ARROW_BASE, ARROW_HEIGHT, ArrowDir, BORDER, CORNER_RADIUS, DIALOG_MARGIN, Hint, Placement,
-        Rect, arrow_offset, arrow_points_at_trigger, arrow_triangle, dialog_size, scroll_limit,
-        trigger_middle,
+        ARROW_BASE, ARROW_HEIGHT, ArrowDir, BORDER, CORNER_RADIUS, DIALOG_MARGIN, FOOTER_GAP, Hint,
+        Placement, Rect, arrow_offset, arrow_points_at_trigger, arrow_triangle, dialog_size,
+        scroll_limit, trigger_middle,
     };
     use crate::palette::Palette;
     use gpui_kit::{Bounds, SharedString};
@@ -995,10 +1026,14 @@ mod tests {
     fn a_footer_takes_its_room_from_the_page() {
         // No footer: the page may use the whole dialog but the two border lines.
         assert_eq!(scroll_limit(720.0, 0.0), 720.0 - 2.0 * BORDER);
-        // A footer of 151 px comes off the page's room, so page and footer together stay inside the dialog.
-        assert_eq!(scroll_limit(720.0, 151.0), 720.0 - 2.0 * BORDER - 151.0);
+        // A footer card of 152 px comes off the page's room together with the gap above it, so the panel, the gap and
+        // the card together stay inside the dialog's limit.
+        assert_eq!(
+            scroll_limit(720.0, 152.0),
+            720.0 - 2.0 * BORDER - 152.0 - FOOTER_GAP
+        );
         // A window so low that the footer alone is too high leaves the page no room, never a negative one.
-        assert_eq!(scroll_limit(100.0, 151.0), 0.0);
+        assert_eq!(scroll_limit(100.0, 152.0), 0.0);
     }
 
     #[test]
