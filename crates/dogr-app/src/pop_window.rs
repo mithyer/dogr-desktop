@@ -55,6 +55,19 @@ pub const DIALOG_MARGIN: f32 = 24.0;
 /// How strongly the veil behind a centred dialog hides the window (the canvas colour at this opacity).
 pub const DIALOG_VEIL: f32 = 0.6;
 
+/// The most height the scrolling part of a dialog may take.
+///
+/// # Parameters
+/// - `max_height`: the dialog's height limit ([`dialog_size`]), borders included.
+/// - `footer_height`: the height of the footer under the page (0 when there is none).
+///
+/// # Returns
+/// What is left for the page after the two border lines and the footer; never negative.
+// TEST:pop_window::tests[a_footer_takes_its_room_from_the_page]
+fn scroll_limit(max_height: f32, footer_height: f32) -> f32 {
+    (max_height - 2.0 * BORDER - footer_height).max(0.0)
+}
+
 /// The most of the window's height a centred dialog may take; a page that is taller scrolls, with a scroll bar that
 /// stays in sight (the owner's rule of 2026-12-01: a settings page grows with the window, up to 80 %).
 pub const DIALOG_HEIGHT_SHARE: f32 = 0.8;
@@ -640,6 +653,9 @@ pub struct PopWindow {
     /// Whether the panel is a dialog in the middle of the window (no arrow, a veil behind it) instead of a window at
     /// its trigger.
     centered: bool,
+    /// A part that stays under the scrolling page, always in sight (a dialog only), and its height in logical pixels.
+    /// The height is fixed and given by the caller, because the page above it must be told how much room is left.
+    footer: Option<(AnyElement, f32)>,
 }
 
 /// A trigger that is only a place (a click on empty space, or an element that is not on screen).
@@ -686,7 +702,21 @@ impl PopWindow {
             on_close: Rc::new(on_close),
             content: content.into_any_element(),
             centered: false,
+            footer: None,
         }
+    }
+
+    /// Puts a part under the page that does not scroll with it: the page scrolls in the room above, the part stays
+    /// in sight. Only a dialog ([`PopWindow::centered`]) shows it; a small window at its trigger leaves it out.
+    ///
+    /// # Parameters
+    /// - `footer`: what to show. It must be exactly `height` high (a fixed height, no wrapping that grows it): the page
+    ///   above is limited to the room that is left, and a taller footer would push the panel past its limit.
+    /// - `height`: the footer's height in logical pixels, its top border included.
+    // TEST:pop_window::tests[a_footer_takes_its_room_from_the_page]
+    pub fn footer(mut self, footer: impl IntoElement, height: f32) -> Self {
+        self.footer = Some((footer.into_any_element(), height));
+        self
     }
 
     /// Makes the panel a dialog in the middle of the window: no arrow, a veil behind it, and the anchor is not used.
@@ -833,7 +863,12 @@ impl PopWindow {
             f32::from(viewport.height),
         );
         let close = self.on_close.clone();
+        let (footer, footer_height) = match self.footer {
+            Some((element, height)) => (Some(element), height),
+            None => (None, 0.0),
+        };
         // The scroll position lives in the window's own state, so it survives the redraws of the page.
+        let scroll_limit = scroll_limit(max_height, footer_height);
         let scroll = window
             .use_keyed_state("pop-window-scroll", cx, |_, _| ScrollHandle::default())
             .read(cx)
@@ -850,23 +885,30 @@ impl PopWindow {
             .border_color(p.border)
             .bg(p.popover)
             .text_color(p.foreground)
+            // The page and its scroll bar share a box that is exactly as high as the page, so the bar covers the page
+            // only and not the footer under it.
             .child(
                 div()
-                    .id("pop-window-scroll")
-                    .max_h(px((max_height - 2.0 * BORDER).max(0.0)))
-                    .overflow_y_scroll()
-                    .track_scroll(&scroll)
-                    .child(self.content),
+                    .relative()
+                    .child(
+                        div()
+                            .id("pop-window-scroll")
+                            .max_h(px(scroll_limit))
+                            .overflow_y_scroll()
+                            .track_scroll(&scroll)
+                            .child(self.content),
+                    )
+                    .child(
+                        div().absolute().inset_0().child(
+                            Scrollbar::new(&scroll)
+                                .id("pop-window-scrollbar")
+                                .axis(ScrollbarAxis::Vertical)
+                                .viewport_from_layout()
+                                .mode(ScrollbarMode::Always),
+                        ),
+                    ),
             )
-            .child(
-                div().absolute().inset_0().child(
-                    Scrollbar::new(&scroll)
-                        .id("pop-window-scrollbar")
-                        .axis(ScrollbarAxis::Vertical)
-                        .viewport_from_layout()
-                        .mode(ScrollbarMode::Always),
-                ),
-            );
+            .children(footer);
         let shell = div()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
@@ -907,7 +949,8 @@ mod tests {
     // Named imports, not `super::*`: the glob would bring in gpui's own `test` macro and shadow `#[test]`.
     use super::{
         ARROW_BASE, ARROW_HEIGHT, ArrowDir, BORDER, CORNER_RADIUS, DIALOG_MARGIN, Hint, Placement,
-        Rect, arrow_offset, arrow_points_at_trigger, arrow_triangle, dialog_size, trigger_middle,
+        Rect, arrow_offset, arrow_points_at_trigger, arrow_triangle, dialog_size, scroll_limit,
+        trigger_middle,
     };
     use crate::palette::Palette;
     use gpui_kit::{Bounds, SharedString};
@@ -946,6 +989,16 @@ mod tests {
         assert_eq!(dialog_size(520.0, 300.0, 1100.0, 900.0).1, 300.0);
         // In a very low window the margin is what limits it, not the share.
         assert_eq!(dialog_size(520.0, f32::MAX, 1100.0, 100.0).1, 52.0);
+    }
+
+    #[test]
+    fn a_footer_takes_its_room_from_the_page() {
+        // No footer: the page may use the whole dialog but the two border lines.
+        assert_eq!(scroll_limit(720.0, 0.0), 720.0 - 2.0 * BORDER);
+        // A footer of 151 px comes off the page's room, so page and footer together stay inside the dialog.
+        assert_eq!(scroll_limit(720.0, 151.0), 720.0 - 2.0 * BORDER - 151.0);
+        // A window so low that the footer alone is too high leaves the page no room, never a negative one.
+        assert_eq!(scroll_limit(100.0, 151.0), 0.0);
     }
 
     #[test]

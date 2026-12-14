@@ -83,6 +83,41 @@ pub const APP_PATH: &str = "icons/dogr-app.svg";
 /// TEST:icons[the_app_picture_is_served]
 const APP_FILE: &str = include_str!("../../../resources/app-icon.svg");
 
+/// The asset path of the QR code of the Discord group (the same file as `site/img/qr-discord.svg` of the dogr.dev site;
+/// our own artwork made by the site's `tools/make-qr.swift`, so there is no entry in `NOTICE`). Black and white on purpose:
+/// a scanner needs the dark modules on a light ground with its quiet zone, so it is not drawn in theme colours.
+pub const QR_DISCORD_PATH: &str = "qr/discord.svg";
+
+/// The asset path of the QR code of the Telegram group (see [`QR_DISCORD_PATH`]).
+pub const QR_TELEGRAM_PATH: &str = "qr/telegram.svg";
+
+/// The text of the Discord QR code, exactly as the site has it.
+const QR_DISCORD_FILE: &str = include_str!("../assets/qr/discord.svg");
+
+/// The text of the Telegram QR code, exactly as the site has it.
+const QR_TELEGRAM_FILE: &str = include_str!("../assets/qr/telegram.svg");
+
+/// The side, in SVG units, a QR code is rewritten to. The engine draws an SVG given as an image at its own size, so a code
+/// with only a `viewBox` (33 or 37 units) would be drawn tiny and enlarged blurred; twice the size it is shown at
+/// (`community::QR_SIDE`) keeps the modules sharp on a screen of twice the density and clean when scaled down.
+const QR_SIDE: u32 = 200;
+
+/// Gives a QR code file an explicit size.
+///
+/// # Parameters
+/// - `text`: the SVG text, which starts with an `<svg ` tag that has a `viewBox` and no `width` or `height`.
+///
+/// # Returns
+/// The text with `width` and `height` of [`QR_SIDE`] put into the root tag; unchanged when the tag is not in the expected
+/// shape (a damaged file is then drawn at its own size rather than not at all).
+// TEST:icons[the_qr_codes_are_served_with_a_size]
+fn sized_qr(text: &str) -> String {
+    match text.strip_prefix("<svg ") {
+        Some(rest) => format!("<svg width=\"{QR_SIDE}\" height=\"{QR_SIDE}\" {rest}"),
+        None => text.to_owned(),
+    }
+}
+
 /// The side of the square a picture is rewritten to, in SVG units.
 const SIDE: u32 = 96;
 
@@ -322,7 +357,7 @@ impl AssetSource for Assets {
     ///   picture, [`FORK_PATH`] for the fork picture of a worktree card, [`SWAP_PATH`] for the swap picture, [`PENCIL_PATH`] for the pencil picture, [`FLOAT_PATH`] for the
     ///   float picture, [`HELP_PATH`],
     ///   [`INFO_PATH`] and [`KEYBOARD_PATH`] for the three pictures of the hover hints, anything else is the toolkit's.
-    // TEST:icons[the_branch_picture_is_served, the_fork_picture_is_served, the_swap_picture_is_served, the_pencil_picture_is_served, the_float_picture_is_served, the_hint_pictures_are_served, the_app_picture_is_served]
+    // TEST:icons[the_branch_picture_is_served, the_fork_picture_is_served, the_swap_picture_is_served, the_pencil_picture_is_served, the_float_picture_is_served, the_hint_pictures_are_served, the_app_picture_is_served, the_qr_codes_are_served_with_a_size]
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
         if path == BRANCH_PATH {
             return Ok(Some(Cow::Borrowed(BRANCH_FILE.as_bytes())));
@@ -350,6 +385,12 @@ impl AssetSource for Assets {
         }
         if path == APP_PATH {
             return Ok(Some(Cow::Borrowed(APP_FILE.as_bytes())));
+        }
+        if path == QR_DISCORD_PATH {
+            return Ok(Some(Cow::Owned(sized_qr(QR_DISCORD_FILE).into_bytes())));
+        }
+        if path == QR_TELEGRAM_PATH {
+            return Ok(Some(Cow::Owned(sized_qr(QR_TELEGRAM_FILE).into_bytes())));
         }
         if let Some(rest) = path.strip_prefix(PREFIX) {
             let key = rest.strip_suffix(".svg").unwrap_or(rest);
@@ -624,6 +665,27 @@ mod tests {
         let text = String::from_utf8(served.into_owned()).unwrap();
         // The shared icon snapshot keeps its own colours (no `currentColor`).
         assert!(text.contains("<svg") && text.contains("#97C9B5"));
+    }
+
+    #[test]
+    fn the_qr_codes_are_served_with_a_size() {
+        use gpui_kit::AssetSource;
+        for path in [super::QR_DISCORD_PATH, super::QR_TELEGRAM_PATH] {
+            let served = super::Assets.load(path).unwrap().unwrap();
+            let text = String::from_utf8(served.into_owned()).unwrap();
+            // One root tag, now with a size; the modules are the site's own (dark on a white ground).
+            assert!(
+                text.starts_with("<svg width=\"200\" height=\"200\" "),
+                "{path}"
+            );
+            assert_eq!(text.matches("<svg").count(), 1, "{path}");
+            assert!(
+                text.contains("viewBox=") && text.contains("fill=\"#fff\""),
+                "{path}"
+            );
+        }
+        // A file in another shape is left alone.
+        assert_eq!(super::sized_qr("<g/>"), "<g/>");
     }
 
     #[test]

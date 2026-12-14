@@ -72,6 +72,7 @@ mod choice_area;
 mod chrome_area;
 mod columns_area;
 mod commands_area;
+mod community_area;
 mod core_update_area;
 mod drag_area;
 mod find_area;
@@ -2043,6 +2044,14 @@ impl DogrApp {
             self.scaled(POP_MAX_HEIGHT)
         })
         .arrow(side);
+        // The settings page keeps its groups and its repository address in sight under the scrolling page (the add page
+        // is checked first, as the content above is: only one panel shows at a time).
+        let pop = if self.add.is_none() && self.settings_panel.is_some() {
+            let (footer, height) = self.community_footer();
+            pop.footer(footer, height)
+        } else {
+            pop
+        };
         // Forms and questions open in the middle of the window, not next to the element that was pressed.
         Some(if self.pop_centered() {
             pop.centered()
