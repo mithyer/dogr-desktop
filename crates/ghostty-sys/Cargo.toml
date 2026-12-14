@@ -8,5 +8,11 @@ repository.workspace = true
 publish.workspace = true
 links = "ghostty-vt"
 
+[lib]
+# DOGR: the doc comments of the generated bindings are the C headers' own. Since libghostty-vt 1.1.0 one of them
+# (`ghostty_key_event_set_win32`) holds a C code sample that rustdoc would compile as a Rust test and reject, and
+# nothing in them is meant to be run, so the doctests are switched off.
+doctest = false
+
 [build-dependencies]
 bindgen = "0.72"

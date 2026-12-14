@@ -3,14 +3,14 @@
   "target": "aarch64-apple-darwin",
   "inputs": {
     "cargo_lock_sha256": "ee506cc632cf0574bd04162e3d9d550e5b7147575de086e603fa13347f081858",
-    "workspace_manifests_sha256": "763dbc29ddf055ea99547d26cdeb6aeb4d0b9a65bde1f259d4dec594b3915159",
+    "workspace_manifests_sha256": "90c7089879f8057b9b2d0f1a78008a7ce42ba5ed7b5af6bae7136d484be6ba87",
     "bundled_assets_sha256": "85b4813bef818bc0aa3565e67241e0705bff485c97955131a001842c68d88422",
     "cargo_config_sha256": "751317d4751f0fa8399cad1afc6543b0d25b2ac93e818d7be7042f8b9b121546",
     "rust_toolchain_sha256": "f6b3ecf8066489799f79e1dc65d1557711f12d744d61a90191d7cf56577f21c5",
-    "ghostty_build_sha256": "282f35ffc55d2626a537ef75cbb4c06326bf560a73bd18682babf83ade07054e",
+    "ghostty_build_sha256": "16e4225c44e1ff03613fc58b49d5d5232b55111451e72c68aea5c97dbc40cb4b",
     "zig_installer_sha256": "432f7e22b5a379085d1e3d6b432c80ed8a2abd6c49c52fd3df0beb108cb2b590",
-    "ghostty_gitlink": "573c4a21e02311ae87844af26b6a7a179f82858e",
-    "notice_sha256": "3f99f1623e035e920fce3912ce3bc1e611d78fd660b7055d112bfb8fa6c7f19d",
+    "ghostty_gitlink": "58deb5fb92503433c9da25047f9e7932b0ef1a2c",
+    "notice_sha256": "ec9224f739057defa414a35ef56c9820ecba5c2b024ca814efbb7413bafff32d",
     "theme_license_sha256": "5b8f9c6b48ce052df0682131e86ba994dfb1965a9041b88358cb411285d18bb9",
     "font_license_sha256": "30f0c136e3c88e422d0791acd97238870f9054a9729bc34cf2ff0d4ed8cac4ad"
   },

@@ -17,7 +17,7 @@ fn zig_target(target: &str) -> &'static str {
     }
 }
 
-/// DOGR: libghostty-vt 1.0.x needs Zig 0.17 (`minimum_zig_version` in vendor/ghostty/build.zig.zon); an older Zig
+/// DOGR: libghostty-vt 1.0.x and 1.1.x need Zig 0.17 (`minimum_zig_version` in vendor/ghostty/build.zig.zon); an older Zig
 /// fails deep inside the Ghostty build with an unclear message, so this stops early and says what to do.
 ///
 /// # Arguments

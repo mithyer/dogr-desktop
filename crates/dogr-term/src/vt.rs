@@ -4,7 +4,8 @@
 //! DOGR: copied from herdr-app `src/vt.rs` at 2d1464e (Apache-2.0, see NOTICE). Changes are marked `DOGR:`;
 //! everything else is kept as it is so a later diff against upstream stays small.
 //!
-//! DOGR: ported to libghostty-vt 1.0.2 (vendor/ghostty, tag vt-1.0.2), which herdr-app does not use yet. The
+//! DOGR: ported to libghostty-vt 1.0.2 (vendor/ghostty, tag vt-1.0.2), which herdr-app does not use yet, and moved to
+//! 1.1.0 (tag vt-1.1.0, 2026-12-14) without a change of calls: the new release only adds to the interface. The
 //! mechanical parts of that port are not marked one by one: structs that lost their `size` field (`GhosttyStyle`,
 //! `GhosttyGridRef`, `GhosttySelection`, `GhosttyClipboardWrite`), the `GHOSTTY_TERMINAL_SCROLL_VIEWPORT_*` and
 //! `GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_*` names, `ghostty_key_encoder_set*` / `ghostty_mouse_encoder_set*`
@@ -1283,6 +1284,11 @@ impl Vt {
                     ghostty_terminal_select_word(self.term, &options, &mut selection)
                 }
                 "line" => {
+                    // DOGR: libghostty-vt 1.1.0 made the mouse's triple-click select the whole row, blanks included, but
+                    // this C call still trims blanks at both ends (an empty list does not turn that off, and a null one
+                    // means the defaults), so a keyboard or `terminal.select` line ends at its last character. The text
+                    // is the same; only the highlight is shorter.
+                    // TEST:vt::tests[keyboard_selection_matches_mouse_words_lines_and_highlights]
                     let options = GhosttyTerminalSelectLineOptions { size: std::mem::size_of::<GhosttyTerminalSelectLineOptions>(), ref_: reference, semantic_prompt_boundary: true, ..Default::default() };
                     ghostty_terminal_select_line(self.term, &options, &mut selection)
                 }
@@ -2710,7 +2716,13 @@ mod tests {
         let line = vt.selection_positions();
         vt.select(Select::Press, 1, 0, 14.0, 5.0, 10.0, 60.0);
         vt.select(Select::Release, 1, 0, 14.0, 5.0, 10.0, 60.0);
-        assert_eq!(vt.selection_positions(), line);
+        // libghostty-vt 1.1.0: the mouse's triple-click selects the whole row (end at the last column, blanks
+        // included), while `select_at` keeps ending at the last character. The copied text is the same.
+        assert_eq!(vt.selection_text().as_deref(), Some("hello 日本語"));
+        let whole_row = vt.selection_positions().unwrap();
+        assert_eq!(whole_row.start, line.unwrap().start);
+        assert_eq!(whole_row.end, CellPosition { row: 0, col: 29 });
+        assert_eq!(line.unwrap().end, CellPosition { row: 0, col: 10 });
         vt.select_at(Some(CellPosition { row: 1, col: 0 }), "cell").unwrap();
         vt.adjust_selection("right").unwrap();
         assert_eq!(vt.selection_text().as_deref(), Some("se"));
