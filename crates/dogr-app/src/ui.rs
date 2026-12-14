@@ -741,7 +741,8 @@ impl DogrApp {
             _age_timer: None,
             app_update: crate::app_update::target_name().map(|_| crate::app_update::Status::Idle),
             app_install: None,
-            can_install: Self::running_bundle().is_some(),
+            // Only macOS `.app` bundles replace themselves in place; Windows opens the release page for its installer.
+            can_install: cfg!(target_os = "macos") && Self::running_bundle().is_some(),
             update_dismissed: None,
             core_toast_dismissed: false,
             _update_timer: None,
@@ -1694,6 +1695,7 @@ impl DogrApp {
             SettingsEvent::OpenRelease => self.open_release(),
             SettingsEvent::OpenWhatsNew => self.open_whats_new(),
             SettingsEvent::InstallUpdate => self.install_update(cx),
+            SettingsEvent::DownloadUpdate => self.download_update(cx),
             SettingsEvent::FinishUpdate => self.finish_update(cx),
         }
         self.refresh_settings(window, cx);

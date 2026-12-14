@@ -1,10 +1,11 @@
 //! Looking for a newer Dogr: the small update file at a fixed address, and what the app makes of it.
 //!
 //! The first step of the in-app update (docs/design.md, "Looking for a newer Dogr"). The publisher
-//! (`tools/desktop-publish.py`) writes `update/<target>.json` to the public release repository after a stable release is
-//! public (the file says which version is the newest one for one kind of Mac). The app reads that one file with the
-//! system `curl`, compares the version with its own and tells the person; the person then opens the release page or
-//! lets the app install it (`crate::app_install` downloads, checks and swaps the app).
+//! (`tools/desktop-publish.py`) writes `update/<target>.json` for stable macOS builds and `download/<target>.json`
+//! for Windows and Linux builds on the public release repository. The app reads its target's file with the system
+//! `curl`, compares the version with its own and tells the person; on macOS, the person then opens the release page
+//! or lets the app install it (`crate::app_install` downloads, checks and swaps the app); on Windows, the app offers
+//! the release page directly so the person can download and run the installer.
 //!
 //! Only fixed fields identify a release and its package. An optional translated summary is display text only.
 //! The addresses of the release page and of the package are built from [`REPOSITORY`], the tag
@@ -62,6 +63,8 @@ pub struct Offer {
     pub commit: String,
     /// The package (the ZIP of the app) the install downloads.
     pub zip: Asset,
+    /// Optional platform installer asset (Windows Inno Setup executable) when provided by the feed.
+    pub installer: Option<Asset>,
     /// Short, plain-text release summaries indexed by the app's language codes; empty for older feeds.
     pub summary: BTreeMap<String, String>,
 }
@@ -106,6 +109,23 @@ impl Offer {
     // TEST:app_update::tests[the_release_page_comes_from_the_tag_and_not_from_the_file]
     pub fn release_url(&self) -> String {
         format!("https://github.com/{REPOSITORY}/releases/tag/{}", self.tag)
+    }
+
+    /// Direct package download address opened in the browser when in-app replacement is unavailable.
+    ///
+    /// # Returns
+    /// The verified release asset URL, preferring [`Self::installer`] (Windows setup executable) when present and
+    /// falling back to [`Self::zip`].
+    // TEST:app_update::tests[a_good_feed_is_read]
+    pub fn download_url(&self) -> String {
+        let name = self
+            .installer
+            .as_ref()
+            .map_or(self.zip.name.as_str(), |asset| asset.name.as_str());
+        format!(
+            "https://github.com/{REPOSITORY}/releases/download/{}/{}",
+            self.tag, name
+        )
     }
 
     /// The address of the package, built from the fixed repository, the checked tag and the checked file name.
@@ -158,38 +178,48 @@ pub enum Status {
     Failed(Problem),
 }
 
-/// The name this build uses in the update files: one per kind of Mac.
+/// The name this build uses in the release feed files: one per supported macOS and Windows architecture.
 ///
 /// # Returns
-/// `macos-arm64` or `macos-x86_64`; `None` on systems that have no signed package yet (the settings then have no
-/// update section and no look is made).
-// TEST:app_update::tests[this_build_has_a_target_on_a_mac_only]
+/// `macos-arm64`, `macos-x86_64`, or `windows-x86_64`; `None` on targets without an update feed check (the settings
+/// then leave out the update section and no check runs).
+// TEST:app_update::tests[this_build_has_a_target_on_macos_and_windows_x64]
 pub fn target_name() -> Option<&'static str> {
-    // One-line gates: the publisher makes one package per Mac architecture and nothing for other systems yet.
+    // One-line gates: macOS checks signed `update/` feeds; Windows checks `download/` and opens the release page.
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         Some("macos-arm64")
     } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
         Some("macos-x86_64")
+    } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        Some("windows-x86_64")
     } else {
         None
     }
 }
 
-/// The address of the update file of one target.
+/// The address of the update or download feed file for one target.
 ///
 /// # Parameters
 /// - `target`: the name from [`target_name`].
 /// - `override_with`: the value of [`FEED_OVERRIDE`], when it is set and not empty.
 ///
 /// # Returns
-/// The override as it is, or the fixed address on GitHub's raw file host.
+/// The override as it is, or the fixed address on GitHub's raw file host (`update/<target>.json` on macOS,
+/// `download/<target>.json` on Windows).
 // TEST:app_update::tests[the_feed_address_is_fixed_unless_overridden]
 pub fn feed_url(target: &str, override_with: Option<&str>) -> String {
     match override_with.map(str::trim).filter(|v| !v.is_empty()) {
         Some(url) => url.to_owned(),
-        None => format!(
-            "https://raw.githubusercontent.com/{REPOSITORY}/{FEED_BRANCH}/update/{target}.json"
-        ),
+        None => {
+            let folder = if target == "windows-x86_64" {
+                "download"
+            } else {
+                "update"
+            };
+            format!(
+                "https://raw.githubusercontent.com/{REPOSITORY}/{FEED_BRANCH}/{folder}/{target}.json"
+            )
+        }
     }
 }
 
@@ -271,6 +301,9 @@ struct RawFeed {
     commit: String,
     /// The package of the release.
     zip: RawAsset,
+    /// Optional installer package (for Windows download feeds).
+    #[serde(default)]
+    installer: Option<RawAsset>,
     /// Optional display data: parse it separately so a bad translation cannot block a valid update.
     #[serde(default)]
     summary: Value,
@@ -301,16 +334,16 @@ fn tag_ok(tag: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
-/// Tells whether the package the file describes can be used: a plain file name, a size that fits and a checksum that
-/// is a SHA-256.
+/// Tells whether a release asset entry is safe and matches the expected trailing filename suffix.
 ///
 /// # Parameters
 /// - `asset`: the package entry of the update file.
+/// - `suffix`: required trailing suffix (such as `.zip` or `-windows-x86_64-setup.exe`).
 // TEST:app_update::tests[a_feed_with_a_bad_package_is_invalid]
-fn asset_ok(asset: &RawAsset) -> bool {
+fn asset_ok(asset: &RawAsset, suffix: &str) -> bool {
     let name_ok = asset.name.len() <= 128
         && asset.name.starts_with("Dogr-")
-        && asset.name.ends_with(".zip")
+        && asset.name.ends_with(suffix)
         && !asset.name.contains("..")
         && asset
             .name
@@ -370,12 +403,19 @@ pub fn parse_feed(text: &str, target: &str) -> Result<Offer, Problem> {
             .commit
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    let installer_ok = match &raw.installer {
+        Some(installer) => {
+            raw.target == "windows-x86_64" && asset_ok(installer, "-windows-x86_64-setup.exe")
+        }
+        None => true,
+    };
     if raw.schema != FEED_SCHEMA
         || raw.target != target
         || parse_version(&raw.version).is_none()
         || !tag_ok(&raw.tag)
         || !commit_ok
-        || !asset_ok(&raw.zip)
+        || !asset_ok(&raw.zip, ".zip")
+        || !installer_ok
     {
         return Err(Problem::Invalid);
     }
@@ -388,6 +428,11 @@ pub fn parse_feed(text: &str, target: &str) -> Result<Offer, Problem> {
             size: raw.zip.size,
             sha256: raw.zip.sha256,
         },
+        installer: raw.installer.map(|asset| Asset {
+            name: asset.name,
+            size: asset.size,
+            sha256: asset.sha256,
+        }),
         summary: clean_summary(&raw.summary),
     })
 }
@@ -554,6 +599,46 @@ mod tests {
         assert_eq!(offer.zip.name, "Dogr-0.3.0-aaaaaaaa-arm64.zip");
         assert_eq!(offer.zip.size, 1_234_567);
         assert_eq!(offer.zip.sha256, "b".repeat(64));
+
+        // Windows download feeds include an optional installer entry alongside the portable ZIP.
+        let win_feed = format!(
+            r#"{{"schema":1,"target":"windows-x86_64","version":"0.3.5","tag":"v0.3.5","commit":"{}","published":"2026-12-14T10:00:00Z","installer":{{"name":"Dogr-0.3.5-aaaaaaaaaaaa-windows-x86_64-setup.exe","size":2345678,"sha256":"{}"}},"zip":{{"name":"Dogr-0.3.5-aaaaaaaaaaaa-windows-x86_64.zip","size":1234567,"sha256":"{}"}}}}"#,
+            "a".repeat(40),
+            "c".repeat(64),
+            "b".repeat(64)
+        );
+        let win_offer = parse_feed(&win_feed, "windows-x86_64").expect("windows offer");
+        assert_eq!(win_offer.version, "0.3.5");
+        assert_eq!(
+            win_offer.release_url(),
+            "https://github.com/mithyer/dogr-desktop/releases/tag/v0.3.5"
+        );
+        assert_eq!(
+            win_offer.download_url(),
+            "https://github.com/mithyer/dogr-desktop/releases/download/v0.3.5/Dogr-0.3.5-aaaaaaaaaaaa-windows-x86_64-setup.exe"
+        );
+        // Without an installer entry (e.g. v0.3.4), direct download falls back to the validated ZIP asset.
+        assert_eq!(
+            offer.download_url(),
+            "https://github.com/mithyer/dogr-desktop/releases/download/v0.3.0-macos-arm64/Dogr-0.3.0-aaaaaaaa-arm64.zip"
+        );
+        // A malformed or non-Windows installer entry is rejected instead of falling back.
+        let bad_installer = win_feed.replace("-windows-x86_64-setup.exe", ".dmg");
+        assert_eq!(
+            parse_feed(&bad_installer, "windows-x86_64"),
+            Err(Problem::Invalid)
+        );
+        let mac_with_exe = feed("0.3.0").replace(
+            "\"published\"",
+            &format!(
+                "\"installer\":{{\"name\":\"Dogr-0.3.0-aaaaaaaa-windows-x86_64-setup.exe\",\"size\":10,\"sha256\":\"{}\"}},\"published\"",
+                "c".repeat(64)
+            ),
+        );
+        assert_eq!(
+            parse_feed(&mac_with_exe, "macos-arm64"),
+            Err(Problem::Invalid)
+        );
     }
 
     /// A summary is optional display data and leaves the same validated package offer in place.
@@ -774,6 +859,10 @@ mod tests {
             "https://raw.githubusercontent.com/mithyer/dogr-desktop/release-feeds/update/macos-arm64.json"
         );
         assert_eq!(
+            feed_url("windows-x86_64", None),
+            "https://raw.githubusercontent.com/mithyer/dogr-desktop/release-feeds/download/windows-x86_64.json"
+        );
+        assert_eq!(
             feed_url("macos-arm64", Some("  ")),
             feed_url("macos-arm64", None)
         );
@@ -806,10 +895,12 @@ mod tests {
     }
 
     #[test]
-    fn this_build_has_a_target_on_a_mac_only() {
+    fn this_build_has_a_target_on_macos_and_windows_x64() {
         let target = target_name();
         if cfg!(target_os = "macos") {
             assert!(matches!(target, Some("macos-arm64" | "macos-x86_64")));
+        } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+            assert_eq!(target, Some("windows-x86_64"));
         } else {
             assert_eq!(target, None);
         }

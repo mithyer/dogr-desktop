@@ -703,6 +703,7 @@ mod tests {
                 size: std::fs::metadata(zip).unwrap().len(),
                 sha256: crate::sha256::file_hex(zip).unwrap(),
             },
+            installer: None,
             // The installer uses the package, not the optional display text.
             summary: Default::default(),
         }
@@ -1062,6 +1063,7 @@ mod tests {
                 size: 10,
                 sha256: "0".repeat(64),
             },
+            installer: None,
             // The release summary is display-only and not part of this check.
             summary: Default::default(),
         };
@@ -1088,6 +1090,7 @@ mod tests {
                 size: 10,
                 sha256: "0".repeat(64),
             },
+            installer: None,
             // The release summary is display-only and not part of this check.
             summary: Default::default(),
         };

@@ -27,7 +27,9 @@ impl DogrApp {
             return;
         }
         // What an earlier run of the install left (an unpacked package nobody finished) goes now, before a new one starts.
-        if let Some(bundle) = Self::running_bundle() {
+        if cfg!(target_os = "macos")
+            && let Some(bundle) = Self::running_bundle()
+        {
             let work = app_install::work_dir(self.config_dir.as_deref());
             cx.background_executor()
                 .spawn(async move { app_install::clean_up(&bundle, &work) })
@@ -108,6 +110,17 @@ impl DogrApp {
         }
     }
 
+    /// Opens the direct package download URL of the newer Dogr in the browser and dismisses the corner toast.
+    // TEST:app_update::tests[a_good_feed_is_read]
+    pub(super) fn download_update(&mut self, cx: &mut Context<Self>) {
+        if let Some(Status::Available(offer)) = &self.app_update {
+            dogr_term::links::open(&dogr_term::links::Target::Url(offer.download_url()));
+            // Hide the corner toast once download starts; the Settings Updates section keeps the button available.
+            self.update_dismissed = Some(offer.version.clone());
+            cx.notify();
+        }
+    }
+
     /// Opens the "What's new" page of the desktop app on the web site, in the language of the app, in the browser.
     // TEST:app_update::tests[the_whats_new_page_is_named_by_language]
     pub(super) fn open_whats_new(&self) {
@@ -150,6 +163,13 @@ impl DogrApp {
                         .small()
                         .label(t("desktop.settings.update.install"))
                         .on_click(cx.listener(|this, _, _, cx| this.install_update(cx))),
+                ),
+                Action::Download => buttons.child(
+                    Button::new("toast-update-download")
+                        .primary()
+                        .small()
+                        .label(t("desktop.settings.update.download"))
+                        .on_click(cx.listener(|this, _, _, cx| this.download_update(cx))),
                 ),
                 Action::Restart => buttons.child(
                     Button::new("toast-update-restart")

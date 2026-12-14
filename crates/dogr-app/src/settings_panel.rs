@@ -71,6 +71,8 @@ pub enum SettingsEvent {
     OpenWhatsNew,
     /// The person asked to install the newer Dogr that was found: download it, check it and keep it ready.
     InstallUpdate,
+    /// The person asked to download the newer Dogr directly in their browser (when in-app install is unavailable).
+    DownloadUpdate,
     /// The person asked to finish the install now: replace the app and start it again.
     FinishUpdate,
 }
@@ -1300,17 +1302,24 @@ impl Render for SettingsPanel {
                                     cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::CheckUpdate)),
                                 ),
                         )
-                        // Install: only for a copy that can replace itself, and not while one is running or ready.
-                        .children((available && state.can_install && !working && !ready).then(
-                            || {
+                        // Primary update action: install in place when supported, or open direct package download in browser.
+                        .children((available && !working && !ready).then(|| {
+                            if state.can_install {
                                 Button::new("update-install")
                                     .primary()
                                     .label(t("desktop.settings.update.install"))
                                     .on_click(cx.listener(|_, _, _, cx| {
                                         cx.emit(SettingsEvent::InstallUpdate)
                                     }))
-                            },
-                        ))
+                            } else {
+                                Button::new("update-download")
+                                    .primary()
+                                    .label(t("desktop.settings.update.download"))
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(SettingsEvent::DownloadUpdate)
+                                    }))
+                            }
+                        }))
                         .children(ready.then(|| {
                             Button::new("update-restart")
                                 .primary()
@@ -1336,7 +1345,11 @@ impl Render for SettingsPanel {
                             cx.emit(SettingsEvent::UpdateCheck(*checked));
                         })),
                 )
-                .child(self.hint(t("desktop.settings.update.hint")))
+                .child(self.hint(if state.can_install {
+                    t("desktop.settings.update.hint")
+                } else {
+                    t("desktop.settings.update.hintManual")
+                }))
         });
         // Only the content: the pop window (`pop_window.rs`) draws the border, the background, the scroll and the arrow,
         // and closes on a click outside or Esc, so there is no "Done" button.
@@ -1484,6 +1497,7 @@ mod tests {
                 size: 1,
                 sha256: "b".repeat(64),
             },
+            installer: None,
             // The release summary is display-only and not part of this check.
             summary: Default::default(),
         };

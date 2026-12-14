@@ -16,9 +16,11 @@ use crate::settings_panel::{install_note, update_note};
 pub enum Action {
     /// Download, check and keep the new app ready ("Update now").
     Install,
+    /// Open the verified release installer or archive download URL directly in the browser ("Update").
+    Download,
     /// Replace the app and start it again ("Restart now").
     Restart,
-    /// Open the release page (for installing by hand).
+    /// Open the release page (for release notes or picking the portable archive by hand).
     Page,
     /// Close the reminder for this version.
     Close,
@@ -65,17 +67,21 @@ pub fn plan(
         return None;
     }
     // Starting the install is a retry too, so a failure offers it again (when this copy can do it).
-    let install_button = can_install.then_some(Action::Install);
+    let primary_action = if can_install {
+        Action::Install
+    } else {
+        Action::Download
+    };
     let (note, buttons) = match install {
         None => (
             update_note(status)?,
-            vec![install_button, Some(Action::Page)],
+            vec![Some(primary_action), Some(Action::Page)],
         ),
         Some(install @ Install::Working(..)) => (install_note(install), vec![]),
         Some(install @ Install::Ready(_)) => (install_note(install), vec![Some(Action::Restart)]),
         Some(install @ Install::Failed(_)) => (
             install_note(install),
-            vec![install_button, Some(Action::Page)],
+            vec![can_install.then_some(Action::Install), Some(Action::Page)],
         ),
     };
     // The buttons that do not apply (`None`) drop out; closing is always possible.
@@ -112,6 +118,7 @@ mod tests {
                 size: 1,
                 sha256: "b".repeat(64),
             },
+            installer: None,
             summary: [
                 ("en".into(), "Clearer update notices.".into()),
                 ("zh".into(), "更新提示更清楚。".into()),
@@ -174,10 +181,13 @@ mod tests {
             first.actions,
             vec![Action::Install, Action::Page, Action::Close]
         );
-        // A copy that cannot replace itself offers the page only.
+        // A copy that cannot replace itself offers direct download ("Update") and the release page.
         let by_hand = plan(Some(&status), None, false, None, "tr").expect("offer");
         assert_eq!(by_hand.summary.as_deref(), Some("Clearer update notices."));
-        assert_eq!(by_hand.actions, vec![Action::Page, Action::Close]);
+        assert_eq!(
+            by_hand.actions,
+            vec![Action::Download, Action::Page, Action::Close]
+        );
         let mut without_summary = offer();
         without_summary.summary.clear();
         let plain = plan(
