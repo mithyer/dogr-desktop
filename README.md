@@ -22,7 +22,7 @@ Dogr Desktop is the desktop sibling of the Dogr iOS app. It is a native [GPUI](h
 | Stays alive | Closing the window does not stop your terminals. The backend keeps them running, and Dogr comes back to the pane you used last. |
 | Look | Herdr theme files (light or dark), a scalable interface, 12 languages. |
 | `dgrs` in every terminal | The `dgrs` command line of `dogr-shell` is on the `PATH` of every terminal Dogr opens on this computer, so a script or an agent can start, read and drive terminals of the same backend. |
-| Updates | The Mac app tells you in the window's corner when a newer version is out and installs only a package signed by the developer and checked by Apple. |
+| Updates | The Mac app tells you in the window's corner when a newer version is out and installs only a package signed by the developer and checked by Apple. On Windows, Dogr notifies you in the window's corner and Settings Updates section, and clicking Update downloads the latest installer directly in your browser. |
 
 ## Built on dogr-shell
 
@@ -46,7 +46,7 @@ You choose the backend for each machine when you add it. If you want to bring yo
 | Platform | State | Where |
 |---|---|---|
 | macOS (Apple Silicon and Intel, macOS 12 or later) | Signed by the developer and checked by Apple; updates itself | [dogr.dev/desktop](https://dogr.dev/desktop) |
-| Windows (`x86_64`) | Preview: per-user Inno Setup installer (downloads the Microsoft Visual C++ x64 Redistributable when missing) and portable ZIP; no self-update yet | [dogr.dev/desktop](https://dogr.dev/desktop) |
+| Windows (`x86_64`) | Preview (unsigned): per-user Inno Setup installer (downloads the Microsoft Visual C++ x64 Redistributable when missing) and portable ZIP; checks for updates and downloads the newest installer via browser | [dogr.dev/desktop](https://dogr.dev/desktop) |
 | Linux (`x86_64` and `arm64`) | Preview: portable `.tar.gz` packages built by CI | See [`docs/direct-release.md`](docs/direct-release.md); or build from source below |
 
 ## Building from source
@@ -105,13 +105,15 @@ Before a commit run `cargo fmt --check`, `cargo clippy --workspace --all-targets
 
 ## Code signing policy
 
-Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+macOS releases are signed with the developer's Apple Developer ID certificate and notarized by Apple.
 
-- **Scope and provenance**: Official Windows release artifacts (`Dogr.exe` and the Inno Setup installer) are built and submitted for signing strictly on GitHub-hosted runners (`windows-2022` in [the release workflow](.github/workflows/macos-publish.yml)) from committed, reviewed source in `mithyer/dogr-desktop`. macOS releases are signed with the developer's Apple Developer ID certificate and notarized by Apple.
+Windows (`x86_64`) and Linux preview packages are **currently unsigned** (Windows shows a SmartScreen warning until code signing is enabled).
+
+- **Scope and provenance**: Official Windows release artifacts (`Dogr.exe` and the Inno Setup installer) are built strictly on GitHub-hosted runners (`windows-2022` in [the release workflow](.github/workflows/macos-publish.yml)) from committed, reviewed source in `mithyer/dogr-desktop`. The workflow includes [SignPath.io](https://signpath.io/) / [SignPath Foundation](https://signpath.org/) integration gated on `SIGNPATH_PROJECT_SLUG`, reserved for re-application once the repository meets SignPath Foundation's visibility criteria.
 - **Team roles**:
   - **Committers and reviewers**: Project maintainer (`@mithyer`). External contributions are accepted only via pull requests reviewed and merged by the maintainer.
-  - **Approvers**: Project maintainer (`@mithyer`), who dispatches release workflows and approves SignPath signing requests.
-- **Privacy policy**: Dogr Desktop collects no telemetry, analytics, ads, or personal data, and sends nothing to our servers (only macOS checks the public release feed at `raw.githubusercontent.com` when automatic update checks are enabled). See the project privacy policy at [dogr.dev/privacy](https://dogr.dev/privacy/).
+  - **Approvers**: Project maintainer (`@mithyer`), who dispatches release workflows and approves signing requests once enabled.
+- **Privacy policy**: Dogr Desktop collects no telemetry, analytics, ads, or personal data, and sends nothing to our servers (when automatic update checks are enabled, macOS and Windows check only the public release feed at `raw.githubusercontent.com`). See the project privacy policy at [dogr.dev/privacy](https://dogr.dev/privacy/).
 
 ## License and credits
 

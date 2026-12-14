@@ -194,10 +194,12 @@ using `SignPath/github-action-submit-signing-request@v3`, gated on repository va
 
 Without `--publish`, no GitHub Release is created; private artifacts expire in seven days. Standalone Windows-only
 releases remain marked prerelease and are never marked latest (`release_is_preview`); multi-platform releases that
-include stable macOS targets publish all targets together. Windows still has no in-app updater yet (waiting on
-SignPath certificate enrollment and client verification). After publication, the publisher writes
+include stable macOS targets publish all targets together. On Windows, Dogr checks `download/windows-x86_64.json`
+and lets the user click Update (either in the corner notification or Settings) to open the verified direct installer
+download URL (`https://github.com/mithyer/dogr-desktop/releases/download/<tag>/<installer-name>`, or ZIP fallback) in
+their browser instead of replacing itself in place while preview packages remain unsigned. After publication, the publisher writes
 `download/windows-x86_64.json` (schema 1: version, tag, commit, `installer`, and `zip`, each with `name`, `size`, and
-`sha256`) to `release-feeds`. Only the website reads it for `/get/windows`. To discard a local build, remove its
+`sha256`) to `release-feeds`. Only the website reads it for `/get/windows` and Windows Dogr for update notifications. To discard a local build, remove its
 output directory; the packager does not install or run the executable.
 
 For a standalone Windows VM build and release procedure, see the `dogr-desktop-windows-release.md` runbook in a local checkout of the parent wiki repository.
