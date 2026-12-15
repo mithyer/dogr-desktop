@@ -3,16 +3,16 @@
 //! The first step of the in-app update (docs/design.md, "Looking for a newer Dogr"). The publisher
 //! (`tools/desktop-publish.py`) writes `update/<target>.json` for stable macOS builds and `download/<target>.json`
 //! for Windows and Linux builds on the public release repository. The app reads its target's file with the system
-//! `curl`, compares the version with its own and tells the person; on macOS, the person then opens the release page
-//! or lets the app install it (`crate::app_install` downloads, checks and swaps the app); on Windows, the app offers
-//! the release page directly so the person can download and run the installer.
+//! `curl`, compares the version with its own and tells the person; on both macOS and Windows, clicking "Update now"
+//! then lets `crate::app_install` download, verify, and swap the package in place when running from an installed copy
+//! (falling back to the direct package download or release page otherwise).
 //!
 //! Only fixed fields identify a release and its package. An optional translated summary is display text only.
 //! The addresses of the release page and of the package are built from [`REPOSITORY`], the tag
 //! and the checked name, never read from the file, so a damaged or altered file cannot send the person to another site.
-//! The checksum only tells a damaged download from a whole one: what makes a package trusted is its Developer ID
-//! signature, which `crate::app_install` checks after the download. This module is plain data and text plus one `curl`
-//! call (no GPUI).
+//! The checksum only tells a damaged download from a whole one: `crate::app_install` checks Developer ID signatures on
+//! macOS and PE32+ headers, `DOGR-BUILD` stamps, and `build-info.json` on Windows before replacing the app. This module
+//! is plain data and text plus one `curl` call (no GPUI).
 // TEST:app_update::tests (this file); the file the publisher writes: tools/test-desktop-publish.py[PublishTests]
 
 use serde::Deserialize;
@@ -185,7 +185,7 @@ pub enum Status {
 /// then leave out the update section and no check runs).
 // TEST:app_update::tests[this_build_has_a_target_on_macos_and_windows_x64]
 pub fn target_name() -> Option<&'static str> {
-    // One-line gates: macOS checks signed `update/` feeds; Windows checks `download/` and opens the release page.
+    // One-line gates: macOS reads `update/` feeds and Windows reads `download/` feeds.
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         Some("macos-arm64")
     } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {

@@ -26,13 +26,12 @@ impl DogrApp {
         if app_update::target_name().is_none() {
             return;
         }
-        // What an earlier run of the install left (an unpacked package nobody finished) goes now, before a new one starts.
-        if cfg!(target_os = "macos")
-            && let Some(bundle) = Self::running_bundle()
-        {
+        // What an earlier run of the install left (an unpacked package nobody finished, or `.Dogr-previous.exe` on
+        // Windows) goes now, before a new one starts.
+        if let Some(target) = Self::running_install() {
             let work = app_install::work_dir(self.config_dir.as_deref());
             cx.background_executor()
-                .spawn(async move { app_install::clean_up(&bundle, &work) })
+                .spawn(async move { app_install::clean_up(&target, &work) })
                 .detach();
         }
         self._update_timer = Some(cx.spawn(async move |this, cx| {
@@ -282,14 +281,20 @@ impl DogrApp {
             .into_any_element()
     }
 
-    /// The app folder this copy runs from, when it can replace itself.
+    /// The packaged app bundle or Windows executable this copy runs from, when it can replace itself in place.
     ///
     /// # Returns
-    /// `.../Dogr.app`; `None` for a run from a build folder (`cargo run`) or an unknown path.
-    pub(super) fn running_bundle() -> Option<std::path::PathBuf> {
-        std::env::current_exe()
-            .ok()
-            .and_then(|exe| app_install::running_bundle(&exe))
+    /// `.../Dogr.app` on macOS or `.../Dogr.exe` (with sibling `build-info.json`) on Windows; `None` for plain
+    /// `cargo run` binaries or other targets.
+    pub(super) fn running_install() -> Option<std::path::PathBuf> {
+        let exe = std::env::current_exe().ok()?;
+        if cfg!(target_os = "macos") {
+            app_install::running_bundle(&exe)
+        } else if cfg!(target_os = "windows") {
+            app_install::running_windows_exe(&exe)
+        } else {
+            None
+        }
     }
 
     /// Keeps a new install state, hands it to the settings panel when that is open and draws the window again.
@@ -326,7 +331,7 @@ impl DogrApp {
         ) {
             return;
         }
-        let Some(bundle) = Self::running_bundle() else {
+        let Some(bundle) = Self::running_install() else {
             self.set_app_install(Some(Install::Failed(app_install::Problem::NotHere)), cx);
             return;
         };
@@ -385,6 +390,7 @@ impl DogrApp {
         let Some(Install::Ready(staged)) = self.app_install.clone() else {
             return;
         };
+        let launch = staged.launch_path().map(std::path::Path::to_path_buf);
         cx.spawn(async move |this, cx| {
             let done = cx
                 .background_executor()
@@ -392,7 +398,7 @@ impl DogrApp {
                 .await;
             let _ = this.update(cx, |app, cx| match done {
                 // The executable path now leads to the new app, so the restart starts the new version.
-                Ok(()) => app.restart(cx),
+                Ok(()) => app.restart_exe(launch.as_deref(), cx),
                 Err(problem) => app.set_app_install(Some(Install::Failed(problem)), cx),
             });
         })

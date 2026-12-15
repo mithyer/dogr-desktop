@@ -741,8 +741,8 @@ impl DogrApp {
             _age_timer: None,
             app_update: crate::app_update::target_name().map(|_| crate::app_update::Status::Idle),
             app_install: None,
-            // Only macOS `.app` bundles replace themselves in place; Windows opens the release page for its installer.
-            can_install: cfg!(target_os = "macos") && Self::running_bundle().is_some(),
+            // In-place updates apply to macOS `.app` bundles and installed Windows `Dogr.exe` copies; dev builds open the release page.
+            can_install: Self::running_install().is_some(),
             update_dismissed: None,
             core_toast_dismissed: false,
             _update_timer: None,
@@ -1820,8 +1820,22 @@ impl DogrApp {
     /// # Parameters
     /// - `cx`: the view context.
     fn restart(&mut self, cx: &mut Context<Self>) {
-        let started = std::env::current_exe().and_then(|exe| {
-            std::process::Command::new(exe)
+        self.restart_exe(None, cx);
+    }
+
+    /// Starts either `exe` or the current executable with the same arguments and environment, then quits this one.
+    /// Passing `exe` explicitly avoids relying on `current_exe()` after Windows renames the running `.exe` aside.
+    ///
+    /// # Parameters
+    /// - `exe`: explicit path to launch, or `None` to spawn `std::env::current_exe()`.
+    /// - `cx`: the view context.
+    pub(super) fn restart_exe(&mut self, exe: Option<&std::path::Path>, cx: &mut Context<Self>) {
+        let target = match exe {
+            Some(path) => Ok(path.to_path_buf()),
+            None => std::env::current_exe(),
+        };
+        let started = target.and_then(|path| {
+            std::process::Command::new(path)
                 .args(std::env::args_os().skip(1))
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())

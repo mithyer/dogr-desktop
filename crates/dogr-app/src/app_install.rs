@@ -5,20 +5,29 @@
 //! shown while the old app still runs and nothing of the installed app has changed:
 //!
 //! 1. [`prepare`] (while the app runs): downloads the ZIP with the system `curl`, compares size and SHA-256 with the
-//!    update file, unpacks it next to the installed app (same folder, so the later rename is atomic), and checks the
-//!    app inside: the same bundle identifier, the version of the offer, a whole code signature, the Developer ID team
-//!    [`RELEASE_TEAM`] and Gatekeeper's verdict "Notarized Developer ID". The checksum only tells a damaged download from
-//!    a whole one; the signature is what makes a package trusted.
-//! 2. [`finish`] (when the person presses "Restart now"): renames the installed app to `.Dogr-previous.app` and the
-//!    checked one to its place, and puts the old one back if the second rename fails. The caller then starts the app
-//!    again (`DogrApp::restart`, which runs the executable at the same path, now the new one).
+//!    update file, and unpacks it next to the installed app (same folder, so the later rename stays on one volume):
+//!    - On macOS (`Dogr.app`), checks the bundle identifier, offered version, whole code signature, Developer ID team
+//!      [`RELEASE_TEAM`], and Gatekeeper's verdict "Notarized Developer ID".
+//!    - On Windows (`Dogr.exe` beside `build-info.json`), unpacks with the system `tar`, ensures the archive holds only
+//!      known release files (`Dogr.exe`, `build-info.json`, `Third-Party-Notices.html`), validates the PE32+ x64 GUI
+//!      headers and embedded `DOGR-BUILD:<version>:<commit>:release` stamp of `Dogr.exe`, and checks `build-info.json`
+//!      against the offer (preview Windows builds are unsigned; when code signing is added, verify Authenticode here
+//!      too).
+//! 2. [`finish`] (when the person presses "Restart now"):
+//!    - On macOS, renames `Dogr.app` to `.Dogr-previous.app` and moves the checked bundle into its place, rolling back on
+//!      failure.
+//!    - On Windows, renames the running `Dogr.exe` to `.Dogr-previous.exe` (allowed on the same NTFS volume while running),
+//!      moves the new `Dogr.exe` and companion metadata/notices into place, rolling back on failure, and launches the
+//!      new `Dogr.exe` path explicitly before quitting. The next launch cleans up `.Dogr-previous.exe`.
 //!
-//! The pure rules (paths, the zip listing, the readings of `codesign` and `spctl`) and the steps are separate, so the
-//! rules are tested without a network; the steps are tested with a real zip, `ditto`, `codesign` and `curl` on a Mac.
-//! Debug builds alone can loosen the trust (a scratch package signed ad hoc, a download folder): see [`Options`].
+//! The pure rules (paths, archive listings, PE headers/stamps, `codesign` and `spctl` readings) and the steps are
+//! separate, so the rules run cross-platform without a network. Debug builds alone can loosen macOS trust or redirect
+//! downloads: see [`Options`].
 // TEST:app_install::tests (this file)
 
 use crate::app_update::{Offer, last_line};
+use serde::Deserialize;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -26,14 +35,35 @@ use std::process::Stdio;
 /// any other team is refused, whatever its checksum says.
 pub const RELEASE_TEAM: &str = "7X9CQ3AD4W";
 
-/// The name of the app folder inside the package and in the install place.
+/// The name of the app folder inside the macOS package and in the install place.
 const APP_NAME: &str = "Dogr.app";
 
-/// Where the replaced app waits, next to the installed one: hidden (no Launchpad or Finder entry), one copy only.
+/// The name of the Windows executable inside the ZIP package and in the install place.
+const WIN_EXE_NAME: &str = "Dogr.exe";
+
+/// The build metadata file packaged beside [`WIN_EXE_NAME`] in Windows releases and installers.
+const WIN_BUILD_INFO: &str = "build-info.json";
+
+/// The third-party notices file packaged beside the binary in release ZIPs.
+const WIN_NOTICES: &str = "Third-Party-Notices.html";
+
+/// Where the replaced macOS app waits, next to the installed one: hidden (no Launchpad or Finder entry), one copy only.
 const PREVIOUS_NAME: &str = ".Dogr-previous.app";
+
+/// Where the replaced Windows executable waits while the old process finishes exiting; deleted at next start.
+const PREVIOUS_WIN_EXE: &str = ".Dogr-previous.exe";
 
 /// The start of the name of the folder a package is unpacked in, next to the installed app.
 const STAGING_PREFIX: &str = ".Dogr-update-";
+
+/// Largest Windows executable accepted for in-app replacement (kept in step with `tools/windows_package.py`).
+const MAX_WIN_EXE_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Maximum offset from the start of a Windows PE file where the `PE\0\0` signature may sit.
+const MAX_WIN_HEADER_OFFSET: usize = 64 * 1024;
+
+/// Largest `build-info.json` read when checking an unpacked Windows update.
+const MAX_WIN_BUILD_INFO_BYTES: u64 = 16 * 1024;
 
 /// curl's time limit for the whole download, in seconds.
 const DOWNLOAD_SECONDS: &str = "900";
@@ -74,14 +104,26 @@ pub enum Problem {
 /// A package that was downloaded, unpacked and checked, waiting for the restart.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Staged {
-    /// The installed app that will be replaced (`.../Dogr.app`).
+    /// The installed target that will be replaced (`.../Dogr.app` on macOS, `.../Dogr.exe` on Windows).
     pub bundle: PathBuf,
     /// The folder the package was unpacked in (removed after the swap).
     pub staging: PathBuf,
-    /// The checked new app inside `staging`.
+    /// The checked new app bundle or executable inside `staging`.
     pub app: PathBuf,
     /// The version it carries (as the update file wrote it).
     pub version: String,
+}
+
+impl Staged {
+    /// Returns an explicit executable path to relaunch after [`finish`] swaps the update into place, when needed.
+    ///
+    /// Windows builds pass `&self.bundle` (`...\Dogr.exe`) explicitly because renaming a running Windows executable to
+    /// `.Dogr-previous.exe` can leave `current_exe()` pointing at the renamed image on some systems; macOS returns
+    /// `None` so restart continues launching `std::env::current_exe()`.
+    // TEST:app_install::tests[windows_swap_keeps_previous_and_updates_companion_files]
+    pub fn launch_path(&self) -> Option<&Path> {
+        is_windows_target(&self.bundle).then_some(self.bundle.as_path())
+    }
 }
 
 /// What the install is doing, as the settings page shows it.
@@ -136,6 +178,16 @@ impl Options {
     }
 }
 
+/// Tells whether an update target path denotes a Windows executable (`*.exe`) rather than a macOS `.app` bundle.
+///
+/// # Parameters
+/// - `target`: path returned by [`running_bundle`] or [`running_windows_exe`].
+pub fn is_windows_target(target: &Path) -> bool {
+    target
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
+}
+
 /// Finds the app folder the running executable belongs to.
 ///
 /// # Parameters
@@ -154,6 +206,26 @@ pub fn running_bundle(exe: &Path) -> Option<PathBuf> {
         .is_some_and(|extension| extension == "app");
     (macos.file_name()? == "MacOS" && contents.file_name()? == "Contents" && is_app)
         .then(|| bundle.to_path_buf())
+}
+
+/// Finds the packaged Windows executable (`Dogr.exe`) when it runs from an installed or extracted release directory.
+///
+/// # Parameters
+/// - `exe`: the running executable path reported by `std::env::current_exe()`.
+///
+/// # Returns
+/// The executable path when its filename is `Dogr.exe` (case-insensitive) and a sibling `build-info.json` exists;
+/// `None` for plain `cargo run` binaries or unbundled copies.
+// TEST:app_install::tests[the_windows_exe_is_found_from_an_installed_folder]
+pub fn running_windows_exe(exe: &Path) -> Option<PathBuf> {
+    let name = exe.file_name()?.to_str()?;
+    if !name.eq_ignore_ascii_case(WIN_EXE_NAME) {
+        return None;
+    }
+    let dir = exe.parent()?;
+    dir.join(WIN_BUILD_INFO)
+        .is_file()
+        .then(|| exe.to_path_buf())
 }
 
 /// The folder the update files are kept in while they are worked on (the downloaded zip).
@@ -223,6 +295,197 @@ pub fn zip_entries_ok(listing: &str) -> bool {
         }
     }
     app_seen
+}
+
+/// Tells whether the entries of a Windows release ZIP hold only the expected release files inside the staging
+/// directory, with no path traversal, drive prefixes, or extra files.
+///
+/// # Parameters
+/// - `listing`: one archive entry path per line (`tar -tf`).
+///
+/// # Returns
+/// `true` when every non-empty line names `Dogr.exe`, `build-info.json`, or `Third-Party-Notices.html` (with an
+/// optional `./` prefix), contains no leading `/`, `\`, `:`, or `..` segments, and includes both `Dogr.exe` and
+/// `build-info.json`.
+// TEST:app_install::tests[a_windows_zip_may_hold_only_the_release_files]
+pub fn windows_zip_entries_ok(listing: &str) -> bool {
+    let mut exe_seen = false;
+    let mut info_seen = false;
+    for raw in listing.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        // Reject drive prefixes, root slashes, backslashes, and parent traversal before stripping `./`.
+        if raw.starts_with('/')
+            || raw.contains('\\')
+            || raw.contains(':')
+            || raw.split('/').any(|part| part == "..")
+        {
+            return false;
+        }
+        let entry = raw.strip_prefix("./").unwrap_or(raw);
+        match entry {
+            WIN_EXE_NAME => exe_seen = true,
+            WIN_BUILD_INFO => info_seen = true,
+            WIN_NOTICES => {}
+            _ => return false,
+        }
+    }
+    exe_seen && info_seen
+}
+
+/// Fields expected inside the packaged Windows `build-info.json` file.
+#[derive(Deserialize)]
+struct WindowsBuildInfo {
+    version: String,
+    commit: String,
+    target: String,
+    profile: String,
+}
+
+/// Checks that `build-info.json` inside `dir` matches `offer`'s version and full commit for a Windows x64 release.
+fn windows_build_info_ok(dir: &Path, offer: &Offer) -> bool {
+    let path = dir.join(WIN_BUILD_INFO);
+    let Ok(meta) = std::fs::symlink_metadata(&path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() > MAX_WIN_BUILD_INFO_BYTES {
+        return false;
+    }
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return false;
+    };
+    let Ok(info) = serde_json::from_str::<WindowsBuildInfo>(&raw) else {
+        return false;
+    };
+    info.version == offer.version
+        && info.commit == offer.commit
+        && info.target == "windows-x86_64"
+        && info.profile == "release"
+}
+
+/// Validates PE32+ x86_64 Windows GUI executable headers without loading or executing the binary.
+fn windows_pe_headers_ok(file: &mut std::fs::File, size: u64) -> bool {
+    if !(64..=MAX_WIN_EXE_BYTES).contains(&size) {
+        return false;
+    }
+    let mut dos = [0u8; 64];
+    if file.seek(SeekFrom::Start(0)).is_err() || file.read_exact(&mut dos).is_err() {
+        return false;
+    }
+    if &dos[..2] != b"MZ" {
+        return false;
+    }
+    let Ok(raw_offset) = dos[60..64].try_into() else {
+        return false;
+    };
+    let offset = u64::from(u32::from_le_bytes(raw_offset));
+    if offset < 64 || offset > (MAX_WIN_HEADER_OFFSET as u64).min(size - 24) {
+        return false;
+    }
+    let mut coff = [0u8; 24];
+    if file.seek(SeekFrom::Start(offset)).is_err() || file.read_exact(&mut coff).is_err() {
+        return false;
+    }
+    if &coff[..4] != b"PE\0\0" {
+        return false;
+    }
+    let machine = u16::from_le_bytes([coff[4], coff[5]]);
+    let sections = u16::from_le_bytes([coff[6], coff[7]]);
+    let optional_size = u16::from_le_bytes([coff[20], coff[21]]);
+    let flags = u16::from_le_bytes([coff[22], coff[23]]);
+    // Match `tools/windows_package.py`: x86_64 executable image (not a DLL), valid section count, bounded headers.
+    let headers_end = offset
+        .saturating_add(24)
+        .saturating_add(u64::from(optional_size))
+        .saturating_add(u64::from(sections) * 40);
+    if machine != 0x8664
+        || !(1..=96).contains(&sections)
+        || (flags & 0x0002) == 0
+        || (flags & 0x2000) != 0
+        || optional_size < 112
+        || headers_end > size
+    {
+        return false;
+    }
+    let mut optional = [0u8; 72];
+    if file.read_exact(&mut optional).is_err() {
+        return false;
+    }
+    let magic = u16::from_le_bytes([optional[0], optional[1]]);
+    let subsystem = u16::from_le_bytes([optional[68], optional[69]]);
+    // Require PE32+ (`0x020B`) and Windows GUI subsystem (`2`).
+    magic == 0x020B && subsystem == 2
+}
+
+/// Scans `file` in bounded overlapping chunks for an exact embedded release stamp (`DOGR-BUILD:...`).
+fn file_contains_bytes(file: &mut std::fs::File, needle: &[u8]) -> bool {
+    if needle.is_empty() || file.seek(SeekFrom::Start(0)).is_err() {
+        return false;
+    }
+    let chunk_size = 256 * 1024;
+    let overlap = needle.len().saturating_sub(1);
+    let mut buf = vec![0u8; overlap + chunk_size];
+    let mut carry = 0usize;
+    loop {
+        let Ok(read_len) = file.read(&mut buf[carry..]) else {
+            return false;
+        };
+        if read_len == 0 {
+            return false;
+        }
+        let total = carry + read_len;
+        if buf[..total].windows(needle.len()).any(|w| w == needle) {
+            return true;
+        }
+        if overlap == 0 || total < overlap {
+            carry = total.min(overlap);
+            if carry > 0 && total > carry {
+                buf.copy_within(total - carry..total, 0);
+            }
+        } else {
+            buf.copy_within(total - overlap..total, 0);
+            carry = overlap;
+        }
+    }
+}
+
+/// Verifies an unpacked Windows release directory (`Dogr.exe`, `build-info.json`, optional notices) against `offer`.
+///
+/// Note: Windows preview packages are currently unsigned; when code signing is added to the release pipeline, verify
+/// Authenticode alongside these checks.
+///
+/// # Parameters
+/// - `exe`: unpacked `Dogr.exe` inside `staging`.
+/// - `staging`: temporary extraction directory next to the installed executable.
+/// - `offer`: verified update offer from the release feed.
+///
+/// # Returns
+/// `true` when `Dogr.exe` and companion files are plain files (not links), `build-info.json` matches `offer`, `Dogr.exe`
+/// is a valid PE32+ x64 GUI executable, and `Dogr.exe` carries the exact `DOGR-BUILD:<version>:<commit>:release\0` stamp.
+// TEST:app_install::tests[a_windows_executable_must_carry_pe_headers_stamp_and_metadata]
+pub fn windows_exe_trusted(exe: &Path, staging: &Path, offer: &Offer) -> bool {
+    if offer.version.is_empty() || offer.commit.len() != 40 {
+        return false;
+    }
+    let exe_meta = match std::fs::symlink_metadata(exe) {
+        Ok(meta) if meta.is_file() => meta,
+        _ => return false,
+    };
+    let notices = staging.join(WIN_NOTICES);
+    if let Ok(meta) = std::fs::symlink_metadata(&notices)
+        && !meta.is_file()
+    {
+        return false;
+    }
+    if !windows_build_info_ok(staging, offer) {
+        return false;
+    }
+    let Ok(mut file) = std::fs::File::open(exe) else {
+        return false;
+    };
+    if !windows_pe_headers_ok(&mut file, exe_meta.len()) {
+        return false;
+    }
+    let stamp = format!("DOGR-BUILD:{}:{}:release\0", offer.version, offer.commit);
+    file_contains_bytes(&mut file, stamp.as_bytes())
 }
 
 /// Reads the team out of `codesign -dvv` output.
@@ -387,18 +650,22 @@ fn app_is_trusted(app: &Path, offer: &Offer, running_id: &str, options: &Options
     team_ok && gatekeeper_ok
 }
 
-/// Removes what an earlier update left: the work folder and the unpacked packages next to the installed app. The
-/// replaced app (`.Dogr-previous.app`) stays: it is the way back.
+/// Removes what an earlier update left: the work folder and unpacked staging directories beside the installed app. On
+/// macOS `.Dogr-previous.app` stays as the on-disk rollback copy; on Windows `.Dogr-previous.exe` (left only while the
+/// replaced binary was exiting) is cleaned up here.
 ///
 /// # Parameters
-/// - `bundle`: the installed app.
+/// - `bundle`: the installed app (`.../Dogr.app` or `.../Dogr.exe`).
 /// - `work`: the work folder ([`work_dir`]).
-// TEST:app_install::tests[leftovers_are_removed_and_the_previous_app_stays]
+// TEST:app_install::tests[leftovers_are_removed_and_the_previous_app_stays, windows_swap_keeps_previous_and_updates_companion_files]
 pub fn clean_up(bundle: &Path, work: &Path) {
     let _ = std::fs::remove_dir_all(work);
     let Some(parent) = bundle.parent() else {
         return;
     };
+    if is_windows_target(bundle) {
+        let _ = std::fs::remove_file(parent.join(PREVIOUS_WIN_EXE));
+    }
     let Ok(entries) = std::fs::read_dir(parent) else {
         return;
     };
@@ -419,7 +686,7 @@ pub fn clean_up(bundle: &Path, work: &Path) {
 /// A downloaded package whose size and checksum are right, before it is opened. [`check`] takes it from here.
 #[derive(Debug)]
 pub struct Fetched {
-    /// The installed app that will be replaced.
+    /// The installed app or executable that will be replaced.
     bundle: PathBuf,
     /// The work folder that holds the zip (removed by [`check`]).
     work: PathBuf,
@@ -427,7 +694,7 @@ pub struct Fetched {
     staging: PathBuf,
     /// The downloaded zip.
     zip: PathBuf,
-    /// The bundle identifier of the installed app, which the new app must carry too.
+    /// The bundle identifier of the installed macOS app, which the new app must carry too (empty on Windows).
     running_id: String,
 }
 
@@ -436,7 +703,7 @@ pub struct Fetched {
 ///
 /// # Parameters
 /// - `offer`: the newer version.
-/// - `bundle`: the installed app ([`running_bundle`]).
+/// - `bundle`: the installed app ([`running_bundle`] or [`running_windows_exe`]).
 /// - `work`: the work folder ([`work_dir`]).
 /// - `options`: the trust rules ([`Options::strict`] in a release build).
 ///
@@ -450,8 +717,15 @@ pub fn fetch(
     work: &Path,
     options: &Options,
 ) -> Result<Fetched, Problem> {
-    let plist = bundle.join("Contents/Info.plist");
-    let running_id = plist_value(&plist, "CFBundleIdentifier").ok_or(Problem::NotHere)?;
+    let running_id = if is_windows_target(bundle) {
+        if running_windows_exe(bundle).is_none() {
+            return Err(Problem::NotHere);
+        }
+        String::new()
+    } else {
+        let plist = bundle.join("Contents/Info.plist");
+        plist_value(&plist, "CFBundleIdentifier").ok_or(Problem::NotHere)?
+    };
     clean_up(bundle, work);
     let staging = staging_dir(bundle, &offer.version);
     // Making the folder proves that this place can be written; it is also where the package is unpacked.
@@ -524,6 +798,9 @@ fn unpack_and_verify(
     fetched: &Fetched,
     options: &Options,
 ) -> Result<Staged, Problem> {
+    if is_windows_target(&fetched.bundle) {
+        return unpack_and_verify_windows(offer, fetched);
+    }
     // The listing is read before anything is written: an entry that would leave the folder is refused here.
     let listing =
         run("unzip", &["-Z1".as_ref(), fetched.zip.as_os_str()]).ok_or(Problem::Unpack)?;
@@ -561,6 +838,42 @@ fn unpack_and_verify(
     })
 }
 
+/// Unpacks and checks a Windows `.zip` update using the built-in system `tar`.
+fn unpack_and_verify_windows(offer: &Offer, fetched: &Fetched) -> Result<Staged, Problem> {
+    // Inspect entries before unpacking anything into `staging`; `tar.exe` on Windows handles `.zip` without writing
+    // Mark-of-the-Web (`Zone.Identifier`) streams.
+    let listing = run("tar", &["-tf".as_ref(), fetched.zip.as_os_str()]).ok_or(Problem::Unpack)?;
+    if !listing.status.success() {
+        return Err(Problem::Unpack);
+    }
+    if !windows_zip_entries_ok(&String::from_utf8_lossy(&listing.stdout)) {
+        return Err(Problem::NotTrusted);
+    }
+    let unpacked = run(
+        "tar",
+        &[
+            "-xf".as_ref(),
+            fetched.zip.as_os_str(),
+            "-C".as_ref(),
+            fetched.staging.as_os_str(),
+        ],
+    )
+    .is_some_and(|out| out.status.success());
+    if !unpacked {
+        return Err(Problem::Unpack);
+    }
+    let exe = fetched.staging.join(WIN_EXE_NAME);
+    if !windows_exe_trusted(&exe, &fetched.staging, offer) {
+        return Err(Problem::NotTrusted);
+    }
+    Ok(Staged {
+        bundle: fetched.bundle.clone(),
+        staging: fetched.staging.clone(),
+        app: exe,
+        version: offer.version.clone(),
+    })
+}
+
 /// [`fetch`] and [`check`] in one call, for tests and for callers that do not show the two steps.
 ///
 /// # Parameters
@@ -583,16 +896,58 @@ pub fn prepare(
     check(offer, fetched, options)
 }
 
-/// Replaces the installed app with the checked one. The old app waits in `.Dogr-previous.app`; if the second step
-/// fails, the old app is put back.
+/// Moves a checked companion file (`build-info.json` or notices) from `staging` into the install folder.
+fn replace_companion_file(src: &Path, dst: &Path) {
+    if !src.is_file() {
+        return;
+    }
+    if std::fs::rename(src, dst).is_err() && dst.exists() {
+        // Windows refuses `rename` over a read-only file; remove the old file once and retry.
+        let _ = std::fs::remove_file(dst);
+        let _ = std::fs::rename(src, dst);
+    }
+}
+
+/// Swaps a staged Windows release executable and its companion metadata/notices into the install directory.
+fn finish_windows(staged: &Staged) -> Result<(), Problem> {
+    let dir = staged
+        .bundle
+        .parent()
+        .ok_or_else(|| Problem::Swap("missing install folder".to_owned()))?;
+    let previous = dir.join(PREVIOUS_WIN_EXE);
+    if previous.exists() {
+        std::fs::remove_file(&previous).map_err(|e| Problem::Swap(e.to_string()))?;
+    }
+    // Same-volume rename works on Windows even while `Dogr.exe` is running, freeing the path for the new binary.
+    std::fs::rename(&staged.bundle, &previous).map_err(|e| Problem::Swap(e.to_string()))?;
+    if let Err(why) = std::fs::rename(&staged.app, &staged.bundle) {
+        // The way back: `Dogr.exe` must never be missing after a failed update.
+        let _ = std::fs::rename(&previous, &staged.bundle);
+        return Err(Problem::Swap(why.to_string()));
+    }
+    replace_companion_file(
+        &staged.staging.join(WIN_BUILD_INFO),
+        &dir.join(WIN_BUILD_INFO),
+    );
+    replace_companion_file(&staged.staging.join(WIN_NOTICES), &dir.join(WIN_NOTICES));
+    let _ = std::fs::remove_dir_all(&staged.staging);
+    Ok(())
+}
+
+/// Replaces the installed app with the checked one. On macOS the old bundle waits in `.Dogr-previous.app`; on Windows
+/// the running executable moves to `.Dogr-previous.exe` (cleaned up on next launch). If the second rename fails, the
+/// old app is put back.
 ///
 /// # Parameters
 /// - `staged`: the result of [`prepare`].
 ///
 /// # Returns
 /// `Ok` when the new app is at the installed path; the system's sentence otherwise (the old app is in its place).
-// TEST:app_install::tests[the_swap_keeps_the_old_app_aside, the_swap_puts_the_old_app_back_when_it_fails]
+// TEST:app_install::tests[the_swap_keeps_the_old_app_aside, the_swap_puts_the_old_app_back_when_it_fails, windows_swap_keeps_previous_and_updates_companion_files, windows_swap_rolls_back_when_second_rename_fails]
 pub fn finish(staged: &Staged) -> Result<(), Problem> {
+    if is_windows_target(&staged.bundle) {
+        return finish_windows(staged);
+    }
     let previous = previous_dir(&staged.bundle);
     if previous.exists() {
         std::fs::remove_dir_all(&previous).map_err(|e| Problem::Swap(e.to_string()))?;
@@ -1103,5 +1458,373 @@ mod tests {
             &|_| {},
         );
         assert_eq!(got, Err(Problem::NotHere));
+    }
+
+    /// Builds a minimal synthetic PE32+ executable matching `tools/windows_package.py` validation headers.
+    fn fake_pe(machine: u16, magic: u16, subsystem: u16, flags: u16, payload: &[u8]) -> Vec<u8> {
+        let pe_offset: usize = 64;
+        let optional_size: u16 = 112;
+        let section_offset = pe_offset + 24 + usize::from(optional_size);
+        let headers_end = section_offset + 40;
+        let mut bytes = vec![0u8; headers_end + payload.len().max(64)];
+        bytes[0..2].copy_from_slice(b"MZ");
+        bytes[60..64].copy_from_slice(&(pe_offset as u32).to_le_bytes());
+        bytes[pe_offset..pe_offset + 4].copy_from_slice(b"PE\0\0");
+        bytes[pe_offset + 4..pe_offset + 6].copy_from_slice(&machine.to_le_bytes());
+        bytes[pe_offset + 6..pe_offset + 8].copy_from_slice(&1u16.to_le_bytes());
+        bytes[pe_offset + 20..pe_offset + 22].copy_from_slice(&optional_size.to_le_bytes());
+        bytes[pe_offset + 22..pe_offset + 24].copy_from_slice(&flags.to_le_bytes());
+        let opt = pe_offset + 24;
+        bytes[opt..opt + 2].copy_from_slice(&magic.to_le_bytes());
+        bytes[opt + 68..opt + 70].copy_from_slice(&subsystem.to_le_bytes());
+        bytes[headers_end..headers_end + payload.len()].copy_from_slice(payload);
+        bytes
+    }
+
+    /// Writes `build-info.json` formatted like `tools/windows_package.py::build_info`.
+    fn write_windows_build_info(
+        dir: &Path,
+        version: &str,
+        commit: &str,
+        target: &str,
+        profile: &str,
+    ) {
+        let json = serde_json::json!({
+            "version": version,
+            "commit": commit,
+            "target": target,
+            "profile": profile,
+        });
+        std::fs::write(dir.join(WIN_BUILD_INFO), json.to_string()).unwrap();
+    }
+
+    /// Whether host CLI tools (`tar`, `curl`, and `zip` on Unix) can run the Windows ZIP preparation round-trip.
+    fn have_windows_zip_tools() -> bool {
+        let needed: &[&str] = if cfg!(windows) {
+            &["tar", "curl"]
+        } else {
+            &["tar", "curl", "zip"]
+        };
+        needed.iter().all(|tool| {
+            std::process::Command::new(tool)
+                .arg("--version")
+                .output()
+                .is_ok()
+        })
+    }
+
+    #[test]
+    fn the_windows_exe_is_found_from_an_installed_folder() {
+        let place = Scratch::new("win-running");
+        let installed = place.0.join("Programs/Dogr");
+        std::fs::create_dir_all(&installed).unwrap();
+        let exe = installed.join("Dogr.exe");
+        std::fs::write(&exe, b"exe").unwrap();
+        // Without sibling `build-info.json`, even `Dogr.exe` is not eligible for in-place replacement.
+        assert_eq!(running_windows_exe(&exe), None);
+
+        std::fs::write(installed.join("build-info.json"), "{}").unwrap();
+        assert_eq!(running_windows_exe(&exe), Some(exe.clone()));
+
+        let lower = installed.join("dogr.exe");
+        assert_eq!(running_windows_exe(&lower), Some(lower));
+
+        let cargo_bin = place.0.join("target/release/dogr-app.exe");
+        std::fs::create_dir_all(cargo_bin.parent().unwrap()).unwrap();
+        std::fs::write(&cargo_bin, b"exe").unwrap();
+        std::fs::write(cargo_bin.parent().unwrap().join("build-info.json"), "{}").unwrap();
+        assert_eq!(running_windows_exe(&cargo_bin), None);
+    }
+
+    #[test]
+    fn a_windows_zip_may_hold_only_the_release_files() {
+        assert!(windows_zip_entries_ok(
+            "Dogr.exe\nbuild-info.json\nThird-Party-Notices.html\n"
+        ));
+        assert!(windows_zip_entries_ok("Dogr.exe\r\nbuild-info.json\r\n"));
+        assert!(windows_zip_entries_ok("./Dogr.exe\n./build-info.json\n"));
+        for bad in [
+            "",
+            "Dogr.exe\n",
+            "build-info.json\n",
+            "Dogr.exe\nbuild-info.json\nextra.txt\n",
+            "Dogr.exe\nbuild-info.json\n../Dogr.exe\n",
+            "Dogr.exe\nbuild-info.json\n..\\Dogr.exe\n",
+            "Dogr.exe\nbuild-info.json\n/etc/passwd\n",
+            "Dogr.exe\nbuild-info.json\nC:Dogr.exe\n",
+            "Dogr.exe/child\nbuild-info.json\n",
+        ] {
+            assert!(!windows_zip_entries_ok(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_windows_executable_must_carry_pe_headers_stamp_and_metadata() {
+        let place = Scratch::new("win-trust");
+        let staging = place.0.join("staging");
+        std::fs::create_dir_all(&staging).unwrap();
+        let commit = "b".repeat(40);
+        let offer = Offer {
+            version: "0.3.0".into(),
+            tag: "v0.3.0-windows-x86_64".into(),
+            commit: commit.clone(),
+            zip: Asset {
+                name: format!("Dogr-0.3.0-{}-windows-x86_64.zip", &commit[..12]),
+                size: 100,
+                sha256: "0".repeat(64),
+            },
+            installer: None,
+            summary: Default::default(),
+        };
+        let exe = staging.join("Dogr.exe");
+        let stamp = format!("DOGR-BUILD:0.3.0:{commit}:release\0");
+        std::fs::write(&exe, fake_pe(0x8664, 0x020B, 2, 0x0002, stamp.as_bytes())).unwrap();
+        write_windows_build_info(&staging, "0.3.0", &commit, "windows-x86_64", "release");
+        std::fs::write(staging.join("Third-Party-Notices.html"), "notices").unwrap();
+        assert!(windows_exe_trusted(&exe, &staging, &offer));
+
+        // Stamp split across read buffer boundary (256 KiB) must still match.
+        let mut chunked = fake_pe(0x8664, 0x020B, 2, 0x0002, b"pad");
+        chunked.resize(256 * 1024 - 10, 0x90);
+        chunked.extend_from_slice(stamp.as_bytes());
+        std::fs::write(&exe, &chunked).unwrap();
+        assert!(windows_exe_trusted(&exe, &staging, &offer));
+
+        // Reject wrong architecture, PE32 (32-bit), console subsystem, DLL flag, or mismatched stamp/metadata.
+        for (bad_pe, label) in [
+            (
+                fake_pe(0x014C, 0x020B, 2, 0x0002, stamp.as_bytes()),
+                "x86 machine",
+            ),
+            (
+                fake_pe(0x8664, 0x010B, 2, 0x0002, stamp.as_bytes()),
+                "PE32 magic",
+            ),
+            (
+                fake_pe(0x8664, 0x020B, 3, 0x0002, stamp.as_bytes()),
+                "CUI subsystem",
+            ),
+            (
+                fake_pe(0x8664, 0x020B, 2, 0x2002, stamp.as_bytes()),
+                "DLL flag",
+            ),
+            (
+                fake_pe(
+                    0x8664,
+                    0x020B,
+                    2,
+                    0x0002,
+                    format!("DOGR-BUILD:0.3.0:{commit}:debug\0").as_bytes(),
+                ),
+                "debug profile stamp",
+            ),
+            (b"not a pe binary".to_vec(), "non-PE"),
+        ] {
+            std::fs::write(&exe, bad_pe).unwrap();
+            assert!(!windows_exe_trusted(&exe, &staging, &offer), "{label}");
+        }
+
+        // Restore valid PE, then verify bad `build-info.json` fails.
+        std::fs::write(&exe, fake_pe(0x8664, 0x020B, 2, 0x0002, stamp.as_bytes())).unwrap();
+        write_windows_build_info(&staging, "0.2.9", &commit, "windows-x86_64", "release");
+        assert!(!windows_exe_trusted(&exe, &staging, &offer));
+        write_windows_build_info(&staging, "0.3.0", &commit, "linux-x86_64", "release");
+        assert!(!windows_exe_trusted(&exe, &staging, &offer));
+        write_windows_build_info(&staging, "0.3.0", &commit, "windows-x86_64", "debug");
+        assert!(!windows_exe_trusted(&exe, &staging, &offer));
+    }
+
+    #[test]
+    fn windows_swap_keeps_previous_and_updates_companion_files() {
+        let place = Scratch::new("win-swap");
+        let dir = place.0.join("Programs/Dogr");
+        std::fs::create_dir_all(&dir).unwrap();
+        let installed = dir.join("Dogr.exe");
+        std::fs::write(&installed, b"old-exe").unwrap();
+        std::fs::write(dir.join("build-info.json"), r#"{"version":"0.2.0"}"#).unwrap();
+        std::fs::write(dir.join("Third-Party-Notices.html"), "old-notices").unwrap();
+        std::fs::write(dir.join("unins000.exe"), "inno-uninstaller").unwrap();
+
+        let staging = dir.join(".Dogr-update-0.3.0");
+        std::fs::create_dir_all(&staging).unwrap();
+        let new_exe = staging.join("Dogr.exe");
+        std::fs::write(&new_exe, b"new-exe").unwrap();
+        std::fs::write(staging.join("build-info.json"), r#"{"version":"0.3.0"}"#).unwrap();
+        std::fs::write(staging.join("Third-Party-Notices.html"), "new-notices").unwrap();
+
+        let staged = Staged {
+            bundle: installed.clone(),
+            staging: staging.clone(),
+            app: new_exe,
+            version: "0.3.0".into(),
+        };
+        assert_eq!(staged.launch_path(), Some(installed.as_path()));
+        finish(&staged).unwrap();
+
+        assert_eq!(std::fs::read(&installed).unwrap(), b"new-exe");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("build-info.json")).unwrap(),
+            r#"{"version":"0.3.0"}"#
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("Third-Party-Notices.html")).unwrap(),
+            "new-notices"
+        );
+        assert_eq!(
+            std::fs::read(dir.join(".Dogr-previous.exe")).unwrap(),
+            b"old-exe"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("unins000.exe")).unwrap(),
+            "inno-uninstaller"
+        );
+        assert!(!staging.exists());
+
+        // Next launch cleans up `.Dogr-previous.exe` and any old staging directories.
+        let leftover = dir.join(".Dogr-update-0.2.9");
+        let work = place.0.join("work");
+        std::fs::create_dir_all(&leftover).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        clean_up(&installed, &work);
+        assert!(!dir.join(".Dogr-previous.exe").exists());
+        assert!(!leftover.exists());
+        assert!(!work.exists());
+    }
+
+    #[test]
+    fn windows_swap_rolls_back_when_second_rename_fails() {
+        let place = Scratch::new("win-rollback");
+        let dir = place.0.join("Programs/Dogr");
+        std::fs::create_dir_all(&dir).unwrap();
+        let installed = dir.join("Dogr.exe");
+        std::fs::write(&installed, b"old-exe").unwrap();
+        std::fs::write(dir.join("build-info.json"), r#"{"version":"0.2.0"}"#).unwrap();
+
+        let staging = dir.join(".Dogr-update-0.3.0");
+        std::fs::create_dir_all(&staging).unwrap();
+        let staged = Staged {
+            bundle: installed.clone(),
+            staging,
+            app: dir.join(".Dogr-update-0.3.0/missing.exe"),
+            version: "0.3.0".into(),
+        };
+        assert!(matches!(finish(&staged), Err(Problem::Swap(_))));
+        assert_eq!(std::fs::read(&installed).unwrap(), b"old-exe");
+        assert!(!dir.join(".Dogr-previous.exe").exists());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("build-info.json")).unwrap(),
+            r#"{"version":"0.2.0"}"#
+        );
+    }
+
+    #[test]
+    fn a_windows_zip_package_is_downloaded_checked_and_staged() {
+        if !have_windows_zip_tools() {
+            return;
+        }
+        let place = Scratch::new("win-prepare");
+        let installed = place.0.join("Programs/Dogr");
+        let downloads = place.0.join("downloads");
+        let source = place.0.join("source");
+        let work = place.0.join("work");
+        std::fs::create_dir_all(&installed).unwrap();
+        std::fs::create_dir_all(&downloads).unwrap();
+        std::fs::create_dir_all(&source).unwrap();
+
+        let exe = installed.join("Dogr.exe");
+        std::fs::write(&exe, b"old-exe").unwrap();
+        std::fs::write(installed.join("build-info.json"), r#"{"version":"0.2.0"}"#).unwrap();
+
+        let commit = "c".repeat(40);
+        let stamp = format!("DOGR-BUILD:0.3.0:{commit}:release\0");
+        std::fs::write(
+            source.join("Dogr.exe"),
+            fake_pe(0x8664, 0x020B, 2, 0x0002, stamp.as_bytes()),
+        )
+        .unwrap();
+        write_windows_build_info(&source, "0.3.0", &commit, "windows-x86_64", "release");
+        std::fs::write(source.join("Third-Party-Notices.html"), "notices").unwrap();
+
+        let zip_name = format!("Dogr-0.3.0-{}-windows-x86_64.zip", &commit[..12]);
+        let zip_path = downloads.join(&zip_name);
+        let zipped = if cfg!(windows) {
+            std::process::Command::new("tar")
+                .current_dir(&source)
+                .args(["-a", "-c", "-f"])
+                .arg(&zip_path)
+                .args(["Dogr.exe", "build-info.json", "Third-Party-Notices.html"])
+                .output()
+        } else {
+            std::process::Command::new("zip")
+                .current_dir(&source)
+                .arg("-q")
+                .arg(&zip_path)
+                .args(["Dogr.exe", "build-info.json", "Third-Party-Notices.html"])
+                .output()
+        }
+        .unwrap();
+        assert!(zipped.status.success(), "{zipped:?}");
+
+        let offer = Offer {
+            version: "0.3.0".into(),
+            tag: "v0.3.0-windows-x86_64".into(),
+            commit: commit.clone(),
+            zip: Asset {
+                name: zip_name,
+                size: std::fs::metadata(&zip_path).unwrap().len(),
+                sha256: crate::sha256::file_hex(&zip_path).unwrap(),
+            },
+            installer: None,
+            summary: Default::default(),
+        };
+        let steps = std::cell::RefCell::new(Vec::new());
+        let staged = prepare(&offer, &exe, &work, &scratch_options(&downloads), &|step| {
+            steps.borrow_mut().push(step)
+        })
+        .unwrap();
+        assert_eq!(*steps.borrow(), [Step::Downloading, Step::Checking]);
+        assert_eq!(staged.launch_path(), Some(exe.as_path()));
+        assert_eq!(staged.bundle, exe);
+        assert!(staged.app.is_file());
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old-exe");
+
+        // An archive carrying an unexpected file is refused before installation.
+        std::fs::write(source.join("unexpected.txt"), "bad").unwrap();
+        let _ = std::fs::remove_file(&zip_path);
+        let bad_zip = if cfg!(windows) {
+            std::process::Command::new("tar")
+                .current_dir(&source)
+                .args(["-a", "-c", "-f"])
+                .arg(&zip_path)
+                .args(["Dogr.exe", "build-info.json", "unexpected.txt"])
+                .output()
+        } else {
+            std::process::Command::new("zip")
+                .current_dir(&source)
+                .arg("-q")
+                .arg(&zip_path)
+                .args(["Dogr.exe", "build-info.json", "unexpected.txt"])
+                .output()
+        }
+        .unwrap();
+        assert!(bad_zip.status.success());
+        let bad_offer = Offer {
+            zip: Asset {
+                size: std::fs::metadata(&zip_path).unwrap().len(),
+                sha256: crate::sha256::file_hex(&zip_path).unwrap(),
+                ..offer.zip.clone()
+            },
+            ..offer
+        };
+        assert_eq!(
+            prepare(
+                &bad_offer,
+                &exe,
+                &work,
+                &scratch_options(&downloads),
+                &|_| {}
+            ),
+            Err(Problem::NotTrusted)
+        );
     }
 }
