@@ -1,13 +1,13 @@
 {
   "schema": 1,
   "target": "linux-arm64",
-  "version": "0.3.4",
-  "tag": "v0.3.4",
-  "commit": "87647a2a7c372d42651f4b2ca8f806b7e68500b3",
-  "published": "2026-12-14T08:47:32Z",
+  "version": "0.3.5",
+  "tag": "v0.3.5-linux-preview",
+  "commit": "ed92843c4b805d7838187b0882e94bad85863d2a",
+  "published": "2026-12-15T06:20:04Z",
   "tar_gz": {
-    "name": "Dogr-0.3.4-87647a2a7c37-linux-arm64.tar.gz",
-    "size": 26881410,
-    "sha256": "b0157e590946df412308a4e7967d5f229be813b3edf3678d4ebc01beb2fa37ec"
+    "name": "Dogr-0.3.5-ed92843c4b80-linux-arm64.tar.gz",
+    "size": 26931120,
+    "sha256": "9cbd8c97f9287e5c76bb123698fc3d016ae5ebc4dc0a9e6122499b9aabcfe9c9"
   }
 }
