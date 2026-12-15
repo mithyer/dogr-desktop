@@ -281,17 +281,20 @@ impl DogrApp {
             .into_any_element()
     }
 
-    /// The packaged app bundle or Windows executable this copy runs from, when it can replace itself in place.
+    /// The packaged app bundle, Windows executable, or Linux binary this copy runs from, when it can replace itself
+    /// in place.
     ///
     /// # Returns
-    /// `.../Dogr.app` on macOS or `.../Dogr.exe` (with sibling `build-info.json`) on Windows; `None` for plain
-    /// `cargo run` binaries or other targets.
+    /// `.../Dogr.app` on macOS, `.../Dogr.exe` (with sibling `build-info.json`) on Windows, or `.../dogr-app` (with
+    /// sibling `build-info.json` or offline notices) on Linux; `None` for plain `cargo run` binaries or other targets.
     pub(super) fn running_install() -> Option<std::path::PathBuf> {
         let exe = std::env::current_exe().ok()?;
         if cfg!(target_os = "macos") {
             app_install::running_bundle(&exe)
         } else if cfg!(target_os = "windows") {
             app_install::running_windows_exe(&exe)
+        } else if cfg!(target_os = "linux") {
+            app_install::running_linux_exe(&exe)
         } else {
             None
         }

@@ -44,8 +44,9 @@ pub struct Toast {
 /// # Parameters
 /// - `status`: what the look for a newer Dogr found; `None` on a system that has no update file.
 /// - `install`: what the install is doing; `None` until the person started one.
-/// - `can_install`: whether this copy can replace itself (it runs from a macOS `.app` bundle or an installed Windows
-///   `Dogr.exe` folder). Without it the reminder offers direct browser download or the release page instead of "Update now".
+/// - `can_install`: whether this copy can replace itself (it runs from a macOS `.app` bundle, an installed Windows
+///   `Dogr.exe` folder, or an installed/portable Linux `dogr-app` folder). Without it the reminder offers direct
+///   browser download or the release page instead of "Update now".
 /// - `dismissed`: the version whose reminder the person closed, if any.
 /// - `language`: the current app language for selecting a short summary.
 ///

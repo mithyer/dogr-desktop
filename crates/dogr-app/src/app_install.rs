@@ -4,8 +4,9 @@
 //! which version is newest and where its package is; this module does the rest in two parts, so that every failure is
 //! shown while the old app still runs and nothing of the installed app has changed:
 //!
-//! 1. [`prepare`] (while the app runs): downloads the ZIP with the system `curl`, compares size and SHA-256 with the
-//!    update file, and unpacks it next to the installed app (same folder, so the later rename stays on one volume):
+//! 1. [`prepare`] (while the app runs): downloads the release archive with the system `curl`, compares size and
+//!    SHA-256 with the update file, and unpacks it next to the installed app (same folder, so the later rename stays on
+//!    one volume):
 //!    - On macOS (`Dogr.app`), checks the bundle identifier, offered version, whole code signature, Developer ID team
 //!      [`RELEASE_TEAM`], and Gatekeeper's verdict "Notarized Developer ID".
 //!    - On Windows (`Dogr.exe` beside `build-info.json`), unpacks with the system `tar`, ensures the archive holds only
@@ -13,14 +14,22 @@
 //!      headers and embedded `DOGR-BUILD:<version>:<commit>:release` stamp of `Dogr.exe`, and checks `build-info.json`
 //!      against the offer (preview Windows builds are unsigned; when code signing is added, verify Authenticode here
 //!      too).
+//!    - On Linux (`dogr-app` beside `build-info.json` or offline notices), unpacks `.tar.gz` with the system `tar`,
+//!      ensures the archive holds only known files under `dogr/` (with regular-file checks after unpacking), validates
+//!      64-bit little-endian ELF headers for the running architecture and the embedded
+//!      `DOGR-BUILD:<version>:<commit>:release` stamp of `dogr-app`, and checks `dogr/build-info.json` against the
+//!      offer.
 //! 2. [`finish`] (when the person presses "Restart now"):
 //!    - On macOS, renames `Dogr.app` to `.Dogr-previous.app` and moves the checked bundle into its place, rolling back on
 //!      failure.
 //!    - On Windows, renames the running `Dogr.exe` to `.Dogr-previous.exe` (allowed on the same NTFS volume while running),
 //!      moves the new `Dogr.exe` and companion metadata/notices into place, rolling back on failure, and launches the
 //!      new `Dogr.exe` path explicitly before quitting. The next launch cleans up `.Dogr-previous.exe`.
+//!    - On Linux, marks the staged `dogr-app` executable (`0755`), atomically renames it over the installed `dogr-app`
+//!      (POSIX keeps the running process on the unlinked inode), updates companion files in the same folder, and
+//!      launches the replaced `dogr-app` path explicitly (since `/proc/self/exe` reports `(deleted)` after overwrite).
 //!
-//! The pure rules (paths, archive listings, PE headers/stamps, `codesign` and `spctl` readings) and the steps are
+//! The pure rules (paths, archive listings, PE/ELF headers/stamps, `codesign` and `spctl` readings) and the steps are
 //! separate, so the rules run cross-platform without a network. Debug builds alone can loosen macOS trust or redirect
 //! downloads: see [`Options`].
 // TEST:app_install::tests (this file)
@@ -41,11 +50,40 @@ const APP_NAME: &str = "Dogr.app";
 /// The name of the Windows executable inside the ZIP package and in the install place.
 const WIN_EXE_NAME: &str = "Dogr.exe";
 
-/// The build metadata file packaged beside [`WIN_EXE_NAME`] in Windows releases and installers.
-const WIN_BUILD_INFO: &str = "build-info.json";
+/// The top-level directory inside Linux `.tar.gz` release archives (`dogr/`).
+const LINUX_ARCHIVE_DIR: &str = "dogr";
 
-/// The third-party notices file packaged beside the binary in release ZIPs.
-const WIN_NOTICES: &str = "Third-Party-Notices.html";
+/// The name of the Linux executable inside `dogr/` and in the install place.
+const LINUX_EXE_NAME: &str = "dogr-app";
+
+/// The license file shipped alongside the Linux release binary.
+const LINUX_LICENSE_NAME: &str = "LICENSE";
+
+/// The desktop entry file shipped inside portable Linux archives.
+const LINUX_DESKTOP_NAME: &str = "dev.dogr.desktop.desktop";
+
+/// The SVG application icon shipped inside portable Linux archives.
+const LINUX_ICON_NAME: &str = "dogr.svg";
+
+/// The user-local install script shipped inside portable Linux archives.
+const LINUX_INSTALLER_NAME: &str = "install.sh";
+
+/// Canonical filenames permitted inside `dogr/` of a Linux release `.tar.gz` archive.
+const LINUX_RELEASE_FILES: [&str; 7] = [
+    LINUX_EXE_NAME,
+    BUILD_INFO_NAME,
+    NOTICES_NAME,
+    LINUX_LICENSE_NAME,
+    LINUX_INSTALLER_NAME,
+    LINUX_DESKTOP_NAME,
+    LINUX_ICON_NAME,
+];
+
+/// The build metadata file packaged beside the binary in Windows and Linux releases.
+const BUILD_INFO_NAME: &str = "build-info.json";
+
+/// The third-party notices file packaged beside the binary in release archives.
+const NOTICES_NAME: &str = "Third-Party-Notices.html";
 
 /// Where the replaced macOS app waits, next to the installed one: hidden (no Launchpad or Finder entry), one copy only.
 const PREVIOUS_NAME: &str = ".Dogr-previous.app";
@@ -56,14 +94,14 @@ const PREVIOUS_WIN_EXE: &str = ".Dogr-previous.exe";
 /// The start of the name of the folder a package is unpacked in, next to the installed app.
 const STAGING_PREFIX: &str = ".Dogr-update-";
 
-/// Largest Windows executable accepted for in-app replacement (kept in step with `tools/windows_package.py`).
-const MAX_WIN_EXE_BYTES: u64 = 256 * 1024 * 1024;
+/// Largest standalone Windows or Linux executable accepted for in-app replacement (kept in step with packaging scripts).
+const MAX_RELEASE_EXE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Maximum offset from the start of a Windows PE file where the `PE\0\0` signature may sit.
 const MAX_WIN_HEADER_OFFSET: usize = 64 * 1024;
 
-/// Largest `build-info.json` read when checking an unpacked Windows update.
-const MAX_WIN_BUILD_INFO_BYTES: u64 = 16 * 1024;
+/// Largest `build-info.json` read when checking an unpacked Windows or Linux update.
+const MAX_BUILD_INFO_BYTES: u64 = 16 * 1024;
 
 /// curl's time limit for the whole download, in seconds.
 const DOWNLOAD_SECONDS: &str = "900";
@@ -104,7 +142,8 @@ pub enum Problem {
 /// A package that was downloaded, unpacked and checked, waiting for the restart.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Staged {
-    /// The installed target that will be replaced (`.../Dogr.app` on macOS, `.../Dogr.exe` on Windows).
+    /// The installed target that will be replaced (`.../Dogr.app` on macOS, `.../Dogr.exe` on Windows, `.../dogr-app`
+    /// on Linux).
     pub bundle: PathBuf,
     /// The folder the package was unpacked in (removed after the swap).
     pub staging: PathBuf,
@@ -117,12 +156,14 @@ pub struct Staged {
 impl Staged {
     /// Returns an explicit executable path to relaunch after [`finish`] swaps the update into place, when needed.
     ///
-    /// Windows builds pass `&self.bundle` (`...\Dogr.exe`) explicitly because renaming a running Windows executable to
-    /// `.Dogr-previous.exe` can leave `current_exe()` pointing at the renamed image on some systems; macOS returns
-    /// `None` so restart continues launching `std::env::current_exe()`.
-    // TEST:app_install::tests[windows_swap_keeps_previous_and_updates_companion_files]
+    /// Windows builds pass `&self.bundle` (`...\Dogr.exe`) because renaming a running Windows executable to
+    /// `.Dogr-previous.exe` can leave `current_exe()` pointing at the renamed image on some systems; Linux builds
+    /// also pass `&self.bundle` (`.../dogr-app`) because overwriting the active binary unlinks `/proc/self/exe`
+    /// (`" (deleted)"`). macOS returns `None` so restart continues launching `std::env::current_exe()`.
+    // TEST:app_install::tests[windows_swap_keeps_previous_and_updates_companion_files, linux_swap_replaces_binary_and_updates_companion_files]
     pub fn launch_path(&self) -> Option<&Path> {
-        is_windows_target(&self.bundle).then_some(self.bundle.as_path())
+        (is_windows_target(&self.bundle) || is_linux_target(&self.bundle))
+            .then_some(self.bundle.as_path())
     }
 }
 
@@ -178,14 +219,26 @@ impl Options {
     }
 }
 
-/// Tells whether an update target path denotes a Windows executable (`*.exe`) rather than a macOS `.app` bundle.
+/// Tells whether an update target path denotes a Windows executable (`*.exe`) rather than a macOS `.app` bundle or
+/// Linux binary.
 ///
 /// # Parameters
-/// - `target`: path returned by [`running_bundle`] or [`running_windows_exe`].
+/// - `target`: path returned by [`running_bundle`], [`running_windows_exe`], or [`running_linux_exe`].
 pub fn is_windows_target(target: &Path) -> bool {
     target
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
+}
+
+/// Tells whether an update target path denotes an installed or extracted Linux executable (`dogr-app`).
+///
+/// # Parameters
+/// - `target`: path returned by [`running_bundle`], [`running_windows_exe`], or [`running_linux_exe`].
+pub fn is_linux_target(target: &Path) -> bool {
+    target
+        .file_name()
+        .is_some_and(|name| name == LINUX_EXE_NAME)
+        && running_bundle(target).is_none()
 }
 
 /// Finds the app folder the running executable belongs to.
@@ -223,9 +276,32 @@ pub fn running_windows_exe(exe: &Path) -> Option<PathBuf> {
         return None;
     }
     let dir = exe.parent()?;
-    dir.join(WIN_BUILD_INFO)
+    dir.join(BUILD_INFO_NAME)
         .is_file()
         .then(|| exe.to_path_buf())
+}
+
+/// Finds the packaged Linux executable (`dogr-app`) when it runs from an installed (`install.sh`) or extracted
+/// release directory.
+///
+/// # Parameters
+/// - `exe`: the running executable path reported by `std::env::current_exe()`.
+///
+/// # Returns
+/// The executable path when its filename is `dogr-app`, it does not sit inside `<name>.app/Contents/MacOS/`, and its
+/// folder holds sibling `build-info.json` (current archives and `install.sh`) or both `LICENSE` and
+/// `Third-Party-Notices.html` (supporting upgrade from earlier 0.3.x `install.sh` copies); `None` for `cargo run`
+/// binaries.
+// TEST:app_install::tests[the_linux_exe_is_found_from_an_installed_folder]
+pub fn running_linux_exe(exe: &Path) -> Option<PathBuf> {
+    let name = exe.file_name()?.to_str()?;
+    if name != LINUX_EXE_NAME || running_bundle(exe).is_some() {
+        return None;
+    }
+    let dir = exe.parent()?;
+    let has_metadata = dir.join(BUILD_INFO_NAME).is_file()
+        || (dir.join(LINUX_LICENSE_NAME).is_file() && dir.join(NOTICES_NAME).is_file());
+    has_metadata.then(|| exe.to_path_buf())
 }
 
 /// The folder the update files are kept in while they are worked on (the downloaded zip).
@@ -297,6 +373,14 @@ pub fn zip_entries_ok(listing: &str) -> bool {
     app_seen
 }
 
+/// Checks that an archive path has no root slash, Windows separator, drive prefix, or parent directory traversal.
+fn archive_entry_safe(raw: &str) -> bool {
+    !(raw.starts_with('/')
+        || raw.contains('\\')
+        || raw.contains(':')
+        || raw.split('/').any(|part| part == ".."))
+}
+
 /// Tells whether the entries of a Windows release ZIP hold only the expected release files inside the staging
 /// directory, with no path traversal, drive prefixes, or extra files.
 ///
@@ -313,57 +397,91 @@ pub fn windows_zip_entries_ok(listing: &str) -> bool {
     let mut info_seen = false;
     for raw in listing.lines().map(str::trim).filter(|l| !l.is_empty()) {
         // Reject drive prefixes, root slashes, backslashes, and parent traversal before stripping `./`.
-        if raw.starts_with('/')
-            || raw.contains('\\')
-            || raw.contains(':')
-            || raw.split('/').any(|part| part == "..")
-        {
+        if !archive_entry_safe(raw) {
             return false;
         }
         let entry = raw.strip_prefix("./").unwrap_or(raw);
         match entry {
             WIN_EXE_NAME => exe_seen = true,
-            WIN_BUILD_INFO => info_seen = true,
-            WIN_NOTICES => {}
+            BUILD_INFO_NAME => info_seen = true,
+            NOTICES_NAME => {}
             _ => return false,
         }
     }
     exe_seen && info_seen
 }
 
-/// Fields expected inside the packaged Windows `build-info.json` file.
+/// Tells whether the entries of a Linux release `.tar.gz` hold only known files under `dogr/`, without duplicates,
+/// unexpected paths, or traversal segments.
+///
+/// # Parameters
+/// - `listing`: one archive entry path per line (`tar -tzf`).
+///
+/// # Returns
+/// `true` when every non-empty line stays inside `dogr/`, names one of the seven expected Linux release files without
+/// duplicates (allowing an optional `dogr/` directory header), and includes both `dogr/dogr-app` and
+/// `dogr/build-info.json`.
+// TEST:app_install::tests[a_linux_tar_may_hold_only_the_release_files]
+pub fn linux_tar_entries_ok(listing: &str) -> bool {
+    let mut seen = std::collections::BTreeSet::new();
+    for raw in listing.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if !archive_entry_safe(raw) {
+            return false;
+        }
+        let entry = raw.strip_prefix("./").unwrap_or(raw);
+        let trimmed = entry.trim_end_matches('/');
+        if entry.ends_with('/') {
+            if trimmed == LINUX_ARCHIVE_DIR {
+                continue;
+            }
+            return false;
+        }
+        if trimmed == LINUX_ARCHIVE_DIR {
+            continue;
+        }
+        let Some(name) = trimmed.strip_prefix(&format!("{LINUX_ARCHIVE_DIR}/")) else {
+            return false;
+        };
+        if !LINUX_RELEASE_FILES.contains(&name) || !seen.insert(name) {
+            return false;
+        }
+    }
+    seen.contains(LINUX_EXE_NAME) && seen.contains(BUILD_INFO_NAME)
+}
+
+/// Fields expected inside the packaged `build-info.json` file on Windows and Linux.
 #[derive(Deserialize)]
-struct WindowsBuildInfo {
+struct ReleaseBuildInfo {
     version: String,
     commit: String,
     target: String,
     profile: String,
 }
 
-/// Checks that `build-info.json` inside `dir` matches `offer`'s version and full commit for a Windows x64 release.
-fn windows_build_info_ok(dir: &Path, offer: &Offer) -> bool {
-    let path = dir.join(WIN_BUILD_INFO);
+/// Checks that `build-info.json` inside `dir` matches `offer` and `expected_target` for a release build.
+fn release_build_info_ok(dir: &Path, offer: &Offer, expected_target: &str) -> bool {
+    let path = dir.join(BUILD_INFO_NAME);
     let Ok(meta) = std::fs::symlink_metadata(&path) else {
         return false;
     };
-    if !meta.is_file() || meta.len() > MAX_WIN_BUILD_INFO_BYTES {
+    if !meta.is_file() || meta.len() > MAX_BUILD_INFO_BYTES {
         return false;
     }
     let Ok(raw) = std::fs::read_to_string(&path) else {
         return false;
     };
-    let Ok(info) = serde_json::from_str::<WindowsBuildInfo>(&raw) else {
+    let Ok(info) = serde_json::from_str::<ReleaseBuildInfo>(&raw) else {
         return false;
     };
     info.version == offer.version
         && info.commit == offer.commit
-        && info.target == "windows-x86_64"
+        && info.target == expected_target
         && info.profile == "release"
 }
 
 /// Validates PE32+ x86_64 Windows GUI executable headers without loading or executing the binary.
 fn windows_pe_headers_ok(file: &mut std::fs::File, size: u64) -> bool {
-    if !(64..=MAX_WIN_EXE_BYTES).contains(&size) {
+    if !(64..=MAX_RELEASE_EXE_BYTES).contains(&size) {
         return false;
     }
     let mut dos = [0u8; 64];
@@ -469,19 +587,104 @@ pub fn windows_exe_trusted(exe: &Path, staging: &Path, offer: &Offer) -> bool {
         Ok(meta) if meta.is_file() => meta,
         _ => return false,
     };
-    let notices = staging.join(WIN_NOTICES);
+    let notices = staging.join(NOTICES_NAME);
     if let Ok(meta) = std::fs::symlink_metadata(&notices)
         && !meta.is_file()
     {
         return false;
     }
-    if !windows_build_info_ok(staging, offer) {
+    if !release_build_info_ok(staging, offer, "windows-x86_64") {
         return false;
     }
     let Ok(mut file) = std::fs::File::open(exe) else {
         return false;
     };
     if !windows_pe_headers_ok(&mut file, exe_meta.len()) {
+        return false;
+    }
+    let stamp = format!("DOGR-BUILD:{}:{}:release\0", offer.version, offer.commit);
+    file_contains_bytes(&mut file, stamp.as_bytes())
+}
+
+/// Maps a Linux release target identifier to its expected ELF `e_machine` constant (`tools/linux_package.py`).
+fn linux_elf_machine(target: &str) -> Option<u16> {
+    match target {
+        "linux-x86_64" => Some(0x003E),
+        "linux-arm64" => Some(0x00B7),
+        _ => None,
+    }
+}
+
+/// Validates 64-bit little-endian ELF executable headers without loading or executing the binary.
+fn linux_elf_headers_ok(file: &mut std::fs::File, size: u64, expected_machine: u16) -> bool {
+    if !(64..=MAX_RELEASE_EXE_BYTES).contains(&size) {
+        return false;
+    }
+    let mut header = [0u8; 64];
+    if file.seek(SeekFrom::Start(0)).is_err() || file.read_exact(&mut header).is_err() {
+        return false;
+    }
+    // Check ELF magic, 64-bit class (`2`), and little-endian encoding (`1`).
+    if &header[..4] != b"\x7fELF" || header[4] != 2 || header[5] != 1 {
+        return false;
+    }
+    let e_type = u16::from_le_bytes([header[16], header[17]]);
+    let e_machine = u16::from_le_bytes([header[18], header[19]]);
+    let e_version = u32::from_le_bytes([header[20], header[21], header[22], header[23]]);
+    matches!(e_type, 2 | 3) && e_machine == expected_machine && e_version == 1
+}
+
+/// Verifies an unpacked Linux release directory (`dogr/dogr-app`, `dogr/build-info.json`, notices) against `offer`.
+///
+/// # Parameters
+/// - `exe`: unpacked `dogr-app` inside `pkg_dir`.
+/// - `pkg_dir`: unpacked `dogr/` directory inside staging.
+/// - `offer`: verified update offer from the release feed.
+/// - `target`: canonical Linux target (`linux-x86_64` or `linux-arm64`) expected by the host build.
+///
+/// # Returns
+/// `true` when `pkg_dir` contains only regular files in [`LINUX_RELEASE_FILES`] (never symlinks or extra entries),
+/// `build-info.json` matches `offer` and `target`, and `dogr-app` carries valid ELF64 headers for `target` plus the
+/// exact `DOGR-BUILD:<version>:<commit>:release\0` stamp.
+// TEST:app_install::tests[a_linux_executable_must_carry_elf_headers_stamp_and_metadata]
+pub fn linux_elf_trusted(exe: &Path, pkg_dir: &Path, offer: &Offer, target: &str) -> bool {
+    let Some(expected_machine) = linux_elf_machine(target) else {
+        return false;
+    };
+    if offer.version.is_empty() || offer.commit.len() != 40 {
+        return false;
+    }
+    if !std::fs::symlink_metadata(pkg_dir).is_ok_and(|meta| meta.is_dir()) {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir(pkg_dir) else {
+        return false;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return false;
+        };
+        // Reject symlinks, nested folders, or non-release files left inside `dogr/`.
+        let Ok(kind) = entry.file_type() else {
+            return false;
+        };
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            return false;
+        };
+        if !kind.is_file() || !LINUX_RELEASE_FILES.contains(&name.as_str()) {
+            return false;
+        }
+    }
+    let Ok(exe_meta) = std::fs::symlink_metadata(exe) else {
+        return false;
+    };
+    if !exe_meta.is_file() || !release_build_info_ok(pkg_dir, offer, target) {
+        return false;
+    }
+    let Ok(mut file) = std::fs::File::open(exe) else {
+        return false;
+    };
+    if !linux_elf_headers_ok(&mut file, exe_meta.len(), expected_machine) {
         return false;
     }
     let stamp = format!("DOGR-BUILD:{}:{}:release\0", offer.version, offer.commit);
@@ -703,12 +906,23 @@ pub struct Fetched {
     running_id: String,
 }
 
+/// Finds the canonical Linux release target matching this build (`None` on non-Linux hosts).
+fn host_linux_target() -> Option<&'static str> {
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        Some("linux-x86_64")
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        Some("linux-arm64")
+    } else {
+        None
+    }
+}
+
 /// Downloads the package of an offer and compares its size and checksum with the update file. The installed app is
 /// not touched. Blocks for as long as the download takes, so it runs off the window's thread.
 ///
 /// # Parameters
 /// - `offer`: the newer version.
-/// - `bundle`: the installed app ([`running_bundle`] or [`running_windows_exe`]).
+/// - `bundle`: the installed app ([`running_bundle`], [`running_windows_exe`], or [`running_linux_exe`]).
 /// - `work`: the work folder ([`work_dir`]).
 /// - `options`: the trust rules ([`Options::strict`] in a release build).
 ///
@@ -727,6 +941,11 @@ pub fn fetch(
             return Err(Problem::NotHere);
         }
         String::new()
+    } else if is_linux_target(bundle) {
+        if running_linux_exe(bundle).is_none() {
+            return Err(Problem::NotHere);
+        }
+        String::new()
     } else {
         let plist = bundle.join("Contents/Info.plist");
         plist_value(&plist, "CFBundleIdentifier").ok_or(Problem::NotHere)?
@@ -735,7 +954,12 @@ pub fn fetch(
     let staging = staging_dir(bundle, &offer.version);
     // Making the folder proves that this place can be written; it is also where the package is unpacked.
     std::fs::create_dir(&staging).map_err(|_| Problem::NotHere)?;
-    let zip = work.join("update.zip");
+    let archive_name = if is_linux_target(bundle) {
+        "update.tar.gz"
+    } else {
+        "update.zip"
+    };
+    let zip = work.join(archive_name);
     let got = download_checked(offer, work, &zip, options);
     if got.is_err() {
         let _ = std::fs::remove_dir_all(work);
@@ -806,6 +1030,10 @@ fn unpack_and_verify(
     if is_windows_target(&fetched.bundle) {
         return unpack_and_verify_windows(offer, fetched);
     }
+    if is_linux_target(&fetched.bundle) {
+        let target = host_linux_target().ok_or(Problem::NotHere)?;
+        return unpack_and_verify_linux_for(offer, fetched, target);
+    }
     // The listing is read before anything is written: an entry that would leave the folder is refused here.
     let listing =
         run("unzip", &["-Z1".as_ref(), fetched.zip.as_os_str()]).ok_or(Problem::Unpack)?;
@@ -843,32 +1071,77 @@ fn unpack_and_verify(
     })
 }
 
-/// Unpacks and checks a Windows `.zip` update using the built-in system `tar`.
-fn unpack_and_verify_windows(offer: &Offer, fetched: &Fetched) -> Result<Staged, Problem> {
-    // Inspect entries before unpacking anything into `staging`; `tar.exe` on Windows handles `.zip` without writing
-    // Mark-of-the-Web (`Zone.Identifier`) streams.
-    let listing = run("tar", &["-tf".as_ref(), fetched.zip.as_os_str()]).ok_or(Problem::Unpack)?;
+/// Lists an archive with the system `tar`, checks every entry before extracting, and unpacks it into `staging`.
+fn unpack_tar_archive(
+    archive: &Path,
+    staging: &Path,
+    list_flag: &str,
+    extract_flag: &str,
+    entries_ok: fn(&str) -> bool,
+) -> Result<(), Problem> {
+    // Inspect entries before unpacking anything into `staging` so traversal or unexpected paths fail untouched.
+    let listing = run("tar", &[list_flag.as_ref(), archive.as_os_str()]).ok_or(Problem::Unpack)?;
     if !listing.status.success() {
         return Err(Problem::Unpack);
     }
-    if !windows_zip_entries_ok(&String::from_utf8_lossy(&listing.stdout)) {
+    if !entries_ok(&String::from_utf8_lossy(&listing.stdout)) {
         return Err(Problem::NotTrusted);
     }
     let unpacked = run(
         "tar",
         &[
-            "-xf".as_ref(),
-            fetched.zip.as_os_str(),
+            extract_flag.as_ref(),
+            archive.as_os_str(),
             "-C".as_ref(),
-            fetched.staging.as_os_str(),
+            staging.as_os_str(),
         ],
     )
     .is_some_and(|out| out.status.success());
     if !unpacked {
         return Err(Problem::Unpack);
     }
+    Ok(())
+}
+
+/// Unpacks and checks a Windows `.zip` update using the built-in system `tar`.
+fn unpack_and_verify_windows(offer: &Offer, fetched: &Fetched) -> Result<Staged, Problem> {
+    // `tar.exe` on Windows handles `.zip` without writing Mark-of-the-Web (`Zone.Identifier`) streams.
+    unpack_tar_archive(
+        &fetched.zip,
+        &fetched.staging,
+        "-tf",
+        "-xf",
+        windows_zip_entries_ok,
+    )?;
     let exe = fetched.staging.join(WIN_EXE_NAME);
     if !windows_exe_trusted(&exe, &fetched.staging, offer) {
+        return Err(Problem::NotTrusted);
+    }
+    Ok(Staged {
+        bundle: fetched.bundle.clone(),
+        staging: fetched.staging.clone(),
+        app: exe,
+        version: offer.version.clone(),
+    })
+}
+
+/// Unpacks and checks a Linux `.tar.gz` update against `target` using the system `tar`.
+// TEST:app_install::tests[a_linux_tar_package_is_downloaded_checked_and_staged]
+fn unpack_and_verify_linux_for(
+    offer: &Offer,
+    fetched: &Fetched,
+    target: &str,
+) -> Result<Staged, Problem> {
+    unpack_tar_archive(
+        &fetched.zip,
+        &fetched.staging,
+        "-tzf",
+        "-xzf",
+        linux_tar_entries_ok,
+    )?;
+    let pkg_dir = fetched.staging.join(LINUX_ARCHIVE_DIR);
+    let exe = pkg_dir.join(LINUX_EXE_NAME);
+    if !linux_elf_trusted(&exe, &pkg_dir, offer, target) {
         return Err(Problem::NotTrusted);
     }
     Ok(Staged {
@@ -931,27 +1204,76 @@ fn finish_windows(staged: &Staged) -> Result<(), Problem> {
         return Err(Problem::Swap(why.to_string()));
     }
     replace_companion_file(
-        &staged.staging.join(WIN_BUILD_INFO),
-        &dir.join(WIN_BUILD_INFO),
+        &staged.staging.join(BUILD_INFO_NAME),
+        &dir.join(BUILD_INFO_NAME),
     );
-    replace_companion_file(&staged.staging.join(WIN_NOTICES), &dir.join(WIN_NOTICES));
+    replace_companion_file(&staged.staging.join(NOTICES_NAME), &dir.join(NOTICES_NAME));
+    let _ = std::fs::remove_dir_all(&staged.staging);
+    Ok(())
+}
+
+/// Applies POSIX `0755` executable permissions to a staged Linux file before swapping it into place.
+#[cfg(unix)]
+fn set_executable_mode(path: &Path) -> Result<(), Problem> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+        .map_err(|e| Problem::Swap(e.to_string()))
+}
+
+/// Non-Unix targets have no POSIX permission bits to apply.
+#[cfg(not(unix))]
+fn set_executable_mode(_path: &Path) -> Result<(), Problem> {
+    Ok(())
+}
+
+/// Atomically replaces an installed or portable Linux `dogr-app` executable and updates sibling metadata/notices.
+fn finish_linux(staged: &Staged) -> Result<(), Problem> {
+    let dir = staged
+        .bundle
+        .parent()
+        .ok_or_else(|| Problem::Swap("missing install folder".to_owned()))?;
+    let pkg_dir = staged
+        .app
+        .parent()
+        .ok_or_else(|| Problem::Swap("missing staged package folder".to_owned()))?;
+    set_executable_mode(&staged.app)?;
+    // POSIX rename replaces `dogr-app` atomically while leaving the old binary untouched if rename fails.
+    std::fs::rename(&staged.app, &staged.bundle).map_err(|e| Problem::Swap(e.to_string()))?;
+    for name in [BUILD_INFO_NAME, NOTICES_NAME, LINUX_LICENSE_NAME] {
+        replace_companion_file(&pkg_dir.join(name), &dir.join(name));
+    }
+    // Extracted portable directories also hold `install.sh`, `.desktop`, and `dogr.svg`; refresh only what is already
+    // there so `~/.local/lib/dogr` stays uncluttered.
+    for name in [LINUX_INSTALLER_NAME, LINUX_DESKTOP_NAME, LINUX_ICON_NAME] {
+        let dst = dir.join(name);
+        if dst.exists() {
+            let src = pkg_dir.join(name);
+            if name == LINUX_INSTALLER_NAME && src.is_file() {
+                let _ = set_executable_mode(&src);
+            }
+            replace_companion_file(&src, &dst);
+        }
+    }
     let _ = std::fs::remove_dir_all(&staged.staging);
     Ok(())
 }
 
 /// Replaces the installed app with the checked one. On macOS the old bundle waits in `.Dogr-previous.app`; on Windows
-/// the running executable moves to `.Dogr-previous.exe` (cleaned up on next launch). If the second rename fails, the
-/// old app is put back.
+/// the running executable moves to `.Dogr-previous.exe` (cleaned up on next launch); on Linux the new `dogr-app`
+/// atomically replaces the installed binary.
 ///
 /// # Parameters
 /// - `staged`: the result of [`prepare`].
 ///
 /// # Returns
 /// `Ok` when the new app is at the installed path; the system's sentence otherwise (the old app is in its place).
-// TEST:app_install::tests[the_swap_keeps_the_old_app_aside, the_swap_puts_the_old_app_back_when_it_fails, windows_swap_keeps_previous_and_updates_companion_files, windows_swap_rolls_back_when_second_rename_fails]
+// TEST:app_install::tests[the_swap_keeps_the_old_app_aside, the_swap_puts_the_old_app_back_when_it_fails, windows_swap_keeps_previous_and_updates_companion_files, windows_swap_rolls_back_when_second_rename_fails, linux_swap_replaces_binary_and_updates_companion_files]
 pub fn finish(staged: &Staged) -> Result<(), Problem> {
     if is_windows_target(&staged.bundle) {
         return finish_windows(staged);
+    }
+    if is_linux_target(&staged.bundle) {
+        return finish_linux(staged);
     }
     let previous = previous_dir(&staged.bundle);
     if previous.exists() {
@@ -1512,7 +1834,7 @@ mod tests {
             "target": target,
             "profile": profile,
         });
-        std::fs::write(dir.join(WIN_BUILD_INFO), json.to_string()).unwrap();
+        std::fs::write(dir.join(BUILD_INFO_NAME), json.to_string()).unwrap();
     }
 
     /// Whether host CLI tools (`tar`, `curl`, and `zip` on Unix) can run the Windows ZIP preparation round-trip.
@@ -1841,6 +2163,329 @@ mod tests {
                 &scratch_options(&downloads),
                 &|_| {}
             ),
+            Err(Problem::NotTrusted)
+        );
+    }
+
+    /// Writes a synthetic 64-bit little-endian ELF binary carrying `payload` for header and stamp tests.
+    fn fake_elf(e_type: u16, machine: u16, class: u8, data: u8, payload: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0u8; 64 + payload.len()];
+        bytes[..4].copy_from_slice(b"\x7fELF");
+        bytes[4] = class;
+        bytes[5] = data;
+        bytes[6] = 1;
+        bytes[16..18].copy_from_slice(&e_type.to_le_bytes());
+        bytes[18..20].copy_from_slice(&machine.to_le_bytes());
+        bytes[20..24].copy_from_slice(&1u32.to_le_bytes());
+        bytes[64..64 + payload.len()].copy_from_slice(payload);
+        bytes
+    }
+
+    /// Whether host CLI tools (`tar`, `curl`) can run the Linux `.tar.gz` preparation round-trip.
+    fn have_linux_tar_tools() -> bool {
+        ["tar", "curl"].iter().all(|tool| {
+            std::process::Command::new(tool)
+                .arg("--version")
+                .output()
+                .is_ok()
+        })
+    }
+
+    #[test]
+    fn the_linux_exe_is_found_from_an_installed_folder() {
+        let place = Scratch::new("linux-running");
+        let installed = place.0.join(".local/lib/dogr");
+        std::fs::create_dir_all(&installed).unwrap();
+        let exe = installed.join("dogr-app");
+        std::fs::write(&exe, b"elf").unwrap();
+        assert_eq!(running_linux_exe(&exe), None);
+
+        // Old `install.sh` copies carried `LICENSE` and `Third-Party-Notices.html` without `build-info.json`.
+        std::fs::write(installed.join("LICENSE"), "Apache-2.0").unwrap();
+        assert_eq!(running_linux_exe(&exe), None);
+        std::fs::write(installed.join("Third-Party-Notices.html"), "notices").unwrap();
+        assert_eq!(running_linux_exe(&exe), Some(exe.clone()));
+
+        // Portable and current `install.sh` directories carry `build-info.json`.
+        let portable = place.0.join("portable/dogr");
+        std::fs::create_dir_all(&portable).unwrap();
+        let p_exe = portable.join("dogr-app");
+        std::fs::write(&p_exe, b"elf").unwrap();
+        std::fs::write(portable.join("build-info.json"), "{}").unwrap();
+        assert_eq!(running_linux_exe(&p_exe), Some(p_exe));
+
+        // A macOS `.app` bundle executable must never be misdetected as a standalone Linux binary.
+        let mac = place.0.join("Dogr.app/Contents/MacOS");
+        std::fs::create_dir_all(&mac).unwrap();
+        let mac_exe = mac.join("dogr-app");
+        std::fs::write(&mac_exe, b"macho").unwrap();
+        std::fs::write(mac.join("build-info.json"), "{}").unwrap();
+        assert_eq!(running_linux_exe(&mac_exe), None);
+    }
+
+    #[test]
+    fn a_linux_tar_may_hold_only_the_release_files() {
+        assert!(linux_tar_entries_ok(
+            "dogr/dogr-app\ndogr/build-info.json\ndogr/Third-Party-Notices.html\ndogr/LICENSE\ndogr/install.sh\ndogr/dev.dogr.desktop.desktop\ndogr/dogr.svg\n"
+        ));
+        assert!(linux_tar_entries_ok(
+            "./dogr/\n./dogr/dogr-app\n./dogr/build-info.json\n"
+        ));
+        for bad in [
+            "",
+            "dogr/dogr-app\n",
+            "dogr/build-info.json\n",
+            "dogr/dogr-app\ndogr/dogr-app\ndogr/build-info.json\n",
+            "dogr/dogr-app\ndogr/build-info.json\ndogr/extra.txt\n",
+            "dogr-app\nbuild-info.json\n",
+            "dogr/dogr-app\ndogr/build-info.json\n../dogr/dogr-app\n",
+            "dogr/dogr-app\ndogr/build-info.json\ndogr\\extra\n",
+            "dogr/dogr-app\ndogr/build-info.json\n/etc/passwd\n",
+            "dogr/dogr-app/sub\ndogr/build-info.json\n",
+        ] {
+            assert!(!linux_tar_entries_ok(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_linux_executable_must_carry_elf_headers_stamp_and_metadata() {
+        let place = Scratch::new("linux-trust");
+        let pkg_dir = place.0.join("staging/dogr");
+        std::fs::create_dir_all(&pkg_dir).unwrap();
+        let commit = "d".repeat(40);
+        let stamp = format!("DOGR-BUILD:0.3.5:{commit}:release\0");
+        for (target, machine) in [("linux-x86_64", 0x003E), ("linux-arm64", 0x00B7)] {
+            let offer = Offer {
+                version: "0.3.5".into(),
+                tag: "v0.3.5".into(),
+                commit: commit.clone(),
+                zip: Asset {
+                    name: format!("Dogr-0.3.5-{}-{target}.tar.gz", &commit[..12]),
+                    size: 100,
+                    sha256: "0".repeat(64),
+                },
+                installer: None,
+                summary: Default::default(),
+            };
+            let exe = pkg_dir.join("dogr-app");
+            std::fs::write(&exe, fake_elf(3, machine, 2, 1, stamp.as_bytes())).unwrap();
+            write_windows_build_info(&pkg_dir, "0.3.5", &commit, target, "release");
+            std::fs::write(pkg_dir.join("Third-Party-Notices.html"), "notices").unwrap();
+            assert!(
+                linux_elf_trusted(&exe, &pkg_dir, &offer, target),
+                "{target}"
+            );
+            // Cross-arch binary must be refused even when `build-info.json` claims the expected target.
+            let wrong_arch = if machine == 0x003E { 0x00B7 } else { 0x003E };
+            std::fs::write(&exe, fake_elf(3, wrong_arch, 2, 1, stamp.as_bytes())).unwrap();
+            assert!(!linux_elf_trusted(&exe, &pkg_dir, &offer, target));
+        }
+
+        // Reject 32-bit ELF, big-endian ELF, non-executable `ET_REL`, missing stamp, and wrong profile.
+        let offer = Offer {
+            version: "0.3.5".into(),
+            tag: "v0.3.5".into(),
+            commit: commit.clone(),
+            zip: Asset {
+                name: format!("Dogr-0.3.5-{}-linux-x86_64.tar.gz", &commit[..12]),
+                size: 100,
+                sha256: "0".repeat(64),
+            },
+            installer: None,
+            summary: Default::default(),
+        };
+        let exe = pkg_dir.join("dogr-app");
+        write_windows_build_info(&pkg_dir, "0.3.5", &commit, "linux-x86_64", "release");
+        for (bad_elf, label) in [
+            (fake_elf(3, 0x003E, 1, 1, stamp.as_bytes()), "32-bit ELF"),
+            (
+                fake_elf(3, 0x003E, 2, 2, stamp.as_bytes()),
+                "big-endian ELF",
+            ),
+            (fake_elf(1, 0x003E, 2, 1, stamp.as_bytes()), "ET_REL ELF"),
+            (
+                fake_elf(
+                    3,
+                    0x003E,
+                    2,
+                    1,
+                    format!("DOGR-BUILD:0.3.5:{commit}:debug\0").as_bytes(),
+                ),
+                "debug profile stamp",
+            ),
+            (b"not an elf binary".to_vec(), "non-ELF"),
+        ] {
+            std::fs::write(&exe, bad_elf).unwrap();
+            assert!(
+                !linux_elf_trusted(&exe, &pkg_dir, &offer, "linux-x86_64"),
+                "{label}"
+            );
+        }
+
+        // Valid binary with unexpected extra file or symlink inside `dogr/` must be rejected.
+        std::fs::write(&exe, fake_elf(3, 0x003E, 2, 1, stamp.as_bytes())).unwrap();
+        assert!(linux_elf_trusted(&exe, &pkg_dir, &offer, "linux-x86_64"));
+        std::fs::write(pkg_dir.join("unexpected.txt"), "bad").unwrap();
+        assert!(!linux_elf_trusted(&exe, &pkg_dir, &offer, "linux-x86_64"));
+        let _ = std::fs::remove_file(pkg_dir.join("unexpected.txt"));
+        #[cfg(unix)]
+        {
+            let link_notices = pkg_dir.join("Third-Party-Notices.html");
+            let _ = std::fs::remove_file(&link_notices);
+            std::os::unix::fs::symlink("/etc/passwd", &link_notices).unwrap();
+            assert!(!linux_elf_trusted(&exe, &pkg_dir, &offer, "linux-x86_64"));
+            let _ = std::fs::remove_file(&link_notices);
+            std::fs::write(&link_notices, "notices").unwrap();
+        }
+        write_windows_build_info(&pkg_dir, "0.3.5", &commit, "linux-x86_64", "debug");
+        assert!(!linux_elf_trusted(&exe, &pkg_dir, &offer, "linux-x86_64"));
+    }
+
+    #[test]
+    fn linux_swap_replaces_binary_and_updates_companion_files() {
+        let place = Scratch::new("linux-swap");
+        let dir = place.0.join(".local/lib/dogr");
+        std::fs::create_dir_all(&dir).unwrap();
+        let installed = dir.join("dogr-app");
+        std::fs::write(&installed, b"old-elf").unwrap();
+        std::fs::write(dir.join("build-info.json"), r#"{"version":"0.3.4"}"#).unwrap();
+        std::fs::write(dir.join("Third-Party-Notices.html"), "old-notices").unwrap();
+        std::fs::write(dir.join("LICENSE"), "old-license").unwrap();
+
+        let pkg_dir = dir.join(".Dogr-update-0.3.5/dogr");
+        std::fs::create_dir_all(&pkg_dir).unwrap();
+        let new_exe = pkg_dir.join("dogr-app");
+        std::fs::write(&new_exe, b"new-elf").unwrap();
+        std::fs::write(pkg_dir.join("build-info.json"), r#"{"version":"0.3.5"}"#).unwrap();
+        std::fs::write(pkg_dir.join("Third-Party-Notices.html"), "new-notices").unwrap();
+        std::fs::write(pkg_dir.join("LICENSE"), "Apache-2.0").unwrap();
+        std::fs::write(pkg_dir.join("install.sh"), "#!/bin/sh\n").unwrap();
+
+        let staged = Staged {
+            bundle: installed.clone(),
+            staging: dir.join(".Dogr-update-0.3.5"),
+            app: new_exe,
+            version: "0.3.5".into(),
+        };
+        assert_eq!(staged.launch_path(), Some(installed.as_path()));
+        finish(&staged).unwrap();
+
+        assert_eq!(std::fs::read(&installed).unwrap(), b"new-elf");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&installed).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o755);
+        }
+        assert_eq!(
+            std::fs::read_to_string(dir.join("build-info.json")).unwrap(),
+            r#"{"version":"0.3.5"}"#
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("Third-Party-Notices.html")).unwrap(),
+            "new-notices"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("LICENSE")).unwrap(),
+            "Apache-2.0"
+        );
+        // `~/.local/lib/dogr` did not contain `install.sh`, so it is not copied there unnecessarily.
+        assert!(!dir.join("install.sh").exists());
+        assert!(!staged.staging.exists());
+    }
+
+    #[test]
+    fn a_linux_tar_package_is_downloaded_checked_and_staged() {
+        if !have_linux_tar_tools() {
+            return;
+        }
+        let place = Scratch::new("linux-prepare");
+        let installed = place.0.join("portable/dogr");
+        let downloads = place.0.join("downloads");
+        let src_root = place.0.join("src");
+        let src_pkg = src_root.join("dogr");
+        let work = place.0.join("work");
+        std::fs::create_dir_all(&installed).unwrap();
+        std::fs::create_dir_all(&downloads).unwrap();
+        std::fs::create_dir_all(&src_pkg).unwrap();
+
+        let exe = installed.join("dogr-app");
+        std::fs::write(&exe, b"old-elf").unwrap();
+        std::fs::write(installed.join("build-info.json"), r#"{"version":"0.3.4"}"#).unwrap();
+
+        let commit = "e".repeat(40);
+        let stamp = format!("DOGR-BUILD:0.3.5:{commit}:release\0");
+        std::fs::write(
+            src_pkg.join("dogr-app"),
+            fake_elf(3, 0x003E, 2, 1, stamp.as_bytes()),
+        )
+        .unwrap();
+        write_windows_build_info(&src_pkg, "0.3.5", &commit, "linux-x86_64", "release");
+        std::fs::write(src_pkg.join("Third-Party-Notices.html"), "notices").unwrap();
+        std::fs::write(src_pkg.join("LICENSE"), "Apache-2.0").unwrap();
+        std::fs::write(src_pkg.join("install.sh"), "#!/bin/sh\n").unwrap();
+        std::fs::write(
+            src_pkg.join("dev.dogr.desktop.desktop"),
+            "[Desktop Entry]\n",
+        )
+        .unwrap();
+        std::fs::write(src_pkg.join("dogr.svg"), "<svg/>\n").unwrap();
+
+        let tar_name = format!("Dogr-0.3.5-{}-linux-x86_64.tar.gz", &commit[..12]);
+        let tar_path = downloads.join(&tar_name);
+        let tarred = std::process::Command::new("tar")
+            .current_dir(&src_root)
+            .args(["-czf"])
+            .arg(&tar_path)
+            .arg("dogr")
+            .output()
+            .unwrap();
+        assert!(tarred.status.success(), "{tarred:?}");
+
+        let offer = Offer {
+            version: "0.3.5".into(),
+            tag: "v0.3.5".into(),
+            commit: commit.clone(),
+            zip: Asset {
+                name: tar_name,
+                size: std::fs::metadata(&tar_path).unwrap().len(),
+                sha256: crate::sha256::file_hex(&tar_path).unwrap(),
+            },
+            installer: None,
+            summary: Default::default(),
+        };
+        let fetched = fetch(&offer, &exe, &work, &scratch_options(&downloads)).unwrap();
+        let staged = unpack_and_verify_linux_for(&offer, &fetched, "linux-x86_64").unwrap();
+        let _ = std::fs::remove_dir_all(&work);
+        assert_eq!(staged.launch_path(), Some(exe.as_path()));
+        assert_eq!(staged.bundle, exe);
+        assert!(staged.app.is_file());
+        finish(&staged).unwrap();
+        assert!(std::fs::read(&exe).unwrap().starts_with(b"\x7fELF"));
+        assert!(!work.exists());
+
+        // Unexpected files inside the tarball are rejected before unpacking/trust.
+        std::fs::write(src_pkg.join("unexpected.txt"), "bad").unwrap();
+        let _ = std::fs::remove_file(&tar_path);
+        let bad_tar = std::process::Command::new("tar")
+            .current_dir(&src_root)
+            .args(["-czf"])
+            .arg(&tar_path)
+            .arg("dogr")
+            .output()
+            .unwrap();
+        assert!(bad_tar.status.success());
+        let bad_offer = Offer {
+            zip: Asset {
+                size: std::fs::metadata(&tar_path).unwrap().len(),
+                sha256: crate::sha256::file_hex(&tar_path).unwrap(),
+                ..offer.zip.clone()
+            },
+            ..offer
+        };
+        let bad_fetched = fetch(&bad_offer, &exe, &work, &scratch_options(&downloads)).unwrap();
+        assert_eq!(
+            unpack_and_verify_linux_for(&bad_offer, &bad_fetched, "linux-x86_64"),
             Err(Problem::NotTrusted)
         );
     }

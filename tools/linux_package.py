@@ -58,6 +58,7 @@ mkdir -p "$lib_dir" "$bin_dir" "$apps_dir" "$icons_dir"
 install -m 0755 "$here/dogr-app" "$lib_dir/dogr-app"
 install -m 0644 "$here/dogr.svg" "$icons_dir/dev.dogr.desktop.svg"
 install -m 0644 "$here/dev.dogr.desktop.desktop" "$apps_dir/dev.dogr.desktop.desktop"
+install -m 0644 "$here/build-info.json" "$lib_dir/build-info.json"
 install -m 0644 "$here/LICENSE" "$lib_dir/LICENSE"
 install -m 0644 "$here/Third-Party-Notices.html" "$lib_dir/Third-Party-Notices.html"
 ln -sf "$lib_dir/dogr-app" "$bin_dir/dogr-app"
@@ -179,7 +180,8 @@ def release_notes(target: str, version: str, commit: str) -> bytes:
             f"Source commit: `{commit}`.\n\n"
             f"Portable unsigned archive. Extract `{archive}` and run `./dogr/dogr-app`, "
             "or run `./dogr/install.sh` to install `dogr-app`, `dgrs` and the desktop entry under `~/.local`.\n"
-            "Automatic in-app updates are not included. See `Third-Party-Notices.html` for credits.\n").encode("utf-8")
+            "Checks for updates and supports verified in-app updates when installed in a user-writable folder. "
+            "See `Third-Party-Notices.html` for credits.\n").encode("utf-8")
 
 
 def _static_entries(root: Path, target: str, version: str, commit: str) -> dict[str, tuple[bytes, int]]:

@@ -3,16 +3,17 @@
 //! The first step of the in-app update (docs/design.md, "Looking for a newer Dogr"). The publisher
 //! (`tools/desktop-publish.py`) writes `update/<target>.json` for stable macOS builds and `download/<target>.json`
 //! for Windows and Linux builds on the public release repository. The app reads its target's file with the system
-//! `curl`, compares the version with its own and tells the person; on both macOS and Windows, clicking "Update now"
-//! then lets `crate::app_install` download, verify, and swap the package in place when running from an installed copy
-//! (falling back to the direct package download or release page otherwise).
+//! `curl`, compares the version with its own and tells the person; on macOS, Windows, and Linux, clicking "Update
+//! now" then lets `crate::app_install` download, verify, and swap the package in place when running from an
+//! installed or writable copy (falling back to the direct package download or release page otherwise).
 //!
 //! Only fixed fields identify a release and its package. An optional translated summary is display text only.
 //! The addresses of the release page and of the package are built from [`REPOSITORY`], the tag
 //! and the checked name, never read from the file, so a damaged or altered file cannot send the person to another site.
 //! The checksum only tells a damaged download from a whole one: `crate::app_install` checks Developer ID signatures on
-//! macOS and PE32+ headers, `DOGR-BUILD` stamps, and `build-info.json` on Windows before replacing the app. This module
-//! is plain data and text plus one `curl` call (no GPUI).
+//! macOS, PE32+ headers, `DOGR-BUILD` stamps, and `build-info.json` on Windows, and ELF64 headers, `DOGR-BUILD`
+//! stamps, and `build-info.json` on Linux before replacing the app. This module is plain data and text plus one
+//! `curl` call (no GPUI).
 // TEST:app_update::tests (this file); the file the publisher writes: tools/test-desktop-publish.py[PublishTests]
 
 use serde::Deserialize;
@@ -61,7 +62,7 @@ pub struct Offer {
     pub tag: String,
     /// The full source commit of the release (40 lowercase hexadecimal characters).
     pub commit: String,
-    /// The package (the ZIP of the app) the install downloads.
+    /// The archive package the install downloads (`.zip` on macOS and Windows, `.tar.gz` on Linux).
     pub zip: Asset,
     /// Optional platform installer asset (Windows Inno Setup executable) when provided by the feed.
     pub installer: Option<Asset>,
@@ -72,7 +73,7 @@ pub struct Offer {
 /// One file of the release, as the update file describes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Asset {
-    /// The file name on the release page (checked: `Dogr-` start, `.zip` end, plain characters, no path).
+    /// The file name on the release page (checked: `Dogr-` start, expected archive suffix, plain characters, no path).
     pub name: String,
     /// The size in bytes (1 up to [`PACKAGE_MAX_BYTES`]).
     pub size: u64,
@@ -156,7 +157,7 @@ impl Offer {
 pub enum Problem {
     /// The file could not be read: no network, a blocked address, a missing file. The last line curl said.
     Fetch(String),
-    /// The file was read but is not a valid update file for this kind of Mac.
+    /// The file was read but is not a valid update file for this platform target.
     Invalid,
     /// The file is made in a newer shape than this app reads (`schema` is higher): this app is too old to follow it.
     TooNew,
@@ -178,23 +179,38 @@ pub enum Status {
     Failed(Problem),
 }
 
-/// The name this build uses in the release feed files: one per supported macOS and Windows architecture.
+/// The name this build uses in the release feed files: one per supported macOS, Windows, and Linux architecture.
 ///
 /// # Returns
-/// `macos-arm64`, `macos-x86_64`, or `windows-x86_64`; `None` on targets without an update feed check (the settings
-/// then leave out the update section and no check runs).
-// TEST:app_update::tests[this_build_has_a_target_on_macos_and_windows_x64]
+/// `macos-arm64`, `macos-x86_64`, `windows-x86_64`, `linux-x86_64`, or `linux-arm64`; `None` on targets without an
+/// update feed check (the settings then leave out the update section and no check runs).
+// TEST:app_update::tests[this_build_has_a_target_on_macos_windows_x64_and_linux]
 pub fn target_name() -> Option<&'static str> {
-    // One-line gates: macOS reads `update/` feeds and Windows reads `download/` feeds.
+    // One-line gates: macOS reads `update/` feeds and Windows/Linux read `download/` feeds.
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         Some("macos-arm64")
     } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
         Some("macos-x86_64")
     } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
         Some("windows-x86_64")
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        Some("linux-x86_64")
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        Some("linux-arm64")
     } else {
         None
     }
+}
+
+/// Tells whether a release target name belongs to Linux (`linux-x86_64` or `linux-arm64`).
+///
+/// # Parameters
+/// - `target`: the release target identifier.
+///
+/// # Returns
+/// `true` when `target` selects one of the Linux release feeds.
+pub(crate) fn is_linux_target_name(target: &str) -> bool {
+    matches!(target, "linux-x86_64" | "linux-arm64")
 }
 
 /// The address of the update or download feed file for one target.
@@ -205,13 +221,13 @@ pub fn target_name() -> Option<&'static str> {
 ///
 /// # Returns
 /// The override as it is, or the fixed address on GitHub's raw file host (`update/<target>.json` on macOS,
-/// `download/<target>.json` on Windows).
+/// `download/<target>.json` on Windows and Linux).
 // TEST:app_update::tests[the_feed_address_is_fixed_unless_overridden]
 pub fn feed_url(target: &str, override_with: Option<&str>) -> String {
     match override_with.map(str::trim).filter(|v| !v.is_empty()) {
         Some(url) => url.to_owned(),
         None => {
-            let folder = if target == "windows-x86_64" {
+            let folder = if target == "windows-x86_64" || is_linux_target_name(target) {
                 "download"
             } else {
                 "update"
@@ -291,7 +307,7 @@ pub fn is_newer(offered: &str, running: &str) -> bool {
 struct RawFeed {
     /// The shape of the file.
     schema: u32,
-    /// The kind of Mac the file is for.
+    /// The platform target the file is for.
     target: String,
     /// The newest version.
     version: String,
@@ -299,8 +315,12 @@ struct RawFeed {
     tag: String,
     /// Its source commit.
     commit: String,
-    /// The package of the release.
-    zip: RawAsset,
+    /// The package of the release on macOS and Windows (`zip`).
+    #[serde(default)]
+    zip: Option<RawAsset>,
+    /// The tarball package of the release on Linux (`tar_gz`).
+    #[serde(default)]
+    tar_gz: Option<RawAsset>,
     /// Optional installer package (for Windows download feeds).
     #[serde(default)]
     installer: Option<RawAsset>,
@@ -403,30 +423,46 @@ pub fn parse_feed(text: &str, target: &str) -> Result<Offer, Problem> {
             .commit
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    let installer_ok = match &raw.installer {
-        Some(installer) => {
-            raw.target == "windows-x86_64" && asset_ok(installer, "-windows-x86_64-setup.exe")
-        }
-        None => true,
-    };
     if raw.schema != FEED_SCHEMA
         || raw.target != target
         || parse_version(&raw.version).is_none()
         || !tag_ok(&raw.tag)
         || !commit_ok
-        || !asset_ok(&raw.zip, ".zip")
-        || !installer_ok
     {
         return Err(Problem::Invalid);
     }
+    let package = if is_linux_target_name(&raw.target) {
+        if raw.zip.is_some() || raw.installer.is_some() {
+            None
+        } else {
+            raw.tar_gz.filter(|asset| asset_ok(asset, ".tar.gz"))
+        }
+    } else if raw.tar_gz.is_some() {
+        None
+    } else {
+        let installer_ok = match &raw.installer {
+            Some(installer) => {
+                raw.target == "windows-x86_64" && asset_ok(installer, "-windows-x86_64-setup.exe")
+            }
+            None => true,
+        };
+        if installer_ok {
+            raw.zip.filter(|asset| asset_ok(asset, ".zip"))
+        } else {
+            None
+        }
+    };
+    let Some(package) = package else {
+        return Err(Problem::Invalid);
+    };
     Ok(Offer {
         version: raw.version,
         tag: raw.tag,
         commit: raw.commit,
         zip: Asset {
-            name: raw.zip.name,
-            size: raw.zip.size,
-            sha256: raw.zip.sha256,
+            name: package.name,
+            size: package.size,
+            sha256: package.sha256,
         },
         installer: raw.installer.map(|asset| Asset {
             name: asset.name,
@@ -637,6 +673,47 @@ mod tests {
         );
         assert_eq!(
             parse_feed(&mac_with_exe, "macos-arm64"),
+            Err(Problem::Invalid)
+        );
+
+        // Linux download feeds use `tar_gz` and reject `zip` or `installer`.
+        for linux_target in ["linux-x86_64", "linux-arm64"] {
+            let linux_feed = format!(
+                r#"{{"schema":1,"target":"{linux_target}","version":"0.3.5","tag":"v0.3.5","commit":"{}","published":"2026-12-15T10:00:00Z","tar_gz":{{"name":"Dogr-0.3.5-aaaaaaaaaaaa-{linux_target}.tar.gz","size":1234567,"sha256":"{}"}}}}"#,
+                "a".repeat(40),
+                "b".repeat(64)
+            );
+            let linux_offer = parse_feed(&linux_feed, linux_target).expect("linux offer");
+            assert_eq!(
+                linux_offer.zip.name,
+                format!("Dogr-0.3.5-aaaaaaaaaaaa-{linux_target}.tar.gz")
+            );
+            assert_eq!(
+                linux_offer.download_url(),
+                format!(
+                    "https://github.com/mithyer/dogr-desktop/releases/download/v0.3.5/Dogr-0.3.5-aaaaaaaaaaaa-{linux_target}.tar.gz"
+                )
+            );
+            let bad_ext = linux_feed.replace(".tar.gz", ".zip");
+            assert_eq!(parse_feed(&bad_ext, linux_target), Err(Problem::Invalid));
+            let with_zip = linux_feed.replace(
+                "\"published\"",
+                &format!(
+                    "\"zip\":{{\"name\":\"Dogr-0.3.5-aaaaaaaaaaaa-{linux_target}.zip\",\"size\":10,\"sha256\":\"{}\"}},\"published\"",
+                    "c".repeat(64)
+                ),
+            );
+            assert_eq!(parse_feed(&with_zip, linux_target), Err(Problem::Invalid));
+        }
+        let mac_with_tar = feed("0.3.0").replace(
+            "\"published\"",
+            &format!(
+                "\"tar_gz\":{{\"name\":\"Dogr-0.3.0-aaaaaaaa-macos-arm64.tar.gz\",\"size\":10,\"sha256\":\"{}\"}},\"published\"",
+                "c".repeat(64)
+            ),
+        );
+        assert_eq!(
+            parse_feed(&mac_with_tar, "macos-arm64"),
             Err(Problem::Invalid)
         );
     }
@@ -863,6 +940,14 @@ mod tests {
             "https://raw.githubusercontent.com/mithyer/dogr-desktop/release-feeds/download/windows-x86_64.json"
         );
         assert_eq!(
+            feed_url("linux-x86_64", None),
+            "https://raw.githubusercontent.com/mithyer/dogr-desktop/release-feeds/download/linux-x86_64.json"
+        );
+        assert_eq!(
+            feed_url("linux-arm64", None),
+            "https://raw.githubusercontent.com/mithyer/dogr-desktop/release-feeds/download/linux-arm64.json"
+        );
+        assert_eq!(
             feed_url("macos-arm64", Some("  ")),
             feed_url("macos-arm64", None)
         );
@@ -895,12 +980,16 @@ mod tests {
     }
 
     #[test]
-    fn this_build_has_a_target_on_macos_and_windows_x64() {
+    fn this_build_has_a_target_on_macos_windows_x64_and_linux() {
         let target = target_name();
         if cfg!(target_os = "macos") {
             assert!(matches!(target, Some("macos-arm64" | "macos-x86_64")));
         } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
             assert_eq!(target, Some("windows-x86_64"));
+        } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            assert_eq!(target, Some("linux-x86_64"));
+        } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+            assert_eq!(target, Some("linux-arm64"));
         } else {
             assert_eq!(target, None);
         }

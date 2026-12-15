@@ -741,7 +741,8 @@ impl DogrApp {
             _age_timer: None,
             app_update: crate::app_update::target_name().map(|_| crate::app_update::Status::Idle),
             app_install: None,
-            // In-place updates apply to macOS `.app` bundles and installed Windows `Dogr.exe` copies; dev builds open the release page.
+            // In-place updates apply to macOS `.app` bundles, installed Windows `Dogr.exe` copies, and installed/portable
+            // Linux `dogr-app` binaries; `cargo run` dev builds open the release page.
             can_install: Self::running_install().is_some(),
             update_dismissed: None,
             core_toast_dismissed: false,
@@ -1824,7 +1825,8 @@ impl DogrApp {
     }
 
     /// Starts either `exe` or the current executable with the same arguments and environment, then quits this one.
-    /// Passing `exe` explicitly avoids relying on `current_exe()` after Windows renames the running `.exe` aside.
+    /// Passing `exe` explicitly avoids relying on `current_exe()` after Windows renames the running `.exe` aside or
+    /// Linux replaces the active `dogr-app` inode (causing `/proc/self/exe` to carry ` (deleted)`).
     ///
     /// # Parameters
     /// - `exe`: explicit path to launch, or `None` to spawn `std::env::current_exe()`.

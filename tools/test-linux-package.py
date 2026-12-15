@@ -78,7 +78,12 @@ class LinuxPackageTests(unittest.TestCase):
                     self.assertEqual(notices.read(), b"Linux offline notices")
                     self.assertEqual(contents.getmember(package.EXECUTABLE).mode & 0o777, 0o755)
                     self.assertEqual(contents.getmember(package.INSTALLER).mode & 0o777, 0o755)
-                self.assertIn(b"Portable unsigned archive", notes.read_bytes())
+                    installer = contents.extractfile(package.INSTALLER)
+                    assert installer is not None
+                    self.assertIn(b'install -m 0644 "$here/build-info.json" "$lib_dir/build-info.json"', installer.read())
+                notes_bytes = notes.read_bytes()
+                self.assertIn(b"Portable unsigned archive", notes_bytes)
+                self.assertIn(b"verified in-app updates", notes_bytes)
                 self.assertEqual(sums.read_bytes(), package.checksum_line(archive))
                 with self.assertRaisesRegex(ValueError, "new package directory"):
                     package.package(root, exe, output, VERSION, COMMIT, target)
