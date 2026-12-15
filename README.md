@@ -22,7 +22,7 @@ Dogr Desktop is the desktop sibling of the Dogr iOS app. It is a native [GPUI](h
 | Stays alive | Closing the window does not stop your terminals. The backend keeps them running, and Dogr comes back to the pane you used last. |
 | Look | Herdr theme files (light or dark), a scalable interface, 12 languages. |
 | `dgrs` in every terminal | The `dgrs` command line of `dogr-shell` is on the `PATH` of every terminal Dogr opens on this computer, so a script or an agent can start, read and drive terminals of the same backend. |
-| Updates | The Mac app tells you in the window's corner when a newer version is out and installs only a package signed by the developer and checked by Apple. On Windows, Dogr notifies you in the window's corner and Settings Updates section, and clicking Update downloads the latest installer directly in your browser. |
+| Updates | Both Mac and Windows notify you in the window's corner and Settings Updates section when a newer version is out, download the release ZIP, check its size, SHA-256 and package identity (plus Developer ID and Apple notarization on macOS), and swap the update in place on restart. |
 
 ## Built on dogr-shell
 
@@ -46,7 +46,7 @@ You choose the backend for each machine when you add it. If you want to bring yo
 | Platform | State | Where |
 |---|---|---|
 | macOS (Apple Silicon and Intel, macOS 12 or later) | Signed by the developer and checked by Apple; updates itself | [dogr.dev/desktop](https://dogr.dev/desktop) |
-| Windows (`x86_64`) | Preview (unsigned): per-user Inno Setup installer (downloads the Microsoft Visual C++ x64 Redistributable when missing) and portable ZIP; checks for updates and downloads the newest installer via browser | [dogr.dev/desktop](https://dogr.dev/desktop) |
+| Windows (`x86_64`) | Preview (unsigned): per-user Inno Setup installer (downloads the Microsoft Visual C++ x64 Redistributable when missing) and portable ZIP; updates itself in place via verified ZIPs | [dogr.dev/desktop](https://dogr.dev/desktop) |
 | Linux (`x86_64` and `arm64`) | Preview: portable `.tar.gz` packages built by CI | See [`docs/direct-release.md`](docs/direct-release.md); or build from source below |
 
 ## Building from source
