@@ -219,7 +219,7 @@ impl Installer {
         let folder = Scratch::new();
         let script = folder.path().join("install.sh");
         let max_time = DOWNLOAD_SECONDS.to_string();
-        let download = dogr_platform::spawn::command("curl")
+        let download = dogr_platform::spawn::curl()
             .args(["-fsSL", "--max-time", &max_time, "-o"])
             .arg(&script)
             .arg(&self.script_url)

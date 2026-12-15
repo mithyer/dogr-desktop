@@ -584,7 +584,12 @@ pub(crate) fn download(url: &str, dest: &Path, size: u64, https_only: bool) -> R
         args.extend(["--proto", "=https", "--proto-redir", "=https"].map(std::ffi::OsStr::new));
     }
     args.extend(["-o".as_ref(), dest.as_os_str(), "--".as_ref(), url.as_ref()]);
-    let out = run("curl", &args).ok_or_else(|| "curl could not start".to_owned())?;
+    let out = dogr_platform::spawn::curl()
+        .args(&args)
+        .stdin(Stdio::null())
+        .output()
+        .ok()
+        .ok_or_else(|| "curl could not start".to_owned())?;
     if out.status.success() {
         Ok(())
     } else {

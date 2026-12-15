@@ -502,7 +502,7 @@ pub(crate) fn last_line(said: &str) -> String {
 // TEST:app_update::tests[a_file_is_read_and_a_missing_one_is_a_fetch_problem]
 pub fn fetch(url: &str) -> Result<String, Problem> {
     let agent = format!("Dogr/{}", crate::about::VERSION);
-    let out = dogr_platform::spawn::command("curl")
+    let out = dogr_platform::spawn::curl()
         .args([
             "-fsSL",
             "--max-time",

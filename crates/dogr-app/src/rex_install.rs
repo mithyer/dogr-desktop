@@ -215,7 +215,7 @@ pub fn only_the_program(listing: &str) -> bool {
 /// [`Problem::Download`] when curl cannot run, fails, or the answer is not text.
 #[cfg(unix)]
 fn fetch_feed(source: &Source) -> Result<String, Problem> {
-    let mut command = dogr_platform::spawn::command("curl");
+    let mut command = dogr_platform::spawn::curl();
     command.args([
         "-fsSL",
         "--max-time",

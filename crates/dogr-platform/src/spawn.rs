@@ -51,3 +51,50 @@ pub fn detached_command(program: impl AsRef<OsStr>) -> Command {
     }
     cmd
 }
+
+// DOGR: Windows Schannel `curl.exe` can fail with `CRYPT_E_REVOCATION_OFFLINE (0x80092013)` on proxied or
+// restricted networks; keep all curl invocations uniform behind one platform helper.
+
+/// Platform-specific TLS flags prepended when spawning `curl`.
+///
+/// # Returns
+/// `["--ssl-revoke-best-effort"]` on Windows (permits Schannel handshakes when CRL/OCSP responders are unreachable
+/// while still rejecting certificates that are explicitly revoked); empty on other platforms.
+// TEST:spawn::tests[curl_applies_best_effort_revocation_only_on_windows]
+pub fn curl_tls_args() -> &'static [&'static str] {
+    if cfg!(target_os = "windows") {
+        &["--ssl-revoke-best-effort"]
+    } else {
+        &[]
+    }
+}
+
+/// Starts a `curl` command with the platform's no-window and TLS revocation flags applied.
+///
+/// # Returns
+/// A configured `Command` ready for caller arguments (URL, headers, output path).
+// TEST:spawn::tests[curl_applies_best_effort_revocation_only_on_windows]
+pub fn curl() -> Command {
+    let mut cmd = command("curl");
+    cmd.args(curl_tls_args());
+    cmd
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn curl_applies_best_effort_revocation_only_on_windows() {
+        let expected: &[&str] = if cfg!(target_os = "windows") {
+            &["--ssl-revoke-best-effort"]
+        } else {
+            &[]
+        };
+        assert_eq!(curl_tls_args(), expected);
+        let cmd = curl();
+        assert_eq!(cmd.get_program(), "curl");
+        let args: Vec<_> = cmd.get_args().filter_map(|a| a.to_str()).collect();
+        assert_eq!(args, expected);
+    }
+}
