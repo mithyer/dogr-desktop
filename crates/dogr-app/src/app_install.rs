@@ -1069,10 +1069,22 @@ mod tests {
         }
     }
 
+    /// Formats an absolute path as a `file://` URL accepted by both Unix and Windows `curl`.
+    fn file_url(path: &Path) -> String {
+        let text = path.to_string_lossy();
+        // `canonicalize()` on Windows returns `\\?\C:\...`, which `curl.exe` rejects in a `file://` URL.
+        let clean = text.strip_prefix(r"\\?\").unwrap_or(&text);
+        if clean.starts_with('/') {
+            format!("file://{clean}")
+        } else {
+            format!("file:///{}", clean.replace('\\', "/"))
+        }
+    }
+
     /// The options of a scratch package: it comes from a folder and is signed ad hoc.
     fn scratch_options(downloads: &Path) -> Options {
         Options {
-            downloads: Some(format!("file://{}", downloads.display())),
+            downloads: Some(file_url(downloads)),
             team: RELEASE_TEAM.into(),
             unsigned: true,
         }
