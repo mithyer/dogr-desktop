@@ -1837,12 +1837,24 @@ mod tests {
         std::fs::write(dir.join(BUILD_INFO_NAME), json.to_string()).unwrap();
     }
 
-    /// Whether host CLI tools (`tar`, `curl`, and `zip` on Unix) can run the Windows ZIP preparation round-trip.
+    /// Whether host CLI tools (`tar` with libarchive `bsdtar`, `curl`, and `zip` on Unix) can run the Windows ZIP
+    /// preparation round-trip. GNU `tar` on Linux does not read `.zip` archives.
     fn have_windows_zip_tools() -> bool {
+        let Ok(tar) = std::process::Command::new("tar").arg("--version").output() else {
+            return false;
+        };
+        let tar_version = format!(
+            "{}{}",
+            String::from_utf8_lossy(&tar.stdout),
+            String::from_utf8_lossy(&tar.stderr)
+        );
+        if !tar.status.success() || !tar_version.contains("bsdtar") {
+            return false;
+        }
         let needed: &[&str] = if cfg!(windows) {
-            &["tar", "curl"]
+            &["curl"]
         } else {
-            &["tar", "curl", "zip"]
+            &["curl", "zip"]
         };
         needed.iter().all(|tool| {
             std::process::Command::new(tool)
@@ -2413,14 +2425,16 @@ mod tests {
         std::fs::write(&exe, b"old-elf").unwrap();
         std::fs::write(installed.join("build-info.json"), r#"{"version":"0.3.4"}"#).unwrap();
 
+        let tar_target = host_linux_target().unwrap_or("linux-x86_64");
+        let machine = linux_elf_machine(tar_target).unwrap();
         let commit = "e".repeat(40);
         let stamp = format!("DOGR-BUILD:0.3.5:{commit}:release\0");
         std::fs::write(
             src_pkg.join("dogr-app"),
-            fake_elf(3, 0x003E, 2, 1, stamp.as_bytes()),
+            fake_elf(3, machine, 2, 1, stamp.as_bytes()),
         )
         .unwrap();
-        write_windows_build_info(&src_pkg, "0.3.5", &commit, "linux-x86_64", "release");
+        write_windows_build_info(&src_pkg, "0.3.5", &commit, tar_target, "release");
         std::fs::write(src_pkg.join("Third-Party-Notices.html"), "notices").unwrap();
         std::fs::write(src_pkg.join("LICENSE"), "Apache-2.0").unwrap();
         std::fs::write(src_pkg.join("install.sh"), "#!/bin/sh\n").unwrap();
@@ -2431,7 +2445,7 @@ mod tests {
         .unwrap();
         std::fs::write(src_pkg.join("dogr.svg"), "<svg/>\n").unwrap();
 
-        let tar_name = format!("Dogr-0.3.5-{}-linux-x86_64.tar.gz", &commit[..12]);
+        let tar_name = format!("Dogr-0.3.5-{}-{tar_target}.tar.gz", &commit[..12]);
         let tar_path = downloads.join(&tar_name);
         let tarred = std::process::Command::new("tar")
             .current_dir(&src_root)
@@ -2454,9 +2468,14 @@ mod tests {
             installer: None,
             summary: Default::default(),
         };
-        let fetched = fetch(&offer, &exe, &work, &scratch_options(&downloads)).unwrap();
-        let staged = unpack_and_verify_linux_for(&offer, &fetched, "linux-x86_64").unwrap();
-        let _ = std::fs::remove_dir_all(&work);
+        let staged = if host_linux_target().is_some() {
+            prepare(&offer, &exe, &work, &scratch_options(&downloads), &|_| {}).unwrap()
+        } else {
+            let fetched = fetch(&offer, &exe, &work, &scratch_options(&downloads)).unwrap();
+            let staged = unpack_and_verify_linux_for(&offer, &fetched, tar_target).unwrap();
+            let _ = std::fs::remove_dir_all(&work);
+            staged
+        };
         assert_eq!(staged.launch_path(), Some(exe.as_path()));
         assert_eq!(staged.bundle, exe);
         assert!(staged.app.is_file());
@@ -2483,10 +2502,18 @@ mod tests {
             },
             ..offer
         };
-        let bad_fetched = fetch(&bad_offer, &exe, &work, &scratch_options(&downloads)).unwrap();
-        assert_eq!(
-            unpack_and_verify_linux_for(&bad_offer, &bad_fetched, "linux-x86_64"),
-            Err(Problem::NotTrusted)
-        );
+        let bad_result = if host_linux_target().is_some() {
+            prepare(
+                &bad_offer,
+                &exe,
+                &work,
+                &scratch_options(&downloads),
+                &|_| {},
+            )
+        } else {
+            let bad_fetched = fetch(&bad_offer, &exe, &work, &scratch_options(&downloads)).unwrap();
+            unpack_and_verify_linux_for(&bad_offer, &bad_fetched, tar_target)
+        };
+        assert_eq!(bad_result, Err(Problem::NotTrusted));
     }
 }
