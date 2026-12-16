@@ -1247,12 +1247,19 @@ impl Render for SettingsPanel {
                 .children(update_row)
                 .children(failure)
                 .children(manual_row)
-                // One quiet line for each Rex server that is older than tested; there is no button, the update is made
-                // on the computer where the server runs (`version_note`).
+                // One quiet line for each Rex or dogr-backend server that is older than tested; there is no button, the
+                // update is made on the computer where the server runs (`version_note`). The text names the program twice
+                // (the first and the last place), so it is passed twice.
                 .children(state.servers.iter().map(|server| {
                     self.hint(tf(
                         "desktop.settings.server.older",
-                        &[&server.name, &server.running, &server.tested],
+                        &[
+                            &server.name,
+                            &server.program,
+                            &server.running,
+                            &server.tested,
+                            &server.program,
+                        ],
                     ))
                 }));
             (shell, core)

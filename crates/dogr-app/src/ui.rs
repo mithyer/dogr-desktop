@@ -2861,12 +2861,16 @@ impl DogrApp {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(t("machines.forget.confirm.title")),
                     )
-                    // The sentence says who keeps the record: Dogr for a Rex server, the core for any other machine.
+                    // The sentence says who keeps the record: Dogr for a Rex server, Dogr for the card of a dogr-backend core,
+                    // and the core that holds the machine for any other (herdr-core, or dogr-backend for a machine added
+                    // into one; it used to say herdr-core for the latter, seen in the window on 2026-12-16).
                     .child(div().text_color(p.muted).child(
                         if backend::kind_of(&machine.id) == BackendKind::Rex {
                             t("desktop.rex.forget.message")
                         } else if self.dgrn_core_card(&machine.id).is_some() {
                             t("desktop.dgrn.forget.message")
+                        } else if backend::kind_of(&machine.id) == BackendKind::DogrBackend {
+                            t("desktop.machines.forget.message.dgrn")
                         } else {
                             t("desktop.machines.forget.message")
                         },

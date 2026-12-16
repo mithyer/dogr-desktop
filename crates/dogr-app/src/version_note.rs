@@ -10,8 +10,24 @@
 //!
 //! This module has no GPUI code, so the rules are unit tested without a window.
 // TEST:version_note::tests (this file)
-use dogr_shell::BackendInfo;
 use dogr_shell::tested::{Relation, tested_for};
+use dogr_shell::{BackendInfo, BackendKind};
+
+/// The name of a kind of backend as the person reads it (a program's name, so it is not translated).
+///
+/// # Parameters
+/// - `kind`: the kind of backend a connection speaks to.
+///
+/// # Returns
+/// `Rex`, `dogr-backend` or `herdr-core`.
+// TEST:version_note::tests[a_note_names_the_program_it_is_about]
+pub fn program_name(kind: BackendKind) -> &'static str {
+    match kind {
+        BackendKind::Rex => "Rex",
+        BackendKind::DogrBackend => "dogr-backend",
+        _ => "herdr-core",
+    }
+}
 
 /// What to say about a connected backend's version.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +70,8 @@ pub fn reminder_for(info: &BackendInfo) -> Reminder {
 pub struct ServerNote {
     /// The name the person sees for the server (its machine's name).
     pub name: String,
+    /// The program the server is (`program_name`), so that the note does not call a dogr-backend core Rex.
+    pub program: &'static str,
     /// The version the server says it runs.
     pub running: String,
     /// The version the library was tested with.
@@ -75,6 +93,7 @@ pub fn notes_for(servers: &[(String, BackendInfo)]) -> Vec<ServerNote> {
         .filter_map(|(name, info)| match reminder_for(info) {
             Reminder::Older { running, tested } => Some(ServerNote {
                 name: name.clone(),
+                program: program_name(info.kind),
                 running,
                 tested,
             }),
@@ -156,5 +175,19 @@ mod tests {
         assert_eq!(notes[0].running, "0.0.1");
         assert_eq!(notes[0].tested, tested(BackendKind::Rex));
         assert!(notes_for(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_note_names_the_program_it_is_about() {
+        // A dogr-backend build with no `-d` number counts as build 0, older than the tested `0.1.23-d1`; the note must say
+        // dogr-backend, not Rex (seen on the settings page of a window on 2026-12-16).
+        let notes = notes_for(&[
+            ("core".to_owned(), info(BackendKind::DogrBackend, "0.1.23")),
+            ("rex".to_owned(), info(BackendKind::Rex, "0.0.1")),
+        ]);
+        assert_eq!(notes[0].program, "dogr-backend");
+        assert_eq!(notes[0].tested, tested(BackendKind::DogrBackend));
+        assert_eq!(notes[1].program, "Rex");
+        assert_eq!(program_name(BackendKind::Herdr), "herdr-core");
     }
 }

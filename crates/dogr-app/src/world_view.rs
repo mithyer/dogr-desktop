@@ -105,11 +105,7 @@ impl MachineView for Machine {
     }
 
     fn mux_name(&self) -> &'static str {
-        match backend::kind_of(&self.id) {
-            BackendKind::Rex => "Rex",
-            BackendKind::DogrBackend => "dogr-backend",
-            _ => "herdr-core",
-        }
+        crate::version_note::program_name(backend::kind_of(&self.id))
     }
 
     fn pane_count(&self) -> usize {
