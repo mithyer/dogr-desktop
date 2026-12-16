@@ -702,6 +702,30 @@ impl Store {
         removed
     }
 
+    /// Keeps the id of the computer a dogr-backend core runs on, as the core's first world told it. The id of a local
+    /// core is adopted when it changes (a core made again gets a new one): there is no other computer to mistake it for,
+    /// unlike a Rex server (see [`Store::note_rex_host_id`]).
+    ///
+    /// # Parameters
+    /// - `id`: the record's id.
+    /// - `host_id`: the core's own id for its first machine.
+    ///
+    /// # Returns
+    /// `true` when the record now holds a different id than before (the card of the core changes its key at the next
+    /// world); `false` when there is no such record or nothing changed.
+    // TEST:store::tests[a_dogr_backend_core_keeps_the_id_of_its_computer_and_adopts_a_new_one]
+    pub fn note_dgrn_host_id(&mut self, id: &str, host_id: &str) -> bool {
+        let Some(host) = self.data.dgrn_hosts.iter_mut().find(|host| host.id == id) else {
+            return false;
+        };
+        if host.host_id.as_deref() == Some(host_id) {
+            return false;
+        }
+        host.host_id = Some(host_id.to_owned());
+        self.dirty = true;
+        true
+    }
+
     /// Notes the identity a server gave at a connection: kept the first time, compared after that.
     ///
     /// # Parameters
@@ -2349,7 +2373,36 @@ mod tests {
             id: id.to_owned(),
             name: "core".to_owned(),
             session: format!("s-{id}"),
+            host_id: None,
         }
+    }
+
+    /// The id of a core's computer is kept at the first connection and replaced when the core says another one; a record
+    /// that is not there changes nothing; and the file is rewritten only when something changed.
+    // TEST:store::tests[a_dogr_backend_core_keeps_the_id_of_its_computer_and_adopts_a_new_one]
+    #[test]
+    fn a_dogr_backend_core_keeps_the_id_of_its_computer_and_adopts_a_new_one() {
+        let dir = Scratch::new("dgrn-host-id");
+        let mut store = Store::load(Some(&dir.0), 1000).store;
+        store.add_dgrn_host(dgrn_host("d1"));
+        assert!(!store.note_dgrn_host_id("nobody", "h"));
+        assert!(
+            store.note_dgrn_host_id("d1", "h-1"),
+            "the first one is kept"
+        );
+        assert!(
+            !store.note_dgrn_host_id("d1", "h-1"),
+            "the same one is no change"
+        );
+        store.flush().unwrap();
+        let again = Store::load(Some(&dir.0), 1000).store;
+        assert_eq!(again.dgrn_hosts()[0].host_id.as_deref(), Some("h-1"));
+        let mut store = again;
+        assert!(
+            store.note_dgrn_host_id("d1", "h-2"),
+            "a new core data gets its id adopted"
+        );
+        assert_eq!(store.dgrn_hosts()[0].host_id.as_deref(), Some("h-2"));
     }
 
     /// A person who has no dogr-backend core keeps format 2 or 3; the first core makes format 4 (Rex servers stay in it)

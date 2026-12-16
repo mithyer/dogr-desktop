@@ -92,6 +92,7 @@ impl MachineView for Machine {
     fn mux_name(&self) -> &'static str {
         match backend::kind_of(&self.id) {
             BackendKind::Rex => "Rex",
+            BackendKind::DogrBackend => "dogr-backend",
             _ => "herdr-core",
         }
     }
@@ -387,6 +388,22 @@ mod tests {
         assert!(rex.connected());
         rex.link = LinkState::Unreachable;
         assert!(!rex.connected());
+    }
+
+    /// The host machine of a dogr-backend core is not "this computer" for the window's own rules (the core of the window is),
+    /// so its card keeps a link state, a retry and a forget button; it is named by the program it runs on.
+    // TEST:dgrn_hosts::tests[a_machine_is_told_by_its_connection]
+    #[test]
+    fn a_dogr_backend_machine_connects_when_its_core_answers() {
+        let mut core = t::machine("here", vec![]);
+        core.id.connection = dogr_shell::ConnectionId::new("dgrn-abc");
+        assert_eq!(core.origin, Origin::Host);
+        assert!(!core.is_this_computer());
+        assert_eq!(core.mux_name(), "dogr-backend");
+        core.link = LinkState::Connected;
+        assert!(core.connected());
+        core.link = LinkState::Unreachable;
+        assert!(!core.connected());
     }
 
     #[test]

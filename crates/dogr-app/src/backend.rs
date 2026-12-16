@@ -158,7 +158,8 @@ impl Registry<Handle> {
 }
 
 /// Which backend a machine belongs to, told by the id the window gave its connection when it opened it (a Rex server's
-/// connection carries the prefix of [`crate::rex_hosts`]; every other machine is read through the herdr-core connection).
+/// connection carries the prefix of [`crate::rex_hosts`], a dogr-backend's the prefix of [`crate::dgrn_hosts`]; every other
+/// machine is read through the herdr-core connection).
 ///
 /// This is for what the person reads: the program's name on a machine card and the sentence that says who forgets a
 /// machine. What a backend can do is asked with `Terminals::supports` or `StartSupport`, never with this: the answer is
@@ -170,6 +171,8 @@ impl Registry<Handle> {
 pub fn kind_of(machine: &ScopedMachineId) -> BackendKind {
     if crate::rex_hosts::is_rex(machine) {
         BackendKind::Rex
+    } else if crate::dgrn_hosts::is_dgrn(machine) {
+        BackendKind::DogrBackend
     } else {
         BackendKind::Herdr
     }
@@ -177,8 +180,9 @@ pub fn kind_of(machine: &ScopedMachineId) -> BackendKind {
 
 /// The address of a pane on its backend.
 ///
-/// A herdr-core terminal is its pane. A Rex terminal is a block of a session and every call on it needs the session too:
-/// the session is the workspace the pane is in (`dogr_shell::rex::mapping`: a workspace is a session, a pane is a block).
+/// A herdr-core terminal is its pane, and so is a dogr-backend's (it speaks the same protocol, `BackendKind::speaks_herdr`).
+/// A Rex terminal is a block of a session and every call on it needs the session too: the session is the workspace the pane
+/// is in (`dogr_shell::rex::mapping`: a workspace is a session, a pane is a block).
 ///
 /// # Parameters
 /// - `kind`: the backend of the pane's connection.
@@ -187,10 +191,10 @@ pub fn kind_of(machine: &ScopedMachineId) -> BackendKind {
 ///
 /// # Returns
 /// `None` for a Rex pane that is in no workspace (a block no window shows), and for a backend this window does not know.
-// TEST:backend::tests[a_herdr_terminal_is_its_pane, a_rex_terminal_is_a_block_of_the_session_that_holds_it, a_rex_pane_in_no_space_has_no_terminal]
+// TEST:backend::tests[a_herdr_terminal_is_its_pane, a_dogr_backend_terminal_is_its_pane, a_rex_terminal_is_a_block_of_the_session_that_holds_it, a_rex_pane_in_no_space_has_no_terminal]
 pub fn terminal_of(kind: BackendKind, world: &World, pane: &PaneId) -> Option<Terminal> {
     match kind {
-        BackendKind::Herdr => Some(Terminal::Herdr(pane.clone())),
+        BackendKind::Herdr | BackendKind::DogrBackend => Some(Terminal::Herdr(pane.clone())),
         BackendKind::Rex => {
             let machine = world.machines.iter().find(|m| m.id == pane.0.machine)?;
             let workspace = machine
@@ -238,7 +242,26 @@ pub fn pane_of(terminal: &Terminal, machine: &ScopedMachineId) -> Option<PaneId>
 /// The handle, or the text of why there is none (the core reports no machine of its own).
 // TEST:backend::tests[the_core_handle_needs_the_machine_the_core_runs_on]
 pub fn core_handle(connection: &Connection, first: &World) -> Result<Arc<HerdrLive>, String> {
-    let id = link::connection_id();
+    herdr_handle(connection, link::connection_id(), first)
+}
+
+/// The handle of a core of the herdr family that is reached through its own `connect` process on this computer: herdr-core
+/// ([`core_handle`]) and each dogr-backend of the person's list. The handle's kind is the connection's (a connection made
+/// with `link::connect_as(.., BackendKind::DogrBackend)` answers as one).
+///
+/// # Parameters
+/// - `connection`: the open connection (cloned: the handle and the window use the same channel).
+/// - `id`: the connection id the core's worlds carry.
+/// - `first`: the core's first world, which names the machine the core runs on.
+///
+/// # Returns
+/// The handle, or the text of why there is none (the world has no machine of this connection that is the host).
+// TEST:backend::tests[the_core_handle_needs_the_machine_the_core_runs_on]
+pub fn herdr_handle(
+    connection: &Connection,
+    id: ConnectionId,
+    first: &World,
+) -> Result<Arc<HerdrLive>, String> {
     let host = host_machine(first, &id)
         .ok_or_else(|| "the core reports no machine of its own".to_owned())?;
     Ok(Arc::new(HerdrLive::with_host(
@@ -254,7 +277,7 @@ pub fn core_handle(connection: &Connection, first: &World) -> Result<Arc<HerdrLi
 /// # Parameters
 /// - `world`: a world of that connection.
 /// - `connection`: the connection's id.
-fn host_machine(world: &World, connection: &ConnectionId) -> Option<ScopedMachineId> {
+pub(crate) fn host_machine(world: &World, connection: &ConnectionId) -> Option<ScopedMachineId> {
     world
         .machines
         .iter()
@@ -289,6 +312,17 @@ mod tests {
         );
     }
 
+    /// A dogr-backend speaks the herdr protocol: its terminal is its pane, as for herdr-core.
+    // TEST:backend::tests[a_dogr_backend_terminal_is_its_pane]
+    #[test]
+    fn a_dogr_backend_terminal_is_its_pane() {
+        let (world, pane) = world_with_pane();
+        assert_eq!(
+            terminal_of(BackendKind::DogrBackend, &world, &pane),
+            Some(Terminal::Herdr(pane))
+        );
+    }
+
     #[test]
     fn a_rex_terminal_is_a_block_of_the_session_that_holds_it() {
         let (world, pane) = world_with_pane();
@@ -316,6 +350,8 @@ mod tests {
         assert_eq!(kind_of(&t::machine_id("box")), BackendKind::Herdr);
         let rex = ScopedMachineId::new(ConnectionId::new("rex-abc"), MachineId::new("studio"));
         assert_eq!(kind_of(&rex), BackendKind::Rex);
+        let dgrn = ScopedMachineId::new(ConnectionId::new("dgrn-abc"), MachineId::new("studio"));
+        assert_eq!(kind_of(&dgrn), BackendKind::DogrBackend);
     }
 
     #[test]

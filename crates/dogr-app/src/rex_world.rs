@@ -9,7 +9,7 @@
 //! This is plain data: no connection, no thread, no screen. The wiring is in `ui/rex_area.rs`.
 // TEST:rex_world::tests (this file)
 use crate::rex_hosts::RexHost;
-use dogr_shell::{LinkState, Machine, MachineId, Origin, ScopedMachineId, World};
+use dogr_shell::{ConnectionId, LinkState, Machine, MachineId, Origin, ScopedMachineId, World};
 
 /// What the window knows about one server right now.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,6 +25,41 @@ pub enum Slot {
     Other(String),
 }
 
+/// The card of a connection that has no world to show: a machine with no workspaces and a link state, the same shape the
+/// core's own unreachable machines have. A Rex server's and a dogr-backend's cards are both made by it.
+///
+/// # Parameters
+/// - `connection`: the id of the connection the card belongs to.
+/// - `native`: the machine's own id on that connection.
+/// - `name`: the name the card shows.
+/// - `link`: the link state the card shows.
+/// - `why`: the words to show under it, when there are any.
+///
+/// # Returns
+/// The card, as a machine that runs on the host of its connection.
+// TEST:rex_world::tests[a_server_without_a_world_has_a_card_with_its_state], dgrn_world::tests[a_core_without_a_world_has_a_card_with_its_state]
+pub fn card(
+    connection: ConnectionId,
+    native: &str,
+    name: &str,
+    link: LinkState,
+    why: Option<String>,
+) -> Machine {
+    Machine {
+        id: ScopedMachineId::new(connection, MachineId::new(native)),
+        name: name.to_owned(),
+        host: None,
+        origin: Origin::Host,
+        route: None,
+        link,
+        link_detail: why,
+        version: None,
+        temporary: false,
+        workspaces: Vec::new(),
+        unplaced: Vec::new(),
+    }
+}
+
 /// The card of a server that has no world to show.
 ///
 /// # Parameters
@@ -38,19 +73,7 @@ pub enum Slot {
 // TEST:rex_world::tests[a_server_without_a_world_has_a_card_with_its_state]
 pub fn placeholder(host: &RexHost, link: LinkState, why: Option<String>) -> Machine {
     let native = host.host_id.as_deref().unwrap_or("server");
-    Machine {
-        id: ScopedMachineId::new(host.connection_id(), MachineId::new(native)),
-        name: host.name.clone(),
-        host: None,
-        origin: Origin::Host,
-        route: None,
-        link,
-        link_detail: why,
-        version: None,
-        temporary: false,
-        workspaces: Vec::new(),
-        unplaced: Vec::new(),
-    }
+    card(host.connection_id(), native, &host.name, link, why)
 }
 
 /// The machines of one server as the window shows them.

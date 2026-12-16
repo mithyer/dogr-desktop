@@ -49,6 +49,12 @@ pub struct DgrnHost {
     pub name: String,
     /// The session of the local `dgrn` this record connects to (`DGRN_SESSION`); [`DEFAULT_SESSION`] for the usual one.
     pub session: String,
+    /// The id of the computer the core runs on (its first machine's own id), learned at a connection. The card of a core
+    /// that is not connected carries it, so the card keeps its saved name, colour and place whether or not the core is up.
+    /// A core is a local session, so a changed id is adopted and never refused (a Rex server on another computer is
+    /// different: there a changed id means another computer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<String>,
 }
 
 impl DgrnHost {
@@ -224,6 +230,7 @@ pub fn new_host(
         id: new_id(existing, now_nanos),
         name,
         session,
+        host_id: None,
     })
 }
 
@@ -238,6 +245,7 @@ mod tests {
             id: id.to_owned(),
             name: format!("name {id}"),
             session: session.to_owned(),
+            host_id: None,
         }
     }
 
