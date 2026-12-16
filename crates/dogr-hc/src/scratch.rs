@@ -23,6 +23,11 @@ const DGRN_ROOT_PREFIX: &str = "/tmp/dogr-dgrn-test-";
 /// `dgrn` found on `PATH` could be the owner's own installation, and a test must never reach it.
 pub const DGRN_PROGRAM_VARIABLE: &str = "DOGR_DGRN_BIN";
 
+/// The folder inside a scratch session in which every command of the session runs (and so where a core it starts
+/// keeps its working folder). It is under `/tmp`, never in a place macOS protects with a question.
+// TEST:scratch::tests[the_commands_of_a_session_run_in_a_folder_of_its_own]
+const WORK_FOLDER: &str = "work";
+
 /// The folder prefix of the scratch sessions of a backend kind.
 ///
 /// # Parameters
@@ -94,7 +99,15 @@ impl IsolatedSession {
     fn for_pid(kind: BackendKind, pid: u32) -> IsolatedSession {
         let root = PathBuf::from(format!("{}{pid}", root_prefix(kind)));
         let session = format!("test-{pid}");
-        for dir in ["home", "zdot", "state", "config", "data", "cache"] {
+        for dir in [
+            "home",
+            "zdot",
+            "state",
+            "config",
+            "data",
+            "cache",
+            WORK_FOLDER,
+        ] {
             std::fs::create_dir_all(root.join(dir)).expect("create the scratch folders");
         }
         std::fs::write(root.join("zdot/.zshrc"), "PROMPT='%% '\nSAVEHIST=0\n")
@@ -148,6 +161,11 @@ impl IsolatedSession {
     pub fn hc(&self, args: &[&str]) -> bool {
         Command::new(self.program())
             .args(args)
+            // The core keeps the folder it was started in, and answers a call that names no folder from it. On macOS
+            // a core whose folder is inside `~/Documents`, `~/Desktop` or `~/Downloads` stops on the system's
+            // "access files in your Documents folder" question the first time it looks at that folder, and every
+            // call waits behind it (seen 2026-12-16: `terminal.run` got no reply). The scratch folder is never one.
+            .current_dir(self.root.join(WORK_FOLDER))
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -241,6 +259,18 @@ mod tests {
         assert!(session.root.starts_with("/tmp/dogr-hc-test-4000001"));
         assert_eq!(session.env[0].0, OsString::from("HC_SESSION"));
         assert!(!session.env.iter().any(|(k, _)| k == "DGRN_SOCKET"));
+        let _ = std::fs::remove_dir_all(&session.root);
+        std::mem::forget(session);
+    }
+
+    /// The commands of a session run in a folder of the session, which exists, so a core started by one never holds a
+    /// folder of the person's that macOS asks about (`~/Documents` and the like).
+    #[test]
+    fn the_commands_of_a_session_run_in_a_folder_of_its_own() {
+        let session = IsolatedSession::for_pid(BackendKind::DogrBackend, 4_000_003);
+        let work = session.root.join(WORK_FOLDER);
+        assert!(work.is_dir(), "the folder is made with the session");
+        assert!(work.starts_with("/tmp/"), "and it is under /tmp");
         let _ = std::fs::remove_dir_all(&session.root);
         std::mem::forget(session);
     }
