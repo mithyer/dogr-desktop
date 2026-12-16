@@ -17,7 +17,8 @@ use crate::backlog::{self, Backlog};
 use crate::cell_metrics::{CellMetrics, measure};
 use crate::fonts;
 use crate::history::{
-    self, Coverage, HistorySource, Outcome, State as HistoryState, Window as HistoryWindow,
+    self, Cancel, Coverage, Cursor, Found, HistorySource, Outcome, SearchOutcome,
+    State as HistoryState, Window as HistoryWindow,
 };
 use crate::images::{DrawnImage, ImageCache, Whole, picture_at};
 use crate::input::{
@@ -170,6 +171,21 @@ impl EventEmitter<FindChanged> for TerminalView {}
 const FIND_BUSY: Duration = Duration::from_millis(33);
 /// The pause between two looks at a finished search (new output may add matches).
 const FIND_IDLE: Duration = Duration::from_millis(200);
+
+/// A search of the backend's whole history that is going on beside the live screen's own search (see
+/// [`TerminalView::find_set`]).
+struct RemoteFind {
+    /// The matches read so far; the find page lists and steps through these.
+    found: Found,
+    /// Set when this search is replaced or closed, so the backend stops reading for it.
+    cancel: Cancel,
+    /// Which search this is: a page that comes back for an older one is thrown away.
+    generation: u64,
+    /// The width the rows of the matches were counted at; another width needs a new search.
+    cols: u16,
+    /// The task that asks for page after page; dropped with the search.
+    _task: Task<()>,
+}
 
 /// The key context of the terminal's element: key bindings written for it win over the ones of the window around it.
 pub const KEY_CONTEXT: &str = "Terminal";
@@ -477,6 +493,13 @@ pub struct TerminalView {
     /// Whether output reached the screen while the search was open and the app has not been told yet: the lines the
     /// app lists for the matches may have changed even when the count and the selected match did not.
     find_dirty: bool,
+    /// The text the search looks for (the reader of a window starts its own search with it).
+    find_needle: String,
+    /// The search of the whole history, when the terminal's backend can do it (`None`: the live screen's own search is
+    /// the only one).
+    find_remote: Option<RemoteFind>,
+    /// Counts the searches of the whole history that were started, to tell a page of the current one from an old one.
+    find_generation: u64,
     /// The live screen state while the history reader is on show (`vt` is then the reader, see [`crate::history`]);
     /// `None` the rest of the time. The program's output, its queries and every input that follows the program's modes
     /// (keys, paste, mouse) go to this one, never to the reader.
@@ -586,6 +609,9 @@ impl TerminalView {
             find_open: false,
             find_queued: None,
             find_dirty: false,
+            find_needle: String::new(),
+            find_remote: None,
+            find_generation: 0,
             parked: None,
             history: HistoryState::new(),
             history_task: None,
@@ -684,8 +710,8 @@ impl TerminalView {
     /// `true` when the far history took the turn; `false` leaves it to the live screen.
     // TEST:history::tests (the rules); checked in a real window
     fn history_wheel(&mut self, up: bool, lines: usize, cx: &mut Context<Self>) -> bool {
-        // An open search looks into the live screen's text, so its screen stays on show.
-        if !self.history.usable() || self.find_open {
+        // A search of the live screen's text only (no search of the whole history) keeps that screen on show.
+        if !self.history.usable() || (self.find_open && self.find_remote.is_none()) {
             return false;
         }
         if self.history.shown.is_some() {
@@ -748,6 +774,40 @@ impl TerminalView {
             let _ = this.update(cx, |view, cx| view.history_arrived(generation, outcome, cx));
         }));
         true
+    }
+
+    /// Starts the read that shows a row of the far history at once (the match of a search the person went to), whether
+    /// the live screen or another window is on show. A read on its way for another place is forgotten, and a recent
+    /// failure does not stop it: the person asked for this place.
+    ///
+    /// # Parameters
+    /// - `top`: the first row the screen should show, a number of the whole history.
+    /// - `cx`: the view context.
+    // TEST:history::tests[a_row_far_above_the_live_screen_is_read_at_once]
+    fn begin_history_at(&mut self, top: u64, cx: &mut Context<Self>) {
+        let Some(source) = self.history.source.clone() else {
+            return;
+        };
+        // A screen that waits for a redraw after a resize is not read for yet; the person steps again.
+        if self.frozen.is_some() || self.metrics.is_none() {
+            return;
+        }
+        let (cols, rows) = (self.vt.cols, self.vt.rows);
+        self.history.generation += 1;
+        let generation = self.history.generation;
+        self.history.fetching = true;
+        self.history.want_top = None;
+        self.history.pending_up = 0;
+        self.history.last_centre = None;
+        self.history_task = Some(cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    history::enter_at(source.as_ref(), cols, rows, top, &std::thread::sleep)
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| view.history_arrived(generation, outcome, cx));
+        }));
     }
 
     /// Starts the read of the window around a row, because the screen came near the edge of the shown window.
@@ -832,6 +892,13 @@ impl TerminalView {
             self.parked = Some(before);
         }
         self.history.shown = Some(Coverage::of(&window));
+        // An open search of the whole history draws its matches on the reader as well (the reader is a new screen state
+        // that knows nothing of the search), and the match the person went to is the selected one.
+        if self.find_open && self.find_remote.is_some() && !self.find_needle.is_empty() {
+            let needle = self.find_needle.clone();
+            self.vt.start_search(&needle);
+        }
+        self.apply_find_focus();
         self.history_scrolled(cx);
         self.bar_touch(cx);
         cx.notify();
@@ -1481,12 +1548,17 @@ impl TerminalView {
     /// - `cx`: the view context (starts the task, asks for a redraw).
     // TEST:vt::tests[terminal_search_matches_case_insensitively_and_wraps_navigation, terminal_search_covers_scrollback_and_its_state_is_per_terminal]; the task and the app's bar are checked in a real window
     pub fn find_set(&mut self, needle: &str, cx: &mut Context<Self>) {
-        // The search looks into the live screen's text: the far history makes way for it.
+        // The live screen's own search looks into its text, so the reader makes way for it; a search of the whole history
+        // (when the backend has one) is started beside it and brings the matches the screen does not hold.
+        self.stop_remote_find();
         self.leave_history();
         self.find_open = true;
         self.find_queued = None;
         self.find_dirty = false;
+        self.find_needle = needle.to_owned();
+        self.vt.set_search_focus(None);
         self.vt.start_search(needle);
+        self.start_remote_find(cx);
         self.ensure_find_task(cx);
         cx.emit(FindChanged);
         cx.notify();
@@ -1500,6 +1572,10 @@ impl TerminalView {
     /// - `cx`: the view context.
     // TEST:vt::tests[terminal_search_matches_case_insensitively_and_wraps_navigation, terminal_search_covers_scrollback_and_its_state_is_per_terminal]; the task and the app's bar are checked in a real window
     pub fn find_step(&mut self, previous: bool, cx: &mut Context<Self>) {
+        if self.find_remote.is_some() {
+            self.find_move(|found| found.navigate(previous), cx);
+            return;
+        }
         let progress = self.vt.search_progress();
         // Nothing to step to: no search, or a finished one with no match.
         if !self.find_open || (progress.complete && progress.total == 0) {
@@ -1524,18 +1600,29 @@ impl TerminalView {
     /// # Parameters
     /// - `cx`: the view context.
     pub fn find_end(&mut self, cx: &mut Context<Self>) {
+        self.stop_remote_find();
         self.find_open = false;
         self.find_queued = None;
         self.find_dirty = false;
         self.find_task = None;
+        self.find_needle.clear();
+        // The screen on show and the live screen parked behind a reader both draw matches until they are told not to.
+        self.vt.set_search_focus(None);
         self.vt.clear_search();
+        if let Some(live) = self.parked.as_mut() {
+            live.clear_search();
+        }
         cx.emit(FindChanged);
         cx.notify();
     }
 
-    /// How far the search is: the matches counted so far, which one is selected, and whether it has finished.
+    /// How far the search is: the matches counted so far, which one is selected, and whether it has finished. A search
+    /// of the whole history, when there is one, counts its own matches; otherwise the live screen's search does.
     pub fn find_progress(&self) -> crate::vt::SearchProgress {
-        self.vt.search_progress()
+        match &self.find_remote {
+            Some(remote) => remote.found.progress(),
+            None => self.vt.search_progress(),
+        }
     }
 
     /// Tells the view how far down the window something covers the screen while the search is open, so that the
@@ -1552,13 +1639,10 @@ impl TerminalView {
     /// covered rows is moved to the first row below it (the history does not move the other way, so a match at the
     /// very top of the history stays where it is).
     fn find_reveal(&mut self) {
-        let Some(metrics) = self.metrics else { return };
         let Some(row) = self.vt.selected_match_row() else {
             return;
         };
-        let cell = f32::from(metrics.size.height).max(1.0);
-        // The rows from the top of the grid down to the covered part's lower edge, rounded up.
-        let hidden = ((f32::from(self.find_cover - self.origin.y) / cell).ceil() as i64).max(0);
+        let hidden = self.find_covered_rows();
         let row = i64::from(row);
         if row < hidden {
             self.vt.scroll_viewport(-((hidden + 1 - row) as isize));
@@ -1575,7 +1659,10 @@ impl TerminalView {
     /// The matches at those places.
     // TEST:vt::tests[search_lines_give_the_text_around_each_match]
     pub fn find_lines(&self, from: usize, count: usize) -> Vec<crate::vt::SearchLine> {
-        self.vt.search_lines(from, count)
+        match &self.find_remote {
+            Some(remote) => remote.found.lines(from, count),
+            None => self.vt.search_lines(from, count),
+        }
     }
 
     /// Goes to the match at a place of the newest-to-oldest list: selects it and scrolls it into view. Does nothing
@@ -1586,6 +1673,10 @@ impl TerminalView {
     /// - `cx`: the view context.
     // TEST:vt::tests[search_select_goes_to_any_match]
     pub fn find_select(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.find_open && self.find_remote.is_some() {
+            self.find_move(|found| found.select(index), cx);
+            return;
+        }
         if self.find_open && self.vt.search_select(index) {
             self.find_reveal();
             self.bar_touch(cx);
@@ -1625,9 +1716,23 @@ impl TerminalView {
         if !self.find_open {
             return None;
         }
-        let before = self.vt.search_progress();
+        // The rows of the matches were counted at one width: another width (the window was resized) asks again.
+        if self
+            .find_remote
+            .as_ref()
+            .is_some_and(|remote| remote.cols != self.vt.cols)
+        {
+            self.stop_remote_find();
+            self.start_remote_find(cx);
+            cx.emit(FindChanged);
+            cx.notify();
+        }
+        // With a search of the whole history, the live screen's own search only draws the matches on the screen.
+        let remote = self.find_remote.is_some();
+        let before = self.find_progress();
         let mut changed = self.vt.progress_search();
-        if self.vt.search_progress().complete
+        if !remote
+            && self.vt.search_progress().complete
             && let Some(previous) = self.find_queued.take()
         {
             let moved = self.vt.search_navigate(previous);
@@ -1639,17 +1744,209 @@ impl TerminalView {
         // Output printed since the last step: a line that holds a match can have changed without the count or the
         // selected match changing, so the app has to read the lines it lists again.
         let printed = std::mem::take(&mut self.find_dirty);
-        if changed {
+        if changed && !remote {
             self.bar_touch(cx);
         }
         if changed || printed {
-            if printed || self.vt.search_progress() != before {
+            if printed || self.find_progress() != before {
                 cx.emit(FindChanged);
             }
             cx.notify();
         }
         let busy = !self.vt.search_progress().complete || self.find_queued.is_some();
         Some(if busy { FIND_BUSY } else { FIND_IDLE })
+    }
+
+    /// The rows from the top of the grid down to the lower edge of what the app lays over the screen while a search is
+    /// open (see [`TerminalView::find_cover`]), rounded up; 0 before the first paint has measured the cells.
+    fn find_covered_rows(&self) -> i64 {
+        let Some(metrics) = self.metrics else {
+            return 0;
+        };
+        let cell = f32::from(metrics.size.height).max(1.0);
+        ((f32::from(self.find_cover - self.origin.y) / cell).ceil() as i64).max(0)
+    }
+
+    /// Starts the search of the backend's whole history for the words the search holds, when the terminal's backend
+    /// has one. Its pages come from a task: the first after a short wait (a burst of typing asks once), the next as soon
+    /// as one has been taken.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    // TEST:history::tests[a_search_counts_the_rows_before_its_first_page, pages_make_one_list_newest_first]; checked in a real window against a scratch dogr-backend
+    fn start_remote_find(&mut self, cx: &mut Context<Self>) {
+        let Some(source) = self
+            .history
+            .source
+            .clone()
+            .filter(|source| self.history.usable() && source.can_search())
+        else {
+            return;
+        };
+        if self.find_needle.is_empty() {
+            return;
+        }
+        let (cols, rows) = (self.vt.cols, self.vt.rows);
+        self.find_generation += 1;
+        let generation = self.find_generation;
+        let cancel = Cancel::new();
+        let (query, flag) = (self.find_needle.clone(), cancel.clone());
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(history::SEARCH_SETTLE).await;
+            let mut before: Option<Cursor> = None;
+            loop {
+                let (source, query, flag) = (source.clone(), query.clone(), flag.clone());
+                let outcome = cx
+                    .background_executor()
+                    .spawn(async move {
+                        history::search_step(
+                            source.as_ref(),
+                            &query,
+                            cols,
+                            rows,
+                            before,
+                            &flag,
+                            &std::thread::sleep,
+                        )
+                    })
+                    .await;
+                let next = this
+                    .update(cx, |view, cx| {
+                        view.find_page_arrived(generation, outcome, cx)
+                    })
+                    .ok()
+                    .flatten();
+                match next {
+                    Some(cursor) => before = Some(cursor),
+                    None => break,
+                }
+            }
+        });
+        self.find_remote = Some(RemoteFind {
+            found: Found::new(),
+            cancel,
+            generation,
+            cols,
+            _task: task,
+        });
+    }
+
+    /// Ends the search of the whole history: the call on its way is told to stop and the list is dropped.
+    fn stop_remote_find(&mut self) {
+        if let Some(remote) = self.find_remote.take() {
+            remote.cancel.cancel();
+        }
+    }
+
+    /// A page of the search of the whole history has come (or the call ended).
+    ///
+    /// # Parameters
+    /// - `generation`: the search the page was asked for; a page of an older one is thrown away.
+    /// - `outcome`: how the call ended.
+    /// - `cx`: the view context.
+    ///
+    /// # Returns
+    /// Where the task asks for the next page, or `None` when the search is over (complete, replaced or failed).
+    fn find_page_arrived(
+        &mut self,
+        generation: u64,
+        outcome: SearchOutcome,
+        cx: &mut Context<Self>,
+    ) -> Option<Cursor> {
+        let remote = self
+            .find_remote
+            .as_mut()
+            .filter(|remote| remote.generation == generation)?;
+        let next = match outcome {
+            SearchOutcome::Page(page) => remote.found.add(page),
+            SearchOutcome::Cancelled => return None,
+            SearchOutcome::Unavailable | SearchOutcome::Failed(_) => {
+                if let SearchOutcome::Failed(why) = &outcome {
+                    tracing::warn!("the search of the far history failed: {why}");
+                }
+                // The live screen's own search is what is left; a reader on show makes way for it.
+                self.stop_remote_find();
+                self.leave_history();
+                cx.emit(FindChanged);
+                cx.notify();
+                return None;
+            }
+        };
+        cx.emit(FindChanged);
+        cx.notify();
+        next
+    }
+
+    /// Changes the selected match of the search of the whole history and shows it.
+    ///
+    /// # Parameters
+    /// - `change`: moves the selection in the list; says whether it did.
+    /// - `cx`: the view context.
+    fn find_move(&mut self, change: impl FnOnce(&mut Found) -> bool, cx: &mut Context<Self>) {
+        let moved = self
+            .find_remote
+            .as_mut()
+            .is_some_and(|remote| change(&mut remote.found));
+        if moved {
+            self.find_reveal_hit(cx);
+            self.bar_touch(cx);
+            cx.emit(FindChanged);
+            cx.notify();
+        }
+    }
+
+    /// Shows the selected match of the search of the whole history: when its row is not on the screen (or is under what
+    /// the app lays over it), the screen goes to the row, reading the window around it when the shown one does not
+    /// hold it. The match's row is then marked as the selected one.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    // TEST:history::tests[a_row_far_above_the_live_screen_is_read_at_once]; checked in a real window against a scratch dogr-backend
+    fn find_reveal_hit(&mut self, cx: &mut Context<Self>) {
+        let Some(row) = self
+            .find_remote
+            .as_ref()
+            .and_then(|remote| remote.found.selected_row())
+        else {
+            return;
+        };
+        let rows = self.vt.rows;
+        let hidden = self.find_covered_rows().max(0) as u64;
+        if let Some(cover) = self.history.shown {
+            let top = cover.first + self.vt.scrollbar().offset;
+            if row >= top + hidden && row < top + u64::from(rows) {
+                // In sight already: only the mark moves.
+                self.apply_find_focus();
+                cx.notify();
+                return;
+            }
+        }
+        // The match goes a third of the free room down the screen, so a few rows of what was written before it show too.
+        let above = hidden + 1 + u64::from(rows).saturating_sub(hidden + 1) / 3;
+        let top = row.saturating_sub(above);
+        match self.history.shown {
+            Some(cover) if cover.serves(top, rows) => {
+                self.history_goto(top, cx);
+                self.apply_find_focus();
+            }
+            _ => self.begin_history_at(top, cx),
+        }
+    }
+
+    /// Marks the match of the selected row as the selected one on the screen that is on show (the reader), or marks none
+    /// when the live screen is on show (its matches are all drawn alike).
+    fn apply_find_focus(&mut self) {
+        let focus = self
+            .history
+            .shown
+            .zip(
+                self.find_remote
+                    .as_ref()
+                    .and_then(|remote| remote.found.selected_row()),
+            )
+            .and_then(|(cover, row)| row.checked_sub(cover.first))
+            .and_then(|row| u32::try_from(row).ok());
+        self.vt.set_search_focus(focus);
     }
 
     /// The pointer position inside the grid in logical pixels (never negative).

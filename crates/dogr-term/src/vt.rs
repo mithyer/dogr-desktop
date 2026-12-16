@@ -575,6 +575,10 @@ pub struct Vt {
     search_active: bool,
     search_progress: SearchProgress,
     search_spans: Vec<SearchSpan>,
+    /// DOGR: the screen row (counted from the top of the whole scroll area, like [`SearchLine::row`]) whose match is
+    /// drawn as the selected one, instead of Ghostty's own selected match. The view sets it on a reader whose matches
+    /// are chosen by a search of the backend's history. `None` leaves the choice to Ghostty.
+    search_focus: Option<u32>,
     shared: Box<Shared>,
     rows_it: GhosttyRenderStateRowIterator,
     cells: GhosttyRenderStateRowCells,
@@ -911,6 +915,7 @@ impl Vt {
                 search_active: false,
                 search_progress: SearchProgress::default(),
                 search_spans: Vec::new(),
+                search_focus: None,
                 shared,
                 rows_it,
                 cells,
@@ -1986,6 +1991,22 @@ impl Vt {
         self.set_search_needle("");
     }
 
+    /// Chooses which match is drawn as the selected one by its row, instead of Ghostty's own selection (the matches of
+    /// the backend's whole history are chosen outside this screen state, and only their rows are known here).
+    ///
+    /// DOGR: new, not from herdr-app.
+    ///
+    /// # Parameters
+    /// - `row`: the row the wanted match starts on, counted from the top of the whole scroll area; `None` gives the
+    ///   choice back to Ghostty.
+    // TEST:vt::tests[a_chosen_row_is_drawn_as_the_selected_match]
+    pub fn set_search_focus(&mut self, row: Option<u32>) {
+        if self.search_focus != row {
+            self.search_focus = row;
+            self.feed_search();
+        }
+    }
+
     pub fn search_progress(&self) -> SearchProgress {
         self.search_progress
     }
@@ -2225,8 +2246,9 @@ impl Vt {
             ghostty_search_get(search, GHOSTTY_SEARCH_DATA_SELECTED_MATCH, &mut selected_match as *mut _ as *mut c_void) == GHOSTTY_SUCCESS
         };
         let mut spans = Vec::new();
+        let bar_offset = self.scrollbar().offset;
         for matched in matches.iter().take(buffer.len) {
-            let selected = if has_selected_match {
+            let ghostty_selected = if has_selected_match {
                 let mut equal = false;
                 unsafe { ghostty_terminal_selection_equal(self.term, matched, &selected_match, &mut equal); }
                 equal
@@ -2248,6 +2270,11 @@ impl Vt {
             if swapped {
                 std::mem::swap(&mut start, &mut end);
             }
+            // DOGR: a row chosen from outside decides which match is the selected one.
+            let selected = match self.search_focus {
+                Some(focus) => bar_offset + u64::from(start.y) == u64::from(focus),
+                None => ghostty_selected,
+            };
             // A match ends on a wide character's first cell; cover its second too.
             if is_wide(if swapped { &matched.start } else { &matched.end }) {
                 end.x += 1;
@@ -2873,6 +2900,35 @@ mod tests {
         // Not yet complete or no search: nothing happens.
         vt.clear_search();
         assert!(!vt.search_select(0));
+    }
+
+    #[test]
+    fn a_chosen_row_is_drawn_as_the_selected_match() {
+        let mut vt = Vt::new(30, 4);
+        for line in 0..20 {
+            vt.write(format!("row {line:02} needle\r\n").as_bytes());
+        }
+        vt.start_search("needle");
+        finish_search(&mut vt);
+        vt.scroll_to_row(5);
+        let selected = |vt: &Vt| -> Vec<u16> {
+            vt.search_spans.iter().filter(|span| span.selected).map(|span| span.row).collect()
+        };
+        assert!(selected(&vt).is_empty(), "nothing is chosen yet");
+        // Row 7 of the whole scroll area is the third row of a screen that starts at row 5.
+        vt.set_search_focus(Some(7));
+        assert_eq!(selected(&vt), vec![2]);
+        // A row that is not on the screen draws no selected match, and the others stay drawn plainly.
+        vt.set_search_focus(Some(2));
+        assert!(selected(&vt).is_empty());
+        assert_eq!(vt.search_spans.len(), 4);
+        // The choice goes with the screen when it scrolls.
+        vt.set_search_focus(Some(7));
+        vt.scroll_to_row(6);
+        assert_eq!(selected(&vt), vec![1]);
+        // Giving the choice back leaves Ghostty's own (none here).
+        vt.set_search_focus(None);
+        assert!(selected(&vt).is_empty());
     }
 
     #[test]
