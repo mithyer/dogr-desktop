@@ -3,8 +3,8 @@
 > **Status, 2026-12-16: step 1 is built on the desktop side (commits `cd9cfa3` to `6ef3055`): a dogr-backend is a saved record like a Rex server, found as a local build,
 > connected, shown as cards and offered on the add page.** Checked live against a scratch dogr-backend on `mb17` and then in the real window (see "dogr-backend as a backend" in
 > `docs/design.md`). **Step 2 (the history view) has a first version (commits `91eb80c` and `47ceceb`, same day):** a terminal whose connection can page its history scrolls back
-> through the backend (`dogr-term/src/history.rs`, `dogr-app/src/history_io.rs`), checked live in the real window on `mb17`. Still open: copy and find through the backend
-> (`history_copy`, `history_search`), a cache of pages, and step 3 (a smaller live scrollback), which stays postponed; the limits of the first version are listed in `docs/design.md`. The page below is the starting point it was built from; the
+> through the backend (`dogr-term/src/history.rs`, `dogr-app/src/history_io.rs`), checked live in the real window on `mb17`. Find and copy through the backend
+> (`history_search`, `history_copy`) were built and checked live the same day. Not built: a cache of pages (nothing shows the reads to be slow) and step 3 (a smaller live scrollback; measured on 2026-12-16 at about 3 MB saved for an idle terminal, and the owner decided not to do it); the limits are listed in `docs/design.md`. The page below is the starting point it was built from; the
 > library side (`dogr-shell`, decision D58) and the backend side (paged history, text search, fetch limits) were already there. Turn this banner into "done, kept as a record"
 > as `docs/handoff-backend-choice.md` did when the whole job is finished.
 

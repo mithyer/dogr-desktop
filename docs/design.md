@@ -2147,7 +2147,7 @@ in libghostty (about 10 MB for a full one, 1.8 MB when packed, section "Scrollba
 |---|---|
 | Does the add-machine panel offer dogr-backend next to herdr-core now? | Answered 2026-12-16 (owner, "as recommended"): yes, built as step 1 (a saved record like a Rex server; local builds only, because no release exists). |
 | The memory budget of the history pages. | The first version keeps one window (at most 512 rows) a terminal and no cache, so there is no budget to set yet. The numbers above (8 MB and 64 MB) apply only if a cache of pages is added, and are a guess until a page of a real agent session has been measured with `approx_bytes()`. |
-| Should the live `Vt` keep a small scrollback on a dogr-backend terminal? | A small one makes a short scroll instant without a call; none saves the most memory. Either is a change in `dogr-term` (the two limits are constants now); no hint at attach is needed. |
+| Should the live `Vt` keep a small scrollback on a dogr-backend terminal? | A small one makes a short scroll instant without a call; none saves the most memory. Either is a change in `dogr-term` (the two limits are constants now); no hint at attach is needed. Answered 2026-12-16 (owner): not now, after the measurement in the row "Step 3, what the live scrollback costs" (about 3 MB for an idle terminal). |
 
 ## Next steps
 
@@ -2169,7 +2169,7 @@ in libghostty (about 10 MB for a full one, 1.8 MB when packed, section "Scrollba
 | 3 | Small verification: QuickJS runs `core-js` (needed by the chat view; it can run in parallel with version 1 or later) | Not started, waiting for the owner to pick the time |
 | 4 | Web embedding verification (`gpui-webview` loads `chat.html`) | Not done for now, at the owner's request |
 | MAS | Mac App Store feasibility assessment and release plan (`docs/mac-app-store.md`) | Superseded for now (2026-12-02): owner chose direct distribution via `dogr.dev` instead |
-| M9 | dogr-backend as the window's core, then its paged history (`docs/handoff-dogr-backend.md`) | Step 1 built and checked live on `mb17` (2026-12-16, then looked at in the real window); step 2 (the history view) has a first version, checked live on `mb17` the same day (limits in the rows of "dogr-backend as a backend"); copy and find through the backend, a cache of pages and step 3 (a smaller live scrollback) are open |
+| M9 | dogr-backend as the window's core, then its paged history (`docs/handoff-dogr-backend.md`) | Step 1 built and checked live on `mb17` (2026-12-16, then looked at in the real window); step 2 (the history view) has a first version, checked live on `mb17` the same day (limits in the rows of "dogr-backend as a backend"); find and copy through the backend are built and checked live on `mb17` (same day); step 3 (a smaller live scrollback) was measured and is not built (the saving is about 3 MB for an idle terminal, owner's decision of 2026-12-16 not to do it); a cache of pages is not built (nothing shows the reads to be slow) |
 | Release | Direct distribution via `dogr.dev` (`docs/direct-release.md`): separate signed and notarized Apple Silicon and Intel packages, full auto-update and a homepage download | An ad-hoc Apple Silicon preview is public; signed builds have been tested privately. Separate Intel package verification, real Intel execution, auto-update and website work remain open (2026-12-03) |
 
 ## Self-contained desktop build inputs (owner's decision, 2026-12-03)
