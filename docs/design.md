@@ -2114,17 +2114,17 @@ in libghostty (about 10 MB for a full one, 1.8 MB when packed, section "Scrollba
 | What may be kept | Only a page for which `HistoryPage::is_stable()` is true, counted against a budget of bytes with `approx_bytes()`, oldest-touched first out. A page that reaches into the live screen is read again. Suggested limits, to be measured and then fixed by the owner: about 8 MB a terminal and 64 MB in all. | A row count does not say what a page costs: a page of long, many-coloured rows costs many times a plain one. |
 | Search and copy | `history_search` (a window of lines, the cursor goes on, `limit 0` only counts) and `history_copy` (two cells), not a scan of memory. | The backend reads its disk; the viewer holds nothing for it. |
 | Keeping the counts fresh | Ask `history_metrics` again when the width changes (the state `Building` is asked again after 250 ms), and while the history mode is open about every 500 ms for a terminal of another machine, because the local core does not forward history events for it. The events themselves (`history: true` on the subscription) are for terminals of this computer. | The backend says so in its documents (verified live only for a terminal of the core itself). |
-| What would save the most | Attaching without a scrollback of its own (see the proposals below): then the live `Vt` holds the screen only and the 10 MB a terminal is gone. | The scrollback of the `Vt` would duplicate what the backend keeps on disk. |
+| What would save the most | A live `Vt` with a small scrollback of its own on a dogr-backend terminal (attach with `history: 0`, which is the default of `terminal.attach`, and lower the two limits `SCROLLBACK_MAX_LINES` and `SCROLLBACK_MAX_BYTES` in `crates/dogr-term/src/vt.rs`, which are constants today): then the 10 MB a terminal is gone. Not built. | The scrollback of the `Vt` would duplicate what the backend keeps on disk. |
 
-### What to ask of dogr-backend (proposals; nothing here waits for them)
+### What was asked of dogr-backend (proposals and their outcome, 2026-12-16; nothing here waits for them)
 
-| Proposal | Reason |
-|---|---|
-| A `max_bytes` limit on `terminal.history.fetch`. | The library can estimate a page's cost only after it has paid it. |
-| A text-only fetch (no styles, no links). | A search preview and a copy need text; the styles are most of the cost of a coloured page. |
-| A hint at `terminal.attach` that the viewer keeps no scrollback. | Lets the backend send the screen only, and lets the desktop drop its 10 MB. |
-| History events for the terminals of other machines. | Today the viewer has to poll `metrics` for them. |
-| The version `0.1.23-d1` in its `Cargo.toml` before the first release. | A build from source reports `0.1.23`, which `dogr-shell` counts as older than the tested `0.1.23-d1`; its release workflow wants the tag to equal the Cargo version. |
+| Proposal | Reason | Outcome |
+|---|---|---|
+| A `max_bytes` limit on `terminal.history.fetch`. | The library can estimate a page's cost only after it has paid it. | Built in dogr-backend, branch `feat/history-fetch-limits`, commit `f1e9560` (feature `history_fetch_options`; a row costs 64, a run 48 plus its text, a link's text for each run that has it; the page is cut at the end away from the place asked for, and `has_more_before` / `has_more_after` say so). Not merged by its maintainer, not in a release, not pushed. The library does not send it yet. |
+| A text-only fetch (no styles, no links). | A search preview and a copy need text; the styles are most of the cost of a coloured page. | Built in the same commit as `plain: true`. The library does not send it yet. |
+| A hint at `terminal.attach` that the viewer keeps no scrollback. | Lets the backend send the screen only, and lets the desktop drop its 10 MB. | Not needed (the first note was wrong): `terminal.attach` already has `history` (default 0, the screen only), and the scrollback is the viewer's own libghostty. The saving is a change in `dogr-term` (see the row above). |
+| History events for the terminals of other machines. | Today the viewer has to poll `metrics` for them. | Not built: the mirror would need one subscription for each terminal and an address mapping, and polling `metrics` is cheap on a counted width. Asked again if a measurement shows the polling. |
+| The version `0.1.23-d1` in its `Cargo.toml` before the first release. | A build from source reports `0.1.23`, which `dogr-shell` counts as older than the tested `0.1.23-d1`. | Withdrawn: `just release-prepare` writes the stamp when a release is cut, so a released build says `0.1.23-d1`. |
 
 ### Open decisions for the owner
 
@@ -2132,7 +2132,7 @@ in libghostty (about 10 MB for a full one, 1.8 MB when packed, section "Scrollba
 |---|---|
 | Does the add-machine panel offer dogr-backend next to herdr-core now? | Yes: the whole window already runs on the library's types, so it is mostly the endpoint names, the install check and the version note. No: wait until the history view exists, so that a person has a reason to choose it. |
 | The memory budget of the history pages. | The numbers above (8 MB and 64 MB) are a guess until a page of a real agent session has been measured with `approx_bytes()`. |
-| Should the live `Vt` keep a small scrollback on a dogr-backend terminal? | A small one makes a short scroll instant without a call; none saves the most memory but needs the attach hint. |
+| Should the live `Vt` keep a small scrollback on a dogr-backend terminal? | A small one makes a short scroll instant without a call; none saves the most memory. Either is a change in `dogr-term` (the two limits are constants now); no hint at attach is needed. |
 
 ## Next steps
 
