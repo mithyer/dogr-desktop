@@ -15,7 +15,8 @@ impl DogrApp {
     /// Call it before `Unseen::update` with every watch step; the documents are the ones of the last feed update.
     // TEST:unseen[a_record_of_another_window_clears_the_mark]
     pub(super) fn take_in_seen(&mut self) {
-        self.unseen.set_shared(seen_share::read(&self.documents));
+        self.unseen
+            .set_shared(seen_share::read(&self.all_documents()));
     }
 
     /// Writes the records of what this window showed, one background write per machine, when there are any.
@@ -61,9 +62,7 @@ impl DogrApp {
                         app.unseen.acknowledge(&job);
                         // The other windows learn it from the watch; this one reads the document now rather than at the
                         // next change.
-                        if let Some(feed) = &app.feed {
-                            feed.refresh();
-                        }
+                        app.refresh_feed_of(&job.owner);
                         // A record noted while this write ran waits for no timer: send it now (only after a success, so
                         // a machine that fails is not asked again in a tight loop; the throttle is lifted for it).
                         if app.unseen.has_pending() {

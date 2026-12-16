@@ -32,9 +32,7 @@ impl DogrApp {
                     if let Some(doc) = result {
                         app.store.acknowledge_layout(&job, &doc);
                         // Read the merged view even if the change event was missed (or a retry was a no-op).
-                        if let Some(feed) = &app.feed {
-                            feed.refresh();
-                        }
+                        app.refresh_feed_of(&job.owner);
                         app.flush_shared_layout(cx);
                     }
                     // A failed write leaves the outbox intact. The retry timer will try again.

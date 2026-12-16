@@ -47,7 +47,7 @@ use dogr_hc::git::GitBook;
 use dogr_shell::herdr::{Connection, DocumentSnapshot};
 use dogr_shell::{
     AttachmentHandle, BackendKind, CallOptions, LinkState, Machine, Origin, Pane, ScopedMachineId,
-    StreamItem, TerminalAdmin, World,
+    StreamItem, World,
 };
 use dogr_term::fonts;
 use dogr_term::paint::GridFont;
@@ -74,6 +74,7 @@ mod columns_area;
 mod commands_area;
 mod community_area;
 mod core_update_area;
+mod dgrn_area;
 mod drag_area;
 mod find_area;
 mod float_area;
@@ -296,6 +297,8 @@ pub struct DogrApp {
     rex: rex_area::RexState,
     /// What the window expects while it edits the layout of Rex tabs (`ui/rex_edit_area.rs`).
     rex_edit: rex_edit_area::RexEdit,
+    /// The dogr-backend cores of the person's list: their connections and what is known about each (`ui/dgrn_area.rs`).
+    dgrn: dgrn_area::DgrnState,
     /// The terminals that are attached, by pane key.
     panes: HashMap<String, PaneTerminal>,
     /// Pane keys whose attach is running.
@@ -683,6 +686,7 @@ impl DogrApp {
             _world: None,
             rex: rex_area::RexState::new(),
             rex_edit: rex_edit_area::RexEdit::default(),
+            dgrn: dgrn_area::DgrnState::new(),
             panes: HashMap::new(),
             attaching: HashSet::new(),
             pending_select: None,
@@ -779,10 +783,14 @@ impl DogrApp {
                 app.documents = backend.documents;
                 // The old file's machine names become the machines of this world before anything is read by key.
                 app.resolve_old_names(&backend.first);
-                app.store
-                    .receive_layouts(&backend.first, &app.documents, store::now_secs());
                 app.core_world = backend.first.clone();
-                let first = app.with_hollow(backend.first);
+                // The cores of the dogr-backend list are shown from the first frame, as connecting; the store reads the
+                // documents of every connection against the machines of every connection.
+                let with_cores = app.with_dgrn(backend.first);
+                let documents = app.all_documents().into_owned();
+                app.store
+                    .receive_layouts(&with_cores, &documents, store::now_secs());
+                let first = app.with_hollow(with_cores);
                 let first = app.with_folders(first);
                 // The servers of the Rex list are shown from the first frame, as connecting.
                 let first = app.with_rex(first);
@@ -845,6 +853,7 @@ impl DogrApp {
                 app.start_blink_timer(cx);
                 app.start_age_timer(cx);
                 app.start_rex(cx);
+                app.start_dgrn(cx);
                 // A scratch core starts empty: give the window a first shell so it never opens blank. The owner's own
                 // core is never given a terminal unasked.
                 if app.scratch && app.model.world.machines.iter().all(|m| m.pane_count() == 0) {
@@ -900,8 +909,12 @@ impl DogrApp {
         // The core's own world, kept to lay it out again when only the layout documents change.
         self.core_world = world.clone();
         self.resolve_old_names(&world);
+        // The machines of the dogr-backend cores follow the core's, and the layouts are read from the documents of every
+        // connection (see `ui/dgrn_area.rs`): a document whose machine is missing here would be forgotten.
+        let world = self.with_dgrn(world);
+        let documents = self.all_documents().into_owned();
         self.store
-            .receive_layouts(&world, &self.documents, store::now_secs());
+            .receive_layouts(&world, &documents, store::now_secs());
         // A main card that holds only worktrees has no terminal, so the core does not list it: it is put back first,
         // while the old world is still there to say what held worktrees (see `ui/hollow_area.rs`).
         let world = self.with_hollow(world);
@@ -1518,14 +1531,16 @@ impl DogrApp {
         let Some(machine) = identity::parse_machine_key(&key) else {
             return;
         };
-        // A Rex server is a record of this window's own, not a machine of the core.
-        if self.remove_rex_machine(&machine, cx) {
+        // A Rex server and a dogr-backend core are records of this window's own, not machines of herdr-core.
+        if self.remove_rex_machine(&machine, cx) || self.remove_dgrn_machine(&machine, cx) {
             return;
         }
         let Some(handle) = self.handles.of_machine(&machine) else {
             return;
         };
         let forgotten = key;
+        // The connection that owns the machine reads its list again.
+        let owner = machine.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -1542,9 +1557,7 @@ impl DogrApp {
                         app.store.forget_machine(&forgotten);
                         app.git.forget_machine(&forgotten);
                         app.flush_store();
-                        if let Some(feed) = &app.feed {
-                            feed.refresh();
-                        }
+                        app.refresh_feed_of(&owner);
                     }
                     Err(why) => app.status = format!("remove machine: {why}"),
                 }
@@ -1574,7 +1587,11 @@ impl DogrApp {
             session_name_in_use: self.session_name_in_use.clone(),
             core: self.core_versions.clone(),
             core_update: self.core_update.clone(),
-            servers: self.older_servers(),
+            servers: self
+                .older_servers()
+                .into_iter()
+                .chain(self.older_cores())
+                .collect(),
             app_update: self.app_update.clone(),
             app_install: self.app_install.clone(),
             can_install: self.can_install,
@@ -2837,6 +2854,8 @@ impl DogrApp {
                     .child(div().text_color(p.muted).child(
                         if backend::kind_of(&machine.id) == BackendKind::Rex {
                             t("desktop.rex.forget.message")
+                        } else if self.dgrn_core_card(&machine.id).is_some() {
+                            t("desktop.dgrn.forget.message")
                         } else {
                             t("desktop.machines.forget.message")
                         },

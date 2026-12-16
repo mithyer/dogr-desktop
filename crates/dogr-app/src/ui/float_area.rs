@@ -800,9 +800,6 @@ impl DogrApp {
     /// - `cx`: the view context.
     // TEST:split::tests[a_new_pane_can_go_before_the_target, a_new_pane_before_a_leaf_inside_a_tree_keeps_the_rest]
     pub(super) fn add_float_to_tab(&mut self, left: bool, cx: &mut Context<Self>) {
-        let Some(connection) = self.connection.clone() else {
-            return;
-        };
         let (Some(shown), Some(space), Some(tab), Some(focus)) = (
             self.shown(),
             self.model.selected_space().map(|s| s.space_id().to_owned()),
@@ -828,6 +825,13 @@ impl DogrApp {
             float.adopting = false;
             return;
         };
+        // The labels are set through the connection of the pane's own machine: the window's core, or a dogr-backend's.
+        let Some((handle, terminal)) = self.handles.terminal(&self.model.world, &pane) else {
+            if let Some(float) = self.float.as_mut() {
+                float.adopting = false;
+            }
+            return;
+        };
         // An empty value removes a label: the float label goes, the space and the tab come.
         let mut labels = session::labels_in(&space, &tab);
         labels.push((FLOAT_LABEL.to_owned(), String::new()));
@@ -836,8 +840,8 @@ impl DogrApp {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    connection
-                        .set_labels(&pane, &labels, CallOptions::default())
+                    handle
+                        .label(&terminal, &labels, CallOptions::default())
                         .map_err(|e| format!("{e:#}"))
                 })
                 .await;
@@ -1260,14 +1264,15 @@ impl DogrApp {
                 .filter(|f| f.kind == FloatKind::Quick && !f.address.is_empty())
                 .map(|f| f.address.clone())
                 .collect();
-            let connection = this.connection.clone();
+            // Each terminal is ended through the connection of its own machine (the core's, or a dogr-backend's).
+            let ends: Vec<_> = targets
+                .iter()
+                .filter_map(|key| identity::parse_pane_key(key))
+                .filter_map(|pane| this.handles.terminal(&this.model.world, &pane))
+                .collect();
             async move {
-                if let Some(connection) = connection {
-                    for key in targets {
-                        if let Some(pane) = identity::parse_pane_key(&key) {
-                            let _ = connection.kill(&pane, CallOptions::default());
-                        }
-                    }
+                for (handle, terminal) in ends {
+                    let _ = handle.kill(&terminal, CallOptions::default());
                 }
             }
         })

@@ -134,7 +134,7 @@ impl DogrApp {
     }
 
     /// Starts watching the window: every time it comes to the front the connections that were lost are looked at
-    /// ([`DogrApp::rex_foreground`]). Call it once, when the window is made.
+    /// ([`DogrApp::rex_foreground`], and [`DogrApp::dgrn_foreground`] for the dogr-backend cores). Call it once, when the window is made.
     ///
     /// # Parameters
     /// - `window`: the window to watch.
@@ -144,6 +144,7 @@ impl DogrApp {
             // The same callback runs when the window goes to the back; only the way to the front matters here.
             if window.is_window_active() {
                 app.rex_foreground(cx);
+                app.dgrn_foreground(cx);
             }
         }));
     }

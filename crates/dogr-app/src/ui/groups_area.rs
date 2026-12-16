@@ -1140,13 +1140,15 @@ impl DogrApp {
         let Some(machine) = identity::parse_machine_key(&key) else {
             return;
         };
-        // A Rex server is dialled again by this window, not by the core.
-        if self.reconnect_rex_machine(&machine, cx) {
+        // A Rex server and a dogr-backend core are dialled again by this window, not by herdr-core.
+        if self.reconnect_rex_machine(&machine, cx) || self.reconnect_dgrn_machine(&machine, cx) {
             return;
         }
         let Some(handle) = self.handles.of_machine(&machine) else {
             return;
         };
+        // The connection that owns the machine reads its list again.
+        let owner = machine.clone();
         cx.spawn(async move |this, cx| {
             // The call waits for the dial, so it runs on the background executor.
             let result = cx
@@ -1159,11 +1161,7 @@ impl DogrApp {
                 .await;
             let _ = this.update(cx, |app, cx| {
                 match result {
-                    Ok(_) => {
-                        if let Some(feed) = &app.feed {
-                            feed.refresh();
-                        }
-                    }
+                    Ok(_) => app.refresh_feed_of(&owner),
                     Err(why) => app.status = format!("connect machine: {why}"),
                 }
                 cx.notify();
