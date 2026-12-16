@@ -8,6 +8,8 @@ pub mod agents;
 /// Whether a running core can serve this app (generation, oldest version, methods).
 pub mod compat;
 pub mod core_bin;
+/// Finding the dogr-backend program (`dgrn`), the way `core_bin` finds `hc`.
+pub mod dgrn_bin;
 pub mod exec;
 /// What a screen derives from a pane of the library's world (agent, status, folder, grid).
 pub mod facts;

@@ -277,7 +277,7 @@ pub fn find(configured: Option<&str>) -> Option<PathBuf> {
 ///
 /// An app started from the Dock or Finder has only the system's short `PATH`; the person's own folders (Homebrew, mise,
 /// Nix) are added by the shell's start-up files.
-fn login_shell_path() -> Option<OsString> {
+pub(crate) fn login_shell_path() -> Option<OsString> {
     if cfg!(windows) {
         return None;
     }

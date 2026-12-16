@@ -66,6 +66,20 @@ impl Launch {
         }
     }
 
+    /// A dogr-backend in a session of a given name: `dgrn` as [`crate::dgrn_bin::program`] says, with `DGRN_SESSION` set
+    /// to `name` (never `HC_SESSION`). Folders (`XDG_*`) stay the person's own, so the session lives beside their
+    /// `default` one and keeps its terminals after the window closes.
+    ///
+    /// # Parameters
+    /// - `name`: the session name; the caller has cleaned it (letters, digits, `-`, `_`).
+    // TEST:link::tests[a_dogr_backend_session_sets_dgrn_session], dgrn_bin::tests[a_chosen_program_is_the_one_that_runs]
+    pub fn dogr_backend_session(name: &str) -> Self {
+        Launch {
+            program: crate::dgrn_bin::program(),
+            env: vec![("DGRN_SESSION".into(), name.into())],
+        }
+    }
+
     /// The program and arguments the library runs for this launch.
     ///
     /// # Returns
@@ -178,6 +192,16 @@ mod tests {
         assert_eq!(launch.env[0].1, OsString::from("work"));
         // The plain constructor adds nothing, so an inherited `HC_SESSION` still applies there.
         assert!(Launch::user_core().env.is_empty());
+    }
+
+    /// A dogr-backend session is reached by setting `DGRN_SESSION` (never `HC_SESSION`) and running `connect`.
+    #[test]
+    fn a_dogr_backend_session_sets_dgrn_session() {
+        let launch = Launch::dogr_backend_session("work");
+        assert_eq!(launch.env.len(), 1);
+        assert_eq!(launch.env[0].0, OsString::from("DGRN_SESSION"));
+        assert_eq!(launch.env[0].1, OsString::from("work"));
+        assert_eq!(launch.command_spec().args, vec![OsString::from("connect")]);
     }
 
     #[test]

@@ -106,3 +106,17 @@ fn the_feed_follows_a_dogr_backend_under_its_own_connection_id() {
     connection.close();
     let _ = connection.wait_closed(Duration::from_secs(5));
 }
+
+/// The version check of the finder accepts the local build and refuses herdr-core (it only runs `--version`, no core
+/// is started).
+#[test]
+#[ignore = "needs DOGR_DGRN_BIN; run by hand with --ignored"]
+fn the_finder_knows_a_dogr_backend_by_its_version_line() {
+    let bin = std::path::PathBuf::from(std::env::var_os("DOGR_DGRN_BIN").expect("DOGR_DGRN_BIN"));
+    let line = dogr_hc::dgrn_bin::version(&bin).expect("the local build answers as dgrn");
+    assert!(line.starts_with("dgrn "), "{line}");
+    // herdr-core answers `hc ...`, so it is not taken for a dogr-backend.
+    if let Some(hc) = dogr_hc::core_bin::found().or_else(|| dogr_hc::core_bin::find(None)) {
+        assert_eq!(dogr_hc::dgrn_bin::version(&hc), None);
+    }
+}
