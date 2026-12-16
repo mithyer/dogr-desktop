@@ -2093,7 +2093,9 @@ tail -n 20 "$(git rev-parse --git-dir)/clean-target.log"   # what the hook clean
 ## dogr-backend as a backend (2026-12-16)
 
 `dogr-backend/` (command `dgrn`, a fork of herdr-core that keeps every terminal's printed text on disk) is the planned third
-backend. The library side is built; the desktop does not offer it yet.
+backend. The library side is built; the desktop does not offer it yet. The handoff for the desktop side (what exists, what
+has to change in which file, the owner's open decisions, safety, rollback) is `docs/handoff-dogr-backend.md` (written
+2026-12-16, in the style of `docs/handoff-backend-choice.md`).
 
 | Item | State |
 |---|---|
@@ -2120,8 +2122,8 @@ in libghostty (about 10 MB for a full one, 1.8 MB when packed, section "Scrollba
 
 | Proposal | Reason | Outcome |
 |---|---|---|
-| A `max_bytes` limit on `terminal.history.fetch`. | The library can estimate a page's cost only after it has paid it. | Built in dogr-backend, branch `feat/history-fetch-limits`, commit `f1e9560` (feature `history_fetch_options`; a row costs 64, a run 48 plus its text, a link's text for each run that has it; the page is cut at the end away from the place asked for, and `has_more_before` / `has_more_after` say so). Not merged by its maintainer, not in a release, not pushed. The library does not send it yet. |
-| A text-only fetch (no styles, no links). | A search preview and a copy need text; the styles are most of the cost of a coloured page. | Built in the same commit as `plain: true`. The library does not send it yet. |
+| A `max_bytes` limit on `terminal.history.fetch`. | The library can estimate a page's cost only after it has paid it. | Built in dogr-backend, commit `f1e9560` (feature `history_fetch_options`; a row costs 64, a run 48 plus its text, a link's text for each run that has it; the page is cut at the end away from the place asked for, and `has_more_before` / `has_more_after` say so); two follow-ups (`e698bc9`, `8d6e214`: an `around` page fills greedily, and `max_bytes` has a schema minimum of 1). On `master` of `mithyer/dogr-backend` (`8d6e214`, checked 2026-12-16), in no release (none is published). The library does not send it yet. |
+| A text-only fetch (no styles, no links). | A search preview and a copy need text; the styles are most of the cost of a coloured page. | Built in the same commit as `plain: true`; on `master` like the row above. The library does not send it yet. |
 | A hint at `terminal.attach` that the viewer keeps no scrollback. | Lets the backend send the screen only, and lets the desktop drop its 10 MB. | Not needed (the first note was wrong): `terminal.attach` already has `history` (default 0, the screen only), and the scrollback is the viewer's own libghostty. The saving is a change in `dogr-term` (see the row above). |
 | History events for the terminals of other machines. | Today the viewer has to poll `metrics` for them. | Not built: the mirror would need one subscription for each terminal and an address mapping, and polling `metrics` is cheap on a counted width. Asked again if a measurement shows the polling. |
 | The version `0.1.23-d1` in its `Cargo.toml` before the first release. | A build from source reports `0.1.23`, which `dogr-shell` counts as older than the tested `0.1.23-d1`. | Withdrawn: `just release-prepare` writes the stamp when a release is cut, so a released build says `0.1.23-d1`. |
@@ -2154,6 +2156,7 @@ in libghostty (about 10 MB for a full one, 1.8 MB when packed, section "Scrollba
 | 3 | Small verification: QuickJS runs `core-js` (needed by the chat view; it can run in parallel with version 1 or later) | Not started, waiting for the owner to pick the time |
 | 4 | Web embedding verification (`gpui-webview` loads `chat.html`) | Not done for now, at the owner's request |
 | MAS | Mac App Store feasibility assessment and release plan (`docs/mac-app-store.md`) | Superseded for now (2026-12-02): owner chose direct distribution via `dogr.dev` instead |
+| M9 | dogr-backend as the window's core, then its paged history (`docs/handoff-dogr-backend.md`) | Not started (2026-12-16): the library side is built, the owner's decisions A to D of the handoff are open |
 | Release | Direct distribution via `dogr.dev` (`docs/direct-release.md`): separate signed and notarized Apple Silicon and Intel packages, full auto-update and a homepage download | An ad-hoc Apple Silicon preview is public; signed builds have been tested privately. Separate Intel package verification, real Intel execution, auto-update and website work remain open (2026-12-03) |
 
 ## Self-contained desktop build inputs (owner's decision, 2026-12-03)
