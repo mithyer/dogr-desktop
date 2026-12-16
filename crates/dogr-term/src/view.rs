@@ -16,6 +16,9 @@
 use crate::backlog::{self, Backlog};
 use crate::cell_metrics::{CellMetrics, measure};
 use crate::fonts;
+use crate::history::{
+    self, Coverage, HistorySource, Outcome, State as HistoryState, Window as HistoryWindow,
+};
 use crate::images::{DrawnImage, ImageCache, Whole, picture_at};
 use crate::input::{
     Composition, GridSize, Shortcut, link_key, mouse_mods, scroll_delta_steps, scroll_mouse_bytes,
@@ -474,6 +477,14 @@ pub struct TerminalView {
     /// Whether output reached the screen while the search was open and the app has not been told yet: the lines the
     /// app lists for the matches may have changed even when the count and the selected match did not.
     find_dirty: bool,
+    /// The live screen state while the history reader is on show (`vt` is then the reader, see [`crate::history`]);
+    /// `None` the rest of the time. The program's output, its queries and every input that follows the program's modes
+    /// (keys, paste, mouse) go to this one, never to the reader.
+    parked: Option<Vt>,
+    /// What the view knows of the history reading: the source, what the shown window covers, a read on its way.
+    history: HistoryState,
+    /// The task that reads a window (replaced or dropped when the reader is left).
+    history_task: Option<Task<()>>,
     /// The window row (in pixels from the top of the window) down to which something of the app covers the top of the
     /// screen while a search is open (the find page's list); the selected match is kept below it. Zero: nothing.
     find_cover: Pixels,
@@ -575,6 +586,9 @@ impl TerminalView {
             find_open: false,
             find_queued: None,
             find_dirty: false,
+            parked: None,
+            history: HistoryState::new(),
+            history_task: None,
             find_task: None,
             find_cover: px(0.),
             pointer: None,
@@ -591,6 +605,305 @@ impl TerminalView {
             read_wake: None,
         }
     }
+    /// The screen state the program writes to: the parked live one while the history reader is on show, else the shown
+    /// one.
+    fn live_mut(&mut self) -> &mut Vt {
+        match self.parked.as_mut() {
+            Some(live) => live,
+            None => &mut self.vt,
+        }
+    }
+
+    /// The screen state the program writes to, for reading (see [`TerminalView::live_mut`]).
+    fn live(&self) -> &Vt {
+        self.parked.as_ref().unwrap_or(&self.vt)
+    }
+
+    /// Tells the view where this terminal's far history can be read from. Called at every frame; it does something
+    /// only when the connection changes (a new `key`), so the source is made once per connection.
+    ///
+    /// # Parameters
+    /// - `key`: names the connection the source reads through (any number that differs between connections); `None`
+    ///   when the terminal's backend cannot page its history, which leaves the live screen's own scroll-back in use.
+    /// - `make`: makes the source; it is called only when `key` is new.
+    /// - `cx`: the view context.
+    // TEST:history::tests (the rules); checked in a real window (docs/design.md, "How the desktop should use the history")
+    pub fn set_history(
+        &mut self,
+        key: Option<usize>,
+        make: impl FnOnce() -> Arc<dyn HistorySource>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.history.key == key {
+            return;
+        }
+        self.leave_history();
+        self.history.key = key;
+        self.history.source = key.map(|_| make());
+        self.history.gave_up = false;
+        self.history.rest_until = None;
+        cx.notify();
+    }
+
+    /// Whether the far history is on show instead of the live screen.
+    pub fn history_shown(&self) -> bool {
+        self.parked.is_some()
+    }
+
+    /// Goes back to the live screen: the reader is dropped, a read on its way is forgotten. Nothing happens when the
+    /// live screen is already on show.
+    ///
+    /// # Returns
+    /// `true` when the reader was on show.
+    // TEST:history::tests (the rules); checked in a real window
+    fn leave_history(&mut self) -> bool {
+        // A read that was asked for before is not used when it comes.
+        self.history.generation += 1;
+        self.history.fetching = false;
+        self.history.want_top = None;
+        self.history.pending_up = 0;
+        self.history.last_centre = None;
+        self.history_task = None;
+        let Some(live) = self.parked.take() else {
+            return false;
+        };
+        self.vt = live;
+        self.history.shown = None;
+        true
+    }
+
+    /// A wheel turn that scrolls back: through the far history when there is one, else the live screen's own
+    /// scroll-back.
+    ///
+    /// # Parameters
+    /// - `up`: toward older rows.
+    /// - `lines`: how many rows.
+    /// - `cx`: the view context.
+    ///
+    /// # Returns
+    /// `true` when the far history took the turn; `false` leaves it to the live screen.
+    // TEST:history::tests (the rules); checked in a real window
+    fn history_wheel(&mut self, up: bool, lines: usize, cx: &mut Context<Self>) -> bool {
+        // An open search looks into the live screen's text, so its screen stays on show.
+        if !self.history.usable() || self.find_open {
+            return false;
+        }
+        if self.history.shown.is_some() {
+            let delta = lines as isize;
+            self.vt.scroll_viewport(if up { -delta } else { delta });
+            self.history_scrolled(cx);
+            return true;
+        }
+        // Only from the newest output: a live screen that was scrolled by its own scroll-back goes on doing that.
+        let sb = self.vt.scrollbar();
+        if !up || sb.offset + sb.len < sb.total {
+            return false;
+        }
+        if self.history.fetching {
+            self.history.pending_up += lines as u64;
+            return true;
+        }
+        self.begin_history(lines, cx)
+    }
+
+    /// Starts the first read, when the person scrolls back from the live screen.
+    ///
+    /// # Parameters
+    /// - `lines`: how many rows the wheel went up.
+    /// - `cx`: the view context.
+    ///
+    /// # Returns
+    /// `true` when a read was started; `false` when the live screen should take the turn (a recent failure, a screen that
+    /// waits for a redraw).
+    fn begin_history(&mut self, lines: usize, cx: &mut Context<Self>) -> bool {
+        let Some(source) = self.history.source.clone() else {
+            return false;
+        };
+        if self
+            .history
+            .rest_until
+            .is_some_and(|until| Instant::now() < until)
+            || self.frozen.is_some()
+            || self.metrics.is_none()
+        {
+            return false;
+        }
+        let (cols, rows) = (self.vt.cols, self.vt.rows);
+        let generation = self.history.generation;
+        self.history.fetching = true;
+        self.history.pending_up = 0;
+        self.history_task = Some(cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    history::enter(
+                        source.as_ref(),
+                        cols,
+                        rows,
+                        lines as u64,
+                        &std::thread::sleep,
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| view.history_arrived(generation, outcome, cx));
+        }));
+        true
+    }
+
+    /// Starts the read of the window around a row, because the screen came near the edge of the shown window.
+    ///
+    /// # Parameters
+    /// - `centre`: the row the new window is centred on.
+    /// - `cx`: the view context.
+    fn fetch_window(&mut self, centre: u64, cx: &mut Context<Self>) {
+        let Some(source) = self.history.source.clone() else {
+            return;
+        };
+        let (cols, rows) = (self.vt.cols, self.vt.rows);
+        let generation = self.history.generation;
+        self.history.fetching = true;
+        self.history.last_centre = Some(centre);
+        self.history_task = Some(cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    history::reload(source.as_ref(), cols, rows, centre, &std::thread::sleep)
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| view.history_arrived(generation, outcome, cx));
+        }));
+    }
+
+    /// A read has ended: shows its window, or notes why there is none.
+    ///
+    /// # Parameters
+    /// - `generation`: the generation the read was asked in; an older answer is thrown away.
+    /// - `outcome`: how the read ended.
+    /// - `cx`: the view context.
+    // TEST:history::tests[scrolling_back_reads_the_window_above_the_live_screen] (the read); the swap is checked in a real window
+    fn history_arrived(&mut self, generation: u64, outcome: Outcome, cx: &mut Context<Self>) {
+        if generation != self.history.generation {
+            return;
+        }
+        self.history.fetching = false;
+        let rest = |seconds: u64| Instant::now() + Duration::from_secs(seconds);
+        match outcome {
+            Outcome::Entered { window, top } => {
+                // A resize or a typed key while the read was on its way would have changed the generation.
+                let top = top.saturating_sub(self.history.pending_up);
+                self.history.pending_up = 0;
+                self.show_window(window, top, cx);
+            }
+            Outcome::Moved { window } => {
+                let Some(cover) = self.history.shown else {
+                    return;
+                };
+                let now = cover.first + self.vt.scrollbar().offset;
+                let top = self.history.want_top.take().unwrap_or(now);
+                self.show_window(window, top, cx);
+            }
+            Outcome::Nothing => self.history.rest_until = Some(rest(2)),
+            Outcome::Unavailable => {
+                // The live screen's own scroll-back (and its bar) is all there is for this terminal.
+                self.history.gave_up = true;
+                cx.notify();
+            }
+            Outcome::Failed(why) => {
+                tracing::warn!("the far history could not be read: {why}");
+                self.history.rest_until = Some(rest(history::FAILURE_REST.as_secs()));
+            }
+        }
+    }
+
+    /// Puts a window on show: the reader is made and takes the place of the screen state, which is parked.
+    ///
+    /// # Parameters
+    /// - `window`: the rows to show.
+    /// - `top`: the first row the screen should show.
+    /// - `cx`: the view context.
+    // TEST:history::tests[the_reader_holds_the_window_and_shows_the_wanted_rows]
+    fn show_window(&mut self, window: HistoryWindow, top: u64, cx: &mut Context<Self>) {
+        let (cols, rows) = (self.vt.cols, self.vt.rows);
+        let theme = self.live().theme().clone();
+        let reader = history::reader(cols, rows, &theme, &window, top);
+        let before = std::mem::replace(&mut self.vt, reader);
+        // A window that replaces a window drops the old reader; the first one parks the live screen.
+        if self.parked.is_none() {
+            self.parked = Some(before);
+        }
+        self.history.shown = Some(Coverage::of(&window));
+        self.history_scrolled(cx);
+        self.bar_touch(cx);
+        cx.notify();
+    }
+
+    /// The reader's screen moved (the wheel, the scroll bar, a selection drag): goes back to the live screen when the
+    /// newest row is in sight, and reads a new window when the screen came near the edge of the shown one.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    // TEST:history::tests[a_screen_near_the_edge_of_the_window_wants_a_new_one, the_newest_row_is_where_the_live_screen_takes_over]
+    fn history_scrolled(&mut self, cx: &mut Context<Self>) {
+        let Some(cover) = self.history.shown else {
+            return;
+        };
+        let rows = self.vt.rows;
+        let actual = cover.first + self.vt.scrollbar().offset;
+        if cover.at_bottom(actual, rows) {
+            self.leave_history();
+            cx.notify();
+            return;
+        }
+        let wanted = self.history.want_top.unwrap_or(actual);
+        if cover.serves(wanted, rows) {
+            self.history.want_top = None;
+            return;
+        }
+        let centre = history::centre_for(wanted, rows);
+        // One read at a time; and a window that was just read around this row and still does not serve it is not asked
+        // for again.
+        if !self.history.fetching && self.history.last_centre != Some(centre) {
+            self.fetch_window(centre, cx);
+        }
+    }
+
+    /// Moves the reader's screen to a row the scroll bar was dragged to.
+    ///
+    /// # Parameters
+    /// - `top`: the first row wanted, a number of the whole history.
+    /// - `cx`: the view context.
+    fn history_goto(&mut self, top: u64, cx: &mut Context<Self>) {
+        let Some(cover) = self.history.shown else {
+            return;
+        };
+        let rows = self.vt.rows;
+        let top = history::clamp_top(top, cover.total.max(cover.first + cover.count), rows);
+        self.history.want_top = Some(top);
+        self.history.last_centre = None;
+        // The nearest row the shown window has, until the window around the wanted row arrives.
+        let inside = cover.clamp(top, rows);
+        self.vt.scroll_to_row((inside - cover.first) as usize);
+        self.history_scrolled(cx);
+    }
+
+    /// What the scroll bar shows.
+    ///
+    /// # Returns
+    /// `(total, offset, len)` in rows: the rows there are, the first row in sight, how many are in sight; `None` when
+    /// there is no bar (the far history owns scrolling but has not been opened yet).
+    fn bar_metrics(&self) -> Option<(u64, u64, u64)> {
+        let sb = self.vt.scrollbar();
+        if let Some(cover) = self.history.shown {
+            let total = cover.total.max(cover.first + cover.count);
+            return Some((total, cover.first + sb.offset, sb.len));
+        }
+        // The live screen's own scroll-back is not the history: no bar until the history is opened.
+        if self.history.usable() && !self.vt.alt_screen() {
+            return None;
+        }
+        Some((sb.total, sb.offset, sb.len))
+    }
+
     /// Turns the small pictures beside an agent's `read` lines on or off for this terminal, and tells the view where
     /// the files are. Called at every frame, so it asks for a redraw only when the pictures go on or off (the next paint
     /// then shows or drops them); a folder that changes is picked up by the next paint of its own.
@@ -847,6 +1160,10 @@ impl TerminalView {
         self.background = hsla_of(theme.bg);
         self.ink = hsla_of(theme.fg);
         self.accent = hsla_of(theme.cursor);
+        // The parked live screen follows too, so it has the new colours when the reader is left.
+        if let Some(live) = &mut self.parked {
+            live.set_theme(theme.clone());
+        }
         self.vt.set_theme(theme);
         cx.notify();
     }
@@ -896,6 +1213,11 @@ impl TerminalView {
     // TEST:backlog::tests
     fn drain(&mut self, cx: &mut Context<Self>) {
         let started = Instant::now();
+        // The program's output goes to the live screen state, also while the history reader is on show.
+        let live = match self.parked.as_mut() {
+            Some(live) => live,
+            None => &mut self.vt,
+        };
         let fed = self.backlog.drain(
             backlog::BUDGET,
             || started.elapsed(),
@@ -904,17 +1226,21 @@ impl TerminalView {
                 if let Some(settle) = &mut self.settle {
                     settle.wrote(Instant::now(), piece.len());
                 }
-                self.vt.write(piece);
+                live.write(piece);
             },
         );
         if fed == 0 {
             return;
         }
+        // A program that takes the mouse or the whole screen has no history to read: its screen comes back.
+        if self.parked.is_some() && (self.live().mouse_tracking() || self.live().alt_screen()) {
+            self.leave_history();
+        }
         // The matches of an open search follow the output; the app is told at the next step of the search task.
         self.find_dirty |= self.find_open;
         self.compress_wake(cx);
         self.io.credit(fed);
-        let replies = self.vt.take_replies();
+        let replies = self.live_mut().take_replies();
         if !replies.is_empty() {
             self.io.automatic_input(&replies);
         }
@@ -958,6 +1284,8 @@ impl TerminalView {
         if bytes.is_empty() {
             return;
         }
+        // Typing while the far history is on show brings the live screen back first.
+        self.leave_history();
         self.vt.scroll_to_bottom();
         self.io.input(bytes);
     }
@@ -976,7 +1304,7 @@ impl TerminalView {
         match paste::read(&item) {
             Clip::Files(paths) => self.paste_files(paths, false, cx),
             Clip::Text(text) => {
-                let bytes = self.vt.paste_bytes(&text);
+                let bytes = self.live_mut().paste_bytes(&text);
                 self.send(&bytes);
                 cx.notify();
             }
@@ -1098,7 +1426,7 @@ impl TerminalView {
     fn paste_paths(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
         match paste::quote_paths(&paths) {
             Ok(text) => {
-                let bytes = self.vt.paste_bytes(&text);
+                let bytes = self.live_mut().paste_bytes(&text);
                 self.send(&bytes);
                 cx.notify();
             }
@@ -1153,6 +1481,8 @@ impl TerminalView {
     /// - `cx`: the view context (starts the task, asks for a redraw).
     // TEST:vt::tests[terminal_search_matches_case_insensitively_and_wraps_navigation, terminal_search_covers_scrollback_and_its_state_is_per_terminal]; the task and the app's bar are checked in a real window
     pub fn find_set(&mut self, needle: &str, cx: &mut Context<Self>) {
+        // The search looks into the live screen's text: the far history makes way for it.
+        self.leave_history();
         self.find_open = true;
         self.find_queued = None;
         self.find_dirty = false;
@@ -1422,7 +1752,8 @@ impl TerminalView {
         {
             self.clear_selection(cx);
         }
-        if let Some(bytes) = key_bytes(&mut self.vt, k) {
+        // The keys follow the modes of the program's screen, not of the reader.
+        if let Some(bytes) = key_bytes(self.live_mut(), k) {
             self.send(&bytes);
             cx.stop_propagation();
         }
@@ -1470,6 +1801,8 @@ impl TerminalView {
                 out.extend(self.vt.encode_key(key, 0, 0, None, None));
             }
             self.io.input(&out);
+        } else if self.history_wheel(up, n, cx) {
+            self.bar_touch(cx);
         } else {
             self.vt
                 .scroll_viewport(if up { -(n as isize) } else { n as isize });
@@ -1596,7 +1929,7 @@ impl TerminalView {
                 .and_then(|item| item.text())
                 .filter(|text| !text.is_empty())
         {
-            let bytes = self.vt.paste_bytes(&text);
+            let bytes = self.live_mut().paste_bytes(&text);
             self.send(&bytes);
             cx.notify();
         }
@@ -1703,8 +2036,8 @@ impl TerminalView {
     /// The thumb, or `None` when everything shows (no history, or the alternate screen).
     // TEST:scrollbar::tests[no_history_no_thumb]
     fn bar_thumb(&self) -> Option<scrollbar::Thumb> {
-        let sb = self.vt.scrollbar();
-        scrollbar::thumb(sb.total, sb.offset, sb.len, self.bar_track().1)
+        let (total, offset, len) = self.bar_metrics()?;
+        scrollbar::thumb(total, offset, len, self.bar_track().1)
     }
 
     /// Starts the wait that ends with the program being told the grid (a newer change replaces it, which cancels
@@ -1746,6 +2079,8 @@ impl TerminalView {
     /// # Parameters
     /// - `cols`, `rows`: the grid in cells; the cell is the one last measured (`cell_device`).
     fn resize_screen(&mut self, cols: u16, rows: u16) {
+        // The reader's rows were wrapped for the old width: the live screen comes back (the person scrolls again).
+        self.leave_history();
         self.vt
             .resize(cols, rows, self.cell_device.0, self.cell_device.1);
         // A program that asked for size reports (mode 2048) is answered by the resize itself.
@@ -1904,15 +2239,21 @@ impl TerminalView {
     /// - `cx`: the view context.
     // TEST:scrollbar::tests[a_dragged_thumb_gives_back_the_row_it_shows, a_thumb_dragged_out_of_the_track_stops_at_the_ends]
     fn scroll_bar_to(&mut self, pos: Point<Pixels>, grab: f32, cx: &mut Context<Self>) {
-        let sb = self.vt.scrollbar();
+        let Some((total, offset, len)) = self.bar_metrics() else {
+            return;
+        };
         let (top, track) = self.bar_track();
-        let Some(thumb) = scrollbar::thumb(sb.total, sb.offset, sb.len, track) else {
+        let Some(thumb) = scrollbar::thumb(total, offset, len, track) else {
             return;
         };
         let wanted = f32::from(pos.y) - top - grab;
-        let row = scrollbar::row_at(sb.total, sb.len, track, thumb.height, wanted);
-        if row != sb.offset {
-            self.vt.scroll_to_row(row as usize);
+        let row = scrollbar::row_at(total, len, track, thumb.height, wanted);
+        if row != offset {
+            if self.history.shown.is_some() {
+                self.history_goto(row, cx);
+            } else {
+                self.vt.scroll_to_row(row as usize);
+            }
         }
         self.bar_touch(cx);
         cx.notify();
@@ -1942,6 +2283,7 @@ impl TerminalView {
                             selection_scroll_lines(y, f32::from(m.size.height), this.vt.rows);
                         if lines != 0 {
                             this.vt.scroll_viewport(lines);
+                            this.history_scrolled(cx);
                             this.bar_touch(cx);
                             // The text under the pointer changed: extend the selection to it.
                             this.select(Select::Drag, this.selection_pointer, cx);

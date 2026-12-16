@@ -943,6 +943,12 @@ impl Vt {
         }
     }
 
+    /// DOGR: the colors this screen state uses now, so a second screen state (the history reader) can be made to look
+    /// the same.
+    pub fn theme(&self) -> &Theme {
+        &self.theme
+    }
+
     /// Switches colors live (settings.json changed).
     pub fn set_theme(&mut self, theme: Theme) {
         if self.theme != theme {
