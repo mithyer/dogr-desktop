@@ -12,6 +12,7 @@
 // TEST:split::tests (the rules); drawing and dragging are checked in a window (see docs/design.md, "As built in G8")
 use super::float_area::FloatKind;
 use super::*;
+use crate::history_io::{self, HistoryRead};
 use crate::read_source::{LocalSource, RemoteSource};
 use crate::rex_layout;
 use crate::split::{self, DIVIDER, Path, Side};
@@ -1250,6 +1251,39 @@ impl DogrApp {
             .update(cx, |view, cx| view.set_read_pictures(source, folder, cx));
     }
 
+    /// Tells a terminal's view where its far history can be read from: the stored history of the terminal's backend, when
+    /// the backend pages it (the library's `history` call, the `PagedHistory` ability), so that a scroll back past the live
+    /// screen's own lines reads it instead of stopping there. A backend that does not page it leaves the view as it was.
+    /// Called at every frame; the view makes its source only when the connection changes.
+    ///
+    /// # Parameters
+    /// - `address`: the terminal's address.
+    /// - `cx`: the view context.
+    // TEST:history_io::tests (the rows); the wiring is checked in a real window against a scratch dogr-backend
+    fn set_history_context(&self, address: &str, cx: &mut Context<Self>) {
+        let Some(terminal) = self.panes.get(address) else {
+            return;
+        };
+        let found = identity::parse_pane_key(address)
+            .and_then(|pane| self.handles.terminal(&self.model.world, &pane))
+            .filter(|(handle, _)| history_io::can_page(handle.as_ref()));
+        // The connection's own object names it: a new connection (a reconnect) is a new key, so its source is made again.
+        let key = found
+            .as_ref()
+            .map(|(handle, _)| Arc::as_ptr(handle).cast::<()>() as usize);
+        terminal.view.update(cx, |view, cx| {
+            view.set_history(
+                key,
+                || {
+                    let (handle, address) =
+                        found.expect("a key is made only from a found terminal");
+                    Arc::new(HistoryRead::new(handle, address))
+                },
+                cx,
+            )
+        });
+    }
+
     /// Compares the size the core gives each terminal on show with the grid of this window's view, once per frame
     /// (see [`crate::size_note`]), and makes sure the window is drawn again when a difference has lasted long enough
     /// for its note to show.
@@ -1490,6 +1524,7 @@ impl DogrApp {
         let quick = self.float_kind_of(address) == Some(FloatKind::Quick);
         self.set_link_context(address, cx);
         self.set_read_context(address, cx);
+        self.set_history_context(address, cx);
         let terminal = self.panes.get(address);
         let screen: AnyElement = match terminal {
             Some(terminal) => div()

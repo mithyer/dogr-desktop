@@ -1,0 +1,468 @@
+//! The terminal view's way to a backend's stored history: the rows one window of the view needs, read through the library's
+//! paged history calls (`Terminals::history_info` and `Terminals::history`, the backend's `PagedHistory` ability) and turned
+//! into the text a terminal prints, so that the view can hold them in a second screen state and draw them like any screen.
+//!
+//! The view (`dogr_term::view`) knows only [`HistorySource`]; this module is what the window gives it for a terminal whose
+//! connection can page its history. The window never asks by the name of a backend: [`can_page`] reads the ability.
+//! This module has no GPUI code, so the conversion and the error rules are unit tested without a window.
+// TEST:history_io::tests (this file)
+use crate::backend::Handle;
+use dogr_shell::commands::{CommandName, Terminals};
+use dogr_shell::live::Terminal;
+use dogr_shell::{
+    CallOptions, Error, ErrorKind, HistoryAround, HistoryColor, HistoryFetch, HistoryMetrics,
+    HistoryPage, HistoryState, HistoryStyle, HistoryTarget, Size, Underline,
+};
+use dogr_term::history::{Failure, HistorySource, Window};
+use std::fmt::Write as _;
+
+/// Whether a connection can page the stored history of its terminals.
+///
+/// # Parameters
+/// - `terminals`: the connection's terminal commands.
+///
+/// # Returns
+/// `true` when the backend answers the `history` call (it declares the ability and runs with stored history on).
+// TEST:the live check on a scratch dogr-backend (docs/design.md, "How the desktop should use the history")
+pub fn can_page(terminals: &dyn Terminals) -> bool {
+    terminals.supports(CommandName::HistoryInfo) && terminals.supports(CommandName::History)
+}
+
+/// The stored history of one terminal, read through its connection.
+pub struct HistoryRead {
+    /// The terminal's connection.
+    handle: Handle,
+    /// The terminal, as its backend addresses it.
+    terminal: Terminal,
+}
+
+impl HistoryRead {
+    /// A source for one terminal.
+    ///
+    /// # Parameters
+    /// - `handle`: the terminal's connection.
+    /// - `terminal`: the terminal, as its backend addresses it.
+    ///
+    /// # Returns
+    /// The source; it asks nothing until the view does.
+    pub fn new(handle: Handle, terminal: Terminal) -> Self {
+        Self { handle, terminal }
+    }
+}
+
+impl HistorySource for HistoryRead {
+    // TEST:history_io::tests[the_rows_are_counted_when_the_backend_has_counted_them, a_count_in_progress_is_asked_again, a_terminal_without_stored_history_is_unavailable]
+    fn counts(&self, cols: u16, rows: u16) -> Result<u64, Failure> {
+        let metrics = self
+            .handle
+            .history_info(&self.terminal, Size { cols, rows }, CallOptions::default())
+            .map_err(failure_of)?;
+        count_of(&metrics)
+    }
+
+    // TEST:history_io::tests[a_page_becomes_a_window_with_its_row_numbers]
+    fn window(&self, cols: u16, rows: u16, centre: u64, limit: u32) -> Result<Window, Failure> {
+        let fetch = HistoryFetch {
+            target: HistoryTarget::Around(HistoryAround::VisualRow(centre)),
+            limit: Some(limit),
+        };
+        let page = self
+            .handle
+            .history(
+                &self.terminal,
+                Size { cols, rows },
+                &fetch,
+                CallOptions::default(),
+            )
+            .map_err(failure_of)?;
+        window_of(&page)
+    }
+}
+
+/// What the backend's count says to the view.
+///
+/// # Parameters
+/// - `metrics`: the backend's answer to the question how many rows the history has at this width.
+///
+/// # Returns
+/// The number of rows when they are counted; otherwise why not (`Building`: ask again soon; `Unavailable`: no stored history
+/// for this terminal; `Failed`: a full-screen program is up and the rows come back when it ends).
+// TEST:history_io::tests[the_rows_are_counted_when_the_backend_has_counted_them, a_count_in_progress_is_asked_again, a_terminal_without_stored_history_is_unavailable]
+fn count_of(metrics: &HistoryMetrics) -> Result<u64, Failure> {
+    if metrics.counted() {
+        return Ok(metrics.total_visual_rows.unwrap_or(0));
+    }
+    match metrics.state {
+        HistoryState::Building => Err(Failure::Building),
+        HistoryState::Disabled => Err(Failure::Unavailable),
+        // A full-screen program is up: nothing of it is stored, but the shell's history is there again when it ends.
+        _ if metrics.alt_screen => Err(Failure::Failed("a full-screen program is up".to_owned())),
+        _ => Err(Failure::Unavailable),
+    }
+}
+
+/// What a failed call means to the view.
+///
+/// # Parameters
+/// - `error`: the library's error.
+///
+/// # Returns
+/// `Unavailable` when the backend cannot do this for the terminal (the view then leaves the scroll-back to the live
+/// screen), otherwise `Failed` with the words for the log.
+// TEST:history_io::tests[an_unsupported_call_is_unavailable_and_another_failure_is_not]
+fn failure_of(error: Error) -> Failure {
+    if error.kind == ErrorKind::Unsupported {
+        Failure::Unavailable
+    } else {
+        Failure::Failed(error.to_string())
+    }
+}
+
+/// Makes the view's window out of a page.
+///
+/// # Parameters
+/// - `page`: the rows the backend sent, with their numbers.
+///
+/// # Returns
+/// The window, or `Building` for a page that has rows and no numbers (the width is not counted yet).
+// TEST:history_io::tests[a_page_becomes_a_window_with_its_row_numbers, a_page_without_numbers_is_not_counted_yet]
+pub fn window_of(page: &HistoryPage) -> Result<Window, Failure> {
+    let total = page.total_visual_rows;
+    let first = page.first_visual_row;
+    if page.rows.is_empty() {
+        return Ok(Window {
+            first: 0,
+            count: 0,
+            total: total.unwrap_or(0),
+            bytes: Vec::new(),
+            more_before: page.has_more_before,
+            more_after: page.has_more_after,
+        });
+    }
+    let (Some(first), Some(total)) = (first, total) else {
+        return Err(Failure::Building);
+    };
+    Ok(Window {
+        first,
+        count: page.rows.len() as u64,
+        total,
+        bytes: terminal_text(page).into_bytes(),
+        more_before: page.has_more_before,
+        more_after: page.has_more_after,
+    })
+}
+
+/// Writes the rows of a page as the text a terminal prints.
+///
+/// Every run starts with a full reset and its own attributes, so a run never depends on the one before it. A row ends with
+/// a reset and a line feed, except a row the width cut out of a longer line: the next row goes on in the same line, so
+/// the screen state that reads this text wraps it again by itself and a selection copies the line without a break in it.
+/// Control characters in the text and in a link are dropped, so nothing in a page can steer the screen state.
+///
+/// # Parameters
+/// - `page`: the rows, with the styles and links they point to.
+///
+/// # Returns
+/// The text, with no line feed after the last row.
+// TEST:history_io::tests[a_row_is_text_with_its_style, a_cut_line_is_not_broken_where_the_width_cut_it, a_link_wraps_its_text, a_control_character_is_dropped]
+pub fn terminal_text(page: &HistoryPage) -> String {
+    let mut out = String::new();
+    let last = page.rows.len().saturating_sub(1);
+    for (index, row) in page.rows.iter().enumerate() {
+        for run in &row.runs {
+            let text: String = run.text.chars().filter(|c| !is_control(*c)).collect();
+            if text.is_empty() {
+                continue;
+            }
+            match page.styles.get(run.style as usize) {
+                Some(style) => out.push_str(&sgr(style)),
+                None => out.push_str("\x1b[0m"),
+            }
+            let link = run
+                .link
+                .and_then(|i| page.links.get(i as usize))
+                .map(|url| url.chars().filter(|c| !is_control(*c)).collect::<String>())
+                .filter(|url| !url.is_empty());
+            if let Some(url) = &link {
+                let _ = write!(out, "\x1b]8;;{url}\x1b\\");
+            }
+            out.push_str(&text);
+            if link.is_some() {
+                out.push_str("\x1b]8;;\x1b\\");
+            }
+        }
+        if index != last && !row.wrapped_next {
+            out.push_str("\x1b[0m\r\n");
+        }
+    }
+    out
+}
+
+/// Whether a character must not reach the screen state: the C0 and C1 controls and DEL.
+///
+/// # Parameters
+/// - `c`: the character.
+///
+/// # Returns
+/// `true` for a control character.
+fn is_control(c: char) -> bool {
+    c.is_control()
+}
+
+/// The escape sequence that gives the following text a style, whatever came before.
+///
+/// # Parameters
+/// - `style`: the style of a run.
+///
+/// # Returns
+/// A select-graphic-rendition sequence that starts with a reset.
+// TEST:history_io::tests[a_row_is_text_with_its_style]
+fn sgr(style: &HistoryStyle) -> String {
+    let mut out = String::from("\x1b[0");
+    let flags = [
+        (HistoryStyle::BOLD, "1"),
+        (HistoryStyle::FAINT, "2"),
+        (HistoryStyle::ITALIC, "3"),
+        (HistoryStyle::BLINK, "5"),
+        (HistoryStyle::INVERSE, "7"),
+        (HistoryStyle::INVISIBLE, "8"),
+        (HistoryStyle::STRIKETHROUGH, "9"),
+        (HistoryStyle::OVERLINE, "53"),
+    ];
+    for (bit, code) in flags {
+        if style.has(bit) {
+            out.push(';');
+            out.push_str(code);
+        }
+    }
+    // The underline shapes are sub-parameters of 4 (`4:3` is a wavy line); a shape this window does not know is a plain one.
+    match style.underline() {
+        Underline::None => {}
+        Underline::Single | Underline::Other(_) => out.push_str(";4:1"),
+        Underline::Double => out.push_str(";4:2"),
+        Underline::Curly => out.push_str(";4:3"),
+        Underline::Dotted => out.push_str(";4:4"),
+        Underline::Dashed => out.push_str(";4:5"),
+        _ => out.push_str(";4:1"),
+    }
+    color(&mut out, 38, Some(style.fg));
+    color(&mut out, 48, style.bg);
+    color(&mut out, 58, style.uc);
+    out.push('m');
+    out
+}
+
+/// Appends the parameters of one colour.
+///
+/// # Parameters
+/// - `out`: the sequence being written (without its final letter).
+/// - `base`: 38 for the text, 48 for the background, 58 for the underline.
+/// - `color`: the colour; `None` and the default colour add nothing (the reset at the start already set it).
+fn color(out: &mut String, base: u8, color: Option<HistoryColor>) {
+    match color {
+        Some(HistoryColor::Ansi(n)) => {
+            let _ = write!(out, ";{base};5;{n}");
+        }
+        Some(HistoryColor::Rgb([r, g, b])) => {
+            let _ = write!(out, ";{base};2;{r};{g};{b}");
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dogr_shell::{HistoryRow, HistoryRun};
+    use dogr_term::vt::Vt;
+
+    /// A style with the given flags and colours.
+    fn style(fg: HistoryColor, bg: Option<HistoryColor>, flags: u16) -> HistoryStyle {
+        HistoryStyle {
+            fg,
+            bg,
+            uc: None,
+            flags,
+        }
+    }
+
+    /// A row that ends its line.
+    fn row(seq: u64, runs: Vec<HistoryRun>) -> HistoryRow {
+        HistoryRow {
+            seq,
+            sub_wrap: 0,
+            wrapped_next: false,
+            cells: 0,
+            runs,
+        }
+    }
+
+    /// A run of text in the style with this index.
+    fn run(text: &str, style: u32) -> HistoryRun {
+        HistoryRun {
+            text: text.to_owned(),
+            style,
+            link: None,
+        }
+    }
+
+    /// A page of rows with one plain style.
+    fn page(rows: Vec<HistoryRow>) -> HistoryPage {
+        HistoryPage {
+            rows,
+            styles: vec![style(HistoryColor::Default, None, 0)],
+            links: Vec::new(),
+            clamped: false,
+            has_more_before: false,
+            has_more_after: false,
+            head_anchor: None,
+            tail_anchor: None,
+            first_visual_row: Some(10),
+            total_visual_rows: Some(100),
+            live_start_seq: 0,
+        }
+    }
+
+    /// The text a screen state shows after it has read `text`, everything selected.
+    fn shown(text: &str, cols: u16, rows: u16) -> String {
+        let mut vt = Vt::new(cols, rows);
+        vt.write(text.as_bytes());
+        vt.select_all();
+        vt.selection_text().unwrap_or_default()
+    }
+
+    #[test]
+    fn a_page_becomes_a_window_with_its_row_numbers() {
+        let page = page(vec![
+            row(1, vec![run("one", 0)]),
+            row(2, vec![run("two", 0)]),
+        ]);
+        let window = window_of(&page).unwrap();
+        assert_eq!((window.first, window.count, window.total), (10, 2, 100));
+        assert_eq!(
+            String::from_utf8(window.bytes).unwrap(),
+            "\x1b[0mone\x1b[0m\r\n\x1b[0mtwo"
+        );
+    }
+
+    #[test]
+    fn a_page_without_numbers_is_not_counted_yet() {
+        let mut page = page(vec![row(1, vec![run("one", 0)])]);
+        page.first_visual_row = None;
+        assert_eq!(window_of(&page), Err(Failure::Building));
+        // An empty page has nothing to number.
+        page.rows.clear();
+        assert_eq!(window_of(&page).unwrap().count, 0);
+    }
+
+    #[test]
+    fn a_row_is_text_with_its_style() {
+        let mut page = page(vec![row(1, vec![run("hot", 1), run(" plain", 0)])]);
+        page.styles.push(HistoryStyle {
+            fg: HistoryColor::Rgb([1, 2, 3]),
+            bg: Some(HistoryColor::Ansi(4)),
+            uc: Some(HistoryColor::Ansi(9)),
+            flags: HistoryStyle::BOLD | HistoryStyle::ITALIC | (3 << 8),
+        });
+        let text = terminal_text(&page);
+        assert_eq!(
+            text,
+            "\x1b[0;1;3;4:3;38;2;1;2;3;48;5;4;58;5;9mhot\x1b[0m plain"
+        );
+        // The screen state reads it as the plain words.
+        assert_eq!(shown(&text, 20, 2), "hot plain");
+    }
+
+    #[test]
+    fn a_cut_line_is_not_broken_where_the_width_cut_it() {
+        let mut first = row(1, vec![run("abcdef", 0)]);
+        first.wrapped_next = true;
+        let mut second = row(1, vec![run("ghi", 0)]);
+        second.sub_wrap = 1;
+        let page = page(vec![first, second, row(2, vec![run("next", 0)])]);
+        let text = terminal_text(&page);
+        // Six columns: the first row fills the line, the second goes on in the same line, the third is a line of its own.
+        assert_eq!(shown(&text, 6, 4), "abcdefghi\nnext");
+    }
+
+    #[test]
+    fn a_link_wraps_its_text() {
+        let mut page = page(vec![row(
+            1,
+            vec![HistoryRun {
+                text: "site".to_owned(),
+                style: 0,
+                link: Some(0),
+            }],
+        )]);
+        page.links.push("https://example.com/a\x07b".to_owned());
+        assert_eq!(
+            terminal_text(&page),
+            "\x1b[0m\x1b]8;;https://example.com/ab\x1b\\site\x1b]8;;\x1b\\"
+        );
+    }
+
+    #[test]
+    fn a_control_character_is_dropped() {
+        let page = page(vec![row(1, vec![run("a\x1b[31mb\u{9b}c\x7fd", 0)])]);
+        assert_eq!(terminal_text(&page), "\x1b[0ma[31mbcd");
+    }
+
+    /// What the backend says about the count of a width.
+    fn metrics(state: HistoryState, total: Option<u64>, alt_screen: bool) -> HistoryMetrics {
+        HistoryMetrics {
+            alt_screen,
+            base_seq: 0,
+            live_start_seq: 0,
+            progress: None,
+            state,
+            total_visual_rows: total,
+        }
+    }
+
+    #[test]
+    fn the_rows_are_counted_when_the_backend_has_counted_them() {
+        assert_eq!(
+            count_of(&metrics(HistoryState::Ok, Some(500), false)),
+            Ok(500)
+        );
+        assert_eq!(count_of(&metrics(HistoryState::Gap, Some(7), false)), Ok(7));
+    }
+
+    #[test]
+    fn a_count_in_progress_is_asked_again() {
+        assert_eq!(
+            count_of(&metrics(HistoryState::Building, None, false)),
+            Err(Failure::Building)
+        );
+    }
+
+    #[test]
+    fn a_terminal_without_stored_history_is_unavailable() {
+        assert_eq!(
+            count_of(&metrics(HistoryState::Disabled, None, false)),
+            Err(Failure::Unavailable)
+        );
+        assert_eq!(
+            count_of(&metrics(HistoryState::Unknown, None, false)),
+            Err(Failure::Unavailable)
+        );
+        // A full-screen program is a pause, not the end of the history.
+        assert!(matches!(
+            count_of(&metrics(HistoryState::Ok, None, true)),
+            Err(Failure::Failed(_))
+        ));
+    }
+
+    #[test]
+    fn an_unsupported_call_is_unavailable_and_another_failure_is_not() {
+        assert_eq!(
+            failure_of(Error::new(ErrorKind::Unsupported, "no history")),
+            Failure::Unavailable
+        );
+        assert!(matches!(
+            failure_of(Error::new(ErrorKind::Timeout, "slow")),
+            Failure::Failed(_)
+        ));
+    }
+}

@@ -21,6 +21,7 @@ pub mod find;
 pub mod folder;
 pub mod goto;
 pub mod groups;
+pub mod history_io;
 pub mod hollow;
 pub mod hover_tip;
 pub mod i18n;
