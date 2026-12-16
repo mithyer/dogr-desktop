@@ -1,6 +1,6 @@
 # Handoff: dogr-backend as a backend of the window (milestone M9)
 
-> **Status, 2026-12-16: not started on the desktop side; the owner's decisions A to D are in section 5 (two cores at once, local builds first,
+> **Status, 2026-12-16: not started on the desktop side; the owner's decisions A to D are in section 5 (a dogr-backend is a saved record like a Rex server, local builds first,
 > the live screen's scrollback postponed).** The library side is built and checked (`dogr-shell`, decision D58),
 > and the backend side has what the desktop asked for (paged history, text search, fetch limits). Nothing in `crates/` calls
 > any of it: the window still starts `hc connect` and nothing else. This page is the starting point for the agent that builds
@@ -86,9 +86,9 @@ it takes the place of `hc` as the window's core. The work is mostly "stop assumi
 
 | # | Part | Work |
 |---|---|---|
-| P1 | Launch and connection | A launch for `dgrn`: program `dgrn` (or `dogr-backend`; `install.sh` puts `dgrn` beside it only when no other `dgrn` exists), argument `connect`, environment `DGRN_SESSION` (never `HC_SESSION`); open it with `Connection::open_as(.., BackendKind::DogrBackend)`. Give it its own connection id, for example `local-dgrn`: the id is part of every saved machine key, so `local-core` must not change and the two cores must not share keys (their pane ids are unrelated). `core_bin` needs the same search for `dgrn` (the answer to `--version` starts with `dgrn`, not `hc`) and a second remembered program (`KNOWN` is one process-wide value today). |
+| P1 | Launch and connection | A launch for `dgrn`: program `dgrn` (or `dogr-backend`; `install.sh` puts `dgrn` beside it only when no other `dgrn` exists), argument `connect`, environment `DGRN_SESSION` (never `HC_SESSION`); open it with `Connection::open_as(.., BackendKind::DogrBackend)`. Give it its own connection id, `dgrn-<record id>` (section 5a): the id is part of every saved machine key, so `local-core` must not change and the cores must not share keys (their pane ids are unrelated). `core_bin` needs the same search for `dgrn` (the answer to `--version` starts with `dgrn`, not `hc`) and a second remembered program (`KNOWN` is one process-wide value today). |
 | P2 | Check and versions | `compat::check`, `core_min()` and `core_recommended()` take the kind and read `tested_for(kind)`; the wire generation is 1 for both. `session::plan` must **not** run `hc update` for this kind: `dgrn update` reads GitHub releases, none exists, and a source build counts as older than `0.1.23-d1`. Until a release exists a dogr-backend that is "older" is shown by the reminder in `version_note.rs` and nothing else. Add a row for `DogrBackend` to the tests there. |
-| P3 | Choosing | One saved setting for the core program, default herdr-core (an older `settings.json` must read unchanged: serde default). A control next to the session radio on the settings page with the same "takes effect after a restart" behaviour, `DOGR_SESSION` as today, and a text key in `resources/strings.csv` for every word (`desktop.*`, written there alone, owner's decision of 2026-12-04). The install page (`setup.rs`) offers "choose the program" for dogr-backend and shows no install button until a release exists. |
+| P3 | Choosing | **Superseded by section 5a (decision A): the choice is made in the add page and kept as a record, there is no settings control.** The text below is what was planned before that. One saved setting for the core program, default herdr-core (an older `settings.json` must read unchanged: serde default). A control next to the session radio on the settings page with the same "takes effect after a restart" behaviour, `DOGR_SESSION` as today, and a text key in `resources/strings.csv` for every word (`desktop.*`, written there alone, owner's decision of 2026-12-04). The install page (`setup.rs`) offers "choose the program" for dogr-backend and shows no install button until a release exists. |
 | P4 | The two switches that fall back silently | `backend::kind_of` must return `DogrBackend` for the new connection id, and `terminal_of` must give `DogrBackend` the herdr arm (use `kind.speaks_herdr()`): today its `_ => None` means **no call on any terminal** (typing, resize, close) with no error. Check `ui.rs:2838` (`== BackendKind::Rex`), `world_view.rs:94` (add the name `dogr-backend` to the card's capsule), `crates/dogr-app/tests/put_file.rs:52`. |
 | P5 | Scratch sessions and terminals' environment | `IsolatedSession` is `hc`-only (`HC_SESSION`, `hc server start/stop`); a dogr-backend needs the same with `DGRN_SESSION`, `dgrn server start` / `dgrn server stop` and the `XDG_*` folders, so that every test and check in this repository can run against it without touching the owner's core. Check `session::terminal_env` and `shell_argv`: terminals of a dogr-backend carry `DGRN_TERMINAL_ID` and the `dgrs` folder on `PATH` (`dgrs_tool.rs`) as they do now. |
 | P6 | Machines | `dogr-hc/src/machines.rs` (`machine.add`, `machine.exec`) is the same wire. A far machine needs a dogr-backend **there** too: the history capability is evaluated against the target machine, and the install on request (`dogr-remote`) fetches `hc`. Teaching it `install.sh` of dogr-backend waits for a release. Until then adding a far machine to a dogr-backend works only if the person installed it. |
@@ -113,33 +113,47 @@ looks and costs exactly like a herdr-core one. That is deliberate: step 1 is onl
 
 | # | Decision | What it means for the work |
 |---|---|---|
-| A | **Option 2: both cores at once, as two connections** (like Rex). | The window keeps `local-core` (herdr-core) exactly as it is and opens a second herdr-protocol connection for a dogr-backend, with its own connection id (for example `local-dgrn`), its own feed, documents and saved keys. See section 5a. |
+| A | **Both cores at once, and the core is chosen every time a machine is created, as Rex is** (owner's words, 2026-12-16: "each time a machine is created the core can be chosen; one computer can be connected through several cores at once, like Rex"). Of the two shapes offered (two fixed local cores, or saved records) the owner chose **saved records like Rex**. | A dogr-backend is a record in `workspace.json` with its own connection `dgrn-<id>`; `herdr-core` (`local-core`) stays as it is. See section 5a. |
 | B | **Option 2: the desktop starts against local builds** of dogr-backend (`scripts/install-local.sh` of the backend). | P2 (version rules) and P6 (installing on a far machine) stay open until a release exists; nothing in step 1 may need a download. |
 | C | **Postponed.** Decide it after step 1, from a measured memory budget. | Step 1 changes no `dogr-term` limit. |
 | D | Library push: `dogr-shell` is no longer ahead of GitHub (checked 2026-12-16, `b7f5972` is on `origin/main`). The **backend** checkout is 2 commits ahead (`9c350fc`, `bdbb2dc`: the Rust 1.100.1 move) and this repository 3 commits ahead; the gitlink of `dogr-backend` points at the unpushed `bdbb2dc`, so a fresh clone cannot fetch it until the owner pushes the backend. | Ask before pushing (rule 2); never force-push. |
 
-### 5a. What option A.2 changes in the plan (code facts of 2026-12-16)
+### 5a. The shape chosen for decision A: a dogr-backend is a saved record, like a Rex server (code facts of 2026-12-16)
 
-The window is built around ONE core today; Rex servers are the only extra connections. Counted in `crates/dogr-app/src`:
+**What the owner asked for.** At every machine creation the person picks the core; the same computer can be reached through
+several cores at once (a herdr-core card, a dogr-backend card and a Rex card of one computer), exactly as Rex already works.
 
-| Single-core fact | Where | Needed for two cores |
+**Why a record and not "a second fixed core".** The window has ONE herdr-core connection (`local-core`) that is unpacked into
+`app.connection`, `app.feed`, `app.core_world`, `app.documents`, `app.core_versions` and `app.scratch` (`ui.rs` about 780-810,
+about 35 uses in ten files). Everything else that is connected is a Rex record: `RexHost { id, name, endpoint, host_id }` in
+`workspace.json` (format 3), connection `rex-<id>`, one link thread per record (`rex_link.rs`), merged behind the core's machines
+(`with_rex` in `ui/rex_area.rs`, `rex_world.rs`), its handle in `backend::Handles`. A dogr-backend record follows that path, so
+**the six single-core fields above stay about herdr-core and need no refactor**; this was the main reason to prefer it.
+
+| Part | Plan (names are proposals; check the code before copying) |
+|---|---|
+| The record | `DgrnHost { id, name, session }` in a new module `dgrn_hosts.rs` beside `rex_hosts.rs`: `CONNECTION_PREFIX = "dgrn-"`, `is_dgrn(&ScopedMachineId)`, `host_of`, `connection_of`, `new_id`, `clean_name`, a validated session name (`dogr_shell::herdr::endpoint`'s rule, empty means `default`). Saved in `workspace.json` next to `rex_hosts` with a serde default; the format number rises only while the file holds one, as it does for Rex (`store.rs` line 27 and 33), so an older Dogr still reads a file without records. |
+| The connection | A child `dgrn connect` with `DGRN_SESSION=<session>` (`dogr-hc` `Launch` for the dogr-backend: program `dgrn`, never `HC_SESSION`), opened with `Connection::open_as(.., BackendKind::DogrBackend)` (P1). `core_bin` finds `dgrn` and keeps its own remembered program (`KNOWN` is one process-wide value today). |
+| The world | `dogr_hc::feed::Feed::start` gets the connection id as a parameter (it is `crate::link::connection_id()` at `crates/dogr-hc/src/feed.rs:77` today); the herdr-wire watch is the same for both cores. A link thread per record like `rex_link.rs` (attempts, retry on return, `LinkEvent`), slots like `rex_world::Slot`, merged behind the core's machines. |
+| The silent fallbacks (P4) | `backend::kind_of` answers `DogrBackend` for `dgrn-` ids; `terminal_of` gives it the herdr arm (`kind.speaks_herdr()`); `arranges` and `start_support` go through `Handles`, so they work once the handle is registered under `dgrn-<id>`. The card's capsule (`world_view.rs:94 mux_name`) gets the name `dogr-backend`; `ui.rs:2838` (`== BackendKind::Rex`) and `crates/dogr-app/tests/put_file.rs:52` are checked. |
+| "This computer" | `world_view.rs:85` compares with `local-core` only; a dogr-backend record on this computer is also this computer, so the rule becomes "origin is Host and the connection is a local core (`local-core`, or a record of a session on this computer)". Two cards of one computer are told apart by the capsule and the record's name. |
+| The add page | The first row (herdr-core / Rex) gets a third choice, "dogr-backend": a name and a session name (default `default`); the page checks that `dgrn` can be found and that the session answers before it keeps the record (the same care as the Rex check). The settings control of P3 is **not needed any more**: no record, no dogr-backend in the window. The install page offers "choose the program" for `dgrn` and no install button until a release exists. |
+| What stays on herdr-core in step 1 | Things that read the first core's own feed or documents (`ui/groups_area.rs`, `ui/seen_area.rs`, `ui/layout_sync_area.rs`, `ui/core_update_area.rs`, `ui/new_area.rs`, `ui/float_area.rs`, `ui/terminal_area.rs` use `app.feed`, `app.documents`, `app.scratch`). For each of them step 1 says in `docs/design.md` whether it works for a record's machines or not yet (Rex machines have the same limit today); none may fail silently. |
+
+**Questions for the owner (ask before the saved format or the add page is written):**
+
+| # | Question | Recommendation and why |
 |---|---|---|
-| One `Backend` (connection, handle, feed, first world, documents, scratch flag, versions) is started in `main.rs` (`session::start_user` / `start_scratch`) and unpacked into `app.connection`, `app.feed`, `app.core_world`, `app.documents`, `app.core_versions`, `app.scratch` (`ui.rs` about line 780-810) | `ui.rs`, `ui/float_area.rs`, `add_panel.rs`, `ui/seen_area.rs`, `ui/groups_area.rs`, `ui/layout_sync_area.rs`, `ui/core_update_area.rs`, `ui/new_area.rs`, `ui/terminal_area.rs`, `ui/rex_area.rs` (about 35 uses) | One value per core, found by connection id, like `backend::Handles`; the first core's behaviour must not change. |
-| The feed hard-codes the connection id: `WatchConfig::new(crate::link::connection_id(), epoch)` | `crates/dogr-hc/src/feed.rs:77` | `Feed::start` takes the id. |
-| "This computer" is `origin == Host && id.connection == identity::connection_id()` | `crates/dogr-app/src/world_view.rs:85` | Every local core's host machine is this computer; the card needs a name that tells the two apart (open question E). |
-| `identity::CONNECTION` and `connection_id()` are one constant; `store/legacy.rs` maps the old file to it | `crates/dogr-hc/src/link.rs:20`, `identity.rs`, `store/legacy.rs` | A second constant for the dogr-backend core; the old-file mapping stays on `local-core` only. |
-| `kind_of(machine)` answers Rex or Herdr by the id prefix; `terminal_of` has `_ => None` | `crates/dogr-app/src/backend.rs` | Both must know the new id (P4), or typing and resize silently do nothing. |
-| The Rex servers are merged into the first world by `with_rex` and fed by `rex_link.rs`; this is the pattern for "another connection" | `ui/rex_area.rs`, `rex_link.rs`, `rex_hosts.rs`, `rex_world.rs` | Follow it, but a dogr-backend speaks herdr's wire, so reuse `Connection::open_as(.., DogrBackend)` and `Feed`, not a Rex adapter. |
+| E | Does a record reach only a dogr-backend **on this computer** (a session), with far machines added into it through `machine.add` (P6), or also a **far dogr-backend directly** (like the Rex record's ssh endpoint, here `ssh host dgrn connect`)? | Local session only in step 1: a far direct record needs `dgrn` installed there and the backend has no release yet. A far machine is added to a record's core through `machine.add`, and only works when the person installed `dgrn` there. |
+| F | When a far machine is created over ssh, which core takes it? | The add page asks the core first (herdr-core, a dogr-backend record, or Rex); the same far machine can be added through two cores and appears as two cards, as the owner asked. |
+| G | Session name default and checks: a new record defaults to `default`; tests set `DGRN_SESSION` to a scratch name. Is that right? | Yes, with the rule that a test never attaches to the owner's running dogr-backend (P5's scratch rig). |
+| H | Does the app make a first dogr-backend record by itself when it finds `dgrn` installed? | No: nothing new appears until the person adds a record, so a person who never installed it sees no change and no error. |
 
-**New questions for the owner (ask before the saved keys or the settings are written):**
-
-| # | Question | Why it matters |
-|---|---|---|
-| E | Is the second core off by default and switched on in the settings (recommended: a person who never installed dogr-backend sees nothing new), or is it tried at every start? | A missing `dgrn` must never show an error to a person who does not use it. |
-| F | How are the two "this computer" cards named and ordered (for example `<host> (herdr-core)` and `<host> (dogr-backend)`, herdr-core first)? | Both cores run on this computer and report the same host name; the card name is also part of the notification text and the search page. |
-| G | Which session does the second core use by default (`default`, or a name saved in the settings, `DOGR_DGRN_SESSION` for checks)? | The owner may already run a dogr-backend; a test must never attach to it. |
-
-**Order of work under A.2 (replaces the list in section 6 until the owner objects):** (1) P5, a scratch dogr-backend that tests start and stop; (2) a refactor with no visible change: the per-core value (`CoreLink` or similar) and the id parameter of `Feed::start`, first core only, all existing tests green; (3) the second core behind the setting of question E (P1, P2 without `hc update`, P4, P3); (4) a headless live test against a scratch dogr-backend, then a look in a real window on the live-check host of the local notes.
+**Order of work (replaces the list in section 6 until the owner objects):** (1) P5, a scratch dogr-backend that tests start and
+stop; (2) `dogr-hc`: `Feed::start` takes the connection id, a launch for `dgrn`, `core_bin` finds it; no visible change, all
+existing tests green; (3) `dgrn_hosts.rs` and the saved format, with tests; (4) the link thread, the merge, P4 and the capsule;
+(5) the add page choice (new `desktop.*` rows in `resources/strings.csv` only); (6) a headless live test against a scratch
+dogr-backend (P7), then a look in a real window on the live-check host of the local notes.
 
 The options as they were asked:
 
