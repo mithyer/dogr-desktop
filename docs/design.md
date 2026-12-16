@@ -1986,7 +1986,10 @@ Unmounting the disk stops these builds; it does not move their output to another
 ### External target per clone (owner's decision and verification, 2026-12-08)
 
 The owner wants no `target/` inside any clone and as little repeated compilation as possible. A clone runs
-`python3 tools/install-external-target.py` once (`--status` shows the setup, `--remove` undoes it, `--no-sccache` leaves the compiler cache
+`python3 tools/install-external-target.py` once (`--status` shows the setup of all three cargo workspaces, the desktop, `dogr-shell` and `dogr-backend`, and names an
+old in-tree `target/` that is still lying around (since 2026-12-16: before that it left the library out, so a correctly
+set up `dogr-shell` looked as if it still built on the internal disk; a leftover `dogr-shell/target` of 1.2 GB from
+2026-12-08 was deleted by hand that day), `--remove` undoes it, `--no-sccache` leaves the compiler cache
 out). It reads `build.root` of `.dogr-local.json`, the same setting as the build queue, and writes two Git-ignored files:
 
 | File | Content |

@@ -67,6 +67,8 @@ CACHE_SIZE = "30G"
 SCCACHE_PORT = "4261"
 # The optional backend checkout inside the clone (a git submodule with its own cargo workspace).
 BACKEND_DIR = "dogr-backend"
+# The nested library checkout (a separate cargo workspace); `status` looks for its generated config.
+SHELL_DIR = "dogr-shell"
 
 
 class Refusal(Exception):
@@ -357,7 +359,8 @@ def status(worktree: Path) -> list[str]:
         worktree: The clone to look at.
 
     Returns:
-        Human-readable lines: where the target goes and whether an old `target/` is still here.
+        Human-readable lines: for the desktop, the library and the backend, where the target goes and whether an
+        old in-tree `target/` is still here (it is no longer used once the external folder is set up).
     """
     local = worktree / ".cargo" / "local.toml"
     lines = [f"{local}: " + ("present" if local.exists() else "missing (this clone builds into its own target/)")]
@@ -365,9 +368,24 @@ def status(worktree: Path) -> list[str]:
         lines += [line for line in local.read_text(encoding="utf-8").splitlines() if line.startswith(("target-dir", "rustc-wrapper"))]
     if (worktree / "target").exists():
         lines.append(f"an internal {worktree / 'target'} exists")
+    # The library checkout is its own cargo workspace with a generated, Git-hidden `.cargo/config.toml`. It was missing
+    # from this report, which made a correctly set up library look as if it still built on the internal disk.
+    shell = worktree / SHELL_DIR
+    if shell.is_dir():
+        shell_config = shell / ".cargo" / "config.toml"
+        if shell_config.exists():
+            lines.append(f"{shell_config}: present")
+            lines += [line for line in shell_config.read_text(encoding="utf-8").splitlines()
+                      if line.startswith("target-dir")]
+        else:
+            lines.append(f"{shell_config}: missing (the library builds into its own target/)")
+        if (shell / "target").exists():
+            lines.append(f"an internal {shell / 'target'} exists")
     backend = worktree / BACKEND_DIR
     if backend.is_dir() and (backend / ".cargo" / "config.toml").is_file():
         backend_local = backend / ".cargo" / "local.toml"
+        if (backend / "target").exists():
+            lines.append(f"an internal {backend / 'target'} exists")
         if backend_local.exists():
             lines.append(f"{backend_local}: present")
             lines += [line for line in backend_local.read_text(encoding="utf-8").splitlines()

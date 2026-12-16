@@ -142,6 +142,21 @@ class InstallTests(unittest.TestCase):
                                       check=True).stdout.strip())
         self.assertEqual(exclude.read_text(encoding="utf-8").splitlines().count("/.cargo/config.toml"), 1)
 
+    def test_status_reports_the_library_and_old_in_tree_targets(self):
+        """`--status` names the library's target folder and warns about an old in-tree `target/` of each checkout."""
+        shell = self.clone / "dogr-shell"
+        # Before the install the library is reported as building into its own folder.
+        self.assertTrue(any("dogr-shell" in line and "missing" in line for line in INSTALL.status(self.clone)))
+        INSTALL.install(self.clone, self.root, None)
+        folder = self.root / "targets" / f"{INSTALL.target_name(self.clone)}-dogr-shell"
+        lines = INSTALL.status(self.clone)
+        self.assertTrue(any(str(shell / ".cargo/config.toml") in line and "present" in line for line in lines))
+        self.assertTrue(any(line.startswith("target-dir") and str(folder) in line for line in lines))
+        self.assertFalse(any("an internal" in line for line in lines))
+        # A leftover build folder inside the library is called out, so it can be deleted by hand.
+        (shell / "target").mkdir()
+        self.assertTrue(any(f"an internal {shell / 'target'} exists" == line for line in INSTALL.status(self.clone)))
+
     def test_foreign_files_and_other_clones_are_refused(self):
         """A file that is not ours is never overwritten, and nothing is half written."""
         (self.clone / ".cargo/local.toml").write_text("[build]\njobs = 2\n", encoding="utf-8")
