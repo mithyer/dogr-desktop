@@ -12,6 +12,7 @@
 //! numbers may repeat after a core restart, so every entry records when it was last seen and an entry not seen for
 //! [`LIFE_SECONDS`] is deleted: a stale alias must not stick to a new terminal.
 // TEST:store::tests (this file)
+use crate::dgrn_hosts::DgrnHost;
 use crate::groups::{ALL_ID, Group, GroupListing, normalized_emoji};
 use crate::model::Remembered;
 use crate::rex_hosts::{RexHost, Seen};
@@ -24,8 +25,8 @@ use std::path::{Path, PathBuf};
 /// The file name inside the settings folder.
 pub const FILE: &str = "workspace.json";
 
-/// The format version this build writes while the person has no Rex server; a file with a version above
-/// [`REX_VERSION`] was written by a newer build and is kept aside.
+/// The format version this build writes while the person has no Rex server and no dogr-backend core; a file with a
+/// version above [`DGRN_VERSION`] was written by a newer build and is kept aside.
 /// Format 2 names machines and panes by the library's ids ([`crate::identity`]); format 1 ([`legacy::FROM`]) named them by
 /// text and is upgraded when it is read ([`legacy::upgrade`]).
 pub const VERSION: u32 = 2;
@@ -35,9 +36,19 @@ pub const VERSION: u32 = 2;
 /// older build still reads, and one who removes the last Rex server gets a format 2 file again.
 pub const REX_VERSION: u32 = 3;
 
-/// The file name that the file of format 2 is kept under, once, when it is first replaced by one of format 3 (the way
+/// The format version this build writes while the file holds dogr-backend cores ([`Data::dgrn_hosts`]). Format 4 is format
+/// 3 with that one list added (it keeps the Rex servers too). It is written ONLY then, for the same reason as format 3:
+/// a build from before dogr-backend cores would read a format 3 file, not know the list, and drop it at its next flush, so
+/// it must meet a format it refuses (and sets aside) instead. A person who has no such core keeps format 2 or 3.
+pub const DGRN_VERSION: u32 = 4;
+
+/// The file name that the file of format 2 is kept under, once, when it is first replaced by one of format 3 or 4 (the way
 /// back to a build from before Rex servers; see "Rollback" in `docs/design.md`).
 pub const V2_COPY: &str = "workspace.v2.json";
+
+/// The file name that the file of format 3 is kept under, once, when it is first replaced by one of format 4 (the way back
+/// to a build from before dogr-backend cores; see "Rollback" in `docs/design.md`).
+pub const V3_COPY: &str = "workspace.v3.json";
 
 /// The file name that the file of format 1 is kept under, once, when it is upgraded (the way back; see "Rollback" in
 /// `docs/dogr-shell-integration.md`).
@@ -262,6 +273,10 @@ pub struct Data {
     /// The Rex servers the person added, in the order they were added. Present only in format 3 (see [`REX_VERSION`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rex_hosts: Vec<RexHost>,
+    /// The dogr-backend cores the person added, in the order they were added. Present only in format 4 (see
+    /// [`DGRN_VERSION`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dgrn_hosts: Vec<DgrnHost>,
 }
 
 /// Serde helper: a listing nobody changed is left out of the file.
@@ -280,6 +295,7 @@ impl Default for Data {
             last: None,
             layout_outbox: BTreeMap::new(),
             rex_hosts: Vec::new(),
+            dgrn_hosts: Vec::new(),
         }
     }
 }
@@ -333,7 +349,7 @@ fn keep_original(dir: &Path, text: &str) -> std::io::Result<()> {
 ///
 /// # Parameters
 /// - `dir`: the settings folder.
-/// - `name`: the file name of the copy ([`V1_COPY`] or [`V2_COPY`]).
+/// - `name`: the file name of the copy ([`V1_COPY`], [`V2_COPY`] or [`V3_COPY`]).
 /// - `text`: the file as it was read.
 ///
 /// # Returns
@@ -469,7 +485,7 @@ impl Store {
             Ok(probe) => probe.version,
             Err(e) => return Self::broken(dir, e.to_string()),
         };
-        if version > REX_VERSION {
+        if version > DGRN_VERSION {
             return Self::broken(
                 dir,
                 format!("written by a newer version (format {version})"),
@@ -555,20 +571,27 @@ impl Store {
             keep_original(dir, original)?;
             self.original_to_keep = None;
         }
-        // The format follows what the file holds: 3 only while there are Rex servers, so that nobody who does not use
-        // them is moved to a format an older build cannot read.
-        self.data.version = if self.data.rex_hosts.is_empty() {
-            VERSION
-        } else {
+        // The format follows what the file holds: 4 only while there are dogr-backend cores, 3 only while there are Rex
+        // servers, so that nobody who does not use them is moved to a format an older build cannot read.
+        self.data.version = if !self.data.dgrn_hosts.is_empty() {
+            DGRN_VERSION
+        } else if !self.data.rex_hosts.is_empty() {
             REX_VERSION
+        } else {
+            VERSION
         };
-        // A file of format 2 that is about to be replaced by format 3 is kept once first, for the same reason as the copy
-        // of format 1: it is the only record of the state before. The flush does not go on without it.
-        if self.data.version == REX_VERSION
+        // A file that is about to be replaced by a newer format is kept once first, for the same reason as the copy of
+        // format 1: it is the only record of the state before. Format 2 is kept when the file leaves it (for 3 or 4),
+        // format 3 when it becomes 4. The flush does not go on without the copy.
+        if self.data.version > VERSION
             && let Ok(on_disk) = std::fs::read_to_string(dir.join(FILE))
-            && serde_json::from_str::<Probe>(&on_disk).is_ok_and(|probe| probe.version == VERSION)
+            && let Ok(probe) = serde_json::from_str::<Probe>(&on_disk)
         {
-            keep_copy(dir, V2_COPY, &on_disk)?;
+            if probe.version == VERSION {
+                keep_copy(dir, V2_COPY, &on_disk)?;
+            } else if probe.version == REX_VERSION && self.data.version == DGRN_VERSION {
+                keep_copy(dir, V3_COPY, &on_disk)?;
+            }
         }
         let mut text = serde_json::to_string_pretty(&self.data).map_err(std::io::Error::other)?;
         text.push('\n');
@@ -633,6 +656,48 @@ impl Store {
         let before = self.data.rex_hosts.len();
         self.data.rex_hosts.retain(|host| host.id != id);
         let removed = self.data.rex_hosts.len() != before;
+        self.dirty |= removed;
+        removed
+    }
+
+    // ----- dogr-backend cores --------------------------------------------------------------------------------------
+
+    /// The dogr-backend cores the person added, in the order they were added.
+    pub fn dgrn_hosts(&self) -> &[DgrnHost] {
+        &self.data.dgrn_hosts
+    }
+
+    /// Adds a dogr-backend core to the list; the file becomes format 4 at the next flush.
+    ///
+    /// # Parameters
+    /// - `host`: the record; its id must be new (see `dgrn_hosts::new_id`).
+    ///
+    /// # Returns
+    /// `false` and nothing changed when a record with that id is kept already.
+    // TEST:store::tests[the_first_dgrn_host_makes_format_4_and_keeps_the_older_file_once]
+    pub fn add_dgrn_host(&mut self, host: DgrnHost) -> bool {
+        if self.data.dgrn_hosts.iter().any(|kept| kept.id == host.id) {
+            return false;
+        }
+        self.data.dgrn_hosts.push(host);
+        self.dirty = true;
+        true
+    }
+
+    /// Removes a dogr-backend core from the list. What the person saved under its machines' keys (names, colours, the order
+    /// of their cards) is left to the ordinary ageing of entries, so that adding the same core again within a week finds
+    /// it as it was. The core's own session and terminals are not touched.
+    ///
+    /// # Parameters
+    /// - `id`: the record's id.
+    ///
+    /// # Returns
+    /// `true` when a record was removed. Removing the last one makes the file format 3 or 2 again at the next flush.
+    // TEST:store::tests[the_last_dgrn_host_going_away_returns_the_file_to_the_format_it_needs]
+    pub fn remove_dgrn_host(&mut self, id: &str) -> bool {
+        let before = self.data.dgrn_hosts.len();
+        self.data.dgrn_hosts.retain(|host| host.id != id);
+        let removed = self.data.dgrn_hosts.len() != before;
         self.dirty |= removed;
         removed
     }
@@ -1678,9 +1743,10 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::{
-        ALIAS_LIMIT, CLOSED_KEEP, FILE, LIFE_SECONDS, Mode, REX_VERSION, SplitDir, SplitNode,
-        Store, V1_COPY, V2_COPY, VERSION, ordered, splits_key,
+        ALIAS_LIMIT, CLOSED_KEEP, DGRN_VERSION, FILE, LIFE_SECONDS, Mode, REX_VERSION, SplitDir,
+        SplitNode, Store, V1_COPY, V2_COPY, V3_COPY, VERSION, ordered, splits_key,
     };
+    use crate::dgrn_hosts::DgrnHost;
     use crate::model::Remembered;
     use crate::rex_hosts::{Endpoint, RexHost, Seen};
     use crate::testing as t;
@@ -2274,16 +2340,107 @@ mod tests {
         assert_eq!(store.rex_hosts()[0].host_id.as_deref(), Some("host-1"));
     }
 
-    /// A file of a format newer than this build knows is set aside, and format 3 is not mistaken for one.
-    // TEST:store::tests[a_format_4_file_is_set_aside_and_a_format_3_file_is_read]
+    /// A dogr-backend core record for the tests.
+    ///
+    /// # Parameters
+    /// - `id`: the record's id.
+    fn dgrn_host(id: &str) -> DgrnHost {
+        DgrnHost {
+            id: id.to_owned(),
+            name: "core".to_owned(),
+            session: format!("s-{id}"),
+        }
+    }
+
+    /// A person who has no dogr-backend core keeps format 2 or 3; the first core makes format 4 (Rex servers stay in it)
+    /// and keeps the file from before, once, under the name of its own format.
+    // TEST:store::tests[the_first_dgrn_host_makes_format_4_and_keeps_the_older_file_once]
     #[test]
-    fn a_format_4_file_is_set_aside_and_a_format_3_file_is_read() {
-        let dir = Scratch::new("rex-format4");
-        std::fs::write(dir.0.join(FILE), r#"{"version": 4, "machines": {}}"#).unwrap();
+    fn the_first_dgrn_host_makes_format_4_and_keeps_the_older_file_once() {
+        // From format 3: the Rex server is kept, and the format 3 file is copied.
+        let dir = Scratch::new("dgrn-from-3");
+        std::fs::write(dir.0.join(FILE), FORMAT_2).unwrap();
+        let mut store = Store::load(Some(&dir.0), 1000).store;
+        store.add_rex_host(rex_host("a1"));
+        store.flush().unwrap();
+        let format_3 = read(&dir, FILE);
+        assert!(format_3.contains("\"version\": 3"));
+        assert!(!dir.0.join(V3_COPY).exists());
+
+        assert!(store.add_dgrn_host(dgrn_host("d1")));
+        assert!(!store.add_dgrn_host(dgrn_host("d1")), "the same id twice");
+        store.flush().unwrap();
+        assert_eq!(read(&dir, V3_COPY), format_3);
+        assert_eq!(read(&dir, V2_COPY), FORMAT_2, "the first copy stays");
+        assert!(read(&dir, FILE).contains("\"version\": 4"));
+        let again = Store::load(Some(&dir.0), 1000);
+        assert!(again.problem.is_none());
+        assert_eq!(again.store.data().version, DGRN_VERSION);
+        assert_eq!(again.store.dgrn_hosts(), [dgrn_host("d1")]);
+        assert_eq!(again.store.rex_hosts(), [rex_host("a1")]);
+
+        // The copy is made only when the file that is replaced is format 3: take it away and write again.
+        std::fs::remove_file(dir.0.join(V3_COPY)).unwrap();
+        let mut store = again.store;
+        assert!(store.add_dgrn_host(dgrn_host("d2")));
+        store.flush().unwrap();
+        assert!(!dir.0.join(V3_COPY).exists());
+
+        // From format 2 straight to 4 (no Rex server): the format 2 file is the one that is kept.
+        let dir = Scratch::new("dgrn-from-2");
+        std::fs::write(dir.0.join(FILE), FORMAT_2).unwrap();
+        let mut store = Store::load(Some(&dir.0), 1000).store;
+        store.add_dgrn_host(dgrn_host("d1"));
+        store.flush().unwrap();
+        assert_eq!(read(&dir, V2_COPY), FORMAT_2);
+        assert!(!dir.0.join(V3_COPY).exists());
+        assert!(read(&dir, FILE).contains("\"version\": 4"));
+    }
+
+    /// Removing the last dogr-backend core gives the file back to older builds: format 3 while Rex servers are kept,
+    /// format 2 when nothing else needs a newer one.
+    // TEST:store::tests[the_last_dgrn_host_going_away_returns_the_file_to_the_format_it_needs]
+    #[test]
+    fn the_last_dgrn_host_going_away_returns_the_file_to_the_format_it_needs() {
+        let dir = Scratch::new("dgrn-last");
+        std::fs::write(dir.0.join(FILE), FORMAT_2).unwrap();
+        let mut store = Store::load(Some(&dir.0), 1000).store;
+        store.add_rex_host(rex_host("a1"));
+        store.add_dgrn_host(dgrn_host("d1"));
+        store.flush().unwrap();
+        assert!(!store.remove_dgrn_host("nobody"));
+        assert!(store.remove_dgrn_host("d1"));
+        assert!(store.is_dirty());
+        store.flush().unwrap();
+        let text = read(&dir, FILE);
+        assert!(text.contains("\"version\": 3"), "{text}");
+        assert!(!text.contains("dgrn_hosts"));
+        assert!(store.remove_rex_host("a1"));
+        store.flush().unwrap();
+        let text = read(&dir, FILE);
+        assert!(text.contains("\"version\": 2"), "{text}");
+        let again = Store::load(Some(&dir.0), 1000);
+        assert!(again.problem.is_none());
+        assert_eq!(again.store.data().version, VERSION);
+        assert!(again.store.dgrn_hosts().is_empty());
+    }
+
+    /// A file of a format newer than this build knows is set aside, and formats 3 and 4 are not mistaken for one.
+    // TEST:store::tests[a_format_5_file_is_set_aside_and_formats_3_and_4_are_read]
+    #[test]
+    fn a_format_5_file_is_set_aside_and_formats_3_and_4_are_read() {
+        let dir = Scratch::new("format5");
+        std::fs::write(dir.0.join(FILE), r#"{"version": 5, "machines": {}}"#).unwrap();
         assert!(Store::load(Some(&dir.0), 1000).problem.is_some());
         assert!(dir.0.join(format!("{FILE}.broken")).exists());
-        std::fs::write(dir.0.join(FILE), r#"{"version": 3, "machines": {}}"#).unwrap();
-        assert!(Store::load(Some(&dir.0), 1000).problem.is_none());
+        for version in [3, 4] {
+            std::fs::write(
+                dir.0.join(FILE),
+                format!(r#"{{"version": {version}, "machines": {{}}}}"#),
+            )
+            .unwrap();
+            assert!(Store::load(Some(&dir.0), 1000).problem.is_none());
+        }
     }
 
     /// When the copy of the format 2 file cannot be written, the file is not replaced; the flush says so and tries the
