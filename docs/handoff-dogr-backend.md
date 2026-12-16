@@ -1,11 +1,10 @@
 # Handoff: dogr-backend as a backend of the window (milestone M9)
 
-> **Status, 2026-12-16: not started on the desktop side; the owner's decisions A to D are in section 5 (a dogr-backend is a saved record like a Rex server, local builds first,
-> the live screen's scrollback postponed).** The library side is built and checked (`dogr-shell`, decision D58),
-> and the backend side has what the desktop asked for (paged history, text search, fetch limits). Nothing in `crates/` calls
-> any of it: the window still starts `hc connect` and nothing else. This page is the starting point for the agent that builds
-> the desktop side. Update it, or turn its banner into "done, kept as a record" as `docs/handoff-backend-choice.md` did, when
-> the work is finished.
+> **Status, 2026-12-16: step 1 is built on the desktop side (commits `cd9cfa3` to `6ef3055`): a dogr-backend is a saved record like a Rex server, found as a local build,
+> connected, shown as cards and offered on the add page.** Checked live against a scratch dogr-backend on `mb17` without a look at the real window (see "dogr-backend as a backend" in
+> `docs/design.md`). Step 2 (the history view) waits until the owner has seen step 1; step 3 stays postponed. The page below is the starting point it was built from; the
+> library side (`dogr-shell`, decision D58) and the backend side (paged history, text search, fetch limits) were already there. Turn this banner into "done, kept as a record"
+> as `docs/handoff-backend-choice.md` did when the whole job is finished.
 
 Written 2026-12-16 for the next agent. It says what exists, where the code is, what has to change, which questions belong to
 the owner, and how to work safely. Read it with `AGENTS.md`, `docs/dogr-shell-adoption.md` (the rule: ask a connection what
