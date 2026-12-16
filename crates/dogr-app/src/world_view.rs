@@ -33,6 +33,15 @@ pub trait MachineView {
     /// Whether this is the computer the core runs on (the one the window shows as "this computer").
     fn is_this_computer(&self) -> bool;
 
+    /// Whether the machine is the computer this window runs on, as far as a card SAYS so (its route text and picture).
+    ///
+    /// This is wider than [`MachineView::is_this_computer`]: the host machine of a dogr-backend core lives on this
+    /// computer too (the core is a session of the local `dgrn` program), but it is not "this computer" for the window's
+    /// own rules (it keeps a link state, a retry and a forget button). Use this one for words and pictures only, never to
+    /// decide what a machine may do.
+    // TEST:world_view::tests[a_dogr_backend_machine_connects_when_its_core_answers]
+    fn is_on_this_computer(&self) -> bool;
+
     /// Whether the machine answers; this computer always does.
     fn connected(&self) -> bool;
 
@@ -83,6 +92,12 @@ impl MachineView for Machine {
         // is connected only while its server answers (even on a socket of this computer, so that a lost server never
         // shows as a machine that is always there).
         self.origin == Origin::Host && self.id.connection == identity::connection_id()
+    }
+
+    fn is_on_this_computer(&self) -> bool {
+        // Only the host machine of a dogr-backend core: a machine added INTO the core (`Origin::Added`) is another computer.
+        self.is_this_computer()
+            || (self.origin == Origin::Host && crate::dgrn_hosts::is_dgrn(&self.id))
     }
 
     fn connected(&self) -> bool {
@@ -399,6 +414,8 @@ mod tests {
         core.id.connection = dogr_shell::ConnectionId::new("dgrn-abc");
         assert_eq!(core.origin, Origin::Host);
         assert!(!core.is_this_computer());
+        // It runs on this computer all the same, so its card says so (words and picture only).
+        assert!(core.is_on_this_computer());
         assert_eq!(core.mux_name(), "dogr-backend");
         core.link = LinkState::Connected;
         assert!(core.connected());

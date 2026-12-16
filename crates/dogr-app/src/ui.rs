@@ -2444,7 +2444,8 @@ impl DogrApp {
     /// # Parameters
     /// - `machine`: the machine.
     fn machine_route(machine: &Machine) -> SharedString {
-        if machine.is_this_computer() {
+        // The host of a dogr-backend core is on this computer too, so its card does not say "SSH".
+        if machine.is_on_this_computer() {
             t("desktop.machines.route.local")
         } else if machine.via_command() {
             t("desktop.machines.route.command")
@@ -2508,7 +2509,7 @@ impl DogrApp {
             && self.model.selection.machine.as_deref() == Some(key.as_str());
         let (state_icon, state_text, state_colour) = self.machine_state(machine);
         // Where it is: nothing to say for this computer beyond its name; an added machine shows how it is reached.
-        let address = if machine.is_this_computer() {
+        let address = if machine.is_on_this_computer() {
             t("desktop.machines.route.local")
         } else if machine.target().is_empty() {
             Self::machine_route(machine)
@@ -2522,7 +2523,7 @@ impl DogrApp {
         } else {
             SharedString::from(format!("{address} ({})", machine.name))
         };
-        let route_icon = if machine.is_this_computer() {
+        let route_icon = if machine.is_on_this_computer() {
             IconName::HardDrive
         } else {
             IconName::Globe
