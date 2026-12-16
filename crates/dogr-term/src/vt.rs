@@ -1317,6 +1317,30 @@ impl Vt {
         Ok(())
     }
 
+    /// DOGR: selects from one cell to another (both in screen coordinates, `start` not after `end`), without a mouse
+    /// gesture. The history reader uses it to bring back a selection that was made on an earlier window of the stored
+    /// history, after that window was replaced by a new reader.
+    ///
+    /// # Parameters
+    /// - `range`: the first and the last selected cell, or `None` to clear the selection.
+    ///
+    /// # Returns
+    /// `true` when the range was selected; `false` when it was cleared or when one of its cells is not on this screen.
+    // TEST:vt::tests[a_range_can_be_selected_without_a_gesture]
+    pub fn select_range(&mut self, range: Option<(CellPosition, CellPosition)>) -> bool {
+        let Some((start, end)) = range else {
+            self.clear_selection();
+            return false;
+        };
+        let (Some(first), Some(last)) = (self.grid_ref(GHOSTTY_POINT_TAG_SCREEN, start.col, start.row), self.grid_ref(GHOSTTY_POINT_TAG_SCREEN, end.col, end.row)) else {
+            self.clear_selection();
+            return false;
+        };
+        let selection = GhosttySelection { start: first, end: last, ..Default::default() };
+        unsafe { ghostty_terminal_set(self.term, GHOSTTY_TERMINAL_OPT_SELECTION, &selection as *const _ as *const c_void); }
+        true
+    }
+
     pub fn adjust_selection(&mut self, direction: &str) -> Result<(), String> {
         let adjustment = match direction {
             "left" => GHOSTTY_SELECTION_ADJUST_LEFT,
@@ -3315,6 +3339,22 @@ mod tests {
             vt.clear_selection();
             assert_eq!(vt.selection_text(), None);
         }
+    }
+
+    #[test]
+    fn a_range_can_be_selected_without_a_gesture() {
+        let mut vt = Vt::new(20, 4);
+        vt.write(b"first row\r\nsecond row\r\nthird row");
+        // From the 7th cell of row 0 to the 3rd cell of row 2, the end cell included.
+        assert!(vt.select_range(Some((CellPosition { row: 0, col: 6 }, CellPosition { row: 2, col: 2 }))));
+        assert_eq!(vt.selection_text().as_deref(), Some("row\nsecond row\nthi"));
+        // A range outside the screen clears the selection and says so.
+        assert!(!vt.select_range(Some((CellPosition { row: 0, col: 0 }, CellPosition { row: 400, col: 0 }))));
+        assert_eq!(vt.selection_text(), None);
+        // None clears too.
+        assert!(vt.select_range(Some((CellPosition { row: 1, col: 0 }, CellPosition { row: 1, col: 5 }))));
+        assert!(!vt.select_range(None));
+        assert_eq!(vt.selection_text(), None);
     }
 
     #[test]

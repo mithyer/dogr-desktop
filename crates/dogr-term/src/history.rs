@@ -8,7 +8,7 @@
 //! There is no GPUI here, so everything is tested without a window.
 // TEST:history::tests (this file)
 
-use crate::vt::{SearchLine, SearchProgress, Theme, Vt};
+use crate::vt::{CellPosition, SearchLine, SearchProgress, Theme, Vt};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -47,6 +47,8 @@ pub enum Failure {
     Failed(String),
     /// The caller cancelled the call (a newer search took its place); nothing went wrong.
     Cancelled,
+    /// The backend refused a copy because the text is over its limit (8 MB).
+    TooBig,
 }
 
 /// A flag that tells a call on its way to stop. The view keeps one for each search it starts and sets it when the
@@ -101,6 +103,133 @@ pub struct SearchPage {
     pub next: Option<Cursor>,
 }
 
+/// A row's place in the backend's numbering of lines: the line, and which wrapped row of it at the width the rows were
+/// read at. Unlike a row's number it stays the same while older lines are evicted and newer ones arrive, so a selection
+/// that is kept between two windows is kept by these.
+// TEST:history::tests[a_selection_is_clipped_to_the_rows_of_a_window]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RowAnchor {
+    /// The line's number, rising with every line the terminal ends.
+    pub seq: u64,
+    /// Which row of the line, from 0.
+    pub sub_wrap: u32,
+}
+
+/// One end of a selection: a cell of a row.
+// TEST:history::tests[a_selection_is_clipped_to_the_rows_of_a_window]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Spot {
+    /// The row.
+    pub anchor: RowAnchor,
+    /// The column in that row.
+    pub col: u16,
+}
+
+/// A selection in the stored history, kept in the backend's terms (anchors) so that it survives the replacement of the
+/// window that was on show when it was made, and so that the backend can copy the text of the part the window does not
+/// hold.
+// TEST:history::tests[a_selection_is_clipped_to_the_rows_of_a_window, a_selection_inside_a_window_needs_no_backend]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HistorySelection {
+    /// Where the selection began (not necessarily the earlier end: a drag upward starts below its end).
+    pub start: Spot,
+    /// Where the selection ends now.
+    pub end: Spot,
+}
+
+impl HistorySelection {
+    /// The two ends, the earlier one first.
+    ///
+    /// # Returns
+    /// `(earlier, later)`.
+    pub fn ordered(&self) -> (Spot, Spot) {
+        if self.start <= self.end {
+            (self.start, self.end)
+        } else {
+            (self.end, self.start)
+        }
+    }
+
+    /// The part of the selection a window shows, in the window's own rows.
+    ///
+    /// # Parameters
+    /// - `anchors`: the anchors of the window's rows, oldest first (one per row).
+    /// - `cols`: the width of the screen (a selection that goes on below the window ends at the last column of the
+    ///   window's last row).
+    ///
+    /// # Returns
+    /// The first and the last cell of the part, with rows counted from the window's first row (the rows of the reader's
+    /// screen state); `None` when the selection does not reach the window.
+    // TEST:history::tests[a_selection_is_clipped_to_the_rows_of_a_window]
+    pub fn within(&self, anchors: &[RowAnchor], cols: u16) -> Option<(CellPosition, CellPosition)> {
+        let (from, to) = self.ordered();
+        let (first, last) = (*anchors.first()?, *anchors.last()?);
+        if to.anchor < first || from.anchor > last {
+            return None;
+        }
+        let last_col = cols.saturating_sub(1);
+        let start = if from.anchor < first {
+            CellPosition { row: 0, col: 0 }
+        } else {
+            // The first row that is not before the anchor. A row that is not in the window although its place is (the
+            // backend counts a `sub_wrap` past the last row of a line as that row) starts at the next row.
+            let at = anchors.partition_point(|a| *a < from.anchor);
+            let exact = anchors.get(at) == Some(&from.anchor);
+            CellPosition {
+                row: at as u32,
+                col: if exact { from.col } else { 0 },
+            }
+        };
+        let end = if to.anchor > last {
+            CellPosition {
+                row: (anchors.len() - 1) as u32,
+                col: last_col,
+            }
+        } else {
+            // The last row that is not after the anchor.
+            let at = anchors.partition_point(|a| *a <= to.anchor) - 1;
+            let exact = anchors[at] == to.anchor;
+            CellPosition {
+                row: at as u32,
+                col: if exact { to.col } else { last_col },
+            }
+        };
+        ((start.row, start.col) <= (end.row, end.col)).then_some((start, end))
+    }
+
+    /// Whether the whole selection is in the rows of a window, so that the window's own text is the selection's text.
+    ///
+    /// # Parameters
+    /// - `anchors`: the anchors of the window's rows, oldest first.
+    // TEST:history::tests[a_selection_inside_a_window_needs_no_backend]
+    pub fn inside(&self, anchors: &[RowAnchor]) -> bool {
+        let (from, to) = self.ordered();
+        match (anchors.first(), anchors.last()) {
+            (Some(first), Some(last)) => from.anchor >= *first && to.anchor <= *last,
+            _ => false,
+        }
+    }
+}
+
+/// The cell of a row of a window, as a spot of a selection.
+///
+/// # Parameters
+/// - `anchors`: the anchors of the window's rows, oldest first.
+/// - `row`: the row, counted from the window's first row (a row past the last one counts as the last: a window shorter
+///   than the screen is padded with empty rows).
+/// - `col`: the column.
+///
+/// # Returns
+/// The spot, or `None` for a window without rows.
+// TEST:history::tests[a_selection_is_clipped_to_the_rows_of_a_window]
+pub fn spot_at(anchors: &[RowAnchor], row: u32, col: u16) -> Option<Spot> {
+    let index = (row as usize).min(anchors.len().checked_sub(1)?);
+    Some(Spot {
+        anchor: anchors[index],
+        col,
+    })
+}
+
 /// One window of rows as terminal text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Window {
@@ -117,6 +246,8 @@ pub struct Window {
     pub more_before: bool,
     /// There are newer rows than the window.
     pub more_after: bool,
+    /// The place of each row in the backend's numbering of lines, oldest first (as many as `count`).
+    pub anchors: Vec<RowAnchor>,
 }
 
 /// Where the rows come from. The app gives one per terminal whose backend can page its history; every call blocks
@@ -167,6 +298,36 @@ pub trait HistorySource: Send + Sync {
         cancel: &Cancel,
     ) -> Result<SearchPage, Failure> {
         let _ = (query, cols, before, limit, cancel);
+        Err(Failure::Unavailable)
+    }
+
+    /// Whether this source can copy the text of a selection that goes beyond the shown window.
+    fn can_copy(&self) -> bool {
+        false
+    }
+
+    /// The text of a selection, read by the backend, so that it may reach rows the window does not hold.
+    ///
+    /// # Parameters
+    /// - `cols`: the width the rows are counted at (the grid the view shows).
+    /// - `selection`: the selection; the backend swaps its ends when they are the wrong way round.
+    ///
+    /// # Returns
+    /// The text, or why it could not be read ([`Failure::TooBig`] when it is over the backend's limit).
+    fn copy(&self, cols: u16, selection: &HistorySelection) -> Result<String, Failure> {
+        let _ = (cols, selection);
+        Err(Failure::Unavailable)
+    }
+
+    /// The oldest and the newest row of the whole history (for a selection of all of it).
+    ///
+    /// # Parameters
+    /// - `cols`, `rows`: the grid the window shows.
+    ///
+    /// # Returns
+    /// The anchors of the oldest and of the newest row, or why they could not be read.
+    fn ends(&self, cols: u16, rows: u16) -> Result<(RowAnchor, RowAnchor), Failure> {
+        let _ = (cols, rows);
         Err(Failure::Unavailable)
     }
 }
@@ -313,6 +474,7 @@ fn failed(failure: Failure) -> Outcome {
         Failure::Building => Outcome::Failed("the rows were still being counted".to_owned()),
         Failure::Failed(why) => Outcome::Failed(why),
         Failure::Cancelled => Outcome::Failed("the read was cancelled".to_owned()),
+        Failure::TooBig => Outcome::Failed("the text was over the backend's limit".to_owned()),
     }
 }
 
@@ -332,6 +494,43 @@ fn retrying<T>(
         }
     }
     Err(Failure::Building)
+}
+
+/// The text of a selection that reaches beyond the shown window, read by the backend (waiting while it counts).
+///
+/// # Parameters
+/// - `source`: where the rows come from.
+/// - `cols`, `rows`: the screen's grid (the width the rows are counted at).
+/// - `selection`: the selection; `None` takes the whole stored history, from its oldest row to its newest (the text of
+///   a "select all").
+///
+/// # Returns
+/// The text, or why it could not be read ([`Failure::TooBig`] when it is over the backend's limit).
+// TEST:history::tests[a_selection_of_everything_is_asked_from_the_oldest_row_to_the_newest, the_text_of_a_selection_comes_from_the_source]
+pub fn copy_text(
+    source: &dyn HistorySource,
+    cols: u16,
+    rows: u16,
+    selection: Option<HistorySelection>,
+) -> Result<String, Failure> {
+    let sleep: &dyn Fn(Duration) = &std::thread::sleep;
+    let selection = match selection {
+        Some(selection) => selection,
+        None => {
+            let (oldest, newest) = retrying(sleep, || source.ends(cols, rows))?;
+            HistorySelection {
+                start: Spot {
+                    anchor: oldest,
+                    col: 0,
+                },
+                end: Spot {
+                    anchor: newest,
+                    col: cols.saturating_sub(1),
+                },
+            }
+        }
+    };
+    retrying(sleep, || source.copy(cols, &selection))
 }
 
 /// The read that starts when the person scrolls back from the live screen: counts the rows (waiting while the backend
@@ -478,6 +677,9 @@ pub fn search_step(
         Failure::Cancelled => SearchOutcome::Cancelled,
         Failure::Building => SearchOutcome::Failed("the rows were still being counted".to_owned()),
         Failure::Failed(why) => SearchOutcome::Failed(why),
+        Failure::TooBig => {
+            SearchOutcome::Failed("the text was over the backend's limit".to_owned())
+        }
     };
     if cancel.is_cancelled() {
         return SearchOutcome::Cancelled;
@@ -670,6 +872,21 @@ pub struct State {
     pub last_centre: Option<u64>,
     /// After a failure the next scroll does not ask before this moment.
     pub rest_until: Option<std::time::Instant>,
+    /// The anchors of the rows of the shown window, oldest first (empty while the live screen is on show).
+    pub anchors: Vec<RowAnchor>,
+    /// The selection made on the reader, in the backend's terms; `Some` only while the reader is on show.
+    pub selection: Option<HistorySelection>,
+    /// Where the mouse button went down for the selection that is being made (a cell, not a word or a line), so that a
+    /// drag can go on after the window was replaced.
+    pub press: Option<Spot>,
+    /// The selection gesture of the screen state on show began on this very screen state: it can go on by itself. A
+    /// replaced reader has lost the gesture, and the view then moves the end of the selection itself.
+    pub own_gesture: bool,
+    /// "Select all" was done (on the live screen or on the reader) and nothing has changed the selection since: copying
+    /// then takes the whole stored history from the backend, not only what the screen state holds.
+    pub all_selected: bool,
+    /// The "select all" above was made on the reader (so it ends with the reader), not on the live screen.
+    pub all_on_reader: bool,
 }
 
 impl State {
@@ -686,12 +903,27 @@ impl State {
             pending_up: 0,
             last_centre: None,
             rest_until: None,
+            anchors: Vec::new(),
+            selection: None,
+            press: None,
+            own_gesture: false,
+            all_selected: false,
+            all_on_reader: false,
         }
     }
 
     /// Whether scrolling back goes through the history source (there is one, and it has not given up).
     pub fn usable(&self) -> bool {
         self.source.is_some() && !self.gave_up
+    }
+
+    /// Forgets the selection that was made on the reader (and the gesture that made it).
+    pub fn forget_selection(&mut self) {
+        self.selection = None;
+        self.press = None;
+        self.own_gesture = false;
+        self.all_selected = false;
+        self.all_on_reader = false;
     }
 }
 
@@ -722,7 +954,140 @@ mod tests {
             bytes,
             more_before: first > 0,
             more_after: first + count < total,
+            anchors: (first..first + count).map(line).collect(),
         }
+    }
+
+    /// The first row of line `seq`.
+    fn line(seq: u64) -> RowAnchor {
+        RowAnchor { seq, sub_wrap: 0 }
+    }
+
+    /// A cell of the first row of line `seq`.
+    fn spot(seq: u64, col: u16) -> Spot {
+        Spot {
+            anchor: line(seq),
+            col,
+        }
+    }
+
+    /// A cell of a screen, as the reader's screen state counts them.
+    fn cell(row: u32, col: u16) -> CellPosition {
+        CellPosition { row, col }
+    }
+
+    #[test]
+    fn a_selection_is_clipped_to_the_rows_of_a_window() {
+        // A window of lines 10 to 19, 80 columns wide.
+        let anchors: Vec<RowAnchor> = (10..20).map(line).collect();
+        let within = |start: Spot, end: Spot| HistorySelection { start, end }.within(&anchors, 80);
+        // Both ends in the window: the same cells, counted from the window's first row.
+        assert_eq!(
+            within(spot(12, 5), spot(14, 9)),
+            Some((cell(2, 5), cell(4, 9)))
+        );
+        // A drag upward starts below its end: the earlier end still comes first.
+        assert_eq!(
+            within(spot(14, 9), spot(12, 5)),
+            Some((cell(2, 5), cell(4, 9)))
+        );
+        // It began above the window: the window shows it from its first cell.
+        assert_eq!(
+            within(spot(3, 7), spot(12, 5)),
+            Some((cell(0, 0), cell(2, 5)))
+        );
+        // It goes on below the window: the window shows it to its last cell.
+        assert_eq!(
+            within(spot(17, 7), spot(40, 5)),
+            Some((cell(7, 7), cell(9, 79)))
+        );
+        // All of the window and more on both sides.
+        assert_eq!(
+            within(spot(1, 0), spot(90, 0)),
+            Some((cell(0, 0), cell(9, 79)))
+        );
+        // Wholly above or below: nothing of it is in the window.
+        assert_eq!(within(spot(1, 0), spot(9, 79)), None);
+        assert_eq!(within(spot(20, 0), spot(30, 0)), None);
+        // A window with no rows holds nothing.
+        assert_eq!(
+            HistorySelection {
+                start: spot(1, 0),
+                end: spot(2, 0)
+            }
+            .within(&[], 80),
+            None
+        );
+    }
+
+    #[test]
+    fn a_selection_in_a_line_that_wraps_is_found_by_its_wrapped_row() {
+        // Line 5 wraps into three rows at this width; line 6 is one row.
+        let anchors = vec![
+            RowAnchor {
+                seq: 5,
+                sub_wrap: 0,
+            },
+            RowAnchor {
+                seq: 5,
+                sub_wrap: 1,
+            },
+            RowAnchor {
+                seq: 5,
+                sub_wrap: 2,
+            },
+            line(6),
+        ];
+        let selection = HistorySelection {
+            start: Spot {
+                anchor: anchors[1],
+                col: 3,
+            },
+            end: spot(6, 4),
+        };
+        assert_eq!(
+            selection.within(&anchors, 40),
+            Some((cell(1, 3), cell(3, 4)))
+        );
+        // A row the window does not have (the line is shorter at this width): the selection starts at the next row, and
+        // ends at the end of the row before.
+        let gap = HistorySelection {
+            start: Spot {
+                anchor: RowAnchor {
+                    seq: 5,
+                    sub_wrap: 9,
+                },
+                col: 3,
+            },
+            end: spot(6, 4),
+        };
+        assert_eq!(gap.within(&anchors, 40), Some((cell(3, 0), cell(3, 4))));
+    }
+
+    #[test]
+    fn a_selection_inside_a_window_needs_no_backend() {
+        let anchors: Vec<RowAnchor> = (10..20).map(line).collect();
+        let inside = |start: Spot, end: Spot| HistorySelection { start, end }.inside(&anchors);
+        assert!(inside(spot(10, 0), spot(19, 79)));
+        assert!(inside(spot(15, 3), spot(12, 3)));
+        assert!(!inside(spot(9, 0), spot(12, 0)));
+        assert!(!inside(spot(12, 0), spot(20, 0)));
+        assert!(
+            !HistorySelection {
+                start: spot(1, 0),
+                end: spot(2, 0)
+            }
+            .inside(&[])
+        );
+    }
+
+    #[test]
+    fn a_cell_of_a_screen_row_is_a_spot_of_the_window() {
+        let anchors: Vec<RowAnchor> = (10..13).map(line).collect();
+        assert_eq!(spot_at(&anchors, 1, 7), Some(spot(11, 7)));
+        // The screen is taller than the window: the rows past the last one count as the last.
+        assert_eq!(spot_at(&anchors, 30, 7), Some(spot(12, 7)));
+        assert_eq!(spot_at(&[], 0, 0), None);
     }
 
     /// The text of the first line the reader shows.
@@ -832,6 +1197,88 @@ mod tests {
             unavailable: false,
             asked: std::sync::Mutex::new(Vec::new()),
         }
+    }
+
+    /// A source that copies: it remembers what it was asked and answers with text or a failure.
+    struct Copier {
+        asked: std::sync::Mutex<Vec<(u16, HistorySelection)>>,
+        answer: Result<String, Failure>,
+    }
+
+    impl HistorySource for Copier {
+        fn counts(&self, _: u16, _: u16) -> Result<u64, Failure> {
+            Err(Failure::Unavailable)
+        }
+
+        fn window(&self, _: u16, _: u16, _: u64, _: u32) -> Result<Window, Failure> {
+            Err(Failure::Unavailable)
+        }
+
+        fn can_copy(&self) -> bool {
+            true
+        }
+
+        fn copy(&self, cols: u16, selection: &HistorySelection) -> Result<String, Failure> {
+            self.asked.lock().unwrap().push((cols, *selection));
+            self.answer.clone()
+        }
+
+        fn ends(&self, _: u16, _: u16) -> Result<(RowAnchor, RowAnchor), Failure> {
+            Ok((line(4), line(9000)))
+        }
+    }
+
+    fn copier(answer: Result<String, Failure>) -> Copier {
+        Copier {
+            asked: std::sync::Mutex::new(Vec::new()),
+            answer,
+        }
+    }
+
+    #[test]
+    fn the_text_of_a_selection_comes_from_the_source() {
+        let source = copier(Ok("some text".to_owned()));
+        let selection = HistorySelection {
+            start: spot(30, 4),
+            end: spot(20, 9),
+        };
+        assert_eq!(
+            copy_text(&source, 80, 24, Some(selection)).as_deref(),
+            Ok("some text")
+        );
+        // The selection goes to the backend as it is (the backend swaps ends that are the wrong way round).
+        assert_eq!(*source.asked.lock().unwrap(), vec![(80, selection)]);
+        // A refusal because of the size, and any other failure, come back as they are.
+        assert_eq!(
+            copy_text(&copier(Err(Failure::TooBig)), 80, 24, Some(selection)),
+            Err(Failure::TooBig)
+        );
+        assert_eq!(
+            copy_text(&copier(Err(Failure::Unavailable)), 80, 24, Some(selection)),
+            Err(Failure::Unavailable)
+        );
+    }
+
+    #[test]
+    fn a_selection_of_everything_is_asked_from_the_oldest_row_to_the_newest() {
+        let source = copier(Ok("all".to_owned()));
+        assert_eq!(copy_text(&source, 100, 24, None).as_deref(), Ok("all"));
+        // From the first cell of the oldest row to the last cell of the newest.
+        assert_eq!(
+            *source.asked.lock().unwrap(),
+            vec![(
+                100,
+                HistorySelection {
+                    start: spot(4, 0),
+                    end: spot(9000, 99)
+                }
+            )]
+        );
+        // A source that cannot say where its history ends cannot copy all of it.
+        assert_eq!(
+            copy_text(&fake(10, 0), 80, 24, None),
+            Err(Failure::Unavailable)
+        );
     }
 
     #[test]

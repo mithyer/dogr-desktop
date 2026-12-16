@@ -17,8 +17,8 @@ use crate::backlog::{self, Backlog};
 use crate::cell_metrics::{CellMetrics, measure};
 use crate::fonts;
 use crate::history::{
-    self, Cancel, Coverage, Cursor, Found, HistorySource, Outcome, SearchOutcome,
-    State as HistoryState, Window as HistoryWindow,
+    self, Cancel, Coverage, Cursor, Failure, Found, HistorySelection, HistorySource, Outcome,
+    SearchOutcome, Spot, State as HistoryState, Window as HistoryWindow, spot_at,
 };
 use crate::images::{DrawnImage, ImageCache, Whole, picture_at};
 use crate::input::{
@@ -141,6 +141,18 @@ impl EventEmitter<PictureClicked> for TerminalView {}
 #[derive(Clone, Copy)]
 pub struct Copied;
 impl EventEmitter<Copied> for TerminalView {}
+
+/// A copy of text the view does not hold (a selection that reaches rows of the backend's stored history outside the
+/// shown window) could not be done. The clipboard is left as it was; the app shows a short note on the pane.
+// TEST:history::tests[a_selection_is_clipped_to_the_rows_of_a_window]; checked in a real window (docs/design.md, "Step 2, a selection beyond the window")
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopyNote {
+    /// The text is over the backend's limit (8 MB).
+    TooBig,
+    /// The backend could not read the text.
+    Failed,
+}
+impl EventEmitter<CopyNote> for TerminalView {}
 
 /// News about a paste of files, folders or a picture that the pane should show for a moment. The pasting itself
 /// has happened (or not) when this comes; the view never shows text.
@@ -508,6 +520,9 @@ pub struct TerminalView {
     history: HistoryState,
     /// The task that reads a window (replaced or dropped when the reader is left).
     history_task: Option<Task<()>>,
+    /// The task that reads the text of a selection that reaches beyond the shown window (see [`TerminalView::copy`]).
+    /// It outlives the reader on purpose: a copy that was asked for is finished even when a key leaves the reader.
+    copy_task: Option<Task<()>>,
     /// The window row (in pixels from the top of the window) down to which something of the app covers the top of the
     /// screen while a search is open (the find page's list); the selected match is kept below it. Zero: nothing.
     find_cover: Pixels,
@@ -615,6 +630,7 @@ impl TerminalView {
             parked: None,
             history: HistoryState::new(),
             history_task: None,
+            copy_task: None,
             find_task: None,
             find_cover: px(0.),
             pointer: None,
@@ -690,11 +706,24 @@ impl TerminalView {
         self.history.pending_up = 0;
         self.history.last_centre = None;
         self.history_task = None;
+        // What was selected on the reader goes with it (the live screen state has its own selection, if any).
+        self.history.selection = None;
+        self.history.press = None;
+        self.history.own_gesture = false;
+        self.history.anchors.clear();
         let Some(live) = self.parked.take() else {
             return false;
         };
         self.vt = live;
         self.history.shown = None;
+        // A "select all" made on the reader is gone with it; one made on the live screen stays while that screen still
+        // shows it.
+        if self.history.all_on_reader {
+            self.history.all_selected = false;
+        }
+        self.history.all_on_reader = false;
+        self.history.all_selected =
+            self.history.all_selected && self.vt.selection_positions().is_some();
         true
     }
 
@@ -892,6 +921,11 @@ impl TerminalView {
             self.parked = Some(before);
         }
         self.history.shown = Some(Coverage::of(&window));
+        self.history.anchors = window.anchors.clone();
+        // The new reader knows nothing of a selection made on the one it replaces (or of a drag that was on its way):
+        // the selection is kept in the backend's terms and is drawn again on the rows this window has.
+        self.history.own_gesture = false;
+        self.apply_history_selection();
         // An open search of the whole history draws its matches on the reader as well (the reader is a new screen state
         // that knows nothing of the search), and the match the person went to is the selected one.
         if self.find_open && self.find_remote.is_some() && !self.find_needle.is_empty() {
@@ -917,6 +951,11 @@ impl TerminalView {
         let rows = self.vt.rows;
         let actual = cover.first + self.vt.scrollbar().offset;
         if cover.at_bottom(actual, rows) {
+            // A selection that is in sight (or being dragged) is kept: the live screen has none of it, and the person
+            // may still copy it. The reader goes when the selection does (a click, a key).
+            if self.selecting || self.selection_in_sight() {
+                return;
+            }
             self.leave_history();
             cx.notify();
             return;
@@ -931,6 +970,88 @@ impl TerminalView {
         // for again.
         if !self.history.fetching && self.history.last_centre != Some(centre) {
             self.fetch_window(centre, cx);
+        }
+    }
+
+    /// Draws the selection that was made on the history again on the reader that is on show.
+    ///
+    /// The selection is kept in the backend's terms (rows of its stored lines), so a window that replaces the one it was
+    /// made on shows the part of it that falls on its own rows.
+    // TEST:history::tests[a_selection_is_clipped_to_the_rows_of_a_window]; checked in a real window
+    fn apply_history_selection(&mut self) {
+        if self.history.all_selected && self.history.all_on_reader {
+            self.vt.select_all();
+        } else if let Some(selection) = self.history.selection {
+            let range = selection.within(&self.history.anchors, self.vt.cols);
+            self.vt.select_range(range);
+        }
+    }
+
+    /// Whether a selection made on the history is on the screen the reader shows now.
+    ///
+    /// # Returns
+    /// `true` for a "select all" on the reader, or a selection of which some part is in the rows of the screen.
+    // TEST:history::tests[a_selection_is_clipped_to_the_rows_of_a_window]
+    fn selection_in_sight(&self) -> bool {
+        if self.history.all_selected && self.history.all_on_reader {
+            return true;
+        }
+        let Some(selection) = self.history.selection else {
+            return false;
+        };
+        let Some((start, end)) = selection.within(&self.history.anchors, self.vt.cols) else {
+            return false;
+        };
+        let top = self.vt.scrollbar().offset;
+        u64::from(end.row) >= top && u64::from(start.row) < top + u64::from(self.vt.rows)
+    }
+
+    /// The spot of a selection that the pointer is on, in the reader that is on show.
+    ///
+    /// # Parameters
+    /// - `col`, `row`: the cell under the pointer, in the screen's own grid.
+    fn history_spot(&self, col: u16, row: u16) -> Option<Spot> {
+        let col = col.min(self.vt.cols.saturating_sub(1));
+        let row = row.min(self.vt.rows.saturating_sub(1));
+        let screen_row = self.vt.scrollbar().offset + u64::from(row);
+        spot_at(&self.history.anchors, screen_row as u32, col)
+    }
+
+    /// Takes the selection the reader's screen state now has into the history's own terms, after a step of a mouse
+    /// selection that this screen state took itself.
+    ///
+    /// # Parameters
+    /// - `step`: the step that was taken.
+    /// - `col`, `row`: the cell under the pointer.
+    // TEST:history::tests[a_selection_is_clipped_to_the_rows_of_a_window]; checked in a real window
+    fn record_history_selection(&mut self, step: Select, col: u16, row: u16) {
+        if matches!(step, Select::Press) {
+            self.history.own_gesture = true;
+            self.history.press = self.history_spot(col, row);
+        }
+        let anchors = &self.history.anchors;
+        self.history.selection = self.vt.selection_positions().and_then(|p| {
+            Some(HistorySelection {
+                start: spot_at(anchors, p.start.row, p.start.col)?,
+                end: spot_at(anchors, p.end.row, p.end.col)?,
+            })
+        });
+    }
+
+    /// A step of a mouse selection on a reader that replaced the one the press was made on: the screen state has lost
+    /// the gesture, so the selection runs from where the button went down to the pointer, cell by cell.
+    ///
+    /// # Parameters
+    /// - `col`, `row`: the cell under the pointer.
+    // TEST:history::tests[a_selection_is_clipped_to_the_rows_of_a_window]; checked in a real window
+    fn drag_on_replaced_reader(&mut self, col: u16, row: u16) {
+        let (Some(press), Some(end)) = (self.history.press, self.history_spot(col, row)) else {
+            return;
+        };
+        self.history.selection = (press != end).then_some(HistorySelection { start: press, end });
+        self.apply_history_selection();
+        if self.history.selection.is_none() {
+            self.vt.clear_selection();
         }
     }
 
@@ -1509,27 +1630,110 @@ impl TerminalView {
     ///
     /// # Returns
     /// `false` when nothing is selected (the clipboard is then left alone).
+    // TEST:history::tests[a_selection_inside_a_window_needs_no_backend]; checked in a real window (docs/design.md, "Step 2, a selection beyond the window")
     pub fn copy(&mut self, cx: &mut Context<Self>) -> bool {
+        // A selection that reaches rows the screen state does not hold (the reader has one window of the stored history)
+        // is read by the backend, which has all of it.
+        if let Some((source, selection)) = self.far_copy() {
+            self.copy_far(source, selection, cx);
+            return true;
+        }
         let Some(text) = self.vt.selection_text() else {
             return false;
         };
+        Self::put_on_clipboard(text, cx);
+        true
+    }
+
+    /// Writes copied text to the clipboard (and the primary selection on Linux) and tells the app.
+    fn put_on_clipboard(text: String, cx: &mut Context<Self>) {
         #[cfg(target_os = "linux")]
         cx.write_to_primary(ClipboardItem::new_string(text.clone()));
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         cx.emit(Copied);
-        true
+    }
+
+    /// Whether the selection on show goes beyond what the screen state holds, so that the backend has to read the text.
+    ///
+    /// # Returns
+    /// The source and the selection (`None`: the whole stored history, for a "select all"); `None` when the screen
+    /// state's own text is the selection's text.
+    // TEST:history::tests[a_selection_inside_a_window_needs_no_backend]
+    fn far_copy(&self) -> Option<(Arc<dyn HistorySource>, Option<HistorySelection>)> {
+        if !self.history.usable() {
+            return None;
+        }
+        let source = self.history.source.clone().filter(|s| s.can_copy())?;
+        if self.history.all_selected {
+            // The screen state still shows the selection (a stale flag is not trusted).
+            return self
+                .vt
+                .selection_positions()
+                .is_some()
+                .then_some((source, None));
+        }
+        self.history.shown?;
+        let selection = self.history.selection?;
+        (!selection.inside(&self.history.anchors)).then_some((source, Some(selection)))
+    }
+
+    /// Reads the text of a far selection from the backend and puts it on the clipboard.
+    ///
+    /// # Parameters
+    /// - `source`: where the rows come from.
+    /// - `selection`: the selection, or `None` for the whole stored history.
+    /// - `cx`: the view context.
+    // TEST:history::tests[a_selection_inside_a_window_needs_no_backend]; checked in a real window (docs/design.md, "Step 2, a selection beyond the window")
+    fn copy_far(
+        &mut self,
+        source: Arc<dyn HistorySource>,
+        selection: Option<HistorySelection>,
+        cx: &mut Context<Self>,
+    ) {
+        let (cols, rows) = (self.vt.cols, self.vt.rows);
+        self.copy_task = Some(cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { history::copy_text(source.as_ref(), cols, rows, selection) })
+                .await;
+            let _ = this.update(cx, |_, cx| match result {
+                Ok(text) => Self::put_on_clipboard(text, cx),
+                Err(Failure::TooBig) => cx.emit(CopyNote::TooBig),
+                Err(why) => {
+                    tracing::warn!("the far history could not be copied: {why:?}");
+                    cx.emit(CopyNote::Failed);
+                }
+            });
+        }));
     }
     /// Selects the whole screen and its history (also updating the primary selection on Linux).
     ///
     /// # Parameters
     /// - `cx`: the view context (asks for a redraw).
+    // TEST:history::tests[a_selection_inside_a_window_needs_no_backend]; checked in a real window (docs/design.md, "Step 2, a selection beyond the window")
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.history.forget_selection();
         self.vt.select_all();
+        // The screen state selects the rows it holds; what the copy takes is all that the backend stores (a copy asks
+        // for the oldest and the newest row then). An old backend that cannot copy leaves it with the rows held.
+        let far = self.far_copy_possible();
+        self.history.all_selected = far;
+        self.history.all_on_reader = far && self.history.shown.is_some();
         #[cfg(target_os = "linux")]
-        if let Some(text) = self.vt.selection_text() {
+        if !far && let Some(text) = self.vt.selection_text() {
             cx.write_to_primary(ClipboardItem::new_string(text));
         }
         cx.notify();
+    }
+
+    /// Whether the backend can read the text of a selection of this terminal's stored history.
+    fn far_copy_possible(&self) -> bool {
+        self.history.usable()
+            && self
+                .history
+                .source
+                .as_ref()
+                .is_some_and(|source| source.can_copy())
     }
     /// Removes the selection.
     ///
@@ -1537,6 +1741,9 @@ impl TerminalView {
     /// - `cx`: the view context (asks for a redraw).
     pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
         self.vt.clear_selection();
+        self.history.forget_selection();
+        // A reader that was kept for the selection's sake goes now.
+        self.history_scrolled(cx);
         cx.notify();
     }
     /// Starts or changes the search of this terminal's screen and history. The matches are drawn on the screen (the
@@ -2601,12 +2808,18 @@ impl TerminalView {
         self.buttons_down.retain(|b| *b != MouseButton::Left);
         if let Some(pos) = pos {
             self.select(Select::Release, pos, cx);
+            // A selection that goes beyond the window is copied by the backend (the primary selection then waits for
+            // a copy: its text is not here yet).
             #[cfg(target_os = "linux")]
-            if let Some(text) = self.vt.selection_text() {
+            if self.far_copy().is_none()
+                && let Some(text) = self.vt.selection_text()
+            {
                 cx.write_to_primary(ClipboardItem::new_string(text));
             }
         } else {
             self.vt.clear_selection();
+            self.history.forget_selection();
+            self.history_scrolled(cx);
             cx.notify();
         }
     }
@@ -2619,9 +2832,27 @@ impl TerminalView {
         let (cw, ch) = (f32::from(m.size.width), f32::from(m.size.height));
         let (col, row) = ((x / cw) as u16, (y / ch) as u16);
         let height = ch * self.vt.rows as f32;
-        self.vt.select(step, col, row, x, y, cw, height);
+        let in_reader = self.history.shown.is_some();
+        if matches!(step, Select::Press) {
+            // A new selection is not a "select all" any more.
+            self.history.all_selected = false;
+            self.history.all_on_reader = false;
+        }
+        if in_reader && !self.history.own_gesture && !matches!(step, Select::Press) {
+            // The reader replaced the one the press was made on: this screen state has no gesture to go on with.
+            self.drag_on_replaced_reader(col, row);
+        } else {
+            self.vt.select(step, col, row, x, y, cw, height);
+            if in_reader {
+                self.record_history_selection(step, col, row);
+            }
+        }
         if matches!(step, Select::Release) && self.copy_on_select {
             self.copy(cx);
+        }
+        // A click that selects nothing, at the bottom of the history, lets go of the reader.
+        if in_reader && matches!(step, Select::Release) {
+            self.history_scrolled(cx);
         }
         cx.notify();
     }
