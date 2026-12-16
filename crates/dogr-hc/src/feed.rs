@@ -6,7 +6,7 @@
 //! they find. They never touch the screens, only send; the channel closing is how a screen learns that the core is gone.
 // TEST:feed::tests (this file), live[the_watch_follows_terminals_and_documents] (crates/dogr-hc/tests/live.rs)
 use dogr_shell::herdr::{Connection, DocumentSnapshot, Watch, WatchConfig, WatchState};
-use dogr_shell::{Error, World};
+use dogr_shell::{ConnectionId, Error, World};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -74,7 +74,29 @@ impl Feed {
         connection: &Connection,
         epoch: u64,
     ) -> Result<(Feed, World, DocumentSnapshot), Error> {
-        let mut config = WatchConfig::new(crate::link::connection_id(), epoch);
+        Self::start_for(connection, crate::link::connection_id(), epoch)
+    }
+
+    /// Starts following a core under a connection id of the caller's choosing: the id is part of every machine key the
+    /// world carries, so each connection of the window (herdr-core, a dogr-backend record) needs its own.
+    ///
+    /// # Parameters
+    /// - `connection`: the connection; the watch keeps its own clone.
+    /// - `id`: the connection id the world's machines are made under (`local-core` for the window's herdr-core).
+    /// - `epoch`: as for [`Feed::start`].
+    ///
+    /// # Returns
+    /// As [`Feed::start`].
+    ///
+    /// # Errors
+    /// As [`Feed::start`].
+    // TEST:dgrn_live[the_feed_follows_a_dogr_backend_under_its_own_connection_id]
+    pub fn start_for(
+        connection: &Connection,
+        id: ConnectionId,
+        epoch: u64,
+    ) -> Result<(Feed, World, DocumentSnapshot), Error> {
+        let mut config = WatchConfig::new(id, epoch);
         config.unplaced_label = Some(FLOAT_LABEL.to_owned());
         config.documents = vec![DOCUMENT.to_owned(), SEEN_DOCUMENT.to_owned()];
         let watch = Arc::new(Watch::start(connection, config)?);

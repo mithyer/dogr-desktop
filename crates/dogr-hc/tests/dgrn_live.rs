@@ -9,10 +9,11 @@
 //! the four `XDG_*` folders, `HOME` and `ZDOTDIR` under `/tmp/dogr-dgrn-test-<pid>`, and an empty `DGRN_SOCKET`; the
 //! owner's `default` session is never touched, and the folder is removed when the test ends.
 // TEST:crates/dogr-hc/src/scratch.rs[new_dogr_backend], crates/dogr-hc/src/link.rs[connect_as]
+use dogr_hc::feed::Feed;
 use dogr_hc::link;
 use dogr_hc::scratch::IsolatedSession;
 use dogr_shell::herdr::{ConnectionState, OpenOptions};
-use dogr_shell::{BackendKind, CallOptions};
+use dogr_shell::{BackendKind, CallOptions, ConnectionId};
 use serde_json::json;
 use std::time::Duration;
 
@@ -72,4 +73,36 @@ fn the_scratch_session_is_its_own_world() {
         !root.exists(),
         "the scratch folder is removed with the session"
     );
+}
+
+/// The window follows a dogr-backend under a connection id of its own: every machine of the world carries it, so the
+/// keys of this core never meet those of herdr-core (`local-core`), and the first world holds this computer.
+#[test]
+#[ignore = "starts a dogr-backend of its own; run by hand with --ignored and DOGR_DGRN_BIN"]
+fn the_feed_follows_a_dogr_backend_under_its_own_connection_id() {
+    let session = IsolatedSession::new_dogr_backend();
+    let connection = link::connect_as(
+        &session.launch(),
+        OpenOptions::default(),
+        BackendKind::DogrBackend,
+    )
+    .expect("connect to the scratch dogr-backend");
+    let id = ConnectionId::new("dgrn-scratch");
+    let (feed, world, documents) =
+        Feed::start_for(&connection, id.clone(), 1).expect("start the feed");
+    assert!(
+        !world.machines.is_empty(),
+        "a backend has at least its own machine"
+    );
+    for machine in &world.machines {
+        assert_eq!(machine.id.connection, id, "every machine carries the id");
+    }
+    println!(
+        "machines: {}, document epoch {}",
+        world.machines.len(),
+        documents.epoch
+    );
+    drop(feed);
+    connection.close();
+    let _ = connection.wait_closed(Duration::from_secs(5));
 }
