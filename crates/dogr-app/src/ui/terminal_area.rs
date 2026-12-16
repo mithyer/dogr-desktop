@@ -1206,12 +1206,13 @@ impl DogrApp {
         let Some(terminal) = self.panes.get(address) else {
             return;
         };
-        // A program runs on another machine when its machine is reached through the core's own link.
+        // A program runs on another machine when its machine is reached through the core's own link. The host of a
+        // dogr-backend core is this computer too (the core is a session of the local `dgrn`), so its paths open here.
         let remote = self
             .model
             .world
             .terminal(address)
-            .is_some_and(|(machine, _)| !machine.is_this_computer());
+            .is_some_and(|(machine, _)| !machine.is_on_this_computer());
         // The folder of a program on another machine names a place over there: no use for it here.
         let folder = self
             .listed_pane(address)
@@ -1244,7 +1245,8 @@ impl DogrApp {
             .filter(|_| self.settings.read_pictures)
             .filter(|(_, pane)| read_pictures::AGENTS.contains(&pane.facts().agent))
             .and_then(|(machine, _)| -> Option<Arc<dyn PictureSource>> {
-                if machine.is_this_computer() {
+                // The host of a dogr-backend core keeps its files on this computer's disk as well.
+                if machine.is_on_this_computer() {
                     Some(Arc::new(LocalSource::new()))
                 } else {
                     let handle = self.exec_handle(&machine.id)?;

@@ -37,8 +37,9 @@ pub trait MachineView {
     ///
     /// This is wider than [`MachineView::is_this_computer`]: the host machine of a dogr-backend core lives on this
     /// computer too (the core is a session of the local `dgrn` program), but it is not "this computer" for the window's
-    /// own rules (it keeps a link state, a retry and a forget button). Use this one for words and pictures only, never to
-    /// decide what a machine may do.
+    /// own rules (it keeps a link state, a retry and a forget button). Use this one for words and pictures, and to tell
+    /// WHERE a terminal's files are (its folder and the files it names are on this computer's disk, so a Cmd-click opens
+    /// them and a picture is read from the disk); never to decide what a machine may do.
     // TEST:world_view::tests[a_dogr_backend_machine_connects_when_its_core_answers]
     fn is_on_this_computer(&self) -> bool;
 

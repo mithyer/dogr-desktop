@@ -647,7 +647,8 @@ impl DogrApp {
         };
         let where_ = self.machine_title(machine);
         // On Windows, show a command for Windows Terminal rather than running a package manager from Dogr.
-        let windows = cfg!(windows) && machine.is_this_computer();
+        // (The host of a dogr-backend core runs on this computer, so Windows applies to it as well.)
+        let windows = cfg!(windows) && machine.is_on_this_computer();
         let manual = windows.then_some(tool.windows_install).flatten();
         let body = if windows {
             "desktop.quick.install.windows"
