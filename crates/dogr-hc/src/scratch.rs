@@ -1,22 +1,55 @@
-//! An isolated herdr-core session for tests and test rigs: its own session name, its own `XDG_*` folders, `HOME`
-//! and `ZDOTDIR` under `/tmp`, so the owner's `default` session and Herdr.app are never touched and shells never
-//! read or write the real history (AGENTS.md "Safety when testing").
+//! An isolated core session for tests and test rigs: its own session name, its own `XDG_*` folders, `HOME` and
+//! `ZDOTDIR` under `/tmp`, so the owner's `default` session and Herdr.app are never touched and shells never read or
+//! write the real history (AGENTS.md "Safety when testing"). The core is herdr-core ([`IsolatedSession::new`]) or a
+//! dogr-backend ([`IsolatedSession::new_dogr_backend`]); each has its own folder prefix, so one process can hold both.
 //!
 //! The folder is under `/tmp` and not the system temp folder because a Unix socket path must stay short
 //! (104 bytes on macOS).
 
 use crate::Launch;
+use dogr_shell::BackendKind;
+use dogr_shell::herdr::endpoint::EndpointNames;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-/// The start of every folder this module deletes; nothing outside it is ever removed.
+/// The start of every folder of a herdr-core session this module deletes; nothing outside it is ever removed.
 const ROOT_PREFIX: &str = "/tmp/dogr-hc-test-";
 
-/// A scratch session of its own: the folders and the environment that point `hc` at them.
-/// Dropping it stops that session's core and deletes the folder, also when a test fails.
-// TEST:live[a_typed_command_shows_its_output_on_the_screen] (crates/dogr-hc/tests/live.rs)
+/// The start of every folder of a dogr-backend session this module deletes.
+const DGRN_ROOT_PREFIX: &str = "/tmp/dogr-dgrn-test-";
+
+/// The variable that names the dogr-backend program a scratch session runs. There is no default on purpose: a
+/// `dgrn` found on `PATH` could be the owner's own installation, and a test must never reach it.
+pub const DGRN_PROGRAM_VARIABLE: &str = "DOGR_DGRN_BIN";
+
+/// The folder prefix of the scratch sessions of a backend kind.
+///
+/// # Parameters
+/// - `kind`: the core the session runs; only the herdr family has scratch sessions.
+fn root_prefix(kind: BackendKind) -> &'static str {
+    match kind {
+        BackendKind::DogrBackend => DGRN_ROOT_PREFIX,
+        _ => ROOT_PREFIX,
+    }
+}
+
+/// The dogr-backend program of the scratch sessions.
+///
+/// # Returns
+/// The absolute path in [`DGRN_PROGRAM_VARIABLE`] when it names a file, else `None`.
+fn dgrn_program() -> Option<PathBuf> {
+    let path = PathBuf::from(std::env::var_os(DGRN_PROGRAM_VARIABLE)?);
+    (path.is_absolute() && path.is_file()).then_some(path)
+}
+
+/// A scratch session of its own: the folders and the environment that point the core's program (`hc`, or `dgrn`) at
+/// them. Dropping it stops that session's core and deletes the folder, also when a test fails.
+// TEST:live[a_typed_command_shows_its_output_on_the_screen] (crates/dogr-hc/tests/live.rs),
+// TEST:scratch::tests, dgrn_live[the_scratch_session_is_its_own_world]
 pub struct IsolatedSession {
+    /// The core this session runs: herdr-core or dogr-backend.
+    pub kind: BackendKind,
     /// The scratch folder, `/tmp/dogr-hc-test-<pid>`.
     pub root: PathBuf,
     /// The session name, `test-<pid>`.
@@ -31,16 +64,35 @@ impl IsolatedSession {
     /// # Returns
     /// The scratch session.
     pub fn new() -> IsolatedSession {
-        sweep_stale();
-        Self::for_pid(std::process::id())
+        sweep_stale(BackendKind::Herdr);
+        Self::for_pid(BackendKind::Herdr, std::process::id())
+    }
+
+    /// Like [`IsolatedSession::new`], for a dogr-backend: the program is the one [`DGRN_PROGRAM_VARIABLE`] names, the
+    /// session is `DGRN_SESSION`, and the folder is `/tmp/dogr-dgrn-test-<pid>`.
+    ///
+    /// # Returns
+    /// The scratch session. The core is not started yet.
+    ///
+    /// # Panics
+    /// When [`DGRN_PROGRAM_VARIABLE`] is not set to the absolute path of a file: a scratch session must never fall back
+    /// to a `dgrn` of the owner's.
+    pub fn new_dogr_backend() -> IsolatedSession {
+        assert!(
+            dgrn_program().is_some(),
+            "set {DGRN_PROGRAM_VARIABLE} to the absolute path of the dogr-backend program to run (there is no default)"
+        );
+        sweep_stale(BackendKind::DogrBackend);
+        Self::for_pid(BackendKind::DogrBackend, std::process::id())
     }
 
     /// The session of process `pid`: creates its folders and environment (the same ones a stale sweep stops).
     ///
     /// # Parameters
+    /// - `kind`: the core the session runs.
     /// - `pid`: the process id the names are made from.
-    fn for_pid(pid: u32) -> IsolatedSession {
-        let root = PathBuf::from(format!("{ROOT_PREFIX}{pid}"));
+    fn for_pid(kind: BackendKind, pid: u32) -> IsolatedSession {
+        let root = PathBuf::from(format!("{}{pid}", root_prefix(kind)));
         let session = format!("test-{pid}");
         for dir in ["home", "zdot", "state", "config", "data", "cache"] {
             std::fs::create_dir_all(root.join(dir)).expect("create the scratch folders");
@@ -48,8 +100,10 @@ impl IsolatedSession {
         std::fs::write(root.join("zdot/.zshrc"), "PROMPT='%% '\nSAVEHIST=0\n")
             .expect("write the scratch .zshrc");
         let path = |d: &str| OsString::from(root.join(d));
-        let env = vec![
-            ("HC_SESSION".into(), OsString::from(&session)),
+        // The session variable of the core family (`HC_SESSION` or `DGRN_SESSION`), never a literal of one of them.
+        let names = EndpointNames::of(kind).unwrap_or(&EndpointNames::HERDR_CORE);
+        let mut env: Vec<(OsString, OsString)> = vec![
+            (names.session_variable.into(), OsString::from(&session)),
             ("XDG_STATE_HOME".into(), path("state")),
             ("XDG_CONFIG_HOME".into(), path("config")),
             ("XDG_DATA_HOME".into(), path("data")),
@@ -57,18 +111,42 @@ impl IsolatedSession {
             ("HOME".into(), path("home")),
             ("ZDOTDIR".into(), path("zdot")),
         ];
-        IsolatedSession { root, session, env }
+        if kind == BackendKind::DogrBackend {
+            // The socket variable wins over every other rule of the core (an empty value counts as unset), so a
+            // `DGRN_SOCKET` of the person's shell must not send a scratch session to the person's own backend.
+            env.push((names.socket_variable.into(), OsString::new()));
+        }
+        IsolatedSession {
+            kind,
+            root,
+            session,
+            env,
+        }
     }
 
-    /// Runs `hc <args>` in the scratch environment.
-    ///
-    /// # Parameters
-    /// - `args`: the arguments after `hc`.
+    /// The program of this session's core.
     ///
     /// # Returns
-    /// Whether `hc` ran and exited successfully.
+    /// `hc` as the window finds it, or the dogr-backend program of [`DGRN_PROGRAM_VARIABLE`] (a path that cannot run
+    /// when it has gone, so a call fails and nothing else is started).
+    fn program(&self) -> PathBuf {
+        match self.kind {
+            BackendKind::DogrBackend => {
+                dgrn_program().unwrap_or_else(|| PathBuf::from("/nonexistent/dogr-backend"))
+            }
+            _ => crate::core_bin::program(),
+        }
+    }
+
+    /// Runs `hc <args>` (or `dgrn <args>` for a dogr-backend session) in the scratch environment.
+    ///
+    /// # Parameters
+    /// - `args`: the arguments after the program.
+    ///
+    /// # Returns
+    /// Whether the program ran and exited successfully.
     pub fn hc(&self, args: &[&str]) -> bool {
-        Command::new(crate::core_bin::program())
+        Command::new(self.program())
             .args(args)
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::null())
@@ -78,10 +156,10 @@ impl IsolatedSession {
             .is_ok_and(|s| s.success())
     }
 
-    /// How a client launches `hc connect` for this session.
+    /// How a client launches `hc connect` (or `dgrn connect`) for this session.
     pub fn launch(&self) -> Launch {
         Launch {
-            program: crate::core_bin::program(),
+            program: self.program(),
             env: self.env.clone(),
         }
     }
@@ -98,23 +176,36 @@ impl Drop for IsolatedSession {
         // Stop only the scratch session; a path outside the prefix is never removed.
         self.hc(&["server", "stop"]);
         // A string prefix on purpose: `Path::starts_with` compares whole path components, so it would never match here.
-        if self.root.to_string_lossy().starts_with(ROOT_PREFIX) {
+        if self
+            .root
+            .to_string_lossy()
+            .starts_with(root_prefix(self.kind))
+        {
             let _ = std::fs::remove_dir_all(&self.root);
         }
     }
 }
 
 /// Stops and removes the scratch sessions of processes that no longer exist (a killed test or example cannot clean
-/// up after itself). Only folders named `/tmp/dogr-hc-test-<pid>` whose pid is gone are touched.
+/// up after itself). Only folders named `<prefix of the kind><pid>` whose pid is gone are touched.
+///
+/// # Parameters
+/// - `kind`: the core whose stale sessions are swept. A dogr-backend sweep does nothing while the program is unknown
+///   (the folder would be deleted under a core that still runs).
 #[cfg(unix)]
-fn sweep_stale() {
+fn sweep_stale(kind: BackendKind) {
+    if kind == BackendKind::DogrBackend && dgrn_program().is_none() {
+        return;
+    }
     let Ok(entries) = std::fs::read_dir("/tmp") else {
         return;
     };
+    // The folder name without the leading `/tmp/`.
+    let prefix = root_prefix(kind).trim_start_matches("/tmp/");
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let Some(pid) = name
-            .strip_prefix("dogr-hc-test-")
+            .strip_prefix(prefix)
             .and_then(|p| p.parse::<u32>().ok())
         else {
             continue;
@@ -128,7 +219,7 @@ fn sweep_stale() {
         if alive {
             continue;
         }
-        let stale = IsolatedSession::for_pid(pid);
+        let stale = IsolatedSession::for_pid(kind, pid);
         // Dropping stops that session's core and removes its folder.
         drop(stale);
     }
@@ -136,4 +227,40 @@ fn sweep_stale() {
 
 /// Nothing to sweep where the scratch sessions are not supported yet.
 #[cfg(not(unix))]
-fn sweep_stale() {}
+fn sweep_stale(_kind: BackendKind) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A herdr-core session keeps its variable, its folder and its program as before.
+    #[test]
+    fn a_herdr_core_session_is_unchanged() {
+        let session = IsolatedSession::for_pid(BackendKind::Herdr, 4_000_001);
+        assert_eq!(session.session, "test-4000001");
+        assert!(session.root.starts_with("/tmp/dogr-hc-test-4000001"));
+        assert_eq!(session.env[0].0, OsString::from("HC_SESSION"));
+        assert!(!session.env.iter().any(|(k, _)| k == "DGRN_SOCKET"));
+        let _ = std::fs::remove_dir_all(&session.root);
+        std::mem::forget(session);
+    }
+
+    /// A dogr-backend session has its own folder and variable, and an empty `DGRN_SOCKET` so that an inherited one
+    /// cannot lead it to a real backend.
+    #[test]
+    fn a_dogr_backend_session_has_its_own_names_and_no_inherited_socket() {
+        let session = IsolatedSession::for_pid(BackendKind::DogrBackend, 4_000_002);
+        assert!(session.root.starts_with("/tmp/dogr-dgrn-test-4000002"));
+        assert_eq!(session.env[0].0, OsString::from("DGRN_SESSION"));
+        assert_eq!(session.env[0].1, OsString::from("test-4000002"));
+        let socket = session
+            .env
+            .iter()
+            .find(|(k, _)| k == "DGRN_SOCKET")
+            .expect("DGRN_SOCKET is set");
+        assert!(socket.1.is_empty(), "an empty value counts as unset");
+        let _ = std::fs::remove_dir_all(&session.root);
+        // The drop would run `server stop` of a program that is not there; nothing is left to stop.
+        std::mem::forget(session);
+    }
+}

@@ -9,7 +9,7 @@
 // TEST:link::tests (this file), live_link (crates/dogr-hc/tests/link_live.rs)
 use dogr_shell::herdr::{Connection, OpenOptions};
 use dogr_shell::transport::{ChildTransport, CommandSpec, Spawner};
-use dogr_shell::{ActionRequired, ConnectionId, Error, ErrorKind};
+use dogr_shell::{ActionRequired, BackendKind, ConnectionId, Error, ErrorKind};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -94,6 +94,9 @@ impl Spawner for AppSpawner {
 /// The text a failed start of `hc connect` gives when `hc` cannot be run at all (not installed, or not on `PATH`).
 const NOT_INSTALLED: &str = "cannot run `hc connect`: is herdr-core installed?";
 
+/// The same for a dogr-backend (`dgrn connect`).
+const DGRN_NOT_INSTALLED: &str = "cannot run `dgrn connect`: is dogr-backend installed?";
+
 /// Opens a connection to a core: starts `hc connect`, switches it to framed mode and reads its hello.
 ///
 /// # Parameters
@@ -118,17 +121,44 @@ pub fn connect(launch: &Launch) -> Result<Connection, Error> {
 /// - `launch`: how to start `hc connect`.
 /// - `options`: the limits and the cancel token of the attempt.
 pub fn connect_with(launch: &Launch, options: OpenOptions) -> Result<Connection, Error> {
+    connect_as(launch, options, BackendKind::Herdr)
+}
+
+/// [`connect_with`] for any core of the herdr family: `kind` is the core the launch starts, and the connection
+/// carries it in [`Connection::info`] (the hello does not say it, so the caller must).
+///
+/// # Parameters
+/// - `launch`: how to start `<program> connect` (the program is `hc`, or `dgrn` for a dogr-backend).
+/// - `options`: the limits and the cancel token of the attempt.
+/// - `kind`: the core the launch leads to; it must speak the herdr protocol.
+///
+/// # Returns
+/// The ready connection, or the library's typed error. A program that cannot be run keeps the kind `Transport` and
+/// the action `BackendMissing`, and says which core is missing.
+///
+/// # Errors
+/// As [`connect`]; `Unsupported` when `kind` does not speak the herdr protocol.
+// TEST:link::tests[a_program_that_cannot_run_says_which_core_is_missing], dgrn_live[the_window_connects_to_a_dogr_backend]
+pub fn connect_as(
+    launch: &Launch,
+    options: OpenOptions,
+    kind: BackendKind,
+) -> Result<Connection, Error> {
     let transport = ChildTransport::new(
         launch.command_spec(),
         Arc::new(AppSpawner),
         options.limits.diagnostic_bytes,
     );
-    Connection::open(Box::new(transport), options).map_err(|mut error| {
-        // The library says "the backend is missing"; here the backend is `hc`, and the person is told how to fix it.
+    Connection::open_as(Box::new(transport), options, kind).map_err(|mut error| {
+        // The library says "the backend is missing"; the person is told which core to install.
         if error.kind == ErrorKind::Transport
             && error.action == Some(ActionRequired::BackendMissing)
         {
-            error.message = NOT_INSTALLED.to_owned();
+            error.message = match kind {
+                BackendKind::DogrBackend => DGRN_NOT_INSTALLED,
+                _ => NOT_INSTALLED,
+            }
+            .to_owned();
         }
         error
     })
@@ -174,5 +204,24 @@ mod tests {
             !error.message.contains("nonexistent"),
             "no path in the message"
         );
+    }
+
+    /// A dogr-backend that cannot be run says so in its own words (it is not herdr-core that is missing), and a core
+    /// that does not speak the herdr protocol is refused before anything starts.
+    #[test]
+    fn a_program_that_cannot_run_says_which_core_is_missing() {
+        let launch = Launch {
+            program: PathBuf::from("/nonexistent/dogr-test/dgrn"),
+            env: Vec::new(),
+        };
+        let error = connect_as(&launch, OpenOptions::default(), BackendKind::DogrBackend)
+            .err()
+            .expect("no program, no connection");
+        assert_eq!(error.action, Some(ActionRequired::BackendMissing));
+        assert_eq!(error.message, DGRN_NOT_INSTALLED);
+        let refused = connect_as(&launch, OpenOptions::default(), BackendKind::Rex)
+            .err()
+            .expect("Rex has no `connect`");
+        assert_eq!(refused.kind, ErrorKind::Unsupported);
     }
 }
