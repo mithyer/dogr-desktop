@@ -153,6 +153,19 @@ impl Feed {
     pub fn world(&self) -> World {
         self.watch.world()
     }
+
+    /// Why the watch is over, for a screen whose [`Feed::updates`] channel has closed and that wants to tell the person.
+    ///
+    /// # Returns
+    /// The library's error when the core is gone, the stream broke or the connection was closed; `None` while the watch
+    /// still follows its core.
+    // TEST:dgrn_live[the_feed_follows_a_dogr_backend_under_its_own_connection_id]
+    pub fn ended(&self) -> Option<Error> {
+        match self.watch.status().state {
+            WatchState::Ended(error) => Some(error),
+            WatchState::Live => None,
+        }
+    }
 }
 
 impl Drop for Feed {

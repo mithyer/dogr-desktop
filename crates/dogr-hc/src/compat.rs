@@ -83,6 +83,36 @@ pub fn check(info: &BackendInfo) -> Result<(), Mismatch> {
     }
 }
 
+/// Whether a core that is not herdr-core (a dogr-backend) can serve this app: only what the connection reports about its
+/// protocol and its abilities counts. Its version line is its own (`dgrn X.Y.Z`, not a herdr-core number), so it is not
+/// compared with [`core_min`]; a core that is older than what the library was tested with is only reminded of on the
+/// settings page (`version_note`), never refused. A report with no generation is accepted for the same reason: that
+/// number belongs to herdr-core's protocol history.
+///
+/// # Parameters
+/// - `info`: what the connection says about the core (`Connection::info()`).
+///
+/// # Returns
+/// `Ok` when the core speaks no newer generation than [`GENERATION`] and has every ability of [`NEEDS`]; else
+/// [`Mismatch::Newer`] or [`Mismatch::Missing`] (never [`Mismatch::TooOld`]).
+// TEST:compat::tests[a_core_of_another_kind_is_checked_by_generation_and_abilities_only]
+pub fn check_abilities(info: &BackendInfo) -> Result<(), Mismatch> {
+    let generation = info.generation.map_or(0, u64::from);
+    if generation > GENERATION {
+        return Err(Mismatch::Newer { generation });
+    }
+    let missing: Vec<String> = NEEDS
+        .iter()
+        .filter(|capability| !info.supports(**capability))
+        .map(|capability| format!("{capability:?}"))
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(Mismatch::Missing(missing))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,6 +138,34 @@ mod tests {
     /// The report of a core that fits.
     fn fitting() -> BackendInfo {
         report(Some(GENERATION as u32), core_min(), NEEDS)
+    }
+
+    /// A dogr-backend's own version line is never compared with herdr-core's oldest version; only its generation and its
+    /// abilities decide.
+    #[test]
+    fn a_core_of_another_kind_is_checked_by_generation_and_abilities_only() {
+        let mut dgrn = report(Some(GENERATION as u32), "0.0.5", NEEDS);
+        dgrn.kind = BackendKind::DogrBackend;
+        assert_eq!(check_abilities(&dgrn), Ok(()));
+        // A number below herdr-core's oldest version is too old for herdr-core's rule, which is why the other rule exists.
+        assert!(matches!(check(&dgrn), Err(Mismatch::TooOld { .. })));
+        // No generation and no readable version are accepted.
+        dgrn.generation = None;
+        dgrn.version = "unknown".into();
+        assert_eq!(check_abilities(&dgrn), Ok(()));
+        // A newer generation and a missing ability are refused.
+        dgrn.generation = Some(GENERATION as u32 + 1);
+        assert_eq!(
+            check_abilities(&dgrn),
+            Err(Mismatch::Newer {
+                generation: GENERATION + 1
+            })
+        );
+        let lacking = report(Some(GENERATION as u32), "0.1.23", &NEEDS[..2]);
+        assert!(matches!(
+            check_abilities(&lacking),
+            Err(Mismatch::Missing(_))
+        ));
     }
 
     #[test]
