@@ -2090,6 +2090,50 @@ tail -n 20 "$(git rev-parse --git-dir)/clean-target.log"   # what the hook clean
 - `ssh` does not look at `$HOME`, and a scratch session cannot stop it from reading the owner's real `~/.ssh`: testing the addition of an SSH machine needs a scratch `sshd` (a spare port, its own host key, `SetEnv` pointing at a scratch `PATH` / `HOME` / `XDG_*`, a scratch session name), a backup of `known_hosts` and `known_hosts.old` first and a restore after the test, and `hc server stop` with the same scratch variables to stop the other side's session.
 - A real coding agent is not started without the owner's consent.
 
+## dogr-backend as a backend (2026-12-16)
+
+`dogr-backend/` (command `dgrn`, a fork of herdr-core that keeps every terminal's printed text on disk) is the planned third
+backend. The library side is built; the desktop does not offer it yet.
+
+| Item | State |
+|---|---|
+| In `dogr-shell` (built, D58 of its `docs/design.md`) | `BackendKind::DogrBackend` on the herdr adapter (own folder `dogr-backend`, variables `DGRN_SOCKET` and `DGRN_SESSION`, tested build `0.1.23-d1`); the `TerminalHistory` service (`history_metrics`, `history_fetch`, `history_copy`, `history_search`) with the capabilities `PagedHistory` and `HistorySearch` read from the hello reply; the commands and the tool (`dgrs shell history-info`, `history`, `history-copy`, `history-search`, source `--dogr-backend`). Commits `99b3ad6` to `f58ed33` of `dogr-shell`. |
+| In this repository | Only the gitlink moved. Nothing here calls the new service yet: the machine list, `link.rs` (`hc connect`, `HC_SESSION`) and the terminal view are unchanged. Checked offline on 2026-12-16 with the new `dogr-shell`: `cargo check`, `cargo clippy --workspace --all-targets` clean, `cargo test --workspace` all green (605 and 223 in the two biggest test binaries). |
+| Checked live | `dogr-shell`'s own commands against a scratch dogr-backend on `mb17` (see its D58 and Q20). The desktop app itself was not run against a dogr-backend. |
+
+### How the desktop should use the history (design, not built)
+
+The point of the backend is that the viewer need not keep the scrollback. Today each terminal keeps up to 10,000 lines or 10 MB
+in libghostty (about 10 MB for a full one, 1.8 MB when packed, section "Scrollback compression while a screen rests"). With
+`PagedHistory` the rest can be asked for when the person scrolls up.
+
+| Part | Plan | Why |
+|---|---|---|
+| The live screen | Unchanged: an attachment and a `Vt`. | The live stream is the only thing that must be instant. |
+| Scrolling up | A "history" mode of the view: it holds **pages** (at most `HISTORY_PAGE_MAX_ROWS` = 512 rows, in practice two or three screens) read with `history_fetch` at the view's own width, and draws them. Moving by `Before` and `After` anchors, jumping by `VisualRow` (the scroll bar counts rows from `total_visual_rows`). | A place named by `seq` and `sub_wrap` does not move while text arrives, unlike a row number. |
+| What may be kept | Only a page for which `HistoryPage::is_stable()` is true, counted against a budget of bytes with `approx_bytes()`, oldest-touched first out. A page that reaches into the live screen is read again. Suggested limits, to be measured and then fixed by the owner: about 8 MB a terminal and 64 MB in all. | A row count does not say what a page costs: a page of long, many-coloured rows costs many times a plain one. |
+| Search and copy | `history_search` (a window of lines, the cursor goes on, `limit 0` only counts) and `history_copy` (two cells), not a scan of memory. | The backend reads its disk; the viewer holds nothing for it. |
+| Keeping the counts fresh | Ask `history_metrics` again when the width changes (the state `Building` is asked again after 250 ms), and while the history mode is open about every 500 ms for a terminal of another machine, because the local core does not forward history events for it. The events themselves (`history: true` on the subscription) are for terminals of this computer. | The backend says so in its documents (verified live only for a terminal of the core itself). |
+| What would save the most | Attaching without a scrollback of its own (see the proposals below): then the live `Vt` holds the screen only and the 10 MB a terminal is gone. | The scrollback of the `Vt` would duplicate what the backend keeps on disk. |
+
+### What to ask of dogr-backend (proposals; nothing here waits for them)
+
+| Proposal | Reason |
+|---|---|
+| A `max_bytes` limit on `terminal.history.fetch`. | The library can estimate a page's cost only after it has paid it. |
+| A text-only fetch (no styles, no links). | A search preview and a copy need text; the styles are most of the cost of a coloured page. |
+| A hint at `terminal.attach` that the viewer keeps no scrollback. | Lets the backend send the screen only, and lets the desktop drop its 10 MB. |
+| History events for the terminals of other machines. | Today the viewer has to poll `metrics` for them. |
+| The version `0.1.23-d1` in its `Cargo.toml` before the first release. | A build from source reports `0.1.23`, which `dogr-shell` counts as older than the tested `0.1.23-d1`; its release workflow wants the tag to equal the Cargo version. |
+
+### Open decisions for the owner
+
+| Question | Options |
+|---|---|
+| Does the add-machine panel offer dogr-backend next to herdr-core now? | Yes: the whole window already runs on the library's types, so it is mostly the endpoint names, the install check and the version note. No: wait until the history view exists, so that a person has a reason to choose it. |
+| The memory budget of the history pages. | The numbers above (8 MB and 64 MB) are a guess until a page of a real agent session has been measured with `approx_bytes()`. |
+| Should the live `Vt` keep a small scrollback on a dogr-backend terminal? | A small one makes a short scroll instant without a call; none saves the most memory but needs the attach hint. |
+
 ## Next steps
 
 | Step | Content | State |
