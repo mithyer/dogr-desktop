@@ -2131,6 +2131,39 @@ in libghostty (about 10 MB for a full one, 1.8 MB when packed, section "Scrollba
 | Keeping the counts fresh | Ask `history_metrics` again when the width changes (the state `Building` is asked again after 250 ms), and while the history mode is open about every 500 ms for a terminal of another machine, because the local core does not forward history events for it. The events themselves (`history: true` on the subscription) are for terminals of this computer. | The backend says so in its documents (verified live only for a terminal of the core itself). |
 | What would save the most | A live `Vt` with a small scrollback of its own on a dogr-backend terminal (attach with `history: 0`, which is the default of `terminal.attach`, and lower the two limits `SCROLLBACK_MAX_LINES` and `SCROLLBACK_MAX_BYTES` in `crates/dogr-term/src/vt.rs`, which are constants today): then the 10 MB a terminal is gone. Not built; measured on 2026-12-16 at about 3 MB saved for an idle terminal and 5 to 14 MB for a busy one (row "Step 3, what the live scrollback costs"), so it waits. | The scrollback of the `Vt` would duplicate what the backend keeps on disk. |
 
+### What works for a dogr-backend core (audit, 2026-12-16)
+
+The question: does everything the window does for a herdr-core machine also work for a machine of a dogr-backend core? Every area
+of the window that talks to a core does it through one library handle per connection (`backend::Registry`, found by the id
+every machine and pane carries), so a call that works against the backend through that handle works in the window; drawing is the
+only part that needs a window. The live part is the ignored test `crates/dogr-hc/tests/dgrn_parity.rs` (three tests: the world and
+the documents, what the window runs on a machine, a file put beside a terminal). It starts a scratch dogr-backend (own session, own
+`XDG_*`, `HOME` and `ZDOTDIR` under `/tmp/dogr-dgrn-test-<pid>`, nothing of the owner's is reached) and is run on `mb17` like the
+other live checks (cross-built here for `x86_64-apple-darwin`, copied to `/tmp/dogr-verify/`, run with a scratch `HOME`, `PATH`
+without Homebrew and `DOGR_DGRN_BIN` naming the local dogr-backend build):
+`DOGR_DGRN_BIN=<build>/debug/dogr-backend cargo test -p dogr-hc --test dgrn_parity -- --ignored --nocapture --test-threads=1`.
+
+| Area | dogr-backend core | How it was checked |
+|---|---|---|
+| Connection and the ability check (`compat::check_abilities`) | Works. | `dgrn_parity` (world test), `dgrn_live.rs` of both crates |
+| The world: machines, spaces and tabs from the labels `herdr.space` and `herdr.tab`, a floating terminal from `dogr.float` (in the world, in no list), a killed terminal leaves its space | Works. | `dgrn_parity` (world test) |
+| What the cards and agent dots read off a pane (`PaneFacts`: foreground process, folder, grid size) | Works for a plain program. **Not checked:** a program that names itself an agent and reports a state (needs a real agent or its report call; the library's `program` and `activity` fields come through the same watch, but nothing here has fed them). | `dgrn_parity` (world test) |
+| Names, order and folders of the spaces from herdr-app's own document | Works. | `dgrn_parity` (world test) |
+| Dogr's own layout document `dogr-workspaces` and the document of what a window showed, `dogr-seen`, written with a version and followed in the feed; a write over an old version is refused as `Conflict`, which is the answer the outbox and the seen records read again on | Works. The window writes through the handle of the machine's own core (`layout_sync_area.rs`, `seen_area.rs`, `all_documents` joins the documents of every core), so a core's documents never go to herdr-core. **Not driven:** two windows on one dogr-backend core sharing seen marks (read from code only). | `dgrn_parity` (world test); code read |
+| Typing, output, resize, new terminal, new space, remove workspace, rename, the details pop-up, the dividers | Works. | The window checks on `mb17` of 2026-12-16 (rows above) |
+| Split, swap, move and float of terminals | Dogr's own layout (the document above and the label); no call to the backend beyond the rows above. **Not driven** in a window for a dogr-backend core. | Code read |
+| Git lines of a card, the list of work trees and branches, adding a work tree (also when the answer was lost, and a missing parent folder), the folder check, the home folder, the check for installed agents, reading one file (the size limit and a missing file refused) | Works (`machine.exec`, `exec::can_exec`). A machine nobody knows answers `NotFound`. | `dgrn_parity` (exec test) |
+| Cmd-click on a path and the small pictures beside an agent's `read` line | **Changed 2026-12-16:** the host of a dogr-backend core counts as this computer for where files are (`MachineView::is_on_this_computer` in `set_link_context`, `set_read_context` and the Windows install note of `float_area.rs`). Before, a terminal of such a core was treated as another machine: only addresses opened and pictures were read through `machine.exec`. Built and clippy-clean; **not driven in a window** (a Cmd-click needs the real pointer). | Code read; `world_view::tests` for the rule |
+| Pasting a file or a picture (`terminal.put`): the name is cleaned and the extension kept, the same name never replaces a file, a missing terminal is an error | Works. | `dgrn_parity` (put test) |
+| Adding a machine over ssh through the chosen core | Works; the chosen core runs `machine.add` and the terminal command uses its own program name. **Wording:** the sentences "hc is missing or too old on that machine" and "Install hc there if it is missing" (`desktop.add.needsPerson`, `desktop.add.install`) say `hc` also for a dogr-backend core, where the program is `dgrn`. Not changed (twelve languages). | Window check of 2026-12-16 (rows above) |
+| "Update now" of the settings' herdr-core section | herdr-core only (`hc update`). A dogr-backend has the reminder that it is older than the tested version (`version_note`) and no update button, because it has no release yet. | Code read |
+| History view, find in the history, copy beyond the window | Works (rows above). | Rows above |
+| Local notifications and the dots of agents that finished unseen | Built from the world's pane facts and the seen marks, so they follow the rows "agent state" and "seen marks" above. **Not checked** with a real agent state. | Code read |
+
+**Result of the live run (2026-12-16, `mb17`, macOS 15, Intel):** the three tests pass (`test result: ok. 3 passed`, 9 s). The
+processes of the owner and the folders under `/tmp` were compared before and after: nothing of the run is left. **Not done:** a
+real agent on a dogr-backend core, two windows on one core, and the Cmd-click change in a window; they are listed for the owner.
+
 ### What was asked of dogr-backend (proposals and their outcome, 2026-12-16; nothing here waits for them)
 
 | Proposal | Reason | Outcome |
@@ -2169,7 +2202,7 @@ in libghostty (about 10 MB for a full one, 1.8 MB when packed, section "Scrollba
 | 3 | Small verification: QuickJS runs `core-js` (needed by the chat view; it can run in parallel with version 1 or later) | Not started, waiting for the owner to pick the time |
 | 4 | Web embedding verification (`gpui-webview` loads `chat.html`) | Not done for now, at the owner's request |
 | MAS | Mac App Store feasibility assessment and release plan (`docs/mac-app-store.md`) | Superseded for now (2026-12-02): owner chose direct distribution via `dogr.dev` instead |
-| M9 | dogr-backend as the window's core, then its paged history (`docs/handoff-dogr-backend.md`) | Step 1 built and checked live on `mb17` (2026-12-16, then looked at in the real window); step 2 (the history view) has a first version, checked live on `mb17` the same day (limits in the rows of "dogr-backend as a backend"); find and copy through the backend are built and checked live on `mb17` (same day); step 3 (a smaller live scrollback) was measured and is not built (the saving is about 3 MB for an idle terminal, owner's decision of 2026-12-16 not to do it); a cache of pages is not built (nothing shows the reads to be slow) |
+| M9 | dogr-backend as the window's core, then its paged history (`docs/handoff-dogr-backend.md`) | Step 1 built and checked live on `mb17` (2026-12-16, then looked at in the real window); step 2 (the history view) has a first version, checked live on `mb17` the same day (limits in the rows of "dogr-backend as a backend"); find and copy through the backend are built and checked live on `mb17` (same day); step 3 (a smaller live scrollback) was measured and is not built (the saving is about 3 MB for an idle terminal, owner's decision of 2026-12-16 not to do it); a cache of pages is not built (nothing shows the reads to be slow); the audit of what works for a dogr-backend core is done (section "What works for a dogr-backend core", live test `crates/dogr-hc/tests/dgrn_parity.rs`, 2026-12-16) |
 | Release | Direct distribution via `dogr.dev` (`docs/direct-release.md`): separate signed and notarized Apple Silicon and Intel packages, full auto-update and a homepage download | An ad-hoc Apple Silicon preview is public; signed builds have been tested privately. Separate Intel package verification, real Intel execution, auto-update and website work remain open (2026-12-03) |
 
 ## Self-contained desktop build inputs (owner's decision, 2026-12-03)
