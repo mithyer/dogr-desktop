@@ -121,8 +121,9 @@ directly. Keep personal or unreviewed fixtures out of the public repository (see
       a clone should not build into its own folder. `python3 tools/install-external-target.py` (run once per clone;
       `--status` shows, `--remove` undoes) reads the build root of `.dogr-local.json` and writes the ignored
       `.cargo/local.toml` (included by the tracked `.cargo/config.toml`): the clone's `target-dir` becomes
-      `<root>/targets/<clone name>-<6 hex of its path>` (the nested `dogr-shell/` library workspace gets its own folder
-      beside it, through its own ignored `.cargo/config.toml`) and `rustc-wrapper` becomes `sccache`, whose shared cache
+      `<root>/targets/<clone name>-<6 hex of its path>` (the nested `dogr-shell/` library workspace and the optional `dogr-backend/`
+      checkout each get their own folder beside it: the library through its own ignored `.cargo/config.toml`, the backend through an
+      ignored `.cargo/local.toml` that its tracked config includes, written only when its commit has that include) and `rustc-wrapper` becomes `sccache`, whose shared cache
       is `<root>/sccache` (30 GB), so identical crates are compiled once for all clones. Plain `cargo` then needs no
       flags and leaves no `target/` in the clone; a root on an unmounted disk makes cargo fail, never fall back. Never
       set `CARGO_TARGET_DIR` or `--target-dir` by hand for real work, and never let two clones share one target folder

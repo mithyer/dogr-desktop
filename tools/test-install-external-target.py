@@ -6,6 +6,7 @@ Run: python3 tools/test-install-external-target.py
 
 import importlib.util
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -56,6 +57,29 @@ class InstallTests(unittest.TestCase):
     def tearDown(self):
         """Remove only this test's scratch folder."""
         self.temp.cleanup()
+
+    def add_backend(self, with_include: bool) -> Path:
+        """Add the optional backend checkout: a third cargo workspace and Git repository with a tracked config.
+
+        Args:
+            with_include: True for a commit whose `.cargo/config.toml` includes `local.toml`, False for an older one.
+
+        Returns:
+            The backend checkout's folder. Calling it again only replaces the tracked config, as a checkout of another
+            commit would.
+        """
+        backend = self.clone / "dogr-backend"
+        if not backend.exists():
+            toy_crate(backend, "backend")
+            # The real backend is a workspace root of its own.
+            manifest = backend / "Cargo.toml"
+            manifest.write_text(manifest.read_text(encoding="utf-8") + "\n[workspace]\n", encoding="utf-8")
+            (backend / ".cargo").mkdir()
+            subprocess.run(["git", "init", "-q", str(backend)], check=True)
+        # The real file also holds a Windows setting; only the include line decides what the tool does.
+        older = '[target.x86_64-pc-windows-msvc]\nrustflags = ["-C", "target-feature=+crt-static"]\n'
+        (backend / ".cargo/config.toml").write_text(INCLUDE + older if with_include else older, encoding="utf-8")
+        return backend
 
     def test_target_names_differ_per_clone(self):
         """Two clones with the same folder name get different target folders."""
@@ -142,6 +166,47 @@ class InstallTests(unittest.TestCase):
         self.assertTrue((self.clone / "dogr-shell/.cargo/config.toml").exists())
         self.assertTrue(any("left" in line for line in lines))
 
+    def test_backend_only_with_the_include_line(self):
+        """The backend gets a folder of its own only when its commit includes local.toml; an older one is warned about."""
+        backend = self.add_backend(with_include=False)
+        lines = INSTALL.install(self.clone, self.root, None)
+        name = INSTALL.target_name(self.clone)
+        folder = self.root / "targets" / f"{name}-dogr-backend"
+        # An older commit would ignore the file, so nothing is written and the output says why.
+        self.assertFalse((backend / ".cargo/local.toml").exists())
+        self.assertFalse(folder.exists())
+        self.assertTrue(any(line.startswith("warning:") and "dogr-backend" in line for line in lines))
+        self.assertTrue(any("older commit" in line for line in INSTALL.status(self.clone)))
+        # A newer commit is set up, and running again changes nothing.
+        self.add_backend(with_include=True)
+        lines = INSTALL.install(self.clone, self.root, None)
+        INSTALL.install(self.clone, self.root, None)
+        self.assertFalse(any(line.startswith("warning:") for line in lines))
+        self.assertEqual((folder / INSTALL.MARKER).read_text(encoding="utf-8").strip(), str(self.clone.resolve()))
+        self.assertIn(str(folder), (backend / ".cargo/local.toml").read_text(encoding="utf-8"))
+        self.assertTrue(any(str(folder) in line for line in INSTALL.status(self.clone)))
+        # The generated file is invisible to the backend checkout's own Git, and listed once in its exclusion file.
+        untracked = subprocess.run(["git", "-C", str(backend), "status", "--porcelain", "--untracked-files=all"],
+                                   capture_output=True, text=True, check=True).stdout
+        self.assertNotIn("local.toml", untracked)
+        exclude = Path(subprocess.run(["git", "-C", str(backend), "rev-parse", "--path-format=absolute",
+                                       "--git-path", "info/exclude"], capture_output=True, text=True,
+                                      check=True).stdout.strip())
+        self.assertEqual(exclude.read_text(encoding="utf-8").splitlines().count("/.cargo/local.toml"), 1)
+
+    def test_remove_covers_the_backend_file(self):
+        """`--remove` deletes the backend's generated file; a file that is somebody else's is refused and kept."""
+        backend = self.add_backend(with_include=True)
+        INSTALL.install(self.clone, self.root, None)
+        INSTALL.remove(self.clone)
+        self.assertFalse((backend / ".cargo/local.toml").exists())
+        (backend / ".cargo/local.toml").write_text("[build]\njobs = 2\n", encoding="utf-8")
+        with self.assertRaises(INSTALL.Refusal):
+            INSTALL.install(self.clone, self.root, None)
+        lines = INSTALL.remove(self.clone)
+        self.assertEqual((backend / ".cargo/local.toml").read_text(encoding="utf-8"), "[build]\njobs = 2\n")
+        self.assertTrue(any("left" in line and "dogr-backend" in line for line in lines))
+
     def test_cargo_builds_outside_the_clone(self):
         """A real cargo puts both workspaces' output on the external disk and leaves no target/ in the clone."""
         INSTALL.install(self.clone, self.root, None)
@@ -154,6 +219,27 @@ class InstallTests(unittest.TestCase):
         # The two workspaces did not share a folder.
         self.assertFalse((self.root / "targets" / name / "debug/library").exists())
         self.assertTrue((self.root / "targets" / f"{name}-dogr-shell" / "debug/library").exists())
+
+    def test_cargo_keeps_the_backend_out_of_the_desktop_folder(self):
+        """A real cargo: an older backend commit lands in the desktop's folder, a newer one in a folder of its own."""
+        name = INSTALL.target_name(self.clone)
+        desktop = self.root / "targets" / name
+        backend_folder = self.root / "targets" / f"{name}-dogr-backend"
+        backend = self.add_backend(with_include=False)
+        INSTALL.install(self.clone, self.root, None)
+        built = subprocess.run(["cargo", "build", "--offline"], cwd=backend, capture_output=True, text=True)
+        self.assertEqual(built.returncode, 0, built.stderr)
+        # The problem this setup exists to avoid: cargo also reads the outer folder's settings, so without a folder of
+        # its own the backend is built into the desktop's.
+        self.assertTrue((desktop / "debug/backend").exists())
+        shutil.rmtree(desktop / "debug")
+        self.add_backend(with_include=True)
+        INSTALL.install(self.clone, self.root, None)
+        built = subprocess.run(["cargo", "build", "--offline"], cwd=backend, capture_output=True, text=True)
+        self.assertEqual(built.returncode, 0, built.stderr)
+        self.assertTrue((backend_folder / "debug/backend").exists())
+        self.assertFalse((desktop / "debug/backend").exists())
+        self.assertFalse((backend / "target").exists())
 
 
 if __name__ == "__main__":

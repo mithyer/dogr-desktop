@@ -21,6 +21,10 @@ What it writes (all ignored by Git, none of it leaves this machine):
     own `target/` exactly as before (other machines, CI).
   * `dogr-shell/.cargo/config.toml` (the library checkout inside the clone is a separate cargo workspace and needs its
     own folder, or it would share the desktop's), hidden from that checkout's Git through its `info/exclude`.
+  * `dogr-backend/.cargo/local.toml`, the same for the backend checkout (a third cargo workspace). Unlike the library it
+    has a tracked `.cargo/config.toml` of its own, so the tool writes the file that config includes, and only when the
+    checked-out commit really has that `include` line (an older commit would ignore the file and still build into the
+    desktop's folder, so the tool says so instead). The checkout is optional: `.gitmodules` marks it `update = none`.
 
 A missing or unmounted disk is an error, never a quiet fall back to the internal disk: cargo itself refuses to create
 a folder below an unmounted `/Volumes/<name>`.
@@ -28,7 +32,7 @@ a folder below an unmounted `/Volumes/<name>`.
 Usage: tools/install-external-target.py [--status | --remove] [--no-sccache]
   (no option)   write the files and create the folders; safe to run again
   --status      print what is set up, change nothing
-  --remove      delete the two files again (the folders on the external disk stay; clean-target.sh ages them out)
+  --remove      delete the generated files again (the folders on the external disk stay; clean-target.sh ages them out)
   --no-sccache  leave the compiler cache out
 Environment: DOGR_LOCAL_CONFIG names the machine configuration, as for the build queue (tools/dogr_config.py).
 
@@ -61,6 +65,8 @@ CACHE_SIZE = "30G"
 # silently used `~/Library/Caches/Mozilla.sccache`, 10 GB), so cargo is pointed at a port of its own that only cargo
 # (with the environment below) ever starts. Use the same port in `sccache --show-stats` (see --status).
 SCCACHE_PORT = "4261"
+# The optional backend checkout inside the clone (a git submodule with its own cargo workspace).
+BACKEND_DIR = "dogr-backend"
 
 
 class Refusal(Exception):
@@ -171,6 +177,35 @@ def shell_toml(target: Path) -> str:
     return "\n".join([HEADER, "[build]", f"target-dir = {toml_string(str(target))}"]) + "\n"
 
 
+def backend_toml(target: Path) -> str:
+    """Build the text of `dogr-backend/.cargo/local.toml`.
+
+    Args:
+        target: The absolute target folder of the backend workspace (not the desktop's, not the library's).
+
+    Returns:
+        The file contents: the same single setting as the library's file. It goes into `local.toml` instead of
+        `config.toml` because the backend's own tracked `.cargo/config.toml` includes it.
+    """
+    return shell_toml(target)
+
+
+# TEST:tools/test-install-external-target.py[InstallTests.test_backend_only_with_the_include_line]
+def backend_includes_local(config: Path) -> bool:
+    """Tell whether the checked-out backend commit can take a target folder of its own.
+
+    Args:
+        config: The backend's tracked `.cargo/config.toml`.
+
+    Returns:
+        True when the file exists and has an uncommented top-level `include` that names `local.toml`; False for a
+        missing file or an older commit (cargo would then ignore the generated file).
+    """
+    if not config.is_file():
+        return False
+    return re.search(r"^include\s*=.*\blocal\.toml\b", config.read_text(encoding="utf-8"), re.MULTILINE) is not None
+
+
 def write_generated(path: Path, text: str) -> None:
     """Write one generated cargo file, never replacing a file that is not ours.
 
@@ -208,7 +243,7 @@ def hide_from_library_git(shell: Path, relative: str) -> None:
     """Keep a generated file out of `git status` of the library checkout, without touching its tracked files.
 
     Args:
-        shell: The `dogr-shell` checkout inside the clone.
+        shell: A nested checkout inside the clone (`dogr-shell` or `dogr-backend`).
         relative: The file's path inside it, for example `.cargo/config.toml`.
     """
     found = subprocess.run(["git", "-C", str(shell), "rev-parse", "--git-path", "info/exclude"],
@@ -226,9 +261,15 @@ def hide_from_library_git(shell: Path, relative: str) -> None:
                            encoding="utf-8")
 
 
-# TEST:tools/test-install-external-target.py[InstallTests.test_install_sets_up_both_workspaces]
+# TEST:tools/test-install-external-target.py[InstallTests.test_install_sets_up_both_workspaces,
+#      InstallTests.test_backend_only_with_the_include_line, InstallTests.test_cargo_builds_outside_the_clone]
 def install(worktree: Path, root: Path, wrapper: str | None) -> list[str]:
-    """Set the clone up: folders on the external disk and the two generated cargo files.
+    """Set the clone up: folders on the external disk and the generated cargo files.
+
+    The library and the backend checkouts are separate cargo workspaces nested in the clone; each gets a target folder
+    of its own, or cargo (which also reads the outer folder's `.cargo` settings) would build it into the desktop's.
+    The backend is optional and is only set up when its checked-out commit includes `local.toml` (see
+    [`backend_includes_local`]).
 
     Args:
         worktree: The clone to set up.
@@ -251,7 +292,12 @@ def install(worktree: Path, root: Path, wrapper: str | None) -> list[str]:
     local = worktree / ".cargo" / "local.toml"
     shell = worktree / "dogr-shell"
     shell_config = shell / ".cargo" / "config.toml"
-    for path in (local, shell_config):
+    backend = worktree / BACKEND_DIR
+    backend_target = root / "targets" / f"{name}-{BACKEND_DIR}"
+    backend_local = backend / ".cargo" / "local.toml"
+    backend_ready = backend_includes_local(backend / ".cargo" / "config.toml")
+    ours = (local, shell_config, backend_local) if backend_ready else (local, shell_config)
+    for path in ours:
         if path.exists() and not path.read_text(encoding="utf-8").startswith(HEADER):
             raise Refusal(f"{path} exists and was not written by this tool; move it away first")
     make_target_folder(target, worktree)
@@ -265,6 +311,15 @@ def install(worktree: Path, root: Path, wrapper: str | None) -> list[str]:
         write_generated(shell_config, shell_toml(shell_target))
         hide_from_library_git(shell, ".cargo/config.toml")
         done += [f"library target folder: {shell_target}", f"wrote {shell_config}"]
+    if backend_ready:
+        make_target_folder(backend_target, worktree)
+        write_generated(backend_local, backend_toml(backend_target))
+        hide_from_library_git(backend, ".cargo/local.toml")
+        done += [f"backend target folder: {backend_target}", f"wrote {backend_local}"]
+    elif (backend / ".cargo" / "config.toml").is_file():
+        # An older backend commit would ignore the file, so say why nothing was written instead of looking safe.
+        done.append(f"warning: {backend}/.cargo/config.toml does not include local.toml (an older commit), so a build "
+                    f"there would share the desktop's target folder; check out a newer dogr-backend commit first")
     done.append(f"compiler cache: {cache} ({CACHE_SIZE})" if wrapper else "compiler cache: not used")
     done.append(f"Zig cache: {zig_cache}")
     if (worktree / "target").exists():
@@ -283,7 +338,8 @@ def remove(worktree: Path) -> list[str]:
         Human-readable lines about what was removed or skipped.
     """
     done = []
-    for path in (worktree / ".cargo" / "local.toml", worktree / "dogr-shell" / ".cargo" / "config.toml"):
+    for path in (worktree / ".cargo" / "local.toml", worktree / "dogr-shell" / ".cargo" / "config.toml",
+                 worktree / BACKEND_DIR / ".cargo" / "local.toml"):
         if not path.exists():
             continue
         if path.read_text(encoding="utf-8").startswith(HEADER):
@@ -309,6 +365,17 @@ def status(worktree: Path) -> list[str]:
         lines += [line for line in local.read_text(encoding="utf-8").splitlines() if line.startswith(("target-dir", "rustc-wrapper"))]
     if (worktree / "target").exists():
         lines.append(f"an internal {worktree / 'target'} exists")
+    backend = worktree / BACKEND_DIR
+    if backend.is_dir() and (backend / ".cargo" / "config.toml").is_file():
+        backend_local = backend / ".cargo" / "local.toml"
+        if backend_local.exists():
+            lines.append(f"{backend_local}: present")
+            lines += [line for line in backend_local.read_text(encoding="utf-8").splitlines()
+                      if line.startswith("target-dir")]
+        elif backend_includes_local(backend / ".cargo" / "config.toml"):
+            lines.append(f"{backend_local}: missing (the backend builds into the desktop's target folder)")
+        else:
+            lines.append(f"{backend}: its commit has no local.toml include (older commit)")
     if local.exists() and "SCCACHE_SERVER_PORT" in local.read_text(encoding="utf-8"):
         # The statistics of the right server need the same port; a bare `sccache --show-stats` asks another one.
         lines.append(f"cache statistics: SCCACHE_SERVER_PORT={SCCACHE_PORT} sccache --show-stats")
