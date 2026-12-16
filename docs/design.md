@@ -2136,8 +2136,8 @@ in libghostty (about 10 MB for a full one, 1.8 MB when packed, section "Scrollba
 The question: does everything the window does for a herdr-core machine also work for a machine of a dogr-backend core? Every area
 of the window that talks to a core does it through one library handle per connection (`backend::Registry`, found by the id
 every machine and pane carries), so a call that works against the backend through that handle works in the window; drawing is the
-only part that needs a window. The live part is the ignored test `crates/dogr-hc/tests/dgrn_parity.rs` (three tests: the world and
-the documents, what the window runs on a machine, a file put beside a terminal). It starts a scratch dogr-backend (own session, own
+only part that needs a window. The live part is the ignored test `crates/dogr-hc/tests/dgrn_parity.rs` (four tests: the world and
+the documents, an agent's reported state, what the window runs on a machine, a file put beside a terminal). It starts a scratch dogr-backend (own session, own
 `XDG_*`, `HOME` and `ZDOTDIR` under `/tmp/dogr-dgrn-test-<pid>`, nothing of the owner's is reached) and is run on `mb17` like the
 other live checks (cross-built here for `x86_64-apple-darwin`, copied to `/tmp/dogr-verify/`, run with a scratch `HOME`, `PATH`
 without Homebrew and `DOGR_DGRN_BIN` naming the local dogr-backend build):
@@ -2147,7 +2147,8 @@ without Homebrew and `DOGR_DGRN_BIN` naming the local dogr-backend build):
 |---|---|---|
 | Connection and the ability check (`compat::check_abilities`) | Works. | `dgrn_parity` (world test), `dgrn_live.rs` of both crates |
 | The world: machines, spaces and tabs from the labels `herdr.space` and `herdr.tab`, a floating terminal from `dogr.float` (in the world, in no list), a killed terminal leaves its space | Works. | `dgrn_parity` (world test) |
-| What the cards and agent dots read off a pane (`PaneFacts`: foreground process, folder, grid size) | Works for a plain program. **Not checked:** a program that names itself an agent and reports a state (needs a real agent or its report call; the library's `program` and `activity` fields come through the same watch, but nothing here has fed them). | `dgrn_parity` (world test) |
+| What the cards and agent dots read off a pane (`PaneFacts`: foreground process, folder, grid size) | Works for a plain program. | `dgrn_parity` (world test) |
+| An agent's state (working, blocked on a question, blocked on an error, done, idle) | Works for a program that reports through OSC 7501 (a scripted program that names the app `pi`; each state arrives in turn as `PaneFacts::agent`, `status` and `failed`). A dogr-backend does not guess an agent from the screen or the process name (its README: "Status comes from the program"), so a program that does not report has no state, where herdr-core's own detection might still name it. **Not checked with a real agent.** | `dgrn_parity` (state test) |
 | Names, order and folders of the spaces from herdr-app's own document | Works. | `dgrn_parity` (world test) |
 | Dogr's own layout document `dogr-workspaces` and the document of what a window showed, `dogr-seen`, written with a version and followed in the feed; a write over an old version is refused as `Conflict`, which is the answer the outbox and the seen records read again on | Works. The window writes through the handle of the machine's own core (`layout_sync_area.rs`, `seen_area.rs`, `all_documents` joins the documents of every core), so a core's documents never go to herdr-core. **Not driven:** two windows on one dogr-backend core sharing seen marks (read from code only). | `dgrn_parity` (world test); code read |
 | Typing, output, resize, new terminal, new space, remove workspace, rename, the details pop-up, the dividers | Works. | The window checks on `mb17` of 2026-12-16 (rows above) |
@@ -2158,9 +2159,9 @@ without Homebrew and `DOGR_DGRN_BIN` naming the local dogr-backend build):
 | Adding a machine over ssh through the chosen core | Works; the chosen core runs `machine.add` and the terminal command uses its own program name. **Wording:** the sentences "hc is missing or too old on that machine" and "Install hc there if it is missing" (`desktop.add.needsPerson`, `desktop.add.install`) say `hc` also for a dogr-backend core, where the program is `dgrn`. Not changed (twelve languages). | Window check of 2026-12-16 (rows above) |
 | "Update now" of the settings' herdr-core section | herdr-core only (`hc update`). A dogr-backend has the reminder that it is older than the tested version (`version_note`) and no update button, because it has no release yet. | Code read |
 | History view, find in the history, copy beyond the window | Works (rows above). | Rows above |
-| Local notifications and the dots of agents that finished unseen | Built from the world's pane facts and the seen marks, so they follow the rows "agent state" and "seen marks" above. **Not checked** with a real agent state. | Code read |
+| Local notifications and the dots of agents that finished unseen | Built from the world's pane facts and the seen marks, so they follow the rows "agent state" and "seen marks" above. | Code read |
 
-**Result of the live run (2026-12-16, `mb17`, macOS 15, Intel):** the three tests pass (`test result: ok. 3 passed`, 9 s). The
+**Result of the live run (2026-12-16, `mb17`, macOS 15, Intel):** the four tests pass (`test result: ok. 4 passed`, 18 s). The
 processes of the owner and the folders under `/tmp` were compared before and after: nothing of the run is left. **Not done:** a
 real agent on a dogr-backend core, two windows on one core, and the Cmd-click change in a window; they are listed for the owner.
 

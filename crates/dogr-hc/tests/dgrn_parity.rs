@@ -16,7 +16,7 @@
 //! never touched, and the folder is removed when the test ends. Nothing is typed into any terminal but the ones started here.
 // TEST:crates/dogr-hc/src/{git,worktree,folder,agents,read_file,feed}.rs (the same calls the herdr-core checks in live.rs make)
 use dogr_hc::agents;
-use dogr_hc::facts::PaneFacts;
+use dogr_hc::facts::{AgentStatus, PaneFacts};
 use dogr_hc::feed::{DOCUMENT, Feed, SEEN_DOCUMENT, Update};
 use dogr_hc::git::{fetch, list_branches, list_worktrees};
 use dogr_hc::link;
@@ -400,6 +400,48 @@ fn the_world_and_the_documents_of_a_dogr_backend_are_followed() {
         "the removal of the second terminal",
     );
     drop(follow);
+}
+
+/// A program that reports its state through OSC 7501, the way an agent does, becomes an agent with a state in the window's
+/// facts: working, blocked on a question, blocked on an error (`failed`), done and idle each arrive in turn. A dogr-backend
+/// does not guess an agent from the screen or from the process name (its README, "Status comes from the program"), so this
+/// report is the only way a card, an agent dot or a notification learns of an agent on such a core. The report names the
+/// app `pi`, which is one of the agent names the window knows.
+// TEST:crates/dogr-hc/src/facts.rs[a_report_names_the_agent_and_its_state], crates/dogr-app/src/notify.rs
+#[test]
+#[ignore = "starts a dogr-backend of its own; run by hand with --ignored and DOGR_DGRN_BIN"]
+fn a_program_that_reports_its_state_is_an_agent_with_a_state() {
+    let core = Core::start();
+    // `r` writes one report; each state stays long enough for the 100 ms look of `world_until` to see it.
+    let script = "r(){ printf '\\033]7501;%s\\033\\\\' \"$1\"; }; \
+        r state=working:app=pi; sleep 2; \
+        r state=blocked:kind=question:app=pi; sleep 2; \
+        r state=error:app=pi; sleep 2; \
+        r state=done:app=pi; sleep 2; \
+        r state=idle:app=pi; sleep 600";
+    let pane = core.start_terminal(
+        vec!["/bin/sh".to_owned(), "-c".to_owned(), script.to_owned()],
+        &[("herdr.space", "sp1"), ("herdr.tab", "tb1")],
+    );
+    let mut follow = Follow::start(&core);
+    let steps = [
+        (AgentStatus::Working, false, "working"),
+        (AgentStatus::Blocked, false, "blocked on a question"),
+        (AgentStatus::Blocked, true, "blocked on an error"),
+        (AgentStatus::Done, false, "done"),
+        (AgentStatus::Idle, false, "idle"),
+    ];
+    for (status, failed, what) in steps {
+        follow.world_until(
+            |w| {
+                w.panes().find(|p| p.id == pane).is_some_and(|p| {
+                    let facts = PaneFacts::of(p);
+                    facts.agent == "pi" && facts.status == status && facts.failed == failed
+                })
+            },
+            what,
+        );
+    }
 }
 
 /// What the window asks a machine to run (`machine.exec`) works on a dogr-backend machine: git facts, the work tree list
