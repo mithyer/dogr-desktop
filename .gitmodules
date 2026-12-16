@@ -8,3 +8,4 @@
 [submodule "dogr-backend"]
 	path = dogr-backend
 	url = https://github.com/mithyer/dogr-backend.git
+	update = none
