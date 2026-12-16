@@ -129,6 +129,14 @@ directly. Keep personal or unreviewed fixtures out of the public repository (see
       set `CARGO_TARGET_DIR` or `--target-dir` by hand for real work, and never let two clones share one target folder
       (cargo then reports a stale binary of the other clone as fresh, verified 2026-12-08). Without the installer
       the old behaviour (`target/` in the workspace) is unchanged.
+    - **A fresh clone on another machine must run `python3 tools/install-external-target.py` once** (needs
+      `.dogr-local.json`, copied from `.dogr-local.example.json`, with the machine's `build.root`). The generated files
+      are git-ignored and are not part of a clone, so until the installer has run, all three cargo workspaces (the desktop,
+      `dogr-shell/` and `dogr-backend/`) build into their own `target/` folders inside the clone, which is what fills the
+      internal disk. Check with `python3 tools/install-external-target.py --status` (it lists all three and names an old
+      in-tree `target/` that is still there; delete such a folder by hand once nothing is building). Run the installer
+      again after a submodule checkout that changes `dogr-backend/.cargo/config.toml`, because the backend file is written
+      only when its commit has the `include` line.
     - **Configured build worktree (2026-12-03):** the shared, ignored `.dogr-local.json` in the primary worktree
       selects the build root; `.dogr-local.example.json` is the tracked template. The root may be on an external
       disk or a local one (which one a given machine uses is a local note, see "Local environment notes"). `build.sh [branch]` queues a debug build of the
