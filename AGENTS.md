@@ -308,6 +308,13 @@ directly. Keep personal or unreviewed fixtures out of the public repository (see
   the owner's own computer without asking. Without local notes, run live checks on your own machine in an isolated
   scratch session as described here. Offline checks (`cargo fmt`, `clippy`, `cargo test --workspace`) run anywhere.
   Report where a check ran (the host's name or "offline").
+- **Look at the window and drive it yourself; do not ask the owner to watch a screen.** When the local notes name a
+  check host, read them for how its window is seen and clicked (screenshots and input delivered over SSH by
+  `agent-desktop`). The window is drawn by GPUI and has no accessibility tree, so work by screenshot and coordinates:
+  crop a whole-display picture to the window's rectangle so that a picture pixel is a window point, click with a real
+  (headed) pointer, press keys one at a time, and take a new picture after every action because a delivered click is
+  not a verified one. Use a release build for window checks. Only what a screenshot cannot show (system dialogs,
+  the real keyboard feel, hardware details) is handed to the owner.
 - Never run a bare herdr-app binary (no arguments) with the real home: it opens a second window on the owner's real
   setup. Dogr Desktop (`cargo run -p dogr-app`) connects to the owner's own core by default (since 2026-11-29: the
   session `default`, or the session name saved in the settings), which attaches to and resizes real terminals. A run
