@@ -59,6 +59,7 @@ crates/dogr-remote/               # adding machines, installing hc, the SSH flow
 crates/dogr-platform/             # one small module per OS difference (settings folder, process start, the PATH of a window app, whether the mouse button is held, whether a process id is still running (process.rs), the minute of the day on the wall clock (clock.rs); later secrets, keep awake, links)
 crates/dogr-kit/                  # RESERVED for the chat view (Collie data layer in QuickJS); nothing may depend on it yet
 dogr-shell/                       # Public Rust library submodule for terminal backends (own Cargo workspace; the desktop builds it with the `herdr` and `rex` features and no default features); the window runs on its types directly (`World`, `Machine`, `Workspace`, `Tab`, `Pane`, `Connection`, `Attachment`), with no facade
+dogr-backend/                     # Git submodule (mithyer/dogr-backend, Apache-2.0): `dgrn`, a renamed fork of herdr-core, the planned new backend for `dogr-shell`; it has its own Cargo workspace, nothing in this repository depends on it yet, and its nested `vendor/ghostty` is not initialised here. Its own `AGENTS.md` is its rulebook
 resources/                        # reviewed snapshots of the shared string table, themes, and macOS icon; parity fixtures live in crates/dogr-theme/tests/fixtures/
 NOTICE                            # attribution for code copied from herdr-app and others
 ```
