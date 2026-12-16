@@ -10,11 +10,13 @@ use crate::backend::Handle;
 use dogr_shell::commands::{CommandName, Terminals};
 use dogr_shell::live::Terminal;
 use dogr_shell::{
-    CallOptions, CancelToken, Error, ErrorKind, HistoryAround, HistoryColor, HistoryCursor,
-    HistoryFetch, HistoryMetrics, HistoryPage, HistorySearch, HistorySearchPage, HistoryState,
-    HistoryStyle, HistoryTarget, Size, Underline,
+    ActionRequired, CallOptions, CancelToken, Error, ErrorKind, HistoryAnchor, HistoryAround,
+    HistoryColor, HistoryCursor, HistoryFetch, HistoryMetrics, HistoryPage, HistoryRange,
+    HistorySearch, HistorySearchPage, HistoryState, HistoryStyle, HistoryTarget, Size, Underline,
 };
-use dogr_term::history::{Cancel, Cursor, Failure, HistorySource, Hit, SearchPage, Window};
+use dogr_term::history::{
+    Cancel, Cursor, Failure, HistorySelection, HistorySource, Hit, RowAnchor, SearchPage, Window,
+};
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -87,6 +89,41 @@ impl HistorySource for HistoryRead {
     // TEST:history_io::tests[a_search_asks_for_the_width_and_the_place_it_goes_on_from]
     fn can_search(&self) -> bool {
         self.handle.supports(CommandName::HistorySearch)
+    }
+
+    fn can_copy(&self) -> bool {
+        self.handle.supports(CommandName::HistoryCopy)
+    }
+
+    // TEST:history_io::tests[a_selection_is_asked_from_the_backend_as_a_range, a_refused_copy_is_too_big]
+    fn copy(&self, cols: u16, selection: &HistorySelection) -> Result<String, Failure> {
+        self.handle
+            .history_copy(
+                &self.terminal,
+                cols,
+                &range_of(selection),
+                CallOptions::default(),
+            )
+            .map_err(copy_failure_of)
+    }
+
+    // TEST:history_io::tests[the_ends_of_the_history_are_its_oldest_and_its_newest_rows]
+    fn ends(&self, cols: u16, rows: u16) -> Result<(RowAnchor, RowAnchor), Failure> {
+        let size = Size { cols, rows };
+        let metrics = self
+            .handle
+            .history_info(&self.terminal, size, CallOptions::default())
+            .map_err(failure_of)?;
+        // The newest rows: the last of them is the end of the history.
+        let fetch = HistoryFetch {
+            target: HistoryTarget::newest(),
+            limit: Some(1),
+        };
+        let page = self
+            .handle
+            .history(&self.terminal, size, &fetch, CallOptions::default())
+            .map_err(failure_of)?;
+        ends_of(&metrics, &page)
     }
 
     // TEST:history_io::tests[a_search_page_keeps_the_hits_with_rows_and_the_place_to_go_on_from, a_cancelled_call_is_not_a_failure]
@@ -220,6 +257,83 @@ fn failure_of(error: Error) -> Failure {
     }
 }
 
+/// What a failed copy means to the view: a refusal of the request (the text is over the backend's limit of 8 MB, the
+/// only way a copy of anchors the backend cuts to what it stores can be invalid) is `TooBig`; any other failure is read as
+/// in [`failure_of`].
+///
+/// # Parameters
+/// - `error`: the library's error.
+// TEST:history_io::tests[a_refused_copy_is_too_big]
+fn copy_failure_of(error: Error) -> Failure {
+    if error.kind == ErrorKind::Protocol
+        && matches!(error.action, Some(ActionRequired::InvalidInput))
+    {
+        return Failure::TooBig;
+    }
+    failure_of(error)
+}
+
+/// The backend's terms for a selection of the view.
+///
+/// # Parameters
+/// - `selection`: the selection; its ends may be the wrong way round (the backend swaps them).
+// TEST:history_io::tests[a_selection_is_asked_from_the_backend_as_a_range]
+fn range_of(selection: &HistorySelection) -> HistoryRange {
+    let anchor = |at: RowAnchor| HistoryAnchor {
+        seq: at.seq,
+        sub_wrap: at.sub_wrap,
+    };
+    HistoryRange {
+        start: anchor(selection.start.anchor),
+        start_col: selection.start.col,
+        end: anchor(selection.end.anchor),
+        end_col: selection.end.col,
+    }
+}
+
+/// The oldest and the newest row of the stored history.
+///
+/// # Parameters
+/// - `metrics`: what the backend counts (its first readable line).
+/// - `page`: the newest row.
+///
+/// # Returns
+/// The first row of the first readable line, and the newest row's anchor; `Unavailable` when the history is empty.
+// TEST:history_io::tests[the_ends_of_the_history_are_its_oldest_and_its_newest_rows]
+fn ends_of(
+    metrics: &HistoryMetrics,
+    page: &HistoryPage,
+) -> Result<(RowAnchor, RowAnchor), Failure> {
+    let newest = page
+        .tail_anchor
+        .or_else(|| page.rows.last().map(|row| row.anchor()))
+        .ok_or(Failure::Unavailable)?;
+    Ok((
+        RowAnchor {
+            seq: metrics.base_seq,
+            sub_wrap: 0,
+        },
+        RowAnchor {
+            seq: newest.seq,
+            sub_wrap: newest.sub_wrap,
+        },
+    ))
+}
+
+/// The anchors of the rows of a page.
+///
+/// # Parameters
+/// - `page`: the rows the backend sent.
+fn anchors_of(page: &HistoryPage) -> Vec<RowAnchor> {
+    page.rows
+        .iter()
+        .map(|row| RowAnchor {
+            seq: row.seq,
+            sub_wrap: row.sub_wrap,
+        })
+        .collect()
+}
+
 /// Makes the view's window out of a page.
 ///
 /// # Parameters
@@ -239,6 +353,7 @@ pub fn window_of(page: &HistoryPage) -> Result<Window, Failure> {
             bytes: Vec::new(),
             more_before: page.has_more_before,
             more_after: page.has_more_after,
+            anchors: Vec::new(),
         });
     }
     let (Some(first), Some(total)) = (first, total) else {
@@ -251,6 +366,7 @@ pub fn window_of(page: &HistoryPage) -> Result<Window, Failure> {
         bytes: terminal_text(page).into_bytes(),
         more_before: page.has_more_before,
         more_after: page.has_more_after,
+        anchors: anchors_of(page),
     })
 }
 
@@ -441,9 +557,136 @@ mod tests {
         ]);
         let window = window_of(&page).unwrap();
         assert_eq!((window.first, window.count, window.total), (10, 2, 100));
+        // Each row says which line it is, so that a selection can be kept between two windows.
+        assert_eq!(
+            window.anchors,
+            vec![
+                RowAnchor {
+                    seq: 1,
+                    sub_wrap: 0
+                },
+                RowAnchor {
+                    seq: 2,
+                    sub_wrap: 0
+                }
+            ]
+        );
         assert_eq!(
             String::from_utf8(window.bytes).unwrap(),
             "\x1b[0mone\x1b[0m\r\n\x1b[0mtwo"
+        );
+    }
+
+    #[test]
+    fn the_rows_of_a_cut_line_have_their_own_anchors() {
+        let mut first = row(5, vec![run("abcdef", 0)]);
+        first.wrapped_next = true;
+        let mut second = row(5, vec![run("ghi", 0)]);
+        second.sub_wrap = 1;
+        let window = window_of(&page(vec![first, second])).unwrap();
+        assert_eq!(
+            window.anchors,
+            vec![
+                RowAnchor {
+                    seq: 5,
+                    sub_wrap: 0
+                },
+                RowAnchor {
+                    seq: 5,
+                    sub_wrap: 1
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn a_selection_is_asked_from_the_backend_as_a_range() {
+        let selection = HistorySelection {
+            start: dogr_term::history::Spot {
+                anchor: RowAnchor {
+                    seq: 40,
+                    sub_wrap: 2,
+                },
+                col: 7,
+            },
+            end: dogr_term::history::Spot {
+                anchor: RowAnchor {
+                    seq: 12,
+                    sub_wrap: 0,
+                },
+                col: 3,
+            },
+        };
+        // The ends go as they are, the wrong way round included: the backend swaps them.
+        assert_eq!(
+            range_of(&selection),
+            HistoryRange {
+                start: HistoryAnchor {
+                    seq: 40,
+                    sub_wrap: 2
+                },
+                start_col: 7,
+                end: HistoryAnchor {
+                    seq: 12,
+                    sub_wrap: 0
+                },
+                end_col: 3,
+            }
+        );
+    }
+
+    #[test]
+    fn a_refused_copy_is_too_big() {
+        let mut refused = Error::new(ErrorKind::Protocol, "the selection is over 8 MB of text");
+        refused.action = Some(ActionRequired::InvalidInput);
+        assert_eq!(copy_failure_of(refused), Failure::TooBig);
+        // The other failures are read as for every call.
+        assert_eq!(
+            copy_failure_of(Error::new(ErrorKind::Unsupported, "no copy")),
+            Failure::Unavailable
+        );
+        assert!(matches!(
+            copy_failure_of(Error::new(ErrorKind::Timeout, "slow")),
+            Failure::Failed(_)
+        ));
+    }
+
+    #[test]
+    fn the_ends_of_the_history_are_its_oldest_and_its_newest_rows() {
+        let mut counted = metrics(HistoryState::Ok, Some(500), false);
+        counted.base_seq = 31;
+        let mut newest = page(vec![row(900, vec![run("last", 0)])]);
+        newest.tail_anchor = Some(HistoryAnchor {
+            seq: 900,
+            sub_wrap: 2,
+        });
+        // The oldest is the first row of the first readable line; the newest is the page's last row.
+        assert_eq!(
+            ends_of(&counted, &newest),
+            Ok((
+                RowAnchor {
+                    seq: 31,
+                    sub_wrap: 0
+                },
+                RowAnchor {
+                    seq: 900,
+                    sub_wrap: 2
+                }
+            ))
+        );
+        // Without a tail anchor the last row of the page says it.
+        newest.tail_anchor = None;
+        assert_eq!(
+            ends_of(&counted, &newest).unwrap().1,
+            RowAnchor {
+                seq: 900,
+                sub_wrap: 0
+            }
+        );
+        // An empty history has no ends.
+        assert_eq!(
+            ends_of(&counted, &page(Vec::new())),
+            Err(Failure::Unavailable)
         );
     }
 

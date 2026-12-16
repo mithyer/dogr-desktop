@@ -53,7 +53,8 @@ use dogr_term::fonts;
 use dogr_term::paint::GridFont;
 use dogr_term::restore::RestoreLimits;
 use dogr_term::view::{
-    Copied, FindChanged, FindRequested, PasteNote, PictureClicked, TerminalIo, TerminalView,
+    Copied, CopyNote, FindChanged, FindRequested, PasteNote, PictureClicked, TerminalIo,
+    TerminalView,
 };
 use dogr_term::vt::{OptionAsAlt, Theme as TerminalTheme, Vt};
 use dogr_theme::catalog::Catalog;
@@ -230,6 +231,8 @@ struct PaneTerminal {
     _picture: Subscription,
     /// Listens for the terminal copying text (a selection) to the clipboard (ends with the pane).
     _copied: Subscription,
+    /// Listens for a copy of the stored history that failed (ends with the pane).
+    _copy_note: Subscription,
     /// Listens for news about a paste of files or a picture: sending, done, refused (ends with the pane).
     _paste: Subscription,
     /// Listens for the find shortcut pressed in the terminal (ends with the pane).
@@ -1187,6 +1190,11 @@ impl DogrApp {
         let copied = cx.subscribe(&view, move |this, _, _: &Copied, cx| {
             this.show_copied(&pane, cx);
         });
+        // A copy of the backend's stored history that could not be done: the pane says why.
+        let pane = key.clone();
+        let copy_failed = cx.subscribe(&view, move |this, _, note: &CopyNote, cx| {
+            this.show_copy_note(&pane, *note, cx);
+        });
         // A paste of files or a picture: the pane tells that it is sending, or why something was not pasted.
         let pane = key.clone();
         let pasted = cx.subscribe(&view, move |this, _, note: &PasteNote, cx| {
@@ -1254,6 +1262,7 @@ impl DogrApp {
                 problem: None,
                 _picture: picture,
                 _copied: copied,
+                _copy_note: copy_failed,
                 _paste: pasted,
                 _find_asked: find_asked,
                 _find_changed: find_changed,

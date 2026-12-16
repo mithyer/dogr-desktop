@@ -20,6 +20,7 @@ use crate::store::{SplitDir, SplitNode};
 use dogr_hc::git;
 use dogr_term::paste::Refusal;
 use dogr_term::read_pictures::{self, PictureSource};
+use dogr_term::view::CopyNote;
 use gpui_kit::component::Disableable as _;
 use std::time::{Duration, Instant};
 
@@ -1101,6 +1102,17 @@ impl DogrApp {
         self.show_note(address, "common.copied", COPIED_SHOW, cx);
     }
 
+    /// Shows why a copy of the stored history could not be done (the clipboard was left as it was).
+    ///
+    /// # Parameters
+    /// - `address`: the pane that copied.
+    /// - `note`: the news from the terminal view.
+    /// - `cx`: the view context.
+    // TEST:terminal_area::tests[every_copy_note_has_its_own_text]; checked in a real window (docs/design.md, "Step 2, a selection beyond the window")
+    pub(super) fn show_copy_note(&mut self, address: &str, note: CopyNote, cx: &mut Context<Self>) {
+        self.show_note(address, copy_note_key(note), REFUSED_SHOW, cx);
+    }
+
     /// Shows a short note at the bottom of a pane (a small dark bubble) and takes it away after `hold`.
     ///
     /// # Parameters
@@ -1871,6 +1883,18 @@ impl DogrApp {
     }
 }
 
+/// The text key of the note that tells why a copy of the stored history failed.
+///
+/// # Parameters
+/// - `note`: the news from the terminal view.
+// TEST:terminal_area::tests[every_copy_note_has_its_own_text]
+fn copy_note_key(note: CopyNote) -> &'static str {
+    match note {
+        CopyNote::TooBig => "desktop.copy.tooBig",
+        CopyNote::Failed => "desktop.copy.failed",
+    }
+}
+
 /// The text key of the note that tells why a paste of files or a picture left something out.
 ///
 /// # Parameters
@@ -1888,7 +1912,8 @@ fn refusal_key(why: Refusal) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{
-        HeadAction, PaneRole, Refusal, SwapWait, ToolFacts, ToolState, refusal_key, tools_for,
+        CopyNote, HeadAction, PaneRole, Refusal, SwapWait, ToolFacts, ToolState, copy_note_key,
+        refusal_key, tools_for,
     };
 
     /// A pane in its place in a tab of three panes, on a machine that answers, with nothing floating or waiting.
@@ -2036,6 +2061,16 @@ mod tests {
         for (i, a) in all.iter().enumerate() {
             assert!(!all[..i].iter().any(|b| b.id() == a.id()), "{a:?} id");
             assert!(crate::i18n::t(a.text_key()) != a.text_key(), "{a:?} text");
+        }
+    }
+
+    #[test]
+    fn every_copy_note_has_its_own_text() {
+        let keys = [CopyNote::TooBig, CopyNote::Failed].map(copy_note_key);
+        for (i, key) in keys.iter().enumerate() {
+            assert!(key.starts_with("desktop.copy."));
+            assert!(!keys[..i].contains(key), "{key} is used twice");
+            assert!(crate::i18n::t(key) != *key, "{key} has a text");
         }
     }
 
