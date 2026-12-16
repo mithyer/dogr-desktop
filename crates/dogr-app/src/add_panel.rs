@@ -1,10 +1,14 @@
 //! The "add a machine" panel: an ssh name or `user@host[:port]`, an optional name and session, and the hosts of the
 //! person's `~/.ssh/config` to pick from.
 //!
-//! The panel adds two kinds of machine. A machine of herdr-core is added through the core (below). A Rex server is
-//! added here and now, with no call: the panel checks the endpoint and the name ([`crate::rex_hosts::new_host`]) and
-//! hands the finished record to the window ([`AddEvent::AddedRex`]), which keeps it and connects. Adding needs no
-//! call and no terminal.
+//! The panel adds three kinds of machine. A machine of a core (herdr-core, or a dogr-backend that is connected) is
+//! added through that core (below). A Rex server is added here and now, with no call: the panel checks the endpoint and
+//! the name ([`crate::rex_hosts::new_host`]) and hands the finished record to the window ([`AddEvent::AddedRex`]), which
+//! keeps it and connects. Adding needs no call and no terminal. A dogr-backend core of this computer is added the same
+//! way ([`crate::dgrn_hosts::new_host`], [`AddEvent::AddedDgrn`]) once the panel has found its program ([`DgrnProbe`]).
+//!
+//! A machine reached over ssh is added through a core, so while a dogr-backend is connected the panel asks which core
+//! should add it ([`ThroughCore`]); with none connected there is no question and herdr-core adds it, as before.
 //!
 //! For a Rex server on this computer the panel first looks for it ([`crate::rex_probe`]): when the server is running
 //! its socket is filled in; when it is not, or Rex is not installed at all, the panel says so and offers what helps:
@@ -26,6 +30,7 @@
 //! Every text is a key of the shared table; words that come from the core or from ssh are shown as they are.
 // TEST:add_panel::tests (this file)
 use crate::backend::Handle;
+use crate::dgrn_hosts::{self, DgrnHost};
 use crate::i18n::t;
 use crate::palette::Palette;
 use crate::rex_hosts::{
@@ -34,7 +39,7 @@ use crate::rex_hosts::{
 use crate::rex_install::{self, Problem};
 use crate::rex_probe::{self, RexProbe};
 use dogr_hc::machines::{
-    AddError, AddRequest, SshHost, add_command, add_machine, ssh_hosts_of_file,
+    AddError, AddRequest, SshHost, add_command, add_command_of, add_machine, ssh_hosts_of_file,
 };
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Sizable as _;
@@ -49,7 +54,16 @@ use std::path::PathBuf;
 /// What the panel tells the window.
 pub enum AddEvent {
     /// The machine was added; the window closes the panel and reads the machines again.
-    Added,
+    Added {
+        /// The record of the dogr-backend core that added it, or `None` when herdr-core did: the window reads the
+        /// machines of that core again.
+        through: Option<String>,
+    },
+    /// A dogr-backend core of this computer was added; the window keeps the record, closes the panel and connects.
+    AddedDgrn {
+        /// The new record (its host id is not known yet).
+        host: DgrnHost,
+    },
     /// A Rex server was added; the window keeps the record, closes the panel and connects to the server.
     AddedRex {
         /// The new record (its id is new and its identity is not known yet).
@@ -71,7 +85,37 @@ pub enum Base {
     Core,
     /// A Rex server, on this computer or on another one.
     Rex,
+    /// A dogr-backend core of this computer (a session of the `dgrn` program).
+    Dgrn,
 }
+
+/// A dogr-backend core that is connected now, and so can add a machine over ssh like herdr-core does.
+#[derive(Clone)]
+pub struct ThroughCore {
+    /// The record's id ([`DgrnHost::id`]).
+    pub id: String,
+    /// The record's name, as the person sees it in the list.
+    pub name: String,
+    /// The core's session: it names the core for a terminal that has to answer ssh's questions.
+    pub session: String,
+    /// The handle of the core's connection, which adds the machine.
+    pub handle: Handle,
+}
+
+/// What the look for the dogr-backend program found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DgrnProbe {
+    /// The look is running.
+    Checking,
+    /// A program answers as a dogr-backend; this is the line it printed (`dgrn 0.1.23`).
+    Found(String),
+    /// There is none on this computer.
+    Missing,
+}
+
+/// Why a dogr-backend core was not added, as the page says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DgrnError(dgrn_hosts::NewHostError);
 
 /// Why a Rex server was not added, as the page says it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,8 +135,22 @@ const START_ERROR_KEY: &str = "desktop.add.rex.start.error";
 
 /// The panel's state.
 pub struct AddPanel {
-    /// The handle of the core's connection, which adds the machine.
+    /// The handle of the connection of herdr-core, which adds the machine unless a dogr-backend was chosen.
     connection: Handle,
+    /// The dogr-backend cores that are connected (the other cores that can add a machine).
+    cores: Vec<ThroughCore>,
+    /// The core that adds a machine over ssh: an index of `cores`, or `None` for herdr-core.
+    through: Option<usize>,
+    /// The dogr-backend cores that are kept already (a second record of the same session is refused).
+    dgrn_hosts: Vec<DgrnHost>,
+    /// Why the last try to add a dogr-backend core failed.
+    dgrn_error: Option<DgrnError>,
+    /// What the look for the dogr-backend program found; `None` until it was asked.
+    dgrn_probe: Option<DgrnProbe>,
+    /// The running look; replaced by the next one and dropped with the panel.
+    dgrn_task: Option<Task<()>>,
+    /// The session of a dogr-backend core (empty: the usual one).
+    dgrn_session: Entity<InputState>,
     /// The colours of the theme.
     palette: Palette,
     /// Which kind of machine is being added.
@@ -145,14 +203,18 @@ impl AddPanel {
     /// Builds the panel.
     ///
     /// # Parameters
-    /// - `connection`: the handle of the core's connection, which adds the machine.
+    /// - `connection`: the handle of the connection of herdr-core, which adds the machine unless another core is chosen.
+    /// - `cores`: the dogr-backend cores that are connected now (each can add a machine too).
     /// - `rex_hosts`: the Rex servers that are kept already.
+    /// - `dgrn_hosts`: the dogr-backend cores that are kept already.
     /// - `palette`: the colours.
     /// - `window`: the window (the inputs need it).
     /// - `cx`: the panel's context.
     pub fn new(
         connection: Handle,
+        cores: Vec<ThroughCore>,
         rex_hosts: Vec<RexHost>,
+        dgrn_hosts: Vec<DgrnHost>,
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -165,8 +227,9 @@ impl AddPanel {
         let socket = field("desktop.add.rex.socket", window, cx);
         let name = field("add.field.name", window, cx);
         let session = field("desktop.add.session", window, cx);
+        let dgrn_session = field("desktop.add.dgrn.session", window, cx);
         // Enter in any field tries to add the machine.
-        for input in [&target, &socket, &name, &session] {
+        for input in [&target, &socket, &name, &session, &dgrn_session] {
             cx.subscribe_in(input, window, |this, _, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     this.submit(cx);
@@ -182,6 +245,13 @@ impl AddPanel {
         window.focus(&focus, cx);
         AddPanel {
             connection,
+            cores,
+            through: None,
+            dgrn_hosts,
+            dgrn_error: None,
+            dgrn_probe: None,
+            dgrn_task: None,
+            dgrn_session,
             palette,
             base: Base::Core,
             // On a system that cannot keep a server of this computer the panel starts at the kind that works.
@@ -239,9 +309,16 @@ impl AddPanel {
         if self.is_working() {
             return;
         }
-        if self.base == Base::Rex {
-            self.submit_rex(cx);
-            return;
+        match self.base {
+            Base::Rex => {
+                self.submit_rex(cx);
+                return;
+            }
+            Base::Dgrn => {
+                self.submit_dgrn(cx);
+                return;
+            }
+            Base::Core => {}
         }
         let request = self.request(cx);
         if self.busy || request.target.trim().is_empty() {
@@ -250,7 +327,8 @@ impl AddPanel {
         self.busy = true;
         self.error = None;
         cx.notify();
-        let connection = self.connection.clone();
+        let connection = self.chosen_connection();
+        let through = self.through_id();
         self.task = Some(cx.spawn(async move |this, cx| {
             // The call waits on ssh, which may take a while: never on the window's thread.
             let result = cx
@@ -260,9 +338,81 @@ impl AddPanel {
             let _ = this.update(cx, |panel, cx| {
                 panel.busy = false;
                 match result {
-                    Ok(_) => cx.emit(AddEvent::Added),
+                    Ok(_) => cx.emit(AddEvent::Added { through }),
                     Err(error) => panel.error = Some(error),
                 }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// The connection of the core that adds a machine over ssh: the chosen dogr-backend, else herdr-core.
+    ///
+    /// # Returns
+    /// The handle of that core's connection.
+    fn chosen_connection(&self) -> Handle {
+        self.through
+            .and_then(|i| self.cores.get(i))
+            .map_or_else(|| self.connection.clone(), |core| core.handle.clone())
+    }
+
+    /// The record of the chosen dogr-backend core.
+    ///
+    /// # Returns
+    /// The record's id, or `None` when herdr-core adds the machine.
+    fn through_id(&self) -> Option<String> {
+        self.through
+            .and_then(|i| self.cores.get(i))
+            .map(|core| core.id.clone())
+    }
+
+    /// Makes the record of a dogr-backend core out of the inputs; the window keeps it and connects. Nothing is called, so
+    /// the answer is at once: the event, or the words under the inputs. A program that was not found makes no record
+    /// (the page says so; the button is dead then, and Enter in a field must not get round it).
+    ///
+    /// # Parameters
+    /// - `cx`: the panel's context.
+    // TEST:dgrn_hosts::tests[a_new_host_is_named_and_checked_against_the_list]
+    fn submit_dgrn(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.dgrn_probe, Some(DgrnProbe::Found(_))) {
+            return;
+        }
+        let session = self.dgrn_session.read(cx).value().to_string();
+        let name = self.name.read(cx).value().to_string();
+        match dgrn_hosts::new_host(&session, &name, &self.dgrn_hosts, nanos_now()) {
+            Ok(host) => cx.emit(AddEvent::AddedDgrn { host }),
+            Err(error) => {
+                self.dgrn_error = Some(DgrnError(error));
+                cx.notify();
+            }
+        }
+    }
+
+    /// Looks for the dogr-backend program of this computer. Called when the dogr-backend choice is made and by the
+    /// "Check again" button, so a program installed meanwhile is found. The program that is found is kept for the
+    /// connections the window opens ([`dogr_hc::dgrn_bin::ensure`]). Nothing is started by the look except the program's
+    /// own `--version`.
+    ///
+    /// # Parameters
+    /// - `window`: the window (the answer is taken through it).
+    /// - `cx`: the panel's context.
+    // TEST:dgrn_bin::tests (the look itself)
+    fn check_dgrn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dgrn_probe = Some(DgrnProbe::Checking);
+        cx.notify();
+        // Replacing the task drops the earlier look, so a slow old answer never overwrites a newer one.
+        self.dgrn_task = Some(cx.spawn_in(window, async move |this, cx| {
+            // The look runs programs and, last, the person's login shell: never on the window's thread.
+            let found = cx
+                .background_executor()
+                .spawn(async move {
+                    let bin = dogr_hc::dgrn_bin::ensure()?;
+                    dogr_hc::dgrn_bin::version(&bin)
+                })
+                .await;
+            let _ = this.update_in(cx, |panel, _window, cx| {
+                panel.dgrn_probe = Some(found.map_or(DgrnProbe::Missing, DgrnProbe::Found));
+                panel.dgrn_task = None;
                 cx.notify();
             });
         }));
@@ -289,10 +439,13 @@ impl AddPanel {
         if endpoint.trim().is_empty() {
             return;
         }
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_nanos());
-        match new_host(self.rex_kind, &endpoint, &name, &self.rex_hosts, now) {
+        match new_host(
+            self.rex_kind,
+            &endpoint,
+            &name,
+            &self.rex_hosts,
+            nanos_now(),
+        ) {
             Ok(host) => cx.emit(AddEvent::AddedRex { host }),
             Err(error) => {
                 self.rex_error = Some(RexError(error));
@@ -313,10 +466,30 @@ impl AddPanel {
         }
         self.base = base;
         self.rex_error = None;
+        self.dgrn_error = None;
         self.focus_first(window, cx);
         if base == Base::Rex && self.rex_kind == EndpointKind::Local {
             self.check_rex(window, cx);
         }
+        // The program is looked for each time the choice is made, so one installed meanwhile is found.
+        if base == Base::Dgrn {
+            self.check_dgrn(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Chooses which core adds a machine over ssh.
+    ///
+    /// # Parameters
+    /// - `through`: an index of the connected dogr-backend cores, or `None` for herdr-core.
+    /// - `cx`: the panel's context.
+    fn choose_through(&mut self, through: Option<usize>, cx: &mut Context<Self>) {
+        if self.is_working() {
+            return;
+        }
+        self.through = through;
+        // What the other core said about an earlier try is no answer for this one.
+        self.error = None;
         cx.notify();
     }
 
@@ -595,16 +768,108 @@ impl AddPanel {
             }))
     }
 
+    /// The question which core adds a machine over ssh: herdr-core, or one of the dogr-backend cores that are connected.
+    /// It is asked only while a dogr-backend is connected; with none, herdr-core adds the machine and nothing is shown.
+    ///
+    /// # Parameters
+    /// - `p`: the colours.
+    /// - `cx`: the panel's context (the choices listen through it).
+    ///
+    /// # Returns
+    /// The row, or `None` when there is no question.
+    fn through_row(&self, p: &Palette, cx: &mut Context<Self>) -> Option<Div> {
+        if self.base != Base::Core || self.cores.is_empty() {
+            return None;
+        }
+        let mut chips = vec![
+            chip(
+                "add-through-hc",
+                t("desktop.add.base.core"),
+                self.through.is_none(),
+                p,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.choose_through(None, cx))),
+        ];
+        for (i, core) in self.cores.iter().enumerate() {
+            // The name is the person's own text, shown as it is.
+            chips.push(
+                chip(
+                    ("add-through", i),
+                    SharedString::from(core.name.clone()),
+                    self.through == Some(i),
+                    p,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.choose_through(Some(i), cx))),
+            );
+        }
+        Some(
+            v_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(p.muted)
+                        .child(t("desktop.add.through")),
+                )
+                .child(h_flex().flex_wrap().gap_1().children(chips)),
+        )
+    }
+
+    /// What the page says for a dogr-backend core: what it is, what the look for its program found, and the button that
+    /// looks again.
+    ///
+    /// # Parameters
+    /// - `p`: the colours.
+    /// - `cx`: the panel's context (the button listens through it).
+    fn dgrn_notice(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let missing = self.dgrn_probe == Some(DgrnProbe::Missing);
+        let words = match &self.dgrn_probe {
+            None | Some(DgrnProbe::Checking) => t("desktop.add.dgrn.probe.checking"),
+            Some(DgrnProbe::Found(_)) => t("desktop.add.dgrn.probe.found"),
+            Some(DgrnProbe::Missing) => t("desktop.add.dgrn.probe.missing"),
+        };
+        v_flex()
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(p.muted)
+                    .child(t("desktop.add.dgrn.hint")),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(if missing { p.blocked } else { p.muted })
+                    .child(words),
+            )
+            // The program's own line (`dgrn 0.1.23`), shown as it is.
+            .children(match &self.dgrn_probe {
+                Some(DgrnProbe::Found(line)) => Some(
+                    div()
+                        .text_xs()
+                        .text_color(p.muted)
+                        .child(SharedString::from(line.clone())),
+                ),
+                _ => None,
+            })
+            .children(missing.then(|| {
+                Button::new("dgrn-again")
+                    .small()
+                    .label(t("desktop.add.rex.probe.again"))
+                    .on_click(cx.listener(|this, _, window, cx| this.check_dgrn(window, cx)))
+            }))
+    }
+
     /// Puts the cursor in the first field of what is being added.
     ///
     /// # Parameters
     /// - `window`: the window.
     /// - `cx`: the panel's context.
     fn focus_first(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = if self.base == Base::Rex && self.rex_kind == EndpointKind::Local {
-            &self.socket
-        } else {
-            &self.target
+        let input = match self.base {
+            Base::Rex if self.rex_kind == EndpointKind::Local => &self.socket,
+            Base::Dgrn => &self.dgrn_session,
+            Base::Core | Base::Rex => &self.target,
         };
         let focus = input.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
@@ -622,7 +887,18 @@ impl AddPanel {
         if request.target.trim().is_empty() {
             return;
         }
-        let argv = terminal_command(&request, self.install, &t("desktop.add.pressEnter"));
+        let press_enter = t("desktop.add.pressEnter");
+        // The core that failed is the one that is asked again: a dogr-backend is run by its own program and session.
+        let argv = match self.through.and_then(|i| self.cores.get(i)) {
+            Some(core) => dgrn_terminal_command(
+                &request,
+                self.install,
+                &dogr_hc::dgrn_bin::program().to_string_lossy(),
+                &core.session,
+                &press_enter,
+            ),
+            None => terminal_command(&request, self.install, &press_enter),
+        };
         cx.emit(AddEvent::RunInTerminal { argv });
     }
 
@@ -649,17 +925,24 @@ impl Render for AddPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette.clone();
         let rex = self.base == Base::Rex;
-        // What is said under the inputs: the core's answer for a machine of herdr-core, our own sentence for Rex.
+        let dgrn = self.base == Base::Dgrn;
+        // A machine added through a core (herdr-core or a connected dogr-backend), as against a record kept here.
+        let core = self.base == Base::Core;
+        // What is said under the inputs: the core's answer for a machine of a core, our own sentence for the others.
         let (words, verbatim) = if rex {
             (self.rex_error.map(rex_error_key), None)
+        } else if dgrn {
+            (self.dgrn_error.map(dgrn_error_key), None)
         } else {
             self.error.as_ref().map_or((None, None), error_words)
         };
-        let needs_person = !rex && self.error.as_ref().is_some_and(AddError::needs_person);
-        // The ssh config helps wherever an ssh target is typed: herdr-core, and a Rex server on another computer.
-        let wants_target = !rex || self.rex_kind == EndpointKind::Ssh;
+        let needs_person = core && self.error.as_ref().is_some_and(AddError::needs_person);
+        // The ssh config helps wherever an ssh target is typed: a core, and a Rex server on another computer.
+        let wants_target = core || (rex && self.rex_kind == EndpointKind::Ssh);
         let first_input = if wants_target {
             &self.target
+        } else if dgrn {
+            &self.dgrn_session
         } else {
             &self.socket
         };
@@ -695,7 +978,9 @@ impl Render for AddPanel {
         // over the whole panel takes the clicks. Closing is held back by the window (`DogrApp::close_pop`).
         let working = self.is_working();
         // The choice "This computer" on a system that cannot keep it: the fields and the add button stay dead.
-        let blocked = rex && !usable(self.rex_kind, rex_probe::SUPPORTED);
+        let blocked = (rex && !usable(self.rex_kind, rex_probe::SUPPORTED))
+            // A dogr-backend core is kept only when its program was found: a record without one could not connect.
+            || (dgrn && !matches!(self.dgrn_probe, Some(DgrnProbe::Found(_))));
         let veil = self.rex_work.map(|work| {
             let words = match work {
                 RexWork::Installing => t("desktop.add.rex.install.busy"),
@@ -741,8 +1026,17 @@ impl Render for AddPanel {
                                 this.choose_base(Base::Rex, window, cx);
                             }),
                         ),
+                    )
+                    .child(
+                        chip("add-base-dgrn", t("desktop.add.base.dgrn"), dgrn, &p).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.choose_base(Base::Dgrn, window, cx);
+                            }),
+                        ),
                     ),
             )
+            .children(self.through_row(&p, cx))
+            .children(dgrn.then(|| self.dgrn_notice(&p, cx)))
             .children(rex.then(|| {
                 let ssh = self.rex_kind == EndpointKind::Ssh;
                 v_flex()
@@ -794,8 +1088,9 @@ impl Render for AddPanel {
             }))
             .child(Input::new(first_input).disabled(working || blocked))
             .child(Input::new(&self.name).disabled(working || blocked))
-            // A Rex server has no session to name here: the server's own sessions are what its card lists.
-            .children((!rex).then(|| Input::new(&self.session).disabled(working)))
+            // A Rex server has no session to name here: the server's own sessions are what its card lists. A dogr-backend
+            // core has its own session field, the first one above.
+            .children(core.then(|| Input::new(&self.session).disabled(working)))
             .children(words.map(|key| div().text_xs().text_color(p.blocked).child(t(key))))
             .children(verbatim.map(|text| {
                 div()
@@ -835,12 +1130,12 @@ impl Render for AddPanel {
                     .child(
                         Button::new("add-submit")
                             .primary()
-                            .label(if self.busy && !rex {
+                            .label(if self.busy && core {
                                 t("common.working")
                             } else {
                                 t("common.add")
                             })
-                            .loading(self.busy && !rex)
+                            .loading(self.busy && core)
                             .disabled(working || blocked)
                             .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
                     ),
@@ -858,7 +1153,7 @@ impl Render for AddPanel {
 /// - `chosen`: whether this is the chosen one.
 /// - `p`: the colours.
 fn chip(
-    id: &'static str,
+    id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     chosen: bool,
     p: &Palette,
@@ -900,6 +1195,21 @@ fn rex_error_key(error: RexError) -> &'static str {
     }
 }
 
+/// The key of the sentence that says why a dogr-backend core was not added.
+///
+/// # Parameters
+/// - `error`: what [`dgrn_hosts::new_host`] answered.
+///
+/// # Returns
+/// The key of our own sentence.
+// TEST:add_panel::tests[every_dogr_backend_failure_has_a_sentence]
+fn dgrn_error_key(error: DgrnError) -> &'static str {
+    match error.0 {
+        dgrn_hosts::NewHostError::AlreadyAdded => "desktop.add.dgrn.error.alreadyAdded",
+        dgrn_hosts::NewHostError::Session(_) => "desktop.add.dgrn.error.session",
+    }
+}
+
 /// How to say a failure: the key of our own sentence (if there is one) and the words that came from the core or ssh,
 /// to be shown as they are.
 ///
@@ -938,25 +1248,80 @@ fn shell_quote(text: &str) -> String {
 /// # Returns
 /// The program and arguments for `terminal.run`.
 pub fn terminal_command(request: &AddRequest, install: bool, press_enter: &str) -> Vec<String> {
-    let add = add_command(request, install)
+    terminal_script(&add_command(request, install), None, press_enter)
+}
+
+/// The program that runs `dgrn machine add ...` in a terminal in the session of a dogr-backend core, and then waits for
+/// Enter ([`terminal_command`] is the same for herdr-core).
+///
+/// # Parameters
+/// - `request`: what to add.
+/// - `install`: also copy `dgrn` to the other machine when it is missing or too old.
+/// - `program`: the `dgrn` program (the one that connected, so the terminal runs the same one).
+/// - `session`: the core's session, passed as `DGRN_SESSION` so the machine is added to that core.
+/// - `press_enter`: the sentence that tells the person to press Enter (a translated text).
+///
+/// # Returns
+/// The program and arguments for `terminal.run`.
+// TEST:add_panel::tests[the_dogr_backend_terminal_command_names_its_session]
+pub fn dgrn_terminal_command(
+    request: &AddRequest,
+    install: bool,
+    program: &str,
+    session: &str,
+    press_enter: &str,
+) -> Vec<String> {
+    terminal_script(
+        &add_command_of(program, request, install),
+        Some(("DGRN_SESSION", session)),
+        press_enter,
+    )
+}
+
+/// The shell line of a terminal that adds a machine and then waits for Enter.
+///
+/// # Parameters
+/// - `add`: the program and its words (each is quoted, so no word can break out).
+/// - `env`: a variable to set for that program, as name and value.
+/// - `press_enter`: the sentence that tells the person to press Enter.
+///
+/// # Returns
+/// `/bin/sh -c <line>`.
+fn terminal_script(add: &[String], env: Option<(&str, &str)>, press_enter: &str) -> Vec<String> {
+    let words = add
         .iter()
         .map(|word| shell_quote(word))
         .collect::<Vec<_>>()
         .join(" ");
+    // A quoted value after a plain name is still an assignment for the one command that follows.
+    let set = env.map_or_else(String::new, |(name, value)| {
+        format!("{name}={} ", shell_quote(value))
+    });
     let script = format!(
-        "{add}; printf '\\n%s\\n' {}; read _",
+        "{set}{words}; printf '\\n%s\\n' {}; read _",
         shell_quote(press_enter)
     );
     vec!["/bin/sh".to_owned(), "-c".to_owned(), script]
+}
+
+/// The time now in nanoseconds since 1970, for the id of a new record.
+///
+/// # Returns
+/// The nanoseconds, or 0 when the clock is before 1970 (the id is made unique against the others all the same).
+fn nanos_now() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos())
 }
 
 #[cfg(test)]
 mod tests {
     // Named imports on purpose: `use super::*` would pull GPUI's `test` macro in and break `#[test]`.
     use super::{
-        Problem, RexError, START_ERROR_KEY, error_words, rex_error_key, shell_quote,
-        terminal_command,
+        DgrnError, Problem, RexError, START_ERROR_KEY, dgrn_error_key, dgrn_terminal_command,
+        error_words, rex_error_key, shell_quote, terminal_command,
     };
+    use crate::dgrn_hosts::{NewHostError as DgrnNewHostError, SessionError};
     use crate::rex_hosts::{EndpointError, NewHostError};
     use dogr_hc::machines::{AddError, AddRequest};
 
@@ -983,6 +1348,19 @@ mod tests {
             "desktop.add.rex.local.unavailable",
         ] {
             crate::i18n::twelve_texts(key).unwrap();
+        }
+    }
+
+    /// Each way a dogr-backend core can be refused has a sentence in all twelve languages.
+    #[test]
+    fn every_dogr_backend_failure_has_a_sentence() {
+        for error in [
+            DgrnNewHostError::AlreadyAdded,
+            DgrnNewHostError::Session(SessionError::TooLong),
+            DgrnNewHostError::Session(SessionError::BadCharacter),
+        ] {
+            let key = dgrn_error_key(DgrnError(error));
+            crate::i18n::twelve_texts(key).unwrap_or_else(|why| panic!("{error:?}: {why}"));
         }
     }
 
@@ -1032,6 +1410,24 @@ mod tests {
         assert_eq!(shell_quote("plain"), "'plain'");
         assert_eq!(shell_quote("it's"), "'it'\\''s'");
         assert_eq!(shell_quote("a b;c"), "'a b;c'");
+    }
+
+    /// A dogr-backend core is added by its own program and in its own session; the words are the same as for `hc`.
+    #[test]
+    fn the_dogr_backend_terminal_command_names_its_session() {
+        let request = AddRequest {
+            target: "me@box".into(),
+            ..Default::default()
+        };
+        let argv = dgrn_terminal_command(&request, false, "/x/dgrn", "work", "Press Enter.");
+        assert_eq!(&argv[..2], ["/bin/sh", "-c"]);
+        assert_eq!(
+            argv[2],
+            "DGRN_SESSION='work' '/x/dgrn' 'machine' 'add' 'me@box'; printf '\\n%s\\n' 'Press Enter.'; read _"
+        );
+        // A quote in the session cannot end the value early.
+        let odd = dgrn_terminal_command(&request, false, "dgrn", "a'b", "x");
+        assert!(odd[2].starts_with("DGRN_SESSION='a'\\''b' 'dgrn'"));
     }
 
     #[test]

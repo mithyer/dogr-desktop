@@ -1888,17 +1888,27 @@ impl DogrApp {
         self.pop_anchor = anchor;
         let palette = self.palette.clone();
         let rex_hosts = self.store.rex_hosts().to_vec();
-        let panel = cx.new(|cx| AddPanel::new(connection, rex_hosts, palette, window, cx));
+        let dgrn_hosts = self.store.dgrn_hosts().to_vec();
+        // The dogr-backend cores that are connected can add a machine over ssh too.
+        let cores = self.through_cores();
+        let panel = cx.new(|cx| {
+            AddPanel::new(
+                connection, cores, rex_hosts, dgrn_hosts, palette, window, cx,
+            )
+        });
         cx.subscribe(&panel, |this, _, event: &AddEvent, cx| match event {
-            AddEvent::Added => {
+            AddEvent::Added { through } => {
                 this.close_add(cx);
-                if let Some(feed) = &this.feed {
-                    feed.refresh();
-                }
+                // The core that added the machine is the one that reads its world again.
+                this.refresh_core_feed(through.as_deref());
             }
             AddEvent::AddedRex { host } => {
                 this.close_add(cx);
                 this.add_rex_host(host.clone(), cx);
+            }
+            AddEvent::AddedDgrn { host } => {
+                this.close_add(cx);
+                this.add_dgrn_host(host.clone(), cx);
             }
             AddEvent::Cancelled => this.close_add(cx),
             AddEvent::RunInTerminal { argv } => {

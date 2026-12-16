@@ -15,6 +15,7 @@
 //! each window showed). They are kept per link and joined with herdr-core's by [`DogrApp::all_documents`], so the store
 //! and the "seen" marks read every core the same way.
 use super::*;
+use crate::add_panel::ThroughCore;
 use crate::dgrn_hosts::{self, DgrnHost};
 use crate::dgrn_link::{self, Attempt, LinkEvent, Linked};
 use crate::dgrn_world;
@@ -326,20 +327,50 @@ impl DogrApp {
     /// # Parameters
     /// - `owner`: the machine the write was about.
     pub(super) fn refresh_feed_of(&self, owner: &ScopedMachineId) {
-        if let Some(host) = dgrn_hosts::host_of(owner) {
-            if let Some(linked) = self
-                .dgrn
-                .links
-                .get(host)
-                .and_then(|link| link.linked.as_ref())
-            {
-                linked.feed.refresh();
+        self.refresh_core_feed(dgrn_hosts::host_of(owner));
+    }
+
+    /// Asks the follow-up of one core to read its world again.
+    ///
+    /// # Parameters
+    /// - `core`: the id of the dogr-backend record, or `None` for herdr-core.
+    pub(super) fn refresh_core_feed(&self, core: Option<&str>) {
+        match core {
+            Some(host) => {
+                if let Some(linked) = self
+                    .dgrn
+                    .links
+                    .get(host)
+                    .and_then(|link| link.linked.as_ref())
+                {
+                    linked.feed.refresh();
+                }
             }
-            return;
+            None => {
+                if let Some(feed) = &self.feed {
+                    feed.refresh();
+                }
+            }
         }
-        if let Some(feed) = &self.feed {
-            feed.refresh();
-        }
+    }
+
+    /// The cores that can add a machine over ssh besides herdr-core: the dogr-backend cores that are connected now.
+    ///
+    /// # Returns
+    /// One entry for each connected core, in the order of the person's list.
+    pub(super) fn through_cores(&self) -> Vec<ThroughCore> {
+        self.store
+            .dgrn_hosts()
+            .iter()
+            .filter_map(|host| {
+                Some(ThroughCore {
+                    id: host.id.clone(),
+                    name: host.name.clone(),
+                    session: host.session.clone(),
+                    handle: self.handles.get(&host.connection_id())?,
+                })
+            })
+            .collect()
     }
 
     /// The id of the record whose own card a machine is: the machine the core runs on, as against the machines that were
@@ -389,8 +420,6 @@ impl DogrApp {
     /// - `host`: the new record.
     /// - `cx`: the view context.
     // TEST:dgrn_hosts::tests[a_new_host_is_named_and_checked_against_the_list]; the wiring is checked against a scratch dogr-backend session
-    // DOGR: the add page that calls this comes with the next step of the dogr-backend work; the attribute is removed there.
-    #[expect(dead_code)]
     pub(super) fn add_dgrn_host(&mut self, host: DgrnHost, cx: &mut Context<Self>) {
         let id = host.id.clone();
         if !self.store.add_dgrn_host(host) {

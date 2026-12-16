@@ -145,10 +145,35 @@ pub fn refusal(mismatch: &Mismatch) -> String {
 ///
 /// # Returns
 /// The running attempt. Keep it for as long as the connection is wanted; dropping it ends everything.
-// TEST:dgrn_link::tests[a_missing_program_is_a_failed_attempt]
+// TEST:dgrn_link::tests[a_missing_program_is_a_failed_attempt, a_missing_program_is_told_in_words]
 pub fn start(host: DgrnHost, attempt: u64, out: async_channel::Sender<LinkEvent>) -> Attempt {
-    let launch = Launch::dogr_backend_session(&host.session);
-    start_with(host, launch, attempt, out)
+    let session = host.session.clone();
+    // The program is looked for on the thread of the attempt: the look runs programs and, last, the person's login shell.
+    spawn_link(
+        host,
+        Box::new(move || launch_after(dogr_hc::dgrn_bin::ensure(), &session)),
+        attempt,
+        out,
+    )
+}
+
+/// The sentence for a computer where no dogr-backend program was found (data for the card, like the other errors).
+const PROGRAM_MISSING: &str =
+    "the dogr-backend program (dgrn) was not found on this computer: install it, then try again";
+
+/// The launch of a core's session once the program was looked for.
+///
+/// # Parameters
+/// - `found`: what [`dogr_hc::dgrn_bin::ensure`] answered.
+/// - `session`: the core's session.
+///
+/// # Returns
+/// The launch (the program is the one `ensure` kept), or the sentence that says there is none.
+// TEST:dgrn_link::tests[a_missing_program_is_told_in_words]
+fn launch_after(found: Option<std::path::PathBuf>, session: &str) -> Result<Launch, String> {
+    found
+        .map(|_| Launch::dogr_backend_session(session))
+        .ok_or_else(|| PROGRAM_MISSING.to_owned())
 }
 
 /// [`start`] with the launch given (a test passes a program that cannot run, or an isolated session).
@@ -167,6 +192,28 @@ pub fn start_with(
     attempt: u64,
     out: async_channel::Sender<LinkEvent>,
 ) -> Attempt {
+    spawn_link(host, Box::new(move || Ok(launch)), attempt, out)
+}
+
+/// How a thread of an attempt gets its launch: at once, or after it looked for the program.
+type MakeLaunch = Box<dyn FnOnce() -> Result<Launch, String> + Send>;
+
+/// The thread of one attempt: makes the launch, opens the connection and follows the core.
+///
+/// # Parameters
+/// - `host`: the core's record.
+/// - `make_launch`: makes the launch on the thread (its failure is the attempt's failure).
+/// - `attempt`: the number of this attempt.
+/// - `out`: where the events go.
+///
+/// # Returns
+/// The running attempt.
+fn spawn_link(
+    host: DgrnHost,
+    make_launch: MakeLaunch,
+    attempt: u64,
+    out: async_channel::Sender<LinkEvent>,
+) -> Attempt {
     let failure_out = out.clone();
     let failure_host = host.id.clone();
     let stop = Arc::new(AtomicBool::new(false));
@@ -177,7 +224,7 @@ pub fn start_with(
         .name("dogr-dgrn-link".to_owned())
         .spawn(move || {
             let id = host.id.clone();
-            match connect(&host, &launch, attempt) {
+            match make_launch().and_then(|launch| connect(&host, &launch, attempt)) {
                 Err(why) => {
                     let _ = out.send_blocking(LinkEvent::Failed {
                         host: id,
@@ -361,6 +408,20 @@ mod tests {
             events.recv_blocking().is_err(),
             "no event after the failure"
         );
+    }
+
+    /// No program found is a sentence that names `dgrn`; a found one makes the launch of the core's own session.
+    // TEST:dgrn_link::tests[a_missing_program_is_told_in_words]
+    #[test]
+    fn a_missing_program_is_told_in_words() {
+        // `Launch` has no `Debug`, so `expect_err` is not there: take the sentence by hand.
+        let Err(why) = launch_after(None, "default") else {
+            panic!("no program, no launch");
+        };
+        assert!(why.contains("dgrn") && why.contains("install"));
+        let launch =
+            launch_after(Some(PathBuf::from("/x/dgrn")), "work").expect("a program makes a launch");
+        assert_eq!(launch.env, vec![("DGRN_SESSION".into(), "work".into())]);
     }
 
     /// Each way a core can be refused has its own sentence, naming the program the person has to update.

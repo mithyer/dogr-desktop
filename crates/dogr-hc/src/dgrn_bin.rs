@@ -37,6 +37,26 @@ pub fn use_program(bin: PathBuf) {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(bin);
 }
 
+/// Makes sure the program for `dgrn` is one that runs, looking for it when it is not known or no longer answers.
+///
+/// An app started from the Dock has only the system's short `PATH`, so a bare `dgrn` would not be found for a core
+/// that was added in an earlier run. This looks the way [`find`] does and keeps the result for every later launch.
+/// It runs programs (and, last, the person's login shell), so it is blocking: call it from a thread of its own.
+///
+/// # Returns
+/// The program that answers as a dogr-backend, or `None` when there is none on this computer.
+// TEST:dgrn_link::tests[a_missing_program_is_told_in_words]
+pub fn ensure() -> Option<PathBuf> {
+    let known = KNOWN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    // The known program is tried first, so a program that was chosen and still runs is never replaced by another.
+    let found = find(known.as_deref().and_then(Path::to_str))?;
+    use_program(found.clone());
+    Some(found)
+}
+
 /// What `--version` says when a program is a dogr-backend.
 ///
 /// # Parameters

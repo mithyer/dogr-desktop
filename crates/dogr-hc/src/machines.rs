@@ -149,7 +149,22 @@ pub fn add_machine(
 /// # Returns
 /// The program and arguments, ready for `terminal.run`.
 pub fn add_command(request: &AddRequest, install: bool) -> Vec<String> {
-    let mut argv: Vec<String> = ["hc", "machine", "add"].map(String::from).into();
+    add_command_of("hc", request, install)
+}
+
+/// The command a person runs in a terminal to add a machine through a core of another program (`<program> machine add
+/// ...`): `hc` for herdr-core, the path of `dgrn` for a dogr-backend, which takes the same words.
+///
+/// # Parameters
+/// - `program`: the program that runs `machine add`.
+/// - `request`: what to add.
+/// - `install`: also copy the core's program to the other machine when it is missing or too old (`--install`).
+///
+/// # Returns
+/// The program and arguments, ready for `terminal.run`.
+// TEST:machines::tests[the_add_command_of_another_program_has_the_same_words]
+pub fn add_command_of(program: &str, request: &AddRequest, install: bool) -> Vec<String> {
+    let mut argv: Vec<String> = [program, "machine", "add"].map(String::from).into();
     if !request.target.trim().is_empty() {
         argv.push(request.target.trim().to_owned());
     }
@@ -395,6 +410,21 @@ mod tests {
         // Which failures need a person at a terminal.
         assert!(AddError::HcMissing.needs_person() && AddError::Incompatible.needs_person());
         assert!(!AddError::NameTaken.needs_person());
+    }
+
+    /// A core of another program takes the same words after its own name.
+    #[test]
+    fn the_add_command_of_another_program_has_the_same_words() {
+        let request = AddRequest {
+            target: "me@box".into(),
+            name: "box".into(),
+            ..Default::default()
+        };
+        let hc = add_command(&request, true);
+        let other = add_command_of("/x/dgrn", &request, true);
+        assert_eq!(hc[0], "hc");
+        assert_eq!(other[0], "/x/dgrn");
+        assert_eq!(hc[1..], other[1..]);
     }
 
     #[test]
