@@ -10,11 +10,17 @@ use crate::backend::Handle;
 use dogr_shell::commands::{CommandName, Terminals};
 use dogr_shell::live::Terminal;
 use dogr_shell::{
-    CallOptions, Error, ErrorKind, HistoryAround, HistoryColor, HistoryFetch, HistoryMetrics,
-    HistoryPage, HistoryState, HistoryStyle, HistoryTarget, Size, Underline,
+    CallOptions, CancelToken, Error, ErrorKind, HistoryAround, HistoryColor, HistoryCursor,
+    HistoryFetch, HistoryMetrics, HistoryPage, HistorySearch, HistorySearchPage, HistoryState,
+    HistoryStyle, HistoryTarget, Size, Underline,
 };
-use dogr_term::history::{Failure, HistorySource, Window};
+use dogr_term::history::{Cancel, Cursor, Failure, HistorySource, Hit, SearchPage, Window};
 use std::fmt::Write as _;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+/// How often the watcher of a search call looks at the view's flag; a cancelled search stops within this time.
+const CANCEL_POLL: Duration = Duration::from_millis(20);
 
 /// Whether a connection can page the stored history of its terminals.
 ///
@@ -77,6 +83,101 @@ impl HistorySource for HistoryRead {
             .map_err(failure_of)?;
         window_of(&page)
     }
+
+    // TEST:history_io::tests[a_search_asks_for_the_width_and_the_place_it_goes_on_from]
+    fn can_search(&self) -> bool {
+        self.handle.supports(CommandName::HistorySearch)
+    }
+
+    // TEST:history_io::tests[a_search_page_keeps_the_hits_with_rows_and_the_place_to_go_on_from, a_cancelled_call_is_not_a_failure]
+    fn search(
+        &self,
+        query: &str,
+        cols: u16,
+        before: Option<Cursor>,
+        limit: u32,
+        cancel: &Cancel,
+    ) -> Result<SearchPage, Failure> {
+        let request = search_request(query, cols, before, limit);
+        // The library stops a call through its own token; the view's flag is a different type, so a short-lived thread
+        // copies the one into the other while the call runs. The scope joins it before this function returns.
+        let token = CancelToken::new();
+        let finished = AtomicBool::new(false);
+        let result = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !finished.load(Ordering::SeqCst) {
+                    if cancel.is_cancelled() {
+                        token.cancel();
+                        break;
+                    }
+                    std::thread::sleep(CANCEL_POLL);
+                }
+            });
+            let result = self.handle.history_search(
+                &self.terminal,
+                &request,
+                CallOptions::default().with_cancel(token.clone()),
+            );
+            finished.store(true, Ordering::SeqCst);
+            result
+        });
+        result.map(|page| page_of(&page)).map_err(failure_of)
+    }
+}
+
+/// The request for one page of a search.
+///
+/// # Parameters
+/// - `query`: the text to find.
+/// - `cols`: the width the rows of the hits are counted at (the grid the view shows).
+/// - `before`: where the last page ended; `None` starts at the newest line.
+/// - `limit`: how many matches at most.
+///
+/// # Returns
+/// The request; the backend reads the whole range it is allowed to, so the window of lines is not limited here.
+// TEST:history_io::tests[a_search_asks_for_the_width_and_the_place_it_goes_on_from]
+fn search_request(query: &str, cols: u16, before: Option<Cursor>, limit: u32) -> HistorySearch {
+    HistorySearch {
+        query: query.to_owned(),
+        before: before.map(|cursor| HistoryCursor {
+            seq: cursor.seq,
+            byte_offset: cursor.byte_offset,
+        }),
+        cols: Some(cols),
+        limit: Some(limit),
+        scan_lines: None,
+    }
+}
+
+/// Makes the view's page out of the backend's answer.
+///
+/// # Parameters
+/// - `page`: what one search call found.
+///
+/// # Returns
+/// The hits that say which row they are on (a hit the backend could not place is left out: the view could not go to it),
+/// and the place to go on from. A page that has no place to go on from is the last one, whatever its `done` says.
+// TEST:history_io::tests[a_search_page_keeps_the_hits_with_rows_and_the_place_to_go_on_from]
+fn page_of(page: &HistorySearchPage) -> SearchPage {
+    let hits = page
+        .items
+        .iter()
+        .filter_map(|hit| {
+            hit.visual_row.map(|row| Hit {
+                row,
+                text: hit.preview.clone(),
+            })
+        })
+        .collect();
+    let next = page.next_before.map(|cursor| Cursor {
+        seq: cursor.seq,
+        byte_offset: cursor.byte_offset,
+    });
+    SearchPage {
+        hits,
+        done: page.done || next.is_none(),
+        next,
+    }
 }
 
 /// What the backend's count says to the view.
@@ -111,10 +212,11 @@ fn count_of(metrics: &HistoryMetrics) -> Result<u64, Failure> {
 /// screen), otherwise `Failed` with the words for the log.
 // TEST:history_io::tests[an_unsupported_call_is_unavailable_and_another_failure_is_not]
 fn failure_of(error: Error) -> Failure {
-    if error.kind == ErrorKind::Unsupported {
-        Failure::Unavailable
-    } else {
-        Failure::Failed(error.to_string())
+    match error.kind {
+        ErrorKind::Unsupported => Failure::Unavailable,
+        // The view asked for it itself (a newer search took the place of this one).
+        ErrorKind::Cancelled => Failure::Cancelled,
+        _ => Failure::Failed(error.to_string()),
     }
 }
 
@@ -464,5 +566,103 @@ mod tests {
             failure_of(Error::new(ErrorKind::Timeout, "slow")),
             Failure::Failed(_)
         ));
+    }
+
+    #[test]
+    fn a_cancelled_call_is_not_a_failure() {
+        assert_eq!(
+            failure_of(Error::new(ErrorKind::Cancelled, "stopped")),
+            Failure::Cancelled
+        );
+    }
+
+    /// A match the backend placed at a row of the scrollbar's numbering.
+    fn hit(seq: u64, row: Option<u64>, preview: &str) -> dogr_shell::HistoryHit {
+        dogr_shell::HistoryHit {
+            seq,
+            byte_start: 0,
+            byte_end: 1,
+            preview: preview.to_owned(),
+            preview_start: 0,
+            preview_end: 1,
+            sub_wrap: None,
+            visual_row: row,
+        }
+    }
+
+    #[test]
+    fn a_search_asks_for_the_width_and_the_place_it_goes_on_from() {
+        let request = search_request(
+            "needle",
+            90,
+            Some(Cursor {
+                seq: 7,
+                byte_offset: 3,
+            }),
+            200,
+        );
+        assert_eq!(request.query, "needle");
+        assert_eq!(request.cols, Some(90));
+        assert_eq!(request.limit, Some(200));
+        assert_eq!(
+            request.before,
+            Some(HistoryCursor {
+                seq: 7,
+                byte_offset: 3
+            })
+        );
+        assert_eq!(request.scan_lines, None);
+        // The first call starts at the newest line.
+        assert_eq!(search_request("a", 80, None, 10).before, None);
+    }
+
+    #[test]
+    fn a_search_page_keeps_the_hits_with_rows_and_the_place_to_go_on_from() {
+        let page = HistorySearchPage {
+            items: vec![
+                hit(9, Some(40), "one"),
+                hit(8, None, "lost"),
+                hit(7, Some(30), "two"),
+            ],
+            done: false,
+            next_before: Some(HistoryCursor {
+                seq: 7,
+                byte_offset: 0,
+            }),
+            found: None,
+            scanned_lines: 3,
+        };
+        let page = page_of(&page);
+        // The hit without a row is left out.
+        assert_eq!(
+            page.hits,
+            vec![
+                Hit {
+                    row: 40,
+                    text: "one".to_owned()
+                },
+                Hit {
+                    row: 30,
+                    text: "two".to_owned()
+                }
+            ]
+        );
+        assert!(!page.done);
+        assert_eq!(
+            page.next,
+            Some(Cursor {
+                seq: 7,
+                byte_offset: 0
+            })
+        );
+        // No place to go on from ends the search, whatever the page says.
+        let last = HistorySearchPage {
+            items: Vec::new(),
+            done: false,
+            next_before: None,
+            found: None,
+            scanned_lines: 0,
+        };
+        assert!(page_of(&last).done);
     }
 }
