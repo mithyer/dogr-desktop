@@ -1079,6 +1079,46 @@ fn a_worktree_is_added_on_the_machine_that_owns_the_repository() {
         );
         assert!(dogr_hc::folder::is_directory(&handle, machine, "relative").is_err());
     }
+    // A worktree is removed through `machine.exec` on both machines, run in the main checkout: a clean one goes and
+    // its branch stays, one with a file git does not know is refused with git's sentence and keeps the file, and the
+    // main checkout itself is never removed.
+    for (machine, clean_branch, dirty_branch) in [
+        (&host, "feat/here", "feat/made-here"),
+        (&looped, "feat/there", "feat/made-there"),
+    ] {
+        let clean = parent.join(worktree::slug(clean_branch));
+        assert_eq!(
+            worktree::remove(&handle, machine, clean.to_str().unwrap()),
+            Ok(()),
+            "{machine:?}: a clean worktree"
+        );
+        assert!(!clean.exists(), "{machine:?}: the folder is gone");
+        let kept = parent
+            .join(format!("made-{}", worktree::slug(dirty_branch)))
+            .join(worktree::slug(dirty_branch));
+        std::fs::write(kept.join("notes.txt"), b"work").unwrap();
+        match worktree::remove(&handle, machine, kept.to_str().unwrap()) {
+            Err(worktree::RemoveError::Git(why)) => {
+                assert!(!why.is_empty(), "{machine:?}: git says why")
+            }
+            other => panic!("{machine:?}: a changed worktree: {other:?}"),
+        }
+        assert!(
+            kept.join("notes.txt").is_file(),
+            "{machine:?}: the work stays"
+        );
+        assert_eq!(
+            worktree::remove(&handle, machine, top),
+            Err(worktree::RemoveError::NotWorktree),
+            "{machine:?}: the main checkout"
+        );
+        assert!(app.join(".git").exists());
+    }
+    let branches = dogr_hc::git::list_branches(&handle, &host, top).expect("branch list");
+    assert!(
+        branches.iter().any(|b| b == "feat/here"),
+        "removing a worktree keeps its branch: {branches:?}"
+    );
     handle
         .machine_rm(looped.machine.as_str(), CallOptions::default())
         .expect("machine.rm");

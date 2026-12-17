@@ -1689,7 +1689,7 @@ impl DogrApp {
     /// - `machine`: the machine's key.
     /// - `space`: the space's id.
     /// - `cx`: the view context.
-    fn close_space(&mut self, machine: &str, space: &str, cx: &mut Context<Self>) {
+    pub(super) fn close_space(&mut self, machine: &str, space: &str, cx: &mut Context<Self>) {
         let hollow = self
             .model
             .machine(machine)
@@ -1810,6 +1810,7 @@ impl DogrApp {
     ) {
         self.rename_input = None;
         self.folder_form = None;
+        self.removal = super::remove_area::RemovalForm::default();
         window.focus(&self.pop_focus, cx);
         self.info_pop = Some(pop.with_page(Page::Details));
         self.focus_pending = true;
@@ -1889,53 +1890,6 @@ impl DogrApp {
             .into_any_element()
     }
 
-    /// The "Close it?" page of a workspace or pane.
-    ///
-    /// # Parameters
-    /// - `pop`: the window (on its close page).
-    /// - `title`: the question's text.
-    /// - `message`: what closing does.
-    /// - `confirm`: what the red button does.
-    /// - `cx`: the view context.
-    fn close_page(
-        &self,
-        pop: &InfoPop,
-        title: SharedString,
-        message: SharedString,
-        confirm: impl Fn(&mut Self, &mut Context<Self>) + 'static,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let p = &self.palette;
-        let back = pop.clone();
-        v_flex()
-            .gap_3()
-            .p_4()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-            .child(div().text_color(p.muted).child(message))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .justify_end()
-                    .child(
-                        Button::new("close-cancel")
-                            .label(t("common.cancel"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.back_to_details(&back, window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("close-confirm")
-                            .danger()
-                            .label(t("common.remove"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.close_pop(cx);
-                                confirm(this, cx);
-                            })),
-                    ),
-            )
-            .into_any_element()
-    }
-
     /// The content of a workspace's or a pane's small window.
     ///
     /// # Parameters
@@ -2008,17 +1962,8 @@ impl DogrApp {
                 cx,
             ),
             Page::Folder => self.folder_page(pop, machine, found, cx),
-            Page::Remove => {
-                let machine = machine.to_owned();
-                let space = space.to_owned();
-                self.close_page(
-                    pop,
-                    t("space.remove.confirm.title"),
-                    tf("space.remove.confirm.message %lld", &[&panes]),
-                    move |this, cx| this.close_space(&machine, &space, cx),
-                    cx,
-                )
-            }
+            // The question, with the box that also deletes the git worktree (see `ui/remove_area.rs`).
+            Page::Remove => self.remove_page(pop, machine, found, cx),
             Page::Details => {
                 let folder = workspaces::space_folder(found);
                 let facts = self.git.get(machine, &folder);
@@ -2125,8 +2070,8 @@ impl DogrApp {
                             .danger()
                             .label(t("space.details.remove"))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.info_pop = Some(remove.clone());
-                                cx.notify();
+                                // The box starts off every time the page opens.
+                                this.open_remove_page(remove.clone(), cx);
                             })),
                     )
                     .into_any_element()

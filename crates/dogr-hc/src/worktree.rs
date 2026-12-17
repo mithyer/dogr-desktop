@@ -435,11 +435,114 @@ pub fn add(
     }
 }
 
+/// The longest `git worktree remove` may run (a large work tree is deleted file by file).
+const REMOVE_LIMIT: Duration = Duration::from_secs(120);
+
+/// Why a worktree was not removed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RemoveError {
+    /// The folder is not a linked worktree of its repository: it is the main checkout, or git does not list it.
+    NotWorktree,
+    /// Git refused (changed or untracked files, a lock, a submodule); the text is git's own sentence.
+    Git(String),
+    /// The call failed or ran out of time: the worktree may or may not be gone (the text says what went wrong).
+    Unknown(String),
+}
+
+/// The argument list of `git worktree remove` for one folder. There is no `--force`: git refuses a work tree that has
+/// changed or untracked files, or is locked, and that refusal is what protects the person's work.
+///
+/// # Parameters
+/// - `folder`: the worktree's folder (the top of the work tree).
+///
+/// # Returns
+/// The argument list for `machine.exec`; the folder comes after `--`, so it is never read as an option.
+// TEST:worktree::tests[a_clean_worktree_is_removed_and_a_changed_one_is_refused]
+pub fn remove_argv(folder: &str) -> Vec<String> {
+    ["git", "worktree", "remove", "--", folder]
+        .map(String::from)
+        .to_vec()
+}
+
+/// Finds the folder `git worktree remove` has to run in: the main checkout, which git lists first. The call runs there
+/// and not inside the folder that goes away, so the machine's own working folder never disappears under it.
+///
+/// # Parameters
+/// - `trees`: `git worktree list` of the repository, the main checkout first.
+/// - `folder`: the worktree to remove.
+///
+/// # Returns
+/// The main checkout's folder, or [`RemoveError::NotWorktree`] when `folder` is the main checkout itself or is not in
+/// the list (a text the machine spells differently is never guessed).
+// TEST:worktree::tests[the_main_checkout_is_never_removed]
+pub fn main_checkout<'a>(trees: &'a [Worktree], folder: &str) -> Result<&'a str, RemoveError> {
+    let main = trees.first().ok_or(RemoveError::NotWorktree)?;
+    let listed = trees.iter().skip(1).any(|t| t.path == folder);
+    if main.path == folder || !listed {
+        return Err(RemoveError::NotWorktree);
+    }
+    Ok(main.path.as_str())
+}
+
+/// Reads how `git worktree remove` ended.
+///
+/// # Parameters
+/// - `result`: what the machine returned.
+///
+/// # Returns
+/// `Ok` when git removed the worktree, else why not.
+// TEST:worktree::tests[a_clean_worktree_is_removed_and_a_changed_one_is_refused]
+pub fn read_remove(result: &ExecResult) -> Result<(), RemoveError> {
+    if result.timed_out {
+        return Err(RemoveError::Unknown(
+            "the machine did not answer in time".into(),
+        ));
+    }
+    match result.code {
+        Some(0) => Ok(()),
+        Some(_) => Err(RemoveError::Git(result.stderr.trim().to_owned())),
+        None => Err(RemoveError::Unknown(
+            "git ended without an exit status".into(),
+        )),
+    }
+}
+
+/// Removes a worktree on the machine that owns the repository: `git worktree remove -- <folder>`, run in the main
+/// checkout. The branch stays (git never deletes it). Nothing is forced: a worktree with changes is refused.
+///
+/// # Parameters
+/// - `terminals`: the handle of the machine's connection.
+/// - `machine`: the machine that owns the repository.
+/// - `folder`: the worktree's folder (the top of its work tree, as `git rev-parse --show-toplevel` tells it).
+///
+/// # Returns
+/// `Ok` when the worktree is gone, or why it is not.
+// TEST:worktree::tests[a_clean_worktree_is_removed_and_a_changed_one_is_refused, the_main_checkout_is_never_removed]
+pub fn remove(
+    terminals: &dyn Terminals,
+    machine: &ScopedMachineId,
+    folder: &str,
+) -> Result<(), RemoveError> {
+    let trees = list_worktrees(terminals, machine, folder)
+        .map_err(|e| RemoveError::Unknown(format!("{e:#}")))?;
+    let main = main_checkout(&trees, folder)?;
+    let result = exec(
+        terminals,
+        machine,
+        &remove_argv(folder),
+        Some(main),
+        REMOVE_LIMIT,
+    )
+    .map_err(|e| RemoveError::Unknown(format!("{e:#}")))?;
+    read_remove(&result)
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::{
-        AddError, BranchState, DEFAULT_PARENTS, SCRIPT, Source, branch_state, default_parent,
-        parent_ok, read_outcome, ref_ok, script_argv, slug,
+        AddError, BranchState, DEFAULT_PARENTS, RemoveError, SCRIPT, Source, branch_state,
+        default_parent, main_checkout, parent_ok, read_outcome, read_remove, ref_ok, remove_argv,
+        script_argv, slug,
     };
     use crate::exec::ExecResult;
     use crate::git::Worktree;
@@ -965,6 +1068,109 @@ mod tests {
         );
         // The check is by whole name: a prefix is not the branch.
         assert_eq!(branch_state("rel", &branches, &trees), BranchState::New);
+    }
+
+    /// What the machine would do for [`super::remove`], with a real git: list, choose the main checkout, run the
+    /// removal there and read how it ended.
+    fn run_remove(area: &Area, folder: &str) -> Result<(), RemoveError> {
+        let git = |args: &[&str], dir: &str| {
+            Command::new("git")
+                .args(args)
+                .current_dir(dir)
+                .env("HOME", area.home())
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_SYSTEM", "/dev/null")
+                .output()
+                .unwrap()
+        };
+        let list = git(&["worktree", "list", "--porcelain"], folder);
+        let trees = crate::git::parse_worktrees(&String::from_utf8_lossy(&list.stdout));
+        let main = main_checkout(&trees, folder)?.to_owned();
+        let argv = remove_argv(folder);
+        let args: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
+        let out = git(&args, &main);
+        read_remove(&ExecResult {
+            code: out.status.code(),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            timed_out: false,
+            ..ExecResult::default()
+        })
+    }
+
+    #[test]
+    fn a_clean_worktree_is_removed_and_a_changed_one_is_refused() {
+        let area = Area::new();
+        let (_, made) = area.add("feat/one", "", "");
+        let clean = made.expect("added");
+        assert!(Path::new(&clean).is_dir());
+        assert_eq!(run_remove(&area, &clean), Ok(()));
+        assert!(!Path::new(&clean).exists(), "the folder is gone");
+        // The branch is not deleted: only the work tree goes.
+        assert_eq!(branch_of(area.repo().to_str().unwrap()), "main");
+        assert!(!area.head_of("feat/one").is_empty());
+
+        // A file git does not know makes git refuse: nothing is forced, so the person's work stays.
+        let (_, made) = area.add("feat/two", "", "");
+        let dirty = made.expect("added");
+        std::fs::write(Path::new(&dirty).join("notes.txt"), "work").unwrap();
+        match run_remove(&area, &dirty) {
+            Err(RemoveError::Git(why)) => assert!(!why.is_empty(), "git says why"),
+            other => panic!("expected git's refusal, got {other:?}"),
+        }
+        assert!(Path::new(&dirty).join("notes.txt").is_file());
+    }
+
+    #[test]
+    fn the_main_checkout_is_never_removed() {
+        let area = Area::new();
+        let (_, made) = area.add("feat/one", "", "");
+        let linked = made.expect("added");
+        let main = area.repo().to_str().unwrap().to_owned();
+        assert_eq!(
+            run_remove(&area, &main),
+            Err(RemoveError::NotWorktree),
+            "the main checkout"
+        );
+        assert!(Path::new(&main).join(".git").exists());
+        // A folder that git does not list is not guessed at.
+        let trees = vec![
+            Worktree {
+                path: main.clone(),
+                branch: Some("main".into()),
+                detached: false,
+                bare: false,
+                prunable: false,
+            },
+            Worktree {
+                path: linked.clone(),
+                branch: Some("feat/one".into()),
+                detached: false,
+                bare: false,
+                prunable: false,
+            },
+        ];
+        assert_eq!(main_checkout(&trees, &linked), Ok(main.as_str()));
+        assert_eq!(
+            main_checkout(&trees, "/somewhere/else"),
+            Err(RemoveError::NotWorktree)
+        );
+        assert_eq!(main_checkout(&[], &linked), Err(RemoveError::NotWorktree));
+    }
+
+    #[test]
+    fn the_folder_is_an_argument_after_the_double_dash() {
+        let argv = remove_argv("-rf");
+        assert_eq!(argv, ["git", "worktree", "remove", "--", "-rf"]);
+        assert_eq!(
+            read_remove(&ExecResult {
+                timed_out: true,
+                ..ExecResult::default()
+            }),
+            Err(RemoveError::Unknown(
+                "the machine did not answer in time".into()
+            ))
+        );
     }
 
     #[test]

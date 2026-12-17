@@ -5,7 +5,7 @@
 use crate::folder::Refused;
 use crate::workspaces::space_folder;
 use dogr_hc::git::{GitFacts, Worktree};
-use dogr_hc::worktree::{AddError, BranchState, branch_state};
+use dogr_hc::worktree::{AddError, BranchState, RemoveError, branch_state};
 use dogr_shell::Workspace;
 
 use crate::world_view::WorkspaceView;
@@ -237,6 +237,8 @@ pub enum Problem {
     LoadFailed,
     /// The folder typed on the page that changes a workspace's folder cannot be used.
     Folder(Refused),
+    /// The worktree could not be removed together with its workspace (the card and its programs are still there).
+    Remove(RemoveError),
 }
 
 /// The words for a problem: the first line, an optional second line, and a value shown as it is (a path, git's own
@@ -360,6 +362,19 @@ pub fn words(problem: &Problem) -> Words {
         },
         Problem::NotWorktree => Words::key("desktop.menu.notWorktree"),
         Problem::LoadFailed => Words::key("manage.workspaceMenu.loadFailed"),
+        Problem::Remove(error) => match error {
+            RemoveError::NotWorktree => Words::key("desktop.remove.error.notWorktree"),
+            // Git's own sentence says why (changed files, a lock): shown as it is.
+            RemoveError::Git(why) => Words {
+                detail: Some(why.clone()).filter(|w| !w.is_empty()),
+                ..Words::key("desktop.remove.error.git")
+            },
+            RemoveError::Unknown(why) => Words {
+                key: "manage.workspaceMenu.unknownTitle",
+                more: Some("manage.workspaceMenu.unknown"),
+                detail: Some(why.clone()),
+            },
+        },
         Problem::Folder(why) => Words::key(match why {
             Refused::NotAbsolute => "desktop.folder.error.absolute",
             Refused::Missing => "desktop.folder.error.missing",
@@ -379,7 +394,7 @@ mod tests {
     use crate::testing as t;
     use crate::world_view::WorkspaceView;
     use dogr_hc::git::{GitFacts, Worktree};
-    use dogr_hc::worktree::{AddError, BranchState};
+    use dogr_hc::worktree::{AddError, BranchState, RemoveError};
     use dogr_shell::Workspace;
 
     /// Facts of a folder; `linked` makes it a linked worktree.
@@ -590,10 +605,14 @@ mod tests {
             Problem::Folder(Refused::NotAbsolute),
             Problem::Folder(Refused::Missing),
             Problem::Folder(Refused::Unchecked),
+            Problem::Remove(RemoveError::NotWorktree),
+            Problem::Remove(RemoveError::Git("fatal: x".into())),
+            Problem::Remove(RemoveError::Unknown("lost".into())),
         ] {
             let w = words(&problem);
             assert!(
                 w.key.starts_with("desktop.menu.")
+                    || w.key.starts_with("desktop.remove.")
                     || w.key.starts_with("desktop.folder.")
                     || w.key.starts_with("manage.workspaceMenu.")
             );
@@ -626,6 +645,17 @@ mod tests {
         assert_eq!(
             words(&Problem::Add(AddError::Unknown("x".into()))).more,
             Some("manage.workspaceMenu.unknown")
+        );
+        // A refused removal shows git's sentence as it is; an empty one shows nothing.
+        let refused = words(&Problem::Remove(RemoveError::Git("fatal: dirty".into())));
+        assert_eq!(
+            (refused.key, refused.detail.as_deref()),
+            ("desktop.remove.error.git", Some("fatal: dirty"))
+        );
+        assert!(
+            words(&Problem::Remove(RemoveError::Git(String::new())))
+                .detail
+                .is_none()
         );
     }
 }

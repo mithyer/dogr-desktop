@@ -87,6 +87,7 @@ mod layout_sync_area;
 mod new_area;
 mod notify_area;
 mod preview_area;
+mod remove_area;
 mod rex_area;
 mod rex_edit_area;
 mod search_area;
@@ -372,6 +373,9 @@ pub struct DogrApp {
     rename_input: Option<Entity<InputState>>,
     /// The change-folder page of a workspace while it is open (see `ui/folder_area.rs`).
     folder_form: Option<folder_area::FolderForm>,
+    /// The remove page of a workspace while it is open: the box "Also delete the git worktree" and the run of git (see
+    /// `ui/remove_area.rs`).
+    removal: remove_area::RemovalForm,
     /// The page that stands where the terminal would be while there is no usable herdr-core (see `ui/setup_area.rs`).
     setup: Option<setup_area::SetupPage>,
     /// The folders the core gave to the workspaces that have a folder of the person's own (key: machine key and space id),
@@ -722,6 +726,7 @@ impl DogrApp {
             store: startup.store,
             rename_input: None,
             folder_form: None,
+            removal: remove_area::RemovalForm::default(),
             setup: None,
             core_folders: HashMap::new(),
             leaving: HashSet::new(),
@@ -1964,6 +1969,7 @@ impl DogrApp {
         self.info_pop = None;
         self.rename_input = None;
         self.folder_form = None;
+        self.removal = remove_area::RemovalForm::default();
         self.new_form = None;
         self.group_form = None;
         self.focus_pending = true;
