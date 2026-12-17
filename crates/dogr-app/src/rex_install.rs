@@ -248,6 +248,62 @@ fn fetch_feed(source: &Source) -> Result<String, Problem> {
 /// `true` when it ended with status 0 within [`VERSION_SECONDS`] and its first word is `rex`.
 #[cfg(unix)]
 fn runs(program: &Path) -> bool {
+    answer_of(program).is_some()
+}
+
+/// The version number of a Rex program, asked of the program itself. Runs it, so it blocks: call it off the window's
+/// thread.
+///
+/// # Parameters
+/// - `program`: a `rex` program (the one that is installed, or one that was just unpacked).
+///
+/// # Returns
+/// The second word of what `rex version` says (`1.0.1` for `rex 1.0.1`; empty when it says no more than `rex`), or `None`
+/// when the program does not run, takes longer than [`VERSION_SECONDS`] or is not Rex.
+// TEST:rex_install::tests[the_version_of_a_program_is_the_second_word_of_its_answer]
+#[cfg(unix)]
+pub fn version_of(program: &Path) -> Option<String> {
+    answer_of(program).map(|line| second_word(&line))
+}
+
+/// Not asked on this system (there is no Rex install here, see [`SUPPORTED`]).
+///
+/// # Parameters
+/// - `_program`: unused.
+///
+/// # Returns
+/// Always `None`.
+#[cfg(not(unix))]
+pub fn version_of(_program: &Path) -> Option<String> {
+    None
+}
+
+/// The second word of a line: the version in `rex 1.0.1`.
+///
+/// # Parameters
+/// - `line`: what the program said.
+///
+/// # Returns
+/// The word, or an empty text when there is none.
+// TEST:rex_install::tests[the_version_of_a_program_is_the_second_word_of_its_answer]
+#[cfg(unix)]
+fn second_word(line: &str) -> String {
+    line.split_whitespace()
+        .nth(1)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// Runs `rex version` once and gives what it printed.
+///
+/// # Parameters
+/// - `program`: the program.
+///
+/// # Returns
+/// The printed text when the program ended with status 0 within [`VERSION_SECONDS`] and its first word is `rex`, else
+/// `None`.
+#[cfg(unix)]
+fn answer_of(program: &Path) -> Option<String> {
     use std::io::Read;
     let Ok(mut child) = dogr_platform::spawn::command(program)
         .arg("version")
@@ -258,7 +314,7 @@ fn runs(program: &Path) -> bool {
         .stderr(std::process::Stdio::null())
         .spawn()
     else {
-        return false;
+        return None;
     };
     let started = std::time::Instant::now();
     let status = loop {
@@ -270,7 +326,7 @@ fn runs(program: &Path) -> bool {
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return false;
+                return None;
             }
         }
     };
@@ -281,7 +337,7 @@ fn runs(program: &Path) -> bool {
             first = String::from_utf8_lossy(&buffer[..n]).into_owned();
         }
     }
-    status.success() && first.split_whitespace().next() == Some("rex")
+    (status.success() && first.split_whitespace().next() == Some("rex")).then_some(first)
 }
 
 /// Removes a folder when dropped, so every way out of the install leaves no half-unpacked files behind.
@@ -610,6 +666,24 @@ mod tests {
                 .unwrap_or_default();
             names.sort();
             names
+        }
+
+        /// The version is the second word of what `rex version` says; a program that is not Rex has none.
+        #[test]
+        fn the_version_of_a_program_is_the_second_word_of_its_answer() {
+            use super::super::{second_word, version_of};
+            assert_eq!(second_word("rex 1.0.1\n"), "1.0.1");
+            assert_eq!(second_word("rex"), "");
+            let scratch = Scratch::new("version");
+            let rex = scratch.0.join("rex");
+            std::fs::write(&rex, WORKING).unwrap();
+            std::fs::set_permissions(&rex, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(version_of(&rex).as_deref(), Some("1.0.1"));
+            // Another program that answers is not Rex.
+            let other = scratch.0.join("other");
+            std::fs::write(&other, "#!/bin/sh\necho 'hc 0.1.23'\n").unwrap();
+            std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(version_of(&other), None);
         }
 
         #[test]

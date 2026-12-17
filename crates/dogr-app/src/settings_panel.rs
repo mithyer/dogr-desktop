@@ -10,6 +10,7 @@
 // TEST:settings_panel::tests (this file)
 use crate::app_install::{Install, Problem as InstallProblem, Step as InstallStep};
 use crate::app_update::{Problem as AppProblem, Status as AppUpdate};
+use crate::backends::{Current, Row};
 use crate::dgrs_tool::{self, LinkState};
 use crate::i18n::{LANGUAGES, t, tf};
 use crate::notify::{self, Field, Rules};
@@ -19,8 +20,10 @@ use crate::settings::{
     DEFAULT_SESSION, HAS_CTRL_V_PASTE_SWITCH, MAX_FONT_SIZE, MAX_UI_SCALE, MIN_FONT_SIZE,
     MIN_UI_SCALE, SYSTEM_LANGUAGE, SessionKind, Settings, UI_SCALE_STEP, clean_session_name,
 };
+use crate::setup::Failure;
 use crate::theme_picker::{ThemePicker, ThemePickerEvent};
-use crate::version_note::ServerNote;
+use crate::version_note::{self, ServerNote};
+use dogr_shell::BackendKind;
 use dogr_theme::catalog::Problem;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -28,6 +31,7 @@ use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::searchable_list::SearchableListItem;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Disableable, IconName, IndexPath, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 
@@ -62,6 +66,9 @@ pub enum SettingsEvent {
     ReloadThemes,
     /// The person asked to start the app again (for a changed session).
     Restart,
+    /// The person asked to install a backend that is not on this computer (a button of the backends table). The window
+    /// downloads and checks it, then looks again ([`crate::backends`]).
+    InstallBackend(BackendKind),
     /// The person asked to update herdr-core now (`hc update`; the window starts again when it worked).
     UpdateCore,
     /// The person asked to look for a newer Dogr now (works while the automatic look is off).
@@ -93,6 +100,10 @@ pub struct PanelState {
     pub core: CoreVersions,
     /// What the "Update now" button is doing.
     pub core_update: CoreUpdate,
+    /// The lines of the backends table (recommended version, current version or the install button of each backend).
+    pub backends: Vec<Row>,
+    /// Why the last install from the table did not work, with the backend it was for.
+    pub backends_failure: Option<(BackendKind, Failure)>,
     /// The Rex servers that run an older version than the one the library was tested with (`version_note`); empty when
     /// none is. The page only tells; a Rex server is updated where it runs.
     pub servers: Vec<ServerNote>,
@@ -120,6 +131,58 @@ pub struct PanelState {
 
 /// The command that updates herdr-core by hand (shown as it is typed, never translated).
 const MANUAL_UPDATE: &str = "hc update";
+
+/// The pages of the settings, in the order of the tab bar under the title.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SettingsTab {
+    /// Theme, language and the size of the interface.
+    #[default]
+    General,
+    /// Text size, pasting, pictures beside `read` lines and the folder of new worktrees.
+    Terminal,
+    /// What a finished agent says in a system notification.
+    Notifications,
+    /// Which herdr-core to use, the table of backends (recommended and current version, install), updates of herdr-core
+    /// and the `dgrs` command.
+    Backends,
+    /// Updates of Dogr itself and where the settings file is.
+    About,
+}
+
+impl SettingsTab {
+    /// Every page, in the order of the tab bar.
+    pub const ALL: [SettingsTab; 5] = [
+        SettingsTab::General,
+        SettingsTab::Terminal,
+        SettingsTab::Notifications,
+        SettingsTab::Backends,
+        SettingsTab::About,
+    ];
+
+    /// The text key of the tab's label.
+    ///
+    /// # Returns
+    /// A key of `resources/strings.csv`.
+    // TEST:settings_panel::tests[every_tab_has_a_label_and_a_place]
+    pub fn key(self) -> &'static str {
+        match self {
+            SettingsTab::General => "desktop.settings.tab.general",
+            SettingsTab::Terminal => "desktop.settings.tab.terminal",
+            SettingsTab::Notifications => "desktop.settings.tab.notifications",
+            SettingsTab::Backends => "desktop.settings.tab.backends",
+            SettingsTab::About => "desktop.settings.tab.about",
+        }
+    }
+
+    /// The place of the page in the tab bar.
+    ///
+    /// # Returns
+    /// The index into [`SettingsTab::ALL`].
+    // TEST:settings_panel::tests[every_tab_has_a_label_and_a_place]
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|tab| *tab == self).unwrap_or(0)
+    }
+}
 
 /// The text shown for a version: the version itself, or a dash when the core did not say.
 ///
@@ -451,6 +514,9 @@ pub struct SettingsPanel {
     dgrs: LinkState,
     /// Why the last change of the link failed, kept until the next try or until the link state changes.
     dgrs_failure: Option<DgrFailure>,
+    /// The page on show. It stays the same while the panel is open (a choice that redraws the panel does not go back to
+    /// the first page), and starts at the first page when the panel is opened again.
+    tab: SettingsTab,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPanel {}
@@ -556,6 +622,7 @@ impl SettingsPanel {
             worktree_parent,
             dgrs: look_at_dgrs(),
             dgrs_failure: None,
+            tab: SettingsTab::default(),
         }
     }
 
@@ -1324,37 +1391,144 @@ impl Render for SettingsPanel {
                     shown_version(&crate::about::current_library_line()),
                 ))
                 .children(self.dgrs_rows(cx));
-            let core = v_flex()
-                .gap_1()
-                .child(self.heading(t("desktop.settings.core.title")))
-                .child(line(
-                    t("desktop.settings.core.recommended"),
-                    shown_version(&state.core.recommended),
-                ))
-                .child(line(
-                    t("desktop.settings.core.current"),
-                    shown_version(&state.core.current),
-                ))
-                .children(note)
-                .children(update_row)
-                .children(failure)
-                .children(manual_row)
-                // One quiet line for each Rex or dogr-backend server that is older than tested; there is no button, the
-                // update is made on the computer where the server runs (`version_note`). The text names the program twice
-                // (the first and the last place), so it is passed twice.
-                .children(state.servers.iter().map(|server| {
-                    self.hint(tf(
-                        "desktop.settings.server.older",
-                        &[
-                            &server.name,
-                            &server.program,
-                            &server.running,
-                            &server.tested,
-                            &server.program,
-                        ],
-                    ))
-                }));
+            // The recommended and the current version of herdr-core are in the backends table above; what is left here is
+            // what the start did about an older core, the button and the older servers. The section is left out when there
+            // is nothing of that to say.
+            let core_has_words = note.is_some()
+                || update_row.is_some()
+                || failure.is_some()
+                || manual_row.is_some()
+                || !state.servers.is_empty();
+            let core = core_has_words.then(|| {
+                v_flex()
+                    .gap_1()
+                    .child(self.heading(t("desktop.settings.core.title")))
+                    .children(note)
+                    .children(update_row)
+                    .children(failure)
+                    .children(manual_row)
+                    // One quiet line for each Rex or dogr-backend server that is older than tested; there is no button, the
+                    // update is made on the computer where the server runs (`version_note`). The text names the program twice
+                    // (the first and the last place), so it is passed twice.
+                    .children(state.servers.iter().map(|server| {
+                        self.hint(tf(
+                            "desktop.settings.server.older",
+                            &[
+                                &server.name,
+                                &server.program,
+                                &server.running,
+                                &server.tested,
+                                &server.program,
+                            ],
+                        ))
+                    }))
+            });
             (shell, core)
+        };
+        // The table of the backends: for each program that can run terminals, the version the app recommends, the one that
+        // is on this computer and, when there is none, the button that installs it (docs/design.md, "The backends table").
+        let backends_table = {
+            let head = h_flex()
+                .gap_2()
+                .text_xs()
+                .text_color(p.muted)
+                .child(
+                    div()
+                        .w(px(112.0))
+                        .child(t("desktop.settings.backends.name")),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(t("desktop.settings.core.recommended")),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(t("desktop.settings.core.current")),
+                );
+            let rows = state.backends.iter().map(|row| {
+                let kind = row.kind;
+                let id = format!("backend-{}", version_note::program_name(kind));
+                // The cell that says what is here: a version, a wait, a button or a link.
+                let current: AnyElement = match &row.current {
+                    Current::Checking => div()
+                        .text_color(p.muted)
+                        .child(t("desktop.settings.backends.checking"))
+                        .into_any_element(),
+                    Current::Version { shown, older } => div()
+                        .text_color(if *older { p.blocked } else { p.foreground })
+                        // A version is data, shown as the program wrote it.
+                        .child(SharedString::from(shown_version(shown)))
+                        .into_any_element(),
+                    Current::Install { busy, held } => Button::new(SharedString::from(id))
+                        .primary()
+                        .small()
+                        .disabled(*busy || *held)
+                        .label(if *busy {
+                            t("desktop.settings.backends.installing")
+                        } else {
+                            t("desktop.settings.backends.install")
+                        })
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(SettingsEvent::InstallBackend(kind))
+                        }))
+                        .into_any_element(),
+                    Current::Get => Button::new(SharedString::from(id))
+                        .outline()
+                        .small()
+                        .label(t("desktop.add.rex.probe.install"))
+                        .on_click(cx.listener(|_, _, _, _| {
+                            dogr_term::links::open(&dogr_term::links::Target::Url(
+                                crate::rex_probe::INSTALL_URL.to_owned(),
+                            ));
+                        }))
+                        .into_any_element(),
+                    Current::Unavailable => div()
+                        .text_xs()
+                        .text_color(p.muted)
+                        .child(t("desktop.settings.backends.unavailable"))
+                        .into_any_element(),
+                };
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .text_sm()
+                    // The name of a program is not translated.
+                    .child(div().w(px(112.0)).child(version_note::program_name(kind)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(SharedString::from(shown_version(&row.recommended))),
+                    )
+                    .child(div().flex_1().min_w_0().child(current))
+            });
+            // The reason the last install failed: the sentence, and under it what the computer said.
+            let failed = state.backends_failure.as_ref().map(|(kind, failure)| {
+                v_flex()
+                    .gap_1()
+                    .text_color(p.blocked)
+                    .child(self.hint(tf(
+                        "desktop.settings.backends.failed",
+                        &[&version_note::program_name(*kind)],
+                    )))
+                    .child(self.hint(t(failure.key)))
+                    .children(
+                        failure
+                            .detail
+                            .as_ref()
+                            .map(|detail| self.hint(SharedString::from(detail.clone()))),
+                    )
+            });
+            v_flex()
+                .gap_2()
+                .child(self.heading(t("desktop.settings.tab.backends")))
+                .child(head)
+                .children(rows)
+                .children(failed)
         };
         // Updates of Dogr itself: what the look at the small update file found, and what the install does. The buttons: look
         // now, install (download, check, keep ready), restart to finish, and the release page for doing it by hand.
@@ -1450,6 +1624,68 @@ impl Render for SettingsPanel {
                     t("desktop.settings.update.hintManual")
                 }))
         });
+        // The saved choice follows the person across platforms, but only Windows offers the switch.
+        let ctrl_v = HAS_CTRL_V_PASTE_SWITCH.then(|| {
+            v_flex()
+                .gap_2()
+                .child(
+                    Switch::new("ctrl-v-pastes")
+                        .checked(state.settings.ctrl_v_pastes)
+                        .label(t("desktop.settings.ctrlV.label"))
+                        .on_click(cx.listener(|_, checked: &bool, _, cx| {
+                            cx.emit(SettingsEvent::CtrlVPastes(*checked));
+                        })),
+                )
+                .child(self.hint(t("desktop.settings.ctrlV.hint")))
+        });
+        let read_pictures = v_flex()
+            .gap_2()
+            .child(
+                Switch::new("read-pictures")
+                    .checked(state.settings.read_pictures)
+                    .label(t("desktop.settings.readPictures.label"))
+                    .on_click(cx.listener(|_, checked: &bool, _, cx| {
+                        cx.emit(SettingsEvent::ReadPictures(*checked));
+                    })),
+            )
+            .child(self.hint(t("desktop.settings.readPictures.hint")));
+        // Where the settings file is: the last line of the last page.
+        let config_dir = state
+            .config_dir
+            .as_ref()
+            .map(|dir| self.hint(tf("desktop.settings.configPath", &[dir])));
+        // What each page holds (docs/design.md, "The settings pages"). A page with something to say about a state that
+        // is not there (the updates on a system with no update file, the herdr-core notes of a core that is fine) leaves
+        // that part out.
+        let tab = self.tab;
+        let page: Vec<AnyElement> = match tab {
+            SettingsTab::General => vec![
+                appearance.into_any_element(),
+                language.into_any_element(),
+                ui_scale.into_any_element(),
+            ],
+            SettingsTab::Terminal => [
+                Some(text_size),
+                ctrl_v,
+                Some(read_pictures),
+                Some(worktrees),
+            ]
+            .into_iter()
+            .flatten()
+            .map(IntoElement::into_any_element)
+            .collect(),
+            SettingsTab::Notifications => vec![notifications.into_any_element()],
+            SettingsTab::Backends => [Some(session), Some(backends_table), core, Some(shell)]
+                .into_iter()
+                .flatten()
+                .map(IntoElement::into_any_element)
+                .collect(),
+            SettingsTab::About => [updates, config_dir]
+                .into_iter()
+                .flatten()
+                .map(IntoElement::into_any_element)
+                .collect(),
+        };
         // Only the content: the pop window (`pop_window.rs`) draws the border, the background, the scroll and the arrow,
         // and closes on a click outside or Esc, so there is no "Done" button.
         v_flex()
@@ -1493,49 +1729,24 @@ impl Render for SettingsPanel {
                     .text_color(p.blocked)
                     .child(SharedString::from(notice.clone()))
             }))
-            .child(appearance)
-            .child(language)
-            .child(ui_scale)
-            .child(text_size)
-            // The saved choice follows the person across platforms, but only Windows offers the switch.
-            .children(HAS_CTRL_V_PASTE_SWITCH.then(|| {
-                v_flex()
-                    .gap_2()
-                    .child(
-                        Switch::new("ctrl-v-pastes")
-                            .checked(state.settings.ctrl_v_pastes)
-                            .label(t("desktop.settings.ctrlV.label"))
-                            .on_click(cx.listener(|_, checked: &bool, _, cx| {
-                                cx.emit(SettingsEvent::CtrlVPastes(*checked));
-                            })),
-                    )
-                    .child(self.hint(t("desktop.settings.ctrlV.hint")))
-            }))
+            // The pages: one bar under the title, and only the page that is chosen below it.
             .child(
-                v_flex()
-                    .gap_2()
-                    .child(
-                        Switch::new("read-pictures")
-                            .checked(state.settings.read_pictures)
-                            .label(t("desktop.settings.readPictures.label"))
-                            .on_click(cx.listener(|_, checked: &bool, _, cx| {
-                                cx.emit(SettingsEvent::ReadPictures(*checked));
-                            })),
-                    )
-                    .child(self.hint(t("desktop.settings.readPictures.hint"))),
+                TabBar::new("settings-tabs")
+                    .underline()
+                    .selected_index(tab.index())
+                    .on_click(cx.listener(|this, at: &usize, _, cx| {
+                        if let Some(chosen) = SettingsTab::ALL.get(*at) {
+                            this.tab = *chosen;
+                            cx.notify();
+                        }
+                    }))
+                    .children(
+                        SettingsTab::ALL
+                            .iter()
+                            .map(|tab| Tab::new().label(t(tab.key()))),
+                    ),
             )
-            .child(worktrees)
-            .child(notifications)
-            .child(session)
-            .children(updates)
-            .child(shell)
-            .child(core)
-            .children(
-                state
-                    .config_dir
-                    .as_ref()
-                    .map(|dir| self.hint(tf("desktop.settings.configPath", &[dir]))),
-            )
+            .children(page)
     }
 }
 
@@ -1543,8 +1754,8 @@ impl Render for SettingsPanel {
 mod tests {
     use super::{
         AppProblem, AppUpdate, DgrFailure, ENDONYMS, Install, InstallProblem, InstallStep,
-        PanelState, core_note, dgrs_failure_of, dgrs_plan, install_note, language_choices,
-        position, restart_needed, shown_session_name, shown_version, update_note,
+        PanelState, SettingsTab, core_note, dgrs_failure_of, dgrs_plan, install_note,
+        language_choices, position, restart_needed, shown_session_name, shown_version, update_note,
     };
     use crate::app_update::{Asset, Offer};
     use crate::dgrs_tool::{LinkError, LinkState};
@@ -1564,6 +1775,8 @@ mod tests {
             session_name_in_use: name_in_use.to_owned(),
             core: CoreVersions::default(),
             core_update: CoreUpdate::default(),
+            backends: Vec::new(),
+            backends_failure: None,
             servers: Vec::new(),
             app_update: None,
             app_install: None,
@@ -1575,6 +1788,23 @@ mod tests {
             notice: None,
             shortcuts: Default::default(),
         }
+    }
+
+    /// Every page has a label in the table of texts, and the tab bar's place of each is its place in the list (the click
+    /// on the bar gives that number back).
+    #[test]
+    fn every_tab_has_a_label_and_a_place() {
+        let csv = include_str!("../../../resources/strings.csv");
+        for (at, tab) in SettingsTab::ALL.iter().enumerate() {
+            assert!(
+                csv.contains(&format!("Localizable,{},", tab.key())),
+                "{}",
+                tab.key()
+            );
+            assert_eq!(tab.index(), at);
+        }
+        // The panel opens on the first page.
+        assert_eq!(SettingsTab::default(), SettingsTab::ALL[0]);
     }
 
     #[test]

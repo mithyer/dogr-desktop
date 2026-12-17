@@ -9,6 +9,7 @@ pub mod app_install;
 pub mod app_update;
 pub mod attached_io;
 pub mod backend;
+pub mod backends;
 pub mod choice;
 pub mod commands;
 pub mod community;

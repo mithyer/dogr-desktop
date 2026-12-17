@@ -27,7 +27,7 @@ pub(super) struct SetupPage {
 }
 
 /// The person's home folder (empty when the system gives none).
-fn home_dir() -> std::path::PathBuf {
+pub(super) fn home_dir() -> std::path::PathBuf {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .filter(|h| !h.is_empty())

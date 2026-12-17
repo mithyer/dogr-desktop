@@ -70,6 +70,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 mod app_update_area;
+mod backends_area;
 mod choice_area;
 mod chrome_area;
 mod columns_area;
@@ -295,6 +296,9 @@ pub struct DogrApp {
     scratch: bool,
     /// The core's version, the one this app recommends and what the start did about an older core (settings page).
     core_versions: session::CoreVersions,
+    /// What the backends table of the settings knows: the last look at this computer and the install in progress
+    /// (`ui/backends_area.rs`, rules in [`crate::backends`]).
+    backends: crate::backends::BackendsState,
     /// What the settings' "Update now" button is doing (`ui/core_update_area.rs`).
     core_update: session::CoreUpdate,
     /// Keeps the task that applies the feed's worlds alive.
@@ -697,6 +701,7 @@ impl DogrApp {
             seen_flushed_at: None,
             scratch: true,
             core_versions: session::CoreVersions::default(),
+            backends: crate::backends::BackendsState::default(),
             core_update: session::CoreUpdate::default(),
             _world: None,
             rex: rex_area::RexState::new(),
@@ -1594,6 +1599,7 @@ impl DogrApp {
 
     /// What the settings panel shows now.
     fn panel_state(&self) -> PanelState {
+        let (backends, backends_failure) = self.backends_view();
         let mut notices: Vec<String> = self
             .notice
             .iter()
@@ -1612,6 +1618,8 @@ impl DogrApp {
             session_name_in_use: self.session_name_in_use.clone(),
             core: self.core_versions.clone(),
             core_update: self.core_update.clone(),
+            backends,
+            backends_failure,
             servers: self
                 .older_servers()
                 .into_iter()
@@ -1670,6 +1678,8 @@ impl DogrApp {
         )
         .detach();
         self.settings_panel = Some(panel);
+        // The backends table shows what is on this computer: look when the panel opens (off the window's thread).
+        self.look_for_backends(window, cx);
         cx.notify();
     }
 
@@ -1733,6 +1743,7 @@ impl DogrApp {
                 self.apply_theme(&name, cx);
             }
             SettingsEvent::Restart => self.restart(cx),
+            SettingsEvent::InstallBackend(kind) => self.install_backend(*kind, window, cx),
             SettingsEvent::UpdateCore => self.update_core_now(window, cx),
             SettingsEvent::CheckUpdate => self.check_for_update(true, cx),
             SettingsEvent::UpdateCheck(on) => {

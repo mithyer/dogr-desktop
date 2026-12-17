@@ -127,13 +127,22 @@ pub fn find_program(
 /// # Returns
 /// The program, or `None` when there is none.
 #[cfg(unix)]
-fn locate_program() -> Option<PathBuf> {
+pub fn locate_program() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")
         .filter(|home| !home.is_empty())
         .map(PathBuf::from);
     let path = std::env::var_os("PATH");
     let apps = app_programs(home.as_deref());
     find_program(path.as_deref(), home.as_deref(), &apps)
+}
+
+/// This system has no local Rex (see [`SUPPORTED`]); the settings page never asks.
+///
+/// # Returns
+/// Always `None`.
+#[cfg(not(unix))]
+pub fn locate_program() -> Option<PathBuf> {
+    None
 }
 
 /// Looks for the Rex server of this computer. Runs the `rex` program, so it blocks: call it off the window's thread.
