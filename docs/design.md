@@ -62,6 +62,17 @@ passed on macOS, and the workspace tests passed (725 passed, 10 ignored). The ne
 Windows window and SSH check; see [Windows terminal paste](windows-terminal-paste.md) for the relay test,
 checklist and rollback.
 
+### The Windows build broke unseen, and what can be checked from a Mac (2026-12-17)
+
+| Item | Content |
+|---|---|
+| What happened | The first run of the 0.4.0 release failed in the `windows-x86_64` job; the Linux jobs of the same run passed. `crates/dogr-hc/src/scratch.rs` imported `dogr_shell::herdr::endpoint`, which the library builds on Unix only (`#[cfg(unix)] pub mod endpoint;`). The import came in with `cd9cfa3` (2026-12-16); no Windows build had run since the 0.3.5 preview, so nothing had shown it. |
+| Fix | `scratch.rs` keeps the names of the two variables of each core family itself (`HC_SESSION` / `HC_SOCKET`, `DGRN_SESSION` / `DGRN_SOCKET`) instead of reading them from the library. The Unix-only test `scratch::tests[the_variables_are_the_ones_of_the_library]` compares them with the library's `EndpointNames`, so they cannot drift apart. A second find of the same review: the `reveal` test used `/h/...`, which Windows does not call absolute (no drive), so it would have failed at run time. |
+| Quick local check (verified) | `cargo check --locked -p dogr-platform -p dogr-hc --target x86_64-pc-windows-msvc` takes about 6 seconds on a Mac, gave the same `E0432` at `scratch.rs:11` with the old file and passes with the fix. Only the library targets: the test targets of `dogr-hc` need `dogr-term`. |
+| What it cannot check | `dogr-term`, `dogr-app` and the tests of `dogr-hc`. They pull in `gpui-pre`, whose build script panics with `NotAttempted("llvm-rc")` off Windows, and `ghostty-sys`, whose Zig build for `x86_64-windows-msvc` stops with "unable to find the Windows SDK". Those, and every test run, need the Windows job. A dry run without `--publish` builds only that job and saves seven-day artifacts: `python3 tools/desktop-publish.py package --open --architecture windows-x86_64`. |
+| Rule | Code that every system compiles must not name a library item that is gated `#[cfg(unix)]` (`UnixTransport`, `check_socket_path`, `herdr::endpoint`, `rex::local`, `UnixDialer`); use a `cfg(unix)` / `cfg(not(unix))` pair as `rex_probe.rs` does, or plain data. A test that needs an absolute path builds one in the shape of the system (`cfg!(windows)`). |
+| Rollback | `git revert` the two fix commits; nothing outside the sources changes. |
+
 ## Goal
 
 Manage terminals and coding agents on a computer: see which one is busy and which one is waiting for you, enter any terminal at any time, and keep the programs running after you leave. The layout follows the iPad app, the terminal drawing and SSH follow herdr-app, and herdr-core is underneath.
