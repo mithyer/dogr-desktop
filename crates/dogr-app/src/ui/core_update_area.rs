@@ -107,29 +107,14 @@ impl DogrApp {
     // TEST:core_toast::tests[only_a_failed_update_shows_the_reminder, a_closed_reminder_stays_closed]; the drawing is checked in a real window
     fn core_toast(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let toast = core_toast::plan(&self.core_versions, self.core_toast_dismissed)?;
-        let p = &self.palette;
         let text = tf(
             "desktop.core.updateFailedStatus",
             &[&toast.current, &toast.recommended],
         );
-        let close_id = "toast-core-close";
-        let close = div()
-            .id(close_id)
-            .size(self.ui(20.0))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_sm()
-            .text_color(p.muted)
-            .hover(|s| s.bg(p.hover).text_color(p.foreground))
-            .cursor_pointer()
-            .tip(self, cx, close_id, t("common.close"))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.core_toast_dismissed = true;
-                cx.notify();
-            }))
-            .child(Icon::new(IconName::Close).size_3p5());
+        // Closing silences the reminder until the next start.
+        let close = self.toast_close("toast-core-close", cx, |this| {
+            this.core_toast_dismissed = true;
+        });
         let buttons = h_flex().gap_2().items_center().child(
             Button::new("toast-core-settings")
                 .primary()

@@ -146,7 +146,6 @@ impl DogrApp {
             self.update_dismissed.as_deref(),
             crate::i18n::language(),
         )?;
-        let p = &self.palette;
         let (key, value, failed) = toast.note;
         let text = match value {
             Some(value) => tf(key, &[&value]),
@@ -188,24 +187,10 @@ impl DogrApp {
                 Action::Close => buttons,
             };
         }
-        let close_id = "toast-update-close";
-        let close = div()
-            .id(close_id)
-            .size(self.ui(20.0))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_sm()
-            .text_color(p.muted)
-            .hover(|s| s.bg(p.hover).text_color(p.foreground))
-            .cursor_pointer()
-            .tip(self, cx, close_id, t("common.close"))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.update_dismissed = Some(version.clone());
-                cx.notify();
-            }))
-            .child(Icon::new(IconName::Close).size_3p5());
+        // Closing silences the reminder for this version until the next start.
+        let close = self.toast_close("toast-update-close", cx, move |this| {
+            this.update_dismissed = Some(version.clone());
+        });
         Some(self.toast_card("update-toast", text, failed, toast.summary, close, buttons))
     }
 
