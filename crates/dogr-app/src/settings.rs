@@ -174,6 +174,13 @@ pub struct Settings {
     /// A file from before this setting has no key and gets the struct's default (`true`).
     #[serde(rename = "updateCheck")]
     pub update_check: bool,
+    /// The parent folder a new worktree goes into when the folder field of the create page is left empty: an absolute
+    /// path, `~/...`, or a path relative to the repository's main checkout (`../trees`), cleaned by
+    /// [`clean_worktree_parent`]. Empty means the built-in place, `~/.dogr/worktrees/<repository folder name>`. A file from
+    /// before this setting has no key and gets the empty text.
+    // TEST:settings::tests[a_worktree_parent_is_kept_only_when_the_machine_would_take_it, save_then_load_gives_the_same_settings]
+    #[serde(rename = "worktreeParent")]
+    pub worktree_parent: String,
 }
 
 impl Default for Settings {
@@ -194,6 +201,7 @@ impl Default for Settings {
             folded: crate::layout::Folded::None,
             core: None,
             update_check: true,
+            worktree_parent: String::new(),
         }
     }
 }
@@ -256,6 +264,24 @@ pub fn clean_session_name(raw: &str) -> String {
         DEFAULT_SESSION.to_owned()
     } else {
         kept
+    }
+}
+
+/// Brings the default parent folder of new worktrees into what a machine takes.
+///
+/// # Parameters
+/// - `raw`: whatever was typed or read from a hand-edited file.
+///
+/// # Returns
+/// The text without spaces around it when [`dogr_hc::worktree::parent_ok`] accepts it (an empty text is the built-in
+/// place); an empty text when it does not, so a bad value in a file never reaches the script.
+// TEST:settings::tests[a_worktree_parent_is_kept_only_when_the_machine_would_take_it]
+pub fn clean_worktree_parent(raw: &str) -> String {
+    let text = raw.trim();
+    if dogr_hc::worktree::parent_ok(text) {
+        text.to_owned()
+    } else {
+        String::new()
     }
 }
 
@@ -348,6 +374,7 @@ impl Settings {
         self.font_size = clamp_font_size(self.font_size);
         self.ui_scale = clamp_ui_scale(self.ui_scale);
         self.session_name = clean_session_name(&self.session_name);
+        self.worktree_parent = clean_worktree_parent(&self.worktree_parent);
         if !self.quick_seeded {
             self.quick = crate::quick::seed(std::mem::take(&mut self.quick));
             self.quick_seeded = true;
@@ -386,7 +413,7 @@ mod tests {
         DEFAULT_FONT_SIZE, DEFAULT_SESSION, DEFAULT_UI_SCALE, FILE, MAX_FONT_SIZE,
         MAX_SESSION_NAME, MAX_UI_SCALE, MIN_FONT_SIZE, MIN_UI_SCALE, SYSTEM_LANGUAGE, SessionKind,
         Settings, WindowSize, clamp_font_size, clamp_ui_scale, clean_session_name,
-        window_size_changed,
+        clean_worktree_parent, window_size_changed,
     };
     use std::path::PathBuf;
 
@@ -448,6 +475,28 @@ mod tests {
         assert!(Settings::load(&scratch.0).settings.read_pictures);
         std::fs::write(scratch.0.join(FILE), r#"{ "readPictures": false }"#).unwrap();
         assert!(!Settings::load(&scratch.0).settings.read_pictures);
+    }
+
+    /// The default folder of new worktrees: none in an old file, kept when the machine would take it, dropped when not.
+    #[test]
+    fn a_worktree_parent_is_kept_only_when_the_machine_would_take_it() {
+        let scratch = Scratch::new("worktree-parent");
+        std::fs::write(scratch.0.join(FILE), r#"{ "fontSize": 14 }"#).unwrap();
+        assert_eq!(Settings::load(&scratch.0).settings.worktree_parent, "");
+        std::fs::write(
+            scratch.0.join(FILE),
+            r#"{ "worktreeParent": "  ../trees  " }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            Settings::load(&scratch.0).settings.worktree_parent,
+            "../trees"
+        );
+        // A value the script would refuse never reaches it.
+        std::fs::write(scratch.0.join(FILE), r#"{ "worktreeParent": "a/../b" }"#).unwrap();
+        assert_eq!(Settings::load(&scratch.0).settings.worktree_parent, "");
+        assert_eq!(clean_worktree_parent("~/wt"), "~/wt");
+        assert_eq!(clean_worktree_parent("~bob/wt"), "");
     }
 
     // TEST:settings[an_old_file_checks_for_updates_until_the_person_says_no]
@@ -544,6 +593,7 @@ mod tests {
             core: Some("/opt/herdr/bin/herdr-core".to_owned()),
             // The opposite of the default, so the round trip proves the key is kept.
             update_check: false,
+            worktree_parent: "../trees".to_owned(),
         };
         settings.save(&scratch.0.join("deeper")).expect("save");
         let loaded = Settings::load(&scratch.0.join("deeper"));

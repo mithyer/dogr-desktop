@@ -1706,6 +1706,10 @@ impl DogrApp {
                 self.settings.session_name = settings::clean_session_name(name);
                 self.save_settings();
             }
+            SettingsEvent::WorktreeParent(text) => {
+                self.settings.worktree_parent = settings::clean_worktree_parent(text);
+                self.save_settings();
+            }
             SettingsEvent::ReloadThemes => {
                 self.catalog.reload();
                 // A changed file of the theme in use shows at once.

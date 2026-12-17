@@ -278,6 +278,38 @@ pub fn asks_for_parent(error: &AddError, creating: bool) -> bool {
     matches!(error, AddError::ParentMissing) && !creating
 }
 
+/// The parent folder a new worktree really goes into: the typed one, else the person's default from the settings.
+///
+/// # Parameters
+/// - `typed`: the text of the create page's folder field (trimmed).
+/// - `saved`: the default parent folder of the settings (already cleaned; empty: none chosen).
+///
+/// # Returns
+/// `typed` when it is not empty, else `saved`; empty when both are, which the script reads as the built-in place
+/// (`~/.dogr/worktrees/<repository folder name>`).
+// TEST:menu::tests[a_typed_parent_wins_over_the_saved_default]
+pub fn effective_parent(typed: &str, saved: &str) -> String {
+    if typed.is_empty() { saved } else { typed }.to_owned()
+}
+
+/// The default parent folder as the create page shows it under the field.
+///
+/// # Parameters
+/// - `saved`: the default parent folder of the settings (empty: none chosen).
+/// - `top`: the main checkout of the repository.
+///
+/// # Returns
+/// The saved text as it was typed (a relative text stays relative: it starts at the main checkout), else the
+/// built-in place for this repository ([`dogr_hc::worktree::default_parent`]).
+// TEST:menu::tests[a_typed_parent_wins_over_the_saved_default]
+pub fn shown_default_parent(saved: &str, top: &str) -> String {
+    if saved.is_empty() {
+        dogr_hc::worktree::default_parent(top)
+    } else {
+        saved.to_owned()
+    }
+}
+
 /// The words for a problem.
 ///
 /// # Parameters
@@ -339,8 +371,9 @@ pub fn words(problem: &Problem) -> Words {
 #[cfg(test)]
 mod tests {
     use super::{
-        Gate, Problem, asks_for_parent, base_choices, branch_rows, chosen_branch, gate,
-        known_folders, left_folders, openable, recent_closed, space_in, words,
+        Gate, Problem, asks_for_parent, base_choices, branch_rows, chosen_branch, effective_parent,
+        gate, known_folders, left_folders, openable, recent_closed, shown_default_parent, space_in,
+        words,
     };
     use crate::folder::Refused;
     use crate::testing as t;
@@ -509,6 +542,16 @@ mod tests {
         let spaces = [space("a", "/x"), space("b", "/y")];
         assert_eq!(space_in(&spaces, "/y").map(|s| s.space_id()), Some("b"));
         assert!(space_in(&spaces, "/q").is_none());
+    }
+
+    #[test]
+    fn a_typed_parent_wins_over_the_saved_default() {
+        assert_eq!(effective_parent("/srv/t", "../trees"), "/srv/t");
+        assert_eq!(effective_parent("", "../trees"), "../trees");
+        assert_eq!(effective_parent("", ""), "");
+        // The page shows a saved relative folder as typed, and the built-in place when nothing is saved.
+        assert_eq!(shown_default_parent("../trees", "/w/app"), "../trees");
+        assert_eq!(shown_default_parent("", "/w/app"), "~/.dogr/worktrees/app");
     }
 
     #[test]

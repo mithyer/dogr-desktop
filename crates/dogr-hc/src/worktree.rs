@@ -112,7 +112,8 @@ pub enum AddError {
     Branch,
     /// The base is not a name git takes.
     Base,
-    /// The parent folder text is not acceptable (relative, a `..` step, a control character, too long).
+    /// The parent folder text is not acceptable (a `..` step after a normal step, `~name/...`, a control character,
+    /// too long).
     Parent,
     /// The branch name has no letter or digit to make a folder name from.
     NoFolderName,
@@ -170,11 +171,17 @@ pub fn ref_ok(name: &str) -> bool {
 
 /// Whether a parent folder text is acceptable. It is not checked against the machine's disk here.
 ///
+/// Three spellings are taken: with `~` for the machine's home, absolute, and relative to the repository's main checkout
+/// (`../trees` is a folder beside the repository). A relative text may start with `.` and `..` steps (they say where
+/// it starts from); after the first normal step no `..` is taken, in any spelling, so a text cannot climb back out of a
+/// folder it just went into. Whether the result lies inside the repository is the script's check ([`SCRIPT`], exit 15).
+///
 /// # Parameters
 /// - `parent`: the text typed; empty means "the default place" and is accepted.
 ///
 /// # Returns
-/// `true` for an empty text, `~`, `~/...` and an absolute path without a `..` step or control character.
+/// `true` for an empty text, `~`, `~/...`, an absolute path and a relative path, without a control character and
+/// without a `..` step where it is not allowed. `~name/...` is refused (it would be a relative folder with an odd name).
 // TEST:worktree::tests[parent_rules]
 pub fn parent_ok(parent: &str) -> bool {
     if parent.is_empty() {
@@ -189,8 +196,19 @@ pub fn parent_ok(parent: &str) -> bool {
         rest
     } else if parent.starts_with('/') {
         parent
-    } else {
+    } else if parent.starts_with('~') {
         return false;
+    } else {
+        // A relative text: the leading `.` and `..` steps only choose where it starts, the steps after them are checked.
+        // A text of such steps alone (`../..`) has no step left to check.
+        let first_normal = parent
+            .split('/')
+            .position(|step| step != "." && step != "..")
+            .unwrap_or(usize::MAX);
+        return !parent
+            .split('/')
+            .skip(first_normal)
+            .any(|step| step == "..");
     };
     !rest.split('/').any(|step| step == "..")
 }
@@ -223,7 +241,7 @@ pub fn slug(branch: &str) -> String {
 
 /// The script the machine runs. Arguments: `$1` the main checkout, `$2` the branch, `$3` the folder name, `$4` the
 /// base (empty: the repository's current commit; used only by `new`), `$5` the parent folder (empty: the default
-/// place), `$6` the way: `new` (make the branch) or `existing` (check the branch out as it is), `$7` `1` when a typed
+/// place; `~/...` from the home, `/...` as it is, anything else relative to `$1`, the main checkout), `$6` the way: `new` (make the branch) or `existing` (check the branch out as it is), `$7` `1` when a typed
 /// parent folder that does not exist may be made (else it is refused with 13).
 ///
 /// The exit code says which check failed, so the app can show its own sentence in the person's language:
@@ -247,7 +265,8 @@ else
   case "$parent" in
     "~") dir=$HOME ;;
     "~/"*) dir=$HOME/${parent#"~/"} ;;
-    *) dir=$parent ;;
+    /*) dir=$parent ;;
+    *) dir=$top/$parent ;;
   esac
   if [ ! -d "$dir" ]; then
     [ "$create" = 1 ] || exit 13
@@ -365,7 +384,8 @@ pub fn read_outcome(result: &ExecResult) -> Result<String, AddError> {
 /// - `top`: the main checkout of the repository (never a worktree folder).
 /// - `branch`: the branch's name (to make, or the existing one to use).
 /// - `from`: a new branch with its base (empty: the repository's current commit), or an existing branch.
-/// - `parent`: the parent folder; empty for `~/.dogr/worktrees/<repository folder name>` ([`default_parent`]).
+/// - `parent`: the parent folder; empty for `~/.dogr/worktrees/<repository folder name>` ([`default_parent`]); a
+///   relative text starts at `top` (`../trees` is beside the repository).
 /// - `create_parent`: whether a typed parent folder that does not exist may be made. `false` refuses it with
 ///   [`AddError::ParentMissing`] (the screen then asks the person); `true` makes it first.
 ///
@@ -604,10 +624,30 @@ mod tests {
 
     #[test]
     fn parent_rules() {
-        for good in ["", "~", "~/work", "/srv/trees", "/a b/c"] {
+        for good in [
+            "",
+            "~",
+            "~/work",
+            "/srv/trees",
+            "/a b/c",
+            "work",
+            "./x",
+            "../trees",
+            "../../x/y",
+            "..",
+            "../..",
+        ] {
             assert!(parent_ok(good), "{good:?}");
         }
-        for bad in ["work", "./x", "~bob/x", "/a/../b", "~/../x", "/a\nb"] {
+        for bad in [
+            "~bob/x",
+            "/a/../b",
+            "~/../x",
+            "/a\nb",
+            "a/../b",
+            "../a/../b",
+            "./a/..",
+        ] {
             assert!(!parent_ok(bad), "{bad:?}");
         }
         assert!(!parent_ok(&format!("/{}", "a".repeat(4100))));
@@ -734,6 +774,38 @@ mod tests {
             Path::new(&outcome.expect("added")),
             area.home().canonicalize().unwrap().join("t/second")
         );
+    }
+
+    #[test]
+    fn a_relative_parent_starts_at_the_main_checkout() {
+        let area = Area::new();
+        // `../trees` is beside the repository; missing, it is asked about first and then made.
+        let beside = area.base.join("trees");
+        assert_eq!(
+            area.add("rel-one", "", "../trees").1,
+            Err(AddError::ParentMissing)
+        );
+        assert!(!beside.exists());
+        let made = area.add_making("rel-one", "../trees").1.expect("made");
+        assert_eq!(
+            Path::new(&made),
+            beside.canonicalize().unwrap().join("rel-one")
+        );
+        // Once it is there it is used without the flag.
+        let used = area.add("rel-two", "", "../trees").1.expect("used");
+        assert_eq!(
+            Path::new(&used),
+            beside.canonicalize().unwrap().join("rel-two")
+        );
+        // A relative folder inside the repository is refused, made or not, and leaves nothing behind.
+        for text in ["inside", "./inside/deep", "."] {
+            assert_eq!(
+                area.add_making("rel-in", text).1,
+                Err(AddError::InsideRepository),
+                "{text:?}"
+            );
+        }
+        assert!(!area.repo().join("inside").exists());
     }
 
     #[test]

@@ -793,8 +793,12 @@ impl DogrApp {
             return;
         }
         let existing = form.mode == CreateMode::Existing;
-        let parent = Self::text_of(&form.parent, cx);
-        // The folder as typed, kept for the question (the script call takes `parent`).
+        // An empty field means the person's default folder of the settings (empty too: the built-in place).
+        let parent = menu::effective_parent(
+            &Self::text_of(&form.parent, cx),
+            &self.settings.worktree_parent,
+        );
+        // The folder the try uses, kept for the question (the script call takes `parent`).
         let typed_parent = parent.clone();
         let (branch, base) = if existing {
             // Nothing chosen yet: the button is dim and Enter does nothing.
@@ -1711,7 +1715,13 @@ impl DogrApp {
         // The main checkout's head, and the folder a worktree goes into when the parent is left empty (the machine's
         // `~`, with this repository's folder name): the page shows both, so nothing is made in an unknown place.
         let (head, default_folder) = match self.gate_of(machine, space) {
-            Gate::Ready { branch, top } => (Some(branch), Some(worktree::default_parent(&top))),
+            Gate::Ready { branch, top } => (
+                Some(branch),
+                Some(menu::shown_default_parent(
+                    &self.settings.worktree_parent,
+                    &top,
+                )),
+            ),
             _ => (None, None),
         };
         // The default folder under the parent field of both ways: a label, then the folder as data.
@@ -1751,6 +1761,11 @@ impl DogrApp {
                 div()
                     .text_xs()
                     .text_color(p.muted)
+                    .child(t("desktop.menu.parentForms"))
+                    .into_any_element(),
+                div()
+                    .text_xs()
+                    .text_color(p.muted)
                     .child(t("desktop.menu.defaultParent"))
                     .into_any_element(),
             ]
@@ -1783,6 +1798,11 @@ impl DogrApp {
                 self.labelled("manage.workspaceMenu.parent", &form.parent)
                     .into_any_element(),
                 default_line(p),
+                div()
+                    .text_xs()
+                    .text_color(p.muted)
+                    .child(t("desktop.menu.parentForms"))
+                    .into_any_element(),
                 div()
                     .text_xs()
                     .text_color(p.muted)

@@ -55,6 +55,9 @@ pub enum SettingsEvent {
     /// The person typed the name of the session of their own herdr-core (already cleaned by
     /// [`clean_session_name`]; `default` when the field is empty).
     SessionName(String),
+    /// The person typed the default parent folder of new worktrees (trimmed, and one the machine would take: see
+    /// [`crate::settings::clean_worktree_parent`]; empty means the built-in place).
+    WorktreeParent(String),
     /// The person asked to read the themes folder again.
     ReloadThemes,
     /// The person asked to start the app again (for a changed session).
@@ -441,6 +444,8 @@ pub struct SettingsPanel {
     languages: Entity<SelectState<gpui_kit::component::select::SearchableVec<Choice>>>,
     /// The field for the name of the session of the person's own core (empty means `default`).
     session_name: Entity<InputState>,
+    /// The field for the default parent folder of new worktrees (empty means the built-in place).
+    worktree_parent: Entity<InputState>,
     /// What is at the person's link to the `dgrs` command ([`dgrs_tool`]), looked at when the panel opens, whenever it is
     /// shown again and after each change of the link.
     dgrs: LinkState,
@@ -522,12 +527,33 @@ impl SettingsPanel {
             },
         )
         .detach();
+        let worktree_parent = cx.new(|cx| {
+            let mut input = InputState::new(window, cx)
+                .placeholder(SharedString::from(dogr_hc::worktree::DEFAULT_PARENTS));
+            input.set_value(state.settings.worktree_parent.clone(), window, cx);
+            input
+        });
+        // Every text the machine would take is kept at once; leaving the field puts the saved text back when what stands
+        // there is refused (the red line says why while the person types).
+        cx.subscribe_in(
+            &worktree_parent,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => this.keep_worktree_parent(false, window, cx),
+                InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                    this.keep_worktree_parent(true, window, cx)
+                }
+                InputEvent::Focus => {}
+            },
+        )
+        .detach();
         SettingsPanel {
             palette,
             state,
             themes,
             languages,
             session_name,
+            worktree_parent,
             dgrs: look_at_dgrs(),
             dgrs_failure: None,
         }
@@ -576,6 +602,35 @@ impl SettingsPanel {
         }
     }
 
+    /// Takes the default parent folder of new worktrees from its field: tells the window the text when the machine would
+    /// take it and it differs from the saved one.
+    ///
+    /// # Parameters
+    /// - `tidy`: the field is being left (Enter, or the focus went away): when the text is refused, put the saved text
+    ///   back; when it is taken, also remove the spaces around it. Never done while the person types.
+    /// - `window`: the window.
+    /// - `cx`: the panel's context.
+    // TEST:settings::tests[a_worktree_parent_is_kept_only_when_the_machine_would_take_it]
+    fn keep_worktree_parent(&mut self, tidy: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.worktree_parent.read(cx).value().to_string();
+        let text = typed.trim();
+        let taken = dogr_hc::worktree::parent_ok(text);
+        if tidy {
+            let shown = if taken {
+                text.to_owned()
+            } else {
+                self.state.settings.worktree_parent.clone()
+            };
+            if typed != shown {
+                self.worktree_parent
+                    .update(cx, |input, cx| input.set_value(shown, window, cx));
+            }
+        }
+        if taken && text != self.state.settings.worktree_parent {
+            cx.emit(SettingsEvent::WorktreeParent(text.to_owned()));
+        }
+    }
+
     /// Shows a new state: after a choice was applied, a theme list was read again or the language changed.
     ///
     /// # Parameters
@@ -620,6 +675,20 @@ impl SettingsPanel {
             .is_focused(window);
         if !typing {
             self.session_name.update(cx, |input, cx| {
+                if input.value().as_ref() != shown.as_str() {
+                    input.set_value(shown, window, cx);
+                }
+            });
+        }
+        // The worktree folder field follows the saved text, but never while the person is typing in it.
+        let typing = self
+            .worktree_parent
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        if !typing {
+            let shown = state.settings.worktree_parent.clone();
+            self.worktree_parent.update(cx, |input, cx| {
                 if input.value().as_ref() != shown.as_str() {
                     input.set_value(shown, window, cx);
                 }
@@ -946,6 +1015,29 @@ impl Render for SettingsPanel {
                     &state.shortcuts[2],
                 ],
             )));
+        // New worktrees: where they go when the create page's folder field is left empty. A text the machine would refuse is
+        // not saved; the red line says why while it stands in the field.
+        let worktree_typed = self.worktree_parent.read(cx).value().to_string();
+        let worktrees = v_flex()
+            .gap_2()
+            .child(self.heading(t("desktop.settings.worktree.title")))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(p.muted)
+                            .child(t("desktop.settings.worktree.folder")),
+                    )
+                    .child(Input::new(&self.worktree_parent)),
+            )
+            .child(if dogr_hc::worktree::parent_ok(worktree_typed.trim()) {
+                self.hint(t("desktop.settings.worktree.hint"))
+            } else {
+                self.hint(t("desktop.menu.error.parent"))
+                    .text_color(p.blocked)
+            });
         // Notifications: the main switch; when it is on, the rules of the iOS notification page (needs you, finished, a
         // wait, reminders, quiet hours) applied by this computer.
         let rules = state.settings.notify;
@@ -1432,6 +1524,7 @@ impl Render for SettingsPanel {
                     )
                     .child(self.hint(t("desktop.settings.readPictures.hint"))),
             )
+            .child(worktrees)
             .child(notifications)
             .child(session)
             .children(updates)
