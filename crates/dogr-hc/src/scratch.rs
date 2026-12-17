@@ -8,7 +8,6 @@
 
 use crate::Launch;
 use dogr_shell::BackendKind;
-use dogr_shell::herdr::endpoint::EndpointNames;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -27,6 +26,46 @@ pub const DGRN_PROGRAM_VARIABLE: &str = "DOGR_DGRN_BIN";
 /// keeps its working folder). It is under `/tmp`, never in a place macOS protects with a question.
 // TEST:scratch::tests[the_commands_of_a_session_run_in_a_folder_of_its_own]
 const WORK_FOLDER: &str = "work";
+
+/// The names of the two environment variables with which a core family is told which session and which socket to use.
+///
+/// The library keeps the same names (`dogr_shell::herdr::endpoint::EndpointNames`), but that module is built on Unix
+/// only (it holds the rules for finding a Unix socket), and this file is part of the Windows build too, so the names
+/// are kept here as plain data. A Unix-only test compares them with the library's, so the two lists cannot drift apart.
+// TEST:scratch::tests[the_variables_are_the_ones_of_the_library]
+struct Variables {
+    /// The variable that names the session (`HC_SESSION`, `DGRN_SESSION`).
+    session: &'static str,
+    /// The variable that names the socket and wins over every other rule of the core (`HC_SOCKET`, `DGRN_SOCKET`).
+    socket: &'static str,
+}
+
+/// The variables of herdr-core.
+const HERDR_VARIABLES: Variables = Variables {
+    session: "HC_SESSION",
+    socket: "HC_SOCKET",
+};
+
+/// The variables of dogr-backend.
+const DGRN_VARIABLES: Variables = Variables {
+    session: "DGRN_SESSION",
+    socket: "DGRN_SOCKET",
+};
+
+/// The variables of the core family of a backend kind.
+///
+/// # Parameters
+/// - `kind`: the core the session runs; every kind but dogr-backend uses the herdr-core names.
+///
+/// # Returns
+/// The names for `kind`.
+// TEST:scratch::tests[the_variables_are_the_ones_of_the_library]
+fn variables(kind: BackendKind) -> &'static Variables {
+    match kind {
+        BackendKind::DogrBackend => &DGRN_VARIABLES,
+        _ => &HERDR_VARIABLES,
+    }
+}
 
 /// The folder prefix of the scratch sessions of a backend kind.
 ///
@@ -114,9 +153,9 @@ impl IsolatedSession {
             .expect("write the scratch .zshrc");
         let path = |d: &str| OsString::from(root.join(d));
         // The session variable of the core family (`HC_SESSION` or `DGRN_SESSION`), never a literal of one of them.
-        let names = EndpointNames::of(kind).unwrap_or(&EndpointNames::HERDR_CORE);
+        let names = variables(kind);
         let mut env: Vec<(OsString, OsString)> = vec![
-            (names.session_variable.into(), OsString::from(&session)),
+            (names.session.into(), OsString::from(&session)),
             ("XDG_STATE_HOME".into(), path("state")),
             ("XDG_CONFIG_HOME".into(), path("config")),
             ("XDG_DATA_HOME".into(), path("data")),
@@ -127,7 +166,7 @@ impl IsolatedSession {
         if kind == BackendKind::DogrBackend {
             // The socket variable wins over every other rule of the core (an empty value counts as unset), so a
             // `DGRN_SOCKET` of the person's shell must not send a scratch session to the person's own backend.
-            env.push((names.socket_variable.into(), OsString::new()));
+            env.push((names.socket.into(), OsString::new()));
         }
         IsolatedSession {
             kind,
@@ -273,6 +312,22 @@ mod tests {
         assert!(work.starts_with("/tmp/"), "and it is under /tmp");
         let _ = std::fs::remove_dir_all(&session.root);
         std::mem::forget(session);
+    }
+
+    /// The names kept in this file are the ones the library keeps, so a rename there cannot leave a scratch session
+    /// without its isolation. Unix only, because the library module is (see [`Variables`]).
+    #[cfg(unix)]
+    #[test]
+    fn the_variables_are_the_ones_of_the_library() {
+        use dogr_shell::herdr::endpoint::EndpointNames;
+        for (kind, library) in [
+            (BackendKind::Herdr, &EndpointNames::HERDR_CORE),
+            (BackendKind::DogrBackend, &EndpointNames::DOGR_BACKEND),
+        ] {
+            let ours = variables(kind);
+            assert_eq!(ours.session, library.session_variable);
+            assert_eq!(ours.socket, library.socket_variable);
+        }
     }
 
     /// A dogr-backend session has its own folder and variable, and an empty `DGRN_SOCKET` so that an inherited one
