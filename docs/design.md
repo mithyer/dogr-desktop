@@ -2181,9 +2181,19 @@ behind it (`terminal.run` got no reply, `dgrn ls` hung, `server stop` hung; a st
 inside `getcwd`). On `mb17` the tests ran from `/tmp`, so nothing asked. This is the trap `dogr-backend/AGENTS.md` already lists.
 `IsolatedSession::hc` now runs every scratch command in `<scratch folder>/work`, so the core that `server start` makes keeps that folder
 (test `scratch::tests[the_commands_of_a_session_run_in_a_folder_of_its_own]`). With it the four `dgrn_parity` tests pass on this Mac
-too (11.5 s). A dogr-backend program needed no change. Still open there: one call that blocks on the file system also stops every other call
-of that core (`exec::folder` is plain blocking code on the runtime's one thread); that is a hardening for its maintainer, not a bug that
-shows with a core started from an ordinary place.
+too (11.5 s). The hardening that was left open then was made in dogr-backend the next day (2026-12-17, `5d2c212` on its `master`): the
+core's own-folder look-up now runs through `api::blocking` (`exec::folder_off_runtime`), so a macOS question about a protected folder holds
+up only the caller that needs it. Checked on this Mac with a core started in a protected folder: stack samples showed two background
+threads inside `getcwd` while `dgrn ls` and `server status` still answered at once. No test can raise the system question, so the
+lasting checks are two unit tests (the look-up runs off the runtime thread, and gives the same answers as `folder`).
+
+**Why dogr-backend's own integration tests failed on this Mac (found 2026-12-17, not a code fault).** With the build on the external disk
+(a separate volume), every test that starts a core failed after about 25 s (`launchd startup failed ... no detach connection within 10 s`,
+`holder did not start within 15 s`), on its `master` too. A sample of the waiting core showed it inside `dyld4::open`, before `main`: macOS
+asks about opening a program on a removable volume, nobody sees it, and the core waits. Built onto the internal disk
+(`CARGO_TARGET_DIR=/tmp/dogr-bk-target cargo test --locked -p dogr-backend`) all 53 test targets pass: 944 tests, 5 ignored, about 320 s
+(`foreground`: 2.3 s, against a failure after 27 s). The lasting fix for a build kept on the external disk is the one-time `dgrn-dev`
+signing that `dogr-backend/AGENTS.md` describes; it needs the owner's click on the system question once and was not done here.
 
 ### What was asked of dogr-backend (proposals and their outcome, 2026-12-16; nothing here waits for them)
 
