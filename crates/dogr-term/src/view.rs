@@ -14,7 +14,9 @@
 //! paste. Where the code differs, it is written for `gpui-fast`'s
 //! public API and for one view per `Entity` instead of herdr-app's shared `Rc<RefCell<Grid>>`.
 use crate::backlog::{self, Backlog};
-use crate::cell_metrics::{CellMetrics, fit_row_height, measure};
+use crate::cell_metrics::{
+    CellMetrics, bottom_gap, fit_row_height_leaving, leaves_bottom_gap, measure,
+};
 use crate::fonts;
 use crate::history::{
     self, Cancel, Coverage, Cursor, Failure, Found, HistorySelection, HistorySource, Outcome,
@@ -386,6 +388,17 @@ const BAR_INSET: f32 = 2.0;
 const BAR_ALPHA: f32 = 0.3;
 /// How strongly the thumb shows while it is hovered or dragged.
 const BAR_STRONG_ALPHA: f32 = 0.55;
+
+/// The size of the round "jump to the newest output" button at the bottom centre of the view, in logical pixels.
+const JUMP_SIZE: f32 = 28.0;
+/// The distance between that button and the bottom edge of the view, in logical pixels.
+const JUMP_BOTTOM: f32 = 14.0;
+/// How strongly the button's fill shows (the page colour at this opacity), so the text under it stays faintly readable.
+const JUMP_FILL_ALPHA: f32 = 0.88;
+/// How strongly the button's edge and arrow show at rest: the text colour at this opacity.
+const JUMP_LINE_ALPHA: f32 = 0.55;
+/// The same while the pointer rests on the button.
+const JUMP_LINE_STRONG_ALPHA: f32 = 0.95;
 
 /// A screen as it was painted: the cells and the pictures over them. The view keeps the last one, and shows it
 /// unchanged while the program redraws for a new size (see [`crate::settle`]).
@@ -1484,6 +1497,40 @@ impl TerminalView {
         self.vt.scroll_to_bottom();
         self.io.input(bytes);
     }
+    /// Whether the view shows older output than the newest: the far history is on show, or the live screen is
+    /// scrolled back into its scroll-back. The alternate screen has no scroll-back, so it is never scrolled back.
+    ///
+    /// # Returns
+    /// `true` when the "jump to the newest output" button should be on show.
+    // TEST:scrollbar::tests[a_page_above_the_newest_row_is_scrolled_back]
+    pub fn scrolled_back(&self) -> bool {
+        // The reader (the far history) stands in for the live screen until it is left.
+        if self.parked.is_some() {
+            return true;
+        }
+        if self.vt.alt_screen() {
+            return false;
+        }
+        let page = self.vt.scrollbar();
+        scrollbar::is_scrolled_back(page.total, page.offset, page.len)
+    }
+
+    /// Brings the newest output into view: leaves the far history if it is on show and scrolls the live screen to its
+    /// bottom. Nothing is sent to the program and nothing typed is lost; the next key does the same (see
+    /// [`TerminalView::send`]).
+    ///
+    /// # Parameters
+    /// - `cx`: the view context (for a redraw).
+    // TEST:history::tests (the rules); checked in a real window
+    pub fn jump_to_bottom(&mut self, cx: &mut Context<Self>) {
+        // A selection that was made on the reader goes with it: the newest output is what the person asked for.
+        self.leave_history();
+        self.vt.scroll_to_bottom();
+        // The thumb shows for a moment, so the person sees where the screen went.
+        self.bar_touch(cx);
+        cx.notify();
+    }
+
     /// Pastes the clipboard into the program, wrapped as the program asked (bracketed paste or not): text as it is;
     /// copied files and folders as their full paths; a copied picture (a screenshot) as the path of a file it was
     /// saved to. On a program that runs on another machine the files are sent there first and their paths there
@@ -2879,14 +2926,25 @@ impl TerminalView {
         let rows = ((inner.height / measured.size.height).floor() as u16).max(1);
         let cell = device_cell(measured.size, self.scale);
         // What is left under the last whole row is shared out over the rows, so the content reaches the bottom edge
-        // (a program that paints its own background to the last row shows no empty strip under it).
+        // (a program that paints its own background to the last row shows no empty strip under it). DOGR: while the
+        // content is longer than one page (there is scroll-back, or the far history is open) a small blank strip stays
+        // under the last row, so scrolled content does not run into the pane's edge. The strip comes out of the rows'
+        // height (a fraction of a pixel each), never out of their number, so the program is not told a new size when
+        // the strip comes or goes.
+        let page = self.vt.scrollbar();
+        let gap = if leaves_bottom_gap(page.total, page.len, self.vt.alt_screen()) {
+            bottom_gap(f32::from(inner.height), f32::from(measured.size.height))
+        } else {
+            0.0
+        };
         let metrics = CellMetrics {
             size: size(
                 measured.size.width,
-                px(fit_row_height(
+                px(fit_row_height_leaving(
                     f32::from(inner.height),
                     rows,
                     f32::from(measured.size.height),
+                    gap,
                 )),
             ),
             ..measured
@@ -3254,6 +3312,53 @@ impl Render for TerminalView {
                             .opacity(shown * if strong { BAR_STRONG_ALPHA } else { BAR_ALPHA }))
                 }))
         });
+        // The round button at the bottom centre that brings the newest output into view, while older output is shown.
+        let jump = self.scrolled_back().then(|| {
+            let line = |alpha: f32| hsla_of(theme().fg).opacity(alpha);
+            div()
+                .absolute()
+                .bottom(px(JUMP_BOTTOM))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                // The row only places the button: the press goes to the button itself, the rest of the row's width
+                // stays the screen's.
+                .child(
+                    div()
+                        .id("terminal-jump-button")
+                        .size(px(JUMP_SIZE))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(line(JUMP_LINE_ALPHA * 0.6))
+                        .bg(self.background.opacity(JUMP_FILL_ALPHA))
+                        .text_color(line(JUMP_LINE_ALPHA))
+                        .cursor_pointer()
+                        .hover(|style| {
+                            style
+                                .border_color(line(JUMP_LINE_STRONG_ALPHA * 0.6))
+                                .text_color(line(JUMP_LINE_STRONG_ALPHA))
+                        })
+                        // The press is handled here and goes no further, so the screen below does not start a
+                        // selection or send the click to the program.
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.jump_to_bottom(cx);
+                            }),
+                        )
+                        .child(
+                            gpui_kit::component::Icon::new(
+                                gpui_kit::component::IconName::ArrowDown,
+                            )
+                            .size_4(),
+                        ),
+                )
+        });
         // The hand pointer over a link that the link key made live, and over the block of a `read` line that has a picture.
         let over_link = self.link.is_some()
             || self
@@ -3297,7 +3402,8 @@ impl Render for TerminalView {
                 )
                 .size_full(),
             )
-            .children(bar);
+            .children(bar)
+            .children(jump);
         // The hand pointer over a link that the link key has made live.
         if over_link {
             screen.cursor_pointer()

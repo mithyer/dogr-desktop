@@ -32,6 +32,20 @@ pub fn shown(age: std::time::Duration) -> f32 {
     }
 }
 
+/// Whether a screen shows older rows than the newest: some rows lie below the page in sight.
+///
+/// # Parameters
+/// - `total`: all rows the terminal keeps (history and screen).
+/// - `offset`: the first visible row.
+/// - `len`: how many rows are visible.
+///
+/// # Returns
+/// `true` when the last visible row is not the last row there is (the "jump to the newest output" button shows).
+// TEST:scrollbar::tests[a_page_above_the_newest_row_is_scrolled_back]
+pub fn is_scrolled_back(total: u64, offset: u64, len: u64) -> bool {
+    offset.saturating_add(len) < total
+}
+
 /// Where the thumb sits in the track.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Thumb {
@@ -107,7 +121,18 @@ pub fn grab(thumb: Thumb, y: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{FADE, IDLE, MIN_THUMB, Thumb, grab, row_at, shown, thumb};
+    use super::{FADE, IDLE, MIN_THUMB, Thumb, grab, is_scrolled_back, row_at, shown, thumb};
+
+    /// A page that ends at the last row is not scrolled back (also when there is no history); one above it is.
+    #[test]
+    fn a_page_above_the_newest_row_is_scrolled_back() {
+        assert!(!is_scrolled_back(24, 0, 24));
+        assert!(!is_scrolled_back(500, 476, 24));
+        assert!(is_scrolled_back(500, 475, 24));
+        assert!(is_scrolled_back(500, 0, 24));
+        // Nothing measured yet: nothing is scrolled.
+        assert!(!is_scrolled_back(0, 0, 0));
+    }
 
     #[test]
     fn no_history_no_thumb() {
