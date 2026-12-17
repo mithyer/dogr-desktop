@@ -147,6 +147,10 @@ pub struct AddPanel {
     cores: Vec<ThroughCore>,
     /// The core that adds a machine over ssh: an index of `cores`, or `None` for herdr-core.
     through: Option<usize>,
+    /// For the dogr-backend choice: whether the machine to add is another computer reached over ssh (`true`) or a
+    /// core of this computer (`false`). The other computer is added through a connected dogr-backend core, exactly as
+    /// the herdr-core choice does with its "Add through" row, so the form is the same (`through_form`).
+    dgrn_remote: bool,
     /// The dogr-backend cores that are kept already (a second record of the same session is refused).
     dgrn_hosts: Vec<DgrnHost>,
     /// Why the last try to add a dogr-backend core failed.
@@ -260,6 +264,7 @@ impl AddPanel {
             connection,
             cores,
             through: None,
+            dgrn_remote: false,
             dgrn_hosts,
             dgrn_error: None,
             dgrn_probe: None,
@@ -306,6 +311,25 @@ impl AddPanel {
         }
     }
 
+    /// Whether the form is the one of a machine that a core adds over ssh (target, name, session): the herdr-core choice,
+    /// and the "Another computer" choice of dogr-backend.
+    ///
+    /// # Returns
+    /// `true` when the machine is added through a core by `add_machine`, `false` for a record kept here (Rex, or a
+    /// dogr-backend core of this computer).
+    // TEST:add_panel::tests[the_other_computer_of_a_dogr_backend_is_added_through_a_connected_core]
+    fn through_form(&self) -> bool {
+        self.base == Base::Core || self.dgrn_remote_form()
+    }
+
+    /// Whether the dogr-backend choice shows the form of another computer reached over ssh.
+    ///
+    /// # Returns
+    /// `true` for the dogr-backend choice with "Another computer" chosen.
+    fn dgrn_remote_form(&self) -> bool {
+        self.base == Base::Dgrn && self.dgrn_remote
+    }
+
     /// Whether an install or a start of Rex, or an install of dogr-backend, is running. The window keeps the panel open
     /// meanwhile: a click outside or Esc does not close it (`DogrApp::close_pop`), and the panel itself blocks every
     /// control (see `render`).
@@ -332,14 +356,20 @@ impl AddPanel {
                 self.submit_rex(cx);
                 return;
             }
-            Base::Dgrn => {
+            Base::Dgrn if !self.dgrn_remote => {
                 self.submit_dgrn(cx);
                 return;
             }
-            Base::Core => {}
+            // The other computer of a dogr-backend is added like the one of herdr-core, through a connected core.
+            Base::Dgrn | Base::Core => {}
         }
         let request = self.request(cx);
-        if self.busy || request.target.trim().is_empty() {
+        // Without a connected dogr-backend core nothing adds the machine: the page says so and the button is dead, so
+        // Enter in a field must not fall back to herdr-core here.
+        if self.busy
+            || request.target.trim().is_empty()
+            || (self.dgrn_remote_form() && self.through.is_none())
+        {
             return;
         }
         self.busy = true;
@@ -453,7 +483,7 @@ impl AddPanel {
     /// - `cx`: the panel's context.
     // TEST:install::tests[the_dogr_backend_installer_takes_its_own_names_only] (the install itself)
     fn install_dgrn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_working() || !hc_install::can_run_here() {
+        if self.is_working() || !hc_install::can_install_dgrn_here() {
             return;
         }
         self.dgrn_installing = true;
@@ -466,10 +496,9 @@ impl AddPanel {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let home = std::env::var_os("HOME")
-                        .filter(|home| !home.is_empty())
-                        .map(PathBuf::from)
-                        .ok_or_else(|| InstallError::Script("HOME is not set".to_owned()))?;
+                    let home = home_folder().ok_or_else(|| {
+                        InstallError::Script("the home folder is not known".to_owned())
+                    })?;
                     let bin = Installer::official_dgrn(&home).run()?;
                     // The installer checked that the program runs; the line it printed is what the page shows.
                     let line = dogr_hc::dgrn_bin::version(&bin).ok_or(InstallError::NotFound)?;
@@ -539,17 +568,55 @@ impl AddPanel {
         if self.is_working() {
             return;
         }
+        // A core that was only picked for the other computer of a dogr-backend must not stay the one that herdr-core's
+        // form adds through when the person goes back to herdr-core.
+        let was_remote = self.dgrn_remote_form();
         self.base = base;
         self.rex_error = None;
         self.dgrn_error = None;
+        if base == Base::Core && was_remote {
+            self.through = None;
+            self.error = None;
+        }
+        // The other computer of a dogr-backend needs one of the cores: herdr-core cannot be the one here.
+        if self.dgrn_remote_form() {
+            self.through = remote_through(self.cores.len(), self.through);
+            self.error = None;
+        }
         self.focus_first(window, cx);
         if base == Base::Rex && self.rex_kind == EndpointKind::Local {
             self.check_rex(window, cx);
         }
-        // The program is looked for each time the choice is made, so one installed meanwhile is found.
-        if base == Base::Dgrn {
+        // The program is looked for each time the choice is made, so one installed meanwhile is found. The other
+        // computer does not need it on this one: the cores that are connected are what adds the machine.
+        if base == Base::Dgrn && !self.dgrn_remote {
             self.check_dgrn(window, cx);
         }
+        cx.notify();
+    }
+
+    /// Chooses, for the dogr-backend kind, between a core of this computer and another computer reached over ssh.
+    ///
+    /// # Parameters
+    /// - `remote`: `true` for another computer, `false` for this one.
+    /// - `window`: the window (focus needs it).
+    /// - `cx`: the panel's context.
+    // TEST:add_panel::tests[the_other_computer_of_a_dogr_backend_is_added_through_a_connected_core]
+    fn choose_dgrn_remote(&mut self, remote: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_working() {
+            return;
+        }
+        self.dgrn_remote = remote;
+        self.error = None;
+        self.dgrn_error = None;
+        if remote {
+            // Only a connected dogr-backend core can add the machine: the first one is the default.
+            self.through = remote_through(self.cores.len(), self.through);
+        } else {
+            // The core of this computer is looked for again, so a program installed meanwhile is found.
+            self.check_dgrn(window, cx);
+        }
+        self.focus_first(window, cx);
         cx.notify();
     }
 
@@ -845,6 +912,7 @@ impl AddPanel {
 
     /// The question which core adds a machine over ssh: herdr-core, or one of the dogr-backend cores that are connected.
     /// It is asked only while a dogr-backend is connected; with none, herdr-core adds the machine and nothing is shown.
+    /// For the other computer of a dogr-backend the row lists the cores only.
     ///
     /// # Parameters
     /// - `p`: the colours.
@@ -853,18 +921,23 @@ impl AddPanel {
     /// # Returns
     /// The row, or `None` when there is no question.
     fn through_row(&self, p: &Palette, cx: &mut Context<Self>) -> Option<Div> {
-        if self.base != Base::Core || self.cores.is_empty() {
+        // The other computer of a dogr-backend is added by one of the cores, never by herdr-core: no herdr-core choice.
+        let remote = self.dgrn_remote_form();
+        if (self.base != Base::Core && !remote) || self.cores.is_empty() {
             return None;
         }
-        let mut chips = vec![
-            chip(
-                "add-through-hc",
-                t("desktop.add.base.core"),
-                self.through.is_none(),
-                p,
-            )
-            .on_click(cx.listener(|this, _, _, cx| this.choose_through(None, cx))),
-        ];
+        let mut chips = Vec::new();
+        if !remote {
+            chips.push(
+                chip(
+                    "add-through-hc",
+                    t("desktop.add.base.core"),
+                    self.through.is_none(),
+                    p,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.choose_through(None, cx))),
+            );
+        }
         for (i, core) in self.cores.iter().enumerate() {
             // The name is the person's own text, shown as it is.
             chips.push(
@@ -900,8 +973,8 @@ impl AddPanel {
     fn dgrn_notice(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
         // While the install runs the veil covers the panel and the state is not asked again.
         let missing = !self.dgrn_installing && self.dgrn_probe == Some(DgrnProbe::Missing);
-        // The install is offered only where the installer script can run (macOS and Linux).
-        let can_install = missing && hc_install::can_run_here();
+        // The install is offered only where an installer script of dogr-backend can run (macOS, Linux and Windows).
+        let can_install = missing && hc_install::can_install_dgrn_here();
         let words = match &self.dgrn_probe {
             None | Some(DgrnProbe::Checking) => t("desktop.add.dgrn.probe.checking"),
             Some(DgrnProbe::Found(_)) if self.dgrn_installed_now => {
@@ -909,17 +982,14 @@ impl AddPanel {
             }
             Some(DgrnProbe::Found(_)) => t("desktop.add.dgrn.probe.found"),
             // With a button the sentence only says what is true; without one it also says what to do.
-            Some(DgrnProbe::Missing) if hc_install::can_run_here() => {
+            Some(DgrnProbe::Missing) if hc_install::can_install_dgrn_here() => {
                 t("desktop.add.dgrn.probe.absent")
             }
             Some(DgrnProbe::Missing) => t("desktop.add.dgrn.probe.missing"),
         };
         // What the installer would do, from the same value the button uses, so the page never names another folder.
         let installer = can_install.then(|| {
-            let home = std::env::var_os("HOME")
-                .filter(|home| !home.is_empty())
-                .map(PathBuf::from)
-                .unwrap_or_default();
+            let home = home_folder().unwrap_or_default();
             (Installer::official_dgrn(&home), home)
         });
         v_flex()
@@ -1045,8 +1115,8 @@ impl AddPanel {
     fn focus_first(&self, window: &mut Window, cx: &mut Context<Self>) {
         let input = match self.base {
             Base::Rex if self.rex_kind == EndpointKind::Local => &self.socket,
-            Base::Dgrn => &self.dgrn_session,
-            Base::Core | Base::Rex => &self.target,
+            Base::Dgrn if !self.dgrn_remote => &self.dgrn_session,
+            Base::Core | Base::Rex | Base::Dgrn => &self.target,
         };
         let focus = input.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
@@ -1102,11 +1172,14 @@ impl Render for AddPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette.clone();
         let rex = self.base == Base::Rex;
-        let dgrn = self.base == Base::Dgrn;
+        // The dogr-backend of this computer, as a record kept here; the other computer of a dogr-backend is a machine added
+        // through a core, so it takes the form of herdr-core (`core`) and not this one.
+        let dgrn = self.base == Base::Dgrn && !self.dgrn_remote;
+        let remote = self.dgrn_remote_form();
         // Which of the three kinds shows as chosen: exactly one (herdr-core was shown as chosen beside dogr-backend before).
         let chosen = chosen_bases(self.base);
         // A machine added through a core (herdr-core or a connected dogr-backend), as against a record kept here.
-        let core = self.base == Base::Core;
+        let core = self.through_form();
         // What is said under the inputs: the core's answer for a machine of a core, our own sentence for the others.
         let (words, verbatim) = if rex {
             (self.rex_error.map(rex_error_key), None)
@@ -1159,7 +1232,9 @@ impl Render for AddPanel {
         // The choice "This computer" on a system that cannot keep it: the fields and the add button stay dead.
         let blocked = (rex && !usable(self.rex_kind, rex_probe::SUPPORTED))
             // A dogr-backend core is kept only when its program was found: a record without one could not connect.
-            || (dgrn && !matches!(self.dgrn_probe, Some(DgrnProbe::Found(_))));
+            || (dgrn && !matches!(self.dgrn_probe, Some(DgrnProbe::Found(_))))
+            // The other computer of a dogr-backend is added by a connected core: with none, there is nothing to add it.
+            || (remote && self.through.is_none());
         // The words of what is running: a Rex install or start, or the install of dogr-backend.
         let busy_words = match (self.rex_work, self.dgrn_installing) {
             (Some(RexWork::Installing), _) => Some(t("desktop.add.rex.install.busy")),
@@ -1217,6 +1292,42 @@ impl Render for AddPanel {
                         ),
                     ),
             )
+            // The dogr-backend kind asks first where the machine is: this computer, or another one reached over ssh.
+            .children((self.base == Base::Dgrn).then(|| {
+                v_flex()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .child(
+                                chip("add-dgrn-local", t("desktop.add.rex.local"), !remote, &p)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.choose_dgrn_remote(false, window, cx);
+                                    })),
+                            )
+                            .child(
+                                chip("add-dgrn-ssh", t("desktop.add.rex.ssh"), remote, &p)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.choose_dgrn_remote(true, window, cx);
+                                    })),
+                            ),
+                    )
+                    .children(remote.then(|| {
+                        div()
+                            .text_xs()
+                            // With no connected core the sentence says what to do first, in the error colour.
+                            .text_color(if self.through.is_none() {
+                                p.blocked
+                            } else {
+                                p.muted
+                            })
+                            .child(if self.through.is_none() {
+                                t("desktop.add.dgrn.remote.none")
+                            } else {
+                                t("desktop.add.dgrn.remote.hint")
+                            })
+                    }))
+            }))
             .children(self.through_row(&p, cx))
             .children(dgrn.then(|| self.dgrn_notice(&p, cx)))
             .children(rex.then(|| {
@@ -1327,6 +1438,23 @@ impl Render for AddPanel {
     }
 }
 
+/// The core that adds the other computer of a dogr-backend. Only a connected dogr-backend core can: herdr-core is not
+/// a choice there, so a missing or out-of-range choice becomes the first core.
+///
+/// # Parameters
+/// - `cores`: how many dogr-backend cores are connected.
+/// - `current`: the index chosen before (an earlier choice of the panel), if any.
+///
+/// # Returns
+/// `current` when it points at a core, else the first core, else `None` when no core is connected.
+// TEST:add_panel::tests[the_other_computer_of_a_dogr_backend_is_added_through_a_connected_core]
+fn remote_through(cores: usize, current: Option<usize>) -> Option<usize> {
+    match current {
+        Some(i) if i < cores => Some(i),
+        _ => (cores > 0).then_some(0),
+    }
+}
+
 /// Which of the three kinds of machine shows as chosen.
 ///
 /// # Parameters
@@ -1396,6 +1524,17 @@ fn rex_error_key(error: RexError) -> &'static str {
 /// - `error`: what [`dgrn_hosts::new_host`] answered.
 ///
 /// # Returns
+/// The person's home folder, where the installers of the backends put their programs.
+///
+/// # Returns
+/// `HOME`, or `USERPROFILE` on Windows (which has no `HOME`); `None` when neither is set or both are empty.
+fn home_folder() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|home| !home.is_empty()))
+        .map(PathBuf::from)
+}
+
 /// The key of our own sentence.
 // TEST:add_panel::tests[every_dogr_backend_failure_has_a_sentence]
 fn dgrn_error_key(error: DgrnError) -> &'static str {
@@ -1514,7 +1653,8 @@ mod tests {
     // Named imports on purpose: `use super::*` would pull GPUI's `test` macro in and break `#[test]`.
     use super::{
         Base, DgrnError, Problem, RexError, START_ERROR_KEY, chosen_bases, dgrn_error_key,
-        dgrn_terminal_command, error_words, rex_error_key, shell_quote, terminal_command,
+        dgrn_terminal_command, error_words, remote_through, rex_error_key, shell_quote,
+        terminal_command,
     };
     use crate::dgrn_hosts::{NewHostError as DgrnNewHostError, SessionError};
     use crate::rex_hosts::{EndpointError, NewHostError};
@@ -1541,6 +1681,29 @@ mod tests {
             "desktop.add.rex.hint.ssh",
             // Shown instead of the hint where this computer's server cannot be kept (Windows).
             "desktop.add.rex.local.unavailable",
+        ] {
+            crate::i18n::twelve_texts(key).unwrap();
+        }
+    }
+
+    /// The other computer of a dogr-backend is added by one of the connected cores, never by herdr-core: a choice that
+    /// points at no core becomes the first one, and with no core connected there is none (the page says so).
+    // TEST:add_panel[remote_through]
+    #[test]
+    fn the_other_computer_of_a_dogr_backend_is_added_through_a_connected_core() {
+        // herdr-core's own choice (`None`) is replaced by the first core.
+        assert_eq!(remote_through(2, None), Some(0));
+        // A choice that points at a core stays.
+        assert_eq!(remote_through(2, Some(1)), Some(1));
+        // A choice beyond the list (a core gone) falls back to the first one.
+        assert_eq!(remote_through(1, Some(3)), Some(0));
+        // With no connected core there is nothing to add the machine.
+        assert_eq!(remote_through(0, None), None);
+        assert_eq!(remote_through(0, Some(0)), None);
+        // The two sentences of the page are in the table in all twelve languages.
+        for key in [
+            "desktop.add.dgrn.remote.hint",
+            "desktop.add.dgrn.remote.none",
         ] {
             crate::i18n::twelve_texts(key).unwrap();
         }
