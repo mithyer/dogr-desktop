@@ -1380,8 +1380,11 @@ impl DogrApp {
                 starts = starts.child(self.note(t("desktop.menu.agents.none")).px_0p5());
             }
             Known::Ready(list) => {
+                // The most started agent comes first (the shell row above stays first); ties keep the check's order.
+                let list = menu::agents_by_use(&list, self.store.agent_uses());
                 for (i, agent) in list.iter().enumerate() {
                     let (machine, space, run) = (machine.to_owned(), space.to_owned(), agent.run);
+                    let key = agent.key;
                     // The agent's name is a name, not language: shown as it is.
                     starts = starts.child(self.menu_row(
                         ("menu-agent", i),
@@ -1389,6 +1392,10 @@ impl DogrApp {
                         SharedString::from(agent.name),
                         true,
                         move |this, _, cx| {
+                            // Counted when it is chosen, so the next menu already lists it higher.
+                            if this.store.count_agent_use(key) {
+                                this.flush_store();
+                            }
                             this.start_in_space(&machine, &space, agents::launch_argv(run), cx);
                         },
                         cx,

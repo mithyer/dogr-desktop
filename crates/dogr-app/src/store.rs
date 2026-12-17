@@ -300,6 +300,11 @@ pub struct Data {
     /// [`DGRN_VERSION`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dgrn_hosts: Vec<DgrnHost>,
+    /// How many times the person started each coding agent from a card's "add to workspace" menu, by the agent's table
+    /// key (`claude`, `codex`). One count for all machines: it is a habit of the person, not of a computer, so a
+    /// machine seen for the first time already lists the agents in the person's order. The menu sorts by it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub agent_uses: BTreeMap<String, u64>,
 }
 
 /// Serde helper: a listing nobody changed is left out of the file.
@@ -319,6 +324,7 @@ impl Default for Data {
             layout_outbox: BTreeMap::new(),
             rex_hosts: Vec::new(),
             dgrn_hosts: Vec::new(),
+            agent_uses: BTreeMap::new(),
         }
     }
 }
@@ -1590,6 +1596,34 @@ impl Store {
         true
     }
 
+    /// How often each coding agent was started from the "add to workspace" menu (see [`Data::agent_uses`]).
+    ///
+    /// # Returns
+    /// The counts by agent key; an agent never started is not in the map.
+    // TEST:store::tests[agent_uses_are_counted_and_kept]
+    pub fn agent_uses(&self) -> &BTreeMap<String, u64> {
+        &self.data.agent_uses
+    }
+
+    /// Counts one start of a coding agent.
+    ///
+    /// # Parameters
+    /// - `key`: the agent's table key; an empty one is ignored.
+    ///
+    /// # Returns
+    /// Whether a count was added (only then the file has to be written).
+    // TEST:store::tests[agent_uses_are_counted_and_kept]
+    pub fn count_agent_use(&mut self, key: &str) -> bool {
+        if key.is_empty() {
+            return false;
+        }
+        let count = self.data.agent_uses.entry(key.to_owned()).or_default();
+        // Saturating: a count can never wrap round to zero and drop the agent to the bottom of the menu.
+        *count = count.saturating_add(1);
+        self.dirty = true;
+        true
+    }
+
     /// The folders of the workspaces that were closed on a machine (see [`MachineData::closed`]).
     ///
     /// # Parameters
@@ -2067,6 +2101,51 @@ mod tests {
         assert!(loaded.update_closed("box", &[], &[s("/m")]));
         assert!(loaded.closed_folders("box").is_empty());
         assert!(!loaded.update_closed("box", &[], &[]));
+    }
+
+    #[test]
+    fn agent_uses_are_counted_and_kept() {
+        let dir = Scratch::new("agent-uses");
+        let mut store = Store::empty(Some(dir.0.clone()));
+        assert!(store.agent_uses().is_empty());
+        // An empty key is ignored and makes no entry.
+        assert!(!store.count_agent_use(""));
+        assert!(!store.is_dirty());
+        // Every start adds one, and the file has to be written each time.
+        assert!(store.count_agent_use("codex"));
+        assert!(store.count_agent_use("codex"));
+        assert!(store.count_agent_use("claude"));
+        assert_eq!(store.agent_uses().get("codex"), Some(&2));
+        assert_eq!(store.agent_uses().get("claude"), Some(&1));
+        assert!(store.is_dirty());
+        store.flush().unwrap();
+        // The counts come back from the file and go on from there; the file format did not change.
+        let mut loaded = Store::load(Some(&dir.0), 1000).store;
+        assert_eq!(loaded.agent_uses().get("codex"), Some(&2));
+        assert!(loaded.count_agent_use("codex"));
+        assert_eq!(loaded.agent_uses().get("codex"), Some(&3));
+        // A count can never wrap round to zero.
+        loaded.data.agent_uses.insert("pi".to_owned(), u64::MAX);
+        assert!(loaded.count_agent_use("pi"));
+        assert_eq!(loaded.agent_uses().get("pi"), Some(&u64::MAX));
+    }
+
+    #[test]
+    fn a_file_without_agent_counts_loads_and_writes_none() {
+        let dir = Scratch::new("agent-uses-none");
+        std::fs::write(
+            dir.0.join(FILE),
+            r#"{"version": 2, "machines": {"box": {"fold": true}}}"#,
+        )
+        .unwrap();
+        let loaded = Store::load(Some(&dir.0), 1000);
+        assert!(loaded.problem.is_none());
+        let mut store = loaded.store;
+        assert!(store.agent_uses().is_empty());
+        // A change that is not about agents leaves the key out of the file (nobody who never used it sees a new key).
+        store.set_fold("box", false);
+        store.flush().unwrap();
+        assert!(!read(&dir, FILE).contains("agent_uses"));
     }
 
     #[test]

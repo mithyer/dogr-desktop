@@ -1458,6 +1458,19 @@ runtime check is not claimed.
 | Limits | A folder on a disk that is only unplugged also looks gone for a moment: the card goes grey and Restore would ask git to make the folder (it fails if the volume is not there, nothing is lost). The memory is written the first time git answers, so a worktree deleted before Dogr ever saw it as a worktree cannot be recognised. A worktree that is restored by hand (`git worktree add` in a terminal) simply turns normal again at the next round. |
 | Rollback | Nothing is written outside `workspace.json`; a file from before this feature has no `worktree` key and loads as before. Cancel keeps the card as it is. A restored worktree is removed again with the remove page's "Also delete the git worktree". |
 
+### The agents of the "add to workspace" menu are listed by how often they are used (2026-12-17)
+
+| Item | Decision |
+|---|---|
+| What the owner asked | In a card's "add to workspace" menu, the coding agents should be ordered by how often they are started. |
+| What is counted | One start from that menu: a click on an agent's row (`ui/new_area.rs`, `start_page`). `Store::count_agent_use(key)` adds one to `Data::agent_uses` (key `agent_uses` in `workspace.json`, by the agent's table key such as `claude`) and the click handler writes the file at once, before the program starts, so the next menu already lists it higher. The plain terminal row is not an agent: it stays first and is not counted. Agents started in another way (a quick command, the header page) are not counted: they do not appear in this menu. |
+| One count for all machines | The count is the person's habit, not a computer's, so a machine seen for the first time already lists the agents in the person's order. The cost: an agent that the person uses a lot on one machine is also first on a machine where it is rarely used. A count per machine was left out because most people have two or three machines and few starts on each, so per-machine orders would stay unsorted for a long time. Changing it later means moving the map into `MachineData`; the file would read the old key as before. |
+| The order | `menu::agents_by_use(found, uses)`: most started first; the sort is stable, so agents with the same count (all of them for a person who never used the menu, or two started equally often) keep the order of the check, which is the built-in order of `agents::AGENTS`. An agent never started counts as zero. A count of an agent the machine does not have is ignored. Counts never decay: an agent used a lot long ago stays first until another one passes it, and there is no way to reset them in the app (delete the `agent_uses` object in `workspace.json` to start over). |
+| File format | Additive: the key is left out while the map is empty, an older file loads with no counts, and the format version did not change. A build from before this one ignores the key. |
+| Texts | None (agent names are names, not language). |
+| Tests | `menu[agents_are_listed_by_how_often_they_were_started]`, `store[agent_uses_are_counted_and_kept, a_file_without_agent_counts_loads_and_writes_none]`. **Not checked in a real window yet** (the owner checks it: start the second agent of the menu twice and the menu lists it first; a card's plain terminal row stays on top). |
+| Rollback | Delete the `agent_uses` object from `workspace.json` (or install a build from before this one): the menu is back in the check's order. |
+
 ### Two ways to make a worktree: a new branch, or an existing one (2026-12-02)
 
 | Item | Decision |

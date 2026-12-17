@@ -4,9 +4,12 @@
 // TEST:menu::tests (this file)
 use crate::folder::Refused;
 use crate::workspaces::space_folder;
+use dogr_hc::agents::Agent;
 use dogr_hc::git::{GitFacts, Worktree};
 use dogr_hc::worktree::{AddError, BranchState, RemoveError, branch_state};
 use dogr_shell::Workspace;
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
 
 use crate::world_view::WorkspaceView;
 
@@ -24,6 +27,24 @@ pub enum Gate {
     NoRepo,
     /// The workspace already is a worktree; a new one starts from its main checkout.
     IsWorktree,
+}
+
+/// Puts the coding agents a machine has in the order of the "add to workspace" menu: the most started first.
+///
+/// The sort is stable, so agents with the same count (every agent of a person who never used the menu, or two that were
+/// started equally often) keep the order the check found them in, which is the built-in order of `agents::AGENTS`.
+///
+/// # Parameters
+/// - `found`: the agents the machine has, in the order of the check.
+/// - `uses`: how often each agent was started, by table key (an agent that is not in the map was never started).
+///
+/// # Returns
+/// The same agents, the most started first.
+// TEST:menu::tests[agents_are_listed_by_how_often_they_were_started]
+pub fn agents_by_use<'a>(found: &[&'a Agent], uses: &BTreeMap<String, u64>) -> Vec<&'a Agent> {
+    let mut list = found.to_vec();
+    list.sort_by_key(|agent| Reverse(uses.get(agent.key).copied().unwrap_or(0)));
+    list
 }
 
 /// Decides the state of the two worktree rows of a workspace's menu.
@@ -386,16 +407,18 @@ pub fn words(problem: &Problem) -> Words {
 #[cfg(test)]
 mod tests {
     use super::{
-        Gate, Problem, asks_for_parent, base_choices, branch_rows, chosen_branch, effective_parent,
-        gate, known_folders, left_folders, openable, recent_closed, shown_default_parent, space_in,
-        words,
+        Gate, Problem, agents_by_use, asks_for_parent, base_choices, branch_rows, chosen_branch,
+        effective_parent, gate, known_folders, left_folders, openable, recent_closed,
+        shown_default_parent, space_in, words,
     };
     use crate::folder::Refused;
     use crate::testing as t;
     use crate::world_view::WorkspaceView;
+    use dogr_hc::agents::AGENTS;
     use dogr_hc::git::{GitFacts, Worktree};
     use dogr_hc::worktree::{AddError, BranchState, RemoveError};
     use dogr_shell::Workspace;
+    use std::collections::BTreeMap;
 
     /// Facts of a folder; `linked` makes it a linked worktree.
     fn facts(top: &str, branch: &str, linked: bool) -> GitFacts {
@@ -427,6 +450,47 @@ mod tests {
             bare,
             prunable,
         }
+    }
+
+    /// The keys of a list of agents, to compare orders.
+    fn keys(list: &[&dogr_hc::agents::Agent]) -> Vec<&'static str> {
+        list.iter().map(|agent| agent.key).collect()
+    }
+
+    #[test]
+    fn agents_are_listed_by_how_often_they_were_started() {
+        // The machine has three agents, in the order of the check: the built-in table's first three.
+        let found: Vec<_> = AGENTS.iter().take(3).collect();
+        let built_in = keys(&found);
+        // Nobody started anything yet: the check's order stays, and so it does for counts that are all the same.
+        let mut uses = BTreeMap::new();
+        assert_eq!(keys(&agents_by_use(&found, &uses)), built_in);
+        for agent in &found {
+            uses.insert(agent.key.to_owned(), 2);
+        }
+        assert_eq!(keys(&agents_by_use(&found, &uses)), built_in);
+        // The one started most comes first, whatever its place in the table.
+        uses.insert(built_in[2].to_owned(), 5);
+        assert_eq!(
+            keys(&agents_by_use(&found, &uses)),
+            [built_in[2], built_in[0], built_in[1]]
+        );
+        // Two counts that differ order by them; the equal ones behind keep the check's order.
+        uses.insert(built_in[1].to_owned(), 3);
+        assert_eq!(
+            keys(&agents_by_use(&found, &uses)),
+            [built_in[2], built_in[1], built_in[0]]
+        );
+        // A count of an agent this machine does not have is not an agent of the list, and a started agent that is not
+        // in the map at all (never started) goes behind one that was.
+        uses.insert("not-here".to_owned(), 99);
+        uses.remove(built_in[0]);
+        assert_eq!(
+            keys(&agents_by_use(&found, &uses)),
+            [built_in[2], built_in[1], built_in[0]]
+        );
+        // An empty list stays empty.
+        assert!(agents_by_use(&[], &uses).is_empty());
     }
 
     #[test]
