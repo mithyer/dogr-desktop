@@ -10,6 +10,9 @@
 //!
 //! Only macOS and Linux install by themselves. On Windows the window shows the PowerShell line to run by hand
 //! ([`command_line`]); [`can_run_here`] tells which.
+//!
+//! The same steps install dogr-backend (`dgrn`) for the add panel: [`Installer::official_dgrn`] differs only in the
+//! script, the folder variable and which program the check looks for. dogr-backend has no installer for Windows.
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -25,6 +28,15 @@ pub const SHELL_LINE: &str = "curl -fsSL https://releases.herdr.dev/core/install
 /// What a person runs in PowerShell to install herdr-core on Windows (the herdr-core README's line).
 pub const POWERSHELL_LINE: &str =
     "powershell -c \"irm https://releases.herdr.dev/core/install.ps1 | iex\"";
+
+/// The installer script of dogr-backend (the line of its README); the release service can be named by `DGRN_RELEASES_URL`,
+/// see [`dgrn_script_url`].
+pub const DGRN_SCRIPT_URL: &str =
+    "https://github.com/mithyer/dogr-backend/releases/latest/download/install.sh";
+
+/// What a person runs in a terminal to install dogr-backend on macOS and Linux (the line of its README).
+pub const DGRN_SHELL_LINE: &str =
+    "curl -fsSL https://github.com/mithyer/dogr-backend/releases/latest/download/install.sh | sh";
 
 /// How long the download of the script may take (curl's own limit, `--max-time`).
 pub const DOWNLOAD_SECONDS: u64 = 120;
@@ -147,11 +159,12 @@ pub fn tail(text: &str) -> String {
         .join("\n")
 }
 
-/// The folder the official script installs into.
+/// The folder an official script installs into.
 ///
 /// # Parameters
 /// - `home`: the person's home folder.
-/// - `chosen`: the value of `HC_INSTALL_DIR` in the environment, when it is set.
+/// - `chosen`: the value of the variable that names the folder (`HC_INSTALL_DIR` for herdr-core, `DGRN_INSTALL_DIR` for
+///   dogr-backend) in the environment, when it is set.
 ///
 /// # Returns
 /// `chosen` when it is not empty, else `~/.local/bin` (the script's own default).
@@ -163,15 +176,39 @@ pub fn install_dir(home: &Path, chosen: Option<OsString>) -> PathBuf {
     }
 }
 
-/// How to run the installation: where the script comes from, the environment it gets, and where it puts `hc`.
+/// The address of the dogr-backend installer script.
+///
+/// The script follows `DGRN_RELEASES_URL` for what it downloads, so the script itself is taken from the same service:
+/// a person who names another release service gets that service's script.
+///
+/// # Parameters
+/// - `releases`: the value of `DGRN_RELEASES_URL` in the environment, when it is set.
+///
+/// # Returns
+/// `<releases>/latest/download/install.sh` for a non-empty value, else [`DGRN_SCRIPT_URL`].
+// TEST:install::tests[the_dogr_backend_script_comes_from_the_release_service_that_is_named]
+pub fn dgrn_script_url(releases: Option<OsString>) -> String {
+    let chosen = releases
+        .map(|r| r.to_string_lossy().trim().trim_end_matches('/').to_owned())
+        .filter(|r| !r.is_empty());
+    match chosen {
+        Some(base) => format!("{base}/latest/download/install.sh"),
+        None => DGRN_SCRIPT_URL.to_owned(),
+    }
+}
+
+/// How to run the installation: where the script comes from, the environment it gets, and where it puts the program.
 #[derive(Clone, Debug)]
 pub struct Installer {
     /// Where the script is downloaded from (a `file://` address in tests).
     pub script_url: String,
     /// Variables set for the script on top of ours (`HC_INSTALL_DIR` in tests).
     pub env: Vec<(OsString, OsString)>,
-    /// The folder the script puts `hc` and `herdr-core` into; the check at the end looks there.
+    /// The folder the script puts its program into; the check at the end looks there.
     pub bin_dir: PathBuf,
+    /// The file names the script may leave in `bin_dir`, the first that is there and runs is taken (`hc` and `herdr-core`,
+    /// or `dogr-backend` and `dgrn`).
+    pub programs: &'static [&'static str],
     /// How long the script may run.
     pub run_limit: Duration,
     /// Tells whether an installed program really is herdr-core (it answers `--version` with `hc ...`); a test gives a
@@ -182,6 +219,11 @@ pub struct Installer {
 /// The real check: the program runs and says it is herdr-core ([`crate::core_bin::version`]).
 fn runs_as_core(bin: &Path) -> bool {
     crate::core_bin::version(bin).is_some()
+}
+
+/// The real check for dogr-backend: the program runs and says it is one ([`crate::dgrn_bin::version`]).
+fn runs_as_dgrn(bin: &Path) -> bool {
+    crate::dgrn_bin::version(bin).is_some()
 }
 
 impl Installer {
@@ -195,15 +237,44 @@ impl Installer {
             script_url: SCRIPT_URL.to_owned(),
             env: Vec::new(),
             bin_dir: install_dir(home, std::env::var_os("HC_INSTALL_DIR")),
+            programs: &["hc", "herdr-core"],
             run_limit: RUN_LIMIT,
             verify: runs_as_core,
         }
     }
 
+    /// The installation of dogr-backend that the add panel offers: its official script (from the release service
+    /// `DGRN_RELEASES_URL` names, else GitHub), into `~/.local/bin` of the person (or the folder `DGRN_INSTALL_DIR` names,
+    /// which the script follows too). The script adds no password question and starts no core.
+    ///
+    /// # Parameters
+    /// - `home`: the person's home folder.
+    // TEST:install::tests[the_dogr_backend_installer_looks_for_its_own_program]
+    pub fn official_dgrn(home: &Path) -> Self {
+        Installer {
+            script_url: dgrn_script_url(std::env::var_os("DGRN_RELEASES_URL")),
+            env: Vec::new(),
+            bin_dir: install_dir(home, std::env::var_os("DGRN_INSTALL_DIR")),
+            programs: &["dogr-backend", "dgrn"],
+            run_limit: RUN_LIMIT,
+            verify: runs_as_dgrn,
+        }
+    }
+
+    /// The line a person runs in a terminal to do by hand what [`Installer::run`] does: the same script address, so a
+    /// person who named another release service sees the line that matches.
+    ///
+    /// # Returns
+    /// `curl -fsSL <script address> | sh`.
+    // TEST:install::tests[the_dogr_backend_script_comes_from_the_release_service_that_is_named]
+    pub fn shell_line(&self) -> String {
+        format!("curl -fsSL {} | sh", self.script_url)
+    }
+
     /// Downloads the script, runs it, and checks the result. It blocks until it ends: call it off the window's thread.
     ///
     /// # Returns
-    /// The path of the installed `hc`, or why it did not work.
+    /// The path of the installed program (`hc` or `dogr-backend`), or why it did not work.
     // TEST:install::tests[a_script_that_installs_is_run_and_checked, a_script_that_fails_says_what_it_printed, a_download_that_fails_is_told_apart, an_installer_that_leaves_no_hc_is_told_apart]
     pub fn run(&self) -> Result<PathBuf, InstallError> {
         // A one-line gate: the script is a POSIX shell script.
@@ -248,14 +319,15 @@ impl Installer {
 
     /// The program the installer left in its folder, if it runs.
     ///
-    /// `herdr-core` is the program; `hc` is a link the installer adds when the name is free. Either may be the one that
-    /// is there, and the one taken must really run (a half-unpacked file would fail the first connection otherwise).
+    /// `herdr-core` is the program; `hc` is a link the installer adds when the name is free (likewise `dogr-backend` and
+    /// `dgrn`). Either may be the one that is there, and the one taken must really run (a half-unpacked file would fail
+    /// the first connection otherwise).
     ///
     /// # Returns
-    /// The path of the first of `hc` and `herdr-core` that is a file (a dangling link is not) and passes the check.
+    /// The path of the first of [`Installer::programs`] that is a file (a dangling link is not) and passes the check.
     // TEST:install::tests[a_dangling_old_link_does_not_hide_a_successful_install]
     fn installed(&self) -> Option<PathBuf> {
-        ["hc", "herdr-core"]
+        self.programs
             .iter()
             .map(|name| self.bin_dir.join(name))
             .find(|found| found.is_file() && (self.verify)(found))
@@ -373,8 +445,8 @@ impl Drop for Scratch {
 #[cfg(test)]
 mod tests {
     use super::{
-        InstallError, Installer, POWERSHELL_LINE, SHELL_LINE, command_line, find_program,
-        install_dir, tail,
+        DGRN_SCRIPT_URL, DGRN_SHELL_LINE, InstallError, Installer, POWERSHELL_LINE, SHELL_LINE,
+        command_line, dgrn_script_url, find_program, install_dir, tail,
     };
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
@@ -454,6 +526,42 @@ mod tests {
         );
     }
 
+    /// The dogr-backend script is the README's, unless a release service is named; then the script comes from there.
+    // TEST:install[dgrn_script_url]
+    #[test]
+    fn the_dogr_backend_script_comes_from_the_release_service_that_is_named() {
+        assert_eq!(dgrn_script_url(None), DGRN_SCRIPT_URL);
+        assert_eq!(dgrn_script_url(Some(OsString::new())), DGRN_SCRIPT_URL);
+        assert_eq!(dgrn_script_url(Some(OsString::from("  "))), DGRN_SCRIPT_URL);
+        assert_eq!(
+            dgrn_script_url(Some(OsString::from("http://127.0.0.1:9/rel/"))),
+            "http://127.0.0.1:9/rel/latest/download/install.sh"
+        );
+        // The line to copy and the address the button downloads are the same.
+        assert_eq!(
+            DGRN_SHELL_LINE,
+            format!("curl -fsSL {DGRN_SCRIPT_URL} | sh")
+        );
+        let mut named = Installer::official_dgrn(Path::new("/home/me"));
+        named.script_url = dgrn_script_url(Some(OsString::from("http://127.0.0.1:9/rel")));
+        assert_eq!(
+            named.shell_line(),
+            "curl -fsSL http://127.0.0.1:9/rel/latest/download/install.sh | sh"
+        );
+    }
+
+    /// The dogr-backend installation looks for `dogr-backend` and `dgrn`, never for herdr-core's names.
+    // TEST:install[Installer::official_dgrn]
+    #[test]
+    fn the_dogr_backend_installer_looks_for_its_own_program() {
+        let installer = Installer::official_dgrn(Path::new("/home/me"));
+        assert_eq!(installer.programs, ["dogr-backend", "dgrn"]);
+        assert_eq!(
+            Installer::official(Path::new("/home/me")).programs,
+            ["hc", "herdr-core"]
+        );
+    }
+
     /// The last lines are kept, empty ones dropped, and a very long one is cut.
     // TEST:install[tail]
     #[test]
@@ -490,6 +598,7 @@ mod tests {
             script_url: format!("file://{}", file.display()),
             env: vec![("HC_INSTALL_DIR".into(), bin.clone().into_os_string())],
             bin_dir: bin,
+            programs: &["hc", "herdr-core"],
             run_limit: Duration::from_secs(20),
             // The fake installers write a file that is not a real core.
             verify: |_| true,
@@ -523,6 +632,29 @@ mod tests {
         );
         let found = installer.run().expect("the program was installed");
         assert_eq!(found, installer.bin_dir.join("herdr-core"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The dogr-backend installer finds the program under either of its names, and takes no herdr-core for it.
+    // TEST:install[Installer::installed]
+    #[cfg(unix)]
+    #[test]
+    fn the_dogr_backend_installer_takes_its_own_names_only() {
+        // The real installer leaves `dogr-backend` and, when the name is free, a link `dgrn`; either one counts.
+        let (mut installer, root) = fake(
+            "dgrn-name",
+            "mkdir -p \"$HC_INSTALL_DIR\"\nprintf '#!/bin/sh\\n' > \"$HC_INSTALL_DIR/dgrn\"\n",
+        );
+        installer.programs = &["dogr-backend", "dgrn"];
+        assert_eq!(installer.run(), Ok(installer.bin_dir.join("dgrn")));
+        let _ = std::fs::remove_dir_all(root);
+        // A script that leaves only herdr-core's names has not installed what was asked for.
+        let (mut installer, root) = fake(
+            "dgrn-other",
+            "mkdir -p \"$HC_INSTALL_DIR\"\nprintf '#!/bin/sh\\n' > \"$HC_INSTALL_DIR/hc\"\n",
+        );
+        installer.programs = &["dogr-backend", "dgrn"];
+        assert_eq!(installer.run(), Err(InstallError::NotFound));
         let _ = std::fs::remove_dir_all(root);
     }
 
