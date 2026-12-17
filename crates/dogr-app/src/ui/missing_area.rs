@@ -352,7 +352,6 @@ impl DogrApp {
                 self.git.forget_folder(&machine, &folder);
                 self.refresh_git(cx);
                 self.refresh_gone(cx);
-                self.set_status(t("desktop.missing.done").to_string(), cx);
             }
             Err(error) if on_page => {
                 self.restoring.busy = false;
