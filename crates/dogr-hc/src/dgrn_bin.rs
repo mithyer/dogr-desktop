@@ -101,6 +101,38 @@ fn names(dir: &Path) -> [PathBuf; 2] {
     ]
 }
 
+/// The folder the Windows installer (`install.ps1`) leaves dogr-backend in, as a place to look beside `PATH`.
+///
+/// The installer adds that folder to the person's `PATH` in the registry, but a program that is already running keeps
+/// the `PATH` it started with, so a window opened before the install would never find the program through `PATH`.
+/// Elsewhere there is nothing to add: the usual folders of [`crate::core_bin::usual_dirs`] already hold `~/.local/bin`.
+///
+/// # Parameters
+/// - `home`: the person's home folder.
+/// - `chosen`: the value of `DGRN_INSTALL_DIR` in the environment, when it is set.
+/// - `local_app_data`: the value of `LOCALAPPDATA` in the environment, when it is set.
+/// - `windows`: whether this is Windows (a parameter so a test can ask for the Windows answer on any system).
+///
+/// # Returns
+/// The folder on Windows, an empty list elsewhere.
+// TEST:dgrn_bin::tests[the_windows_installer_folder_is_a_place_to_look]
+fn installer_dirs(
+    home: &Path,
+    chosen: Option<std::ffi::OsString>,
+    local_app_data: Option<std::ffi::OsString>,
+    windows: bool,
+) -> Vec<PathBuf> {
+    if !windows {
+        return Vec::new();
+    }
+    vec![crate::install::dgrn_install_dir(
+        home,
+        chosen,
+        local_app_data,
+        crate::install::ScriptShell::PowerShell,
+    )]
+}
+
 /// Looks for a dogr-backend.
 ///
 /// # Parameters
@@ -132,8 +164,15 @@ pub fn find(configured: Option<&str>) -> Option<PathBuf> {
         return crate::core_bin::pick(from(&dirs), &runs);
     }
     let path = std::env::var_os("PATH").unwrap_or_default();
+    let own = installer_dirs(
+        &home,
+        std::env::var_os("DGRN_INSTALL_DIR"),
+        std::env::var_os("LOCALAPPDATA"),
+        cfg!(windows),
+    );
     let quick: Vec<PathBuf> = std::env::split_paths(&path)
         .chain(crate::core_bin::usual_dirs(&home))
+        .chain(own)
         .flat_map(|d| names(&d))
         .collect();
     crate::core_bin::pick(quick, &runs).or_else(|| {
@@ -167,6 +206,29 @@ mod tests {
             OsStr::new(&format!("dgrn{}", std::env::consts::EXE_SUFFIX))
         );
         assert!(names[1].to_string_lossy().contains("dogr-backend"));
+    }
+
+    /// On Windows the installer's own folder is looked at beside `PATH`, so a window that was opened before the install
+    /// finds the program at once; elsewhere there is nothing to add.
+    // TEST:dgrn_bin[installer_dirs]
+    #[test]
+    fn the_windows_installer_folder_is_a_place_to_look() {
+        let home = Path::new("/home/me");
+        let local = Some(std::ffi::OsString::from("/win/local"));
+        assert_eq!(
+            installer_dirs(home, None, local.clone(), true),
+            vec![
+                PathBuf::from("/win/local")
+                    .join("Programs")
+                    .join("dogr-backend")
+            ]
+        );
+        // A folder the person chose for the installer is the one that holds the program.
+        assert_eq!(
+            installer_dirs(home, Some("/opt/dgrn".into()), local.clone(), true),
+            vec![PathBuf::from("/opt/dgrn")]
+        );
+        assert!(installer_dirs(home, None, local, false).is_empty());
     }
 
     /// Nothing known means a bare `dgrn`; a chosen program is the one every launch runs.

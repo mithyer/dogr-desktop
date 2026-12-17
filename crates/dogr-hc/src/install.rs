@@ -8,11 +8,14 @@
 //! The download and the run are two steps on purpose: with `curl ... | sh` a failed download hands an empty script to
 //! the shell, which ends with success, so the failure would go unnoticed.
 //!
-//! Only macOS and Linux install by themselves. On Windows the window shows the PowerShell line to run by hand
-//! ([`command_line`]); [`can_run_here`] tells which.
+//! Only macOS and Linux install herdr-core by themselves. On Windows the window shows the PowerShell line to run by
+//! hand ([`command_line`]); [`can_run_here`] tells which.
 //!
 //! The same steps install dogr-backend (`dgrn`) for the add panel: [`Installer::official_dgrn`] differs only in the
-//! script, the folder variable and which program the check looks for. dogr-backend has no installer for Windows.
+//! script, the folder variable and which program the check looks for. dogr-backend has a PowerShell installer too
+//! (`install.ps1`, into `%LOCALAPPDATA%\Programs\dogr-backend`), so it installs on Windows as well
+//! ([`can_install_dgrn_here`], [`ScriptShell`]); the PowerShell run was written against the script's text and has not
+//! been run on a real Windows computer (see `docs/design.md`).
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -37,6 +40,13 @@ pub const DGRN_SCRIPT_URL: &str =
 /// What a person runs in a terminal to install dogr-backend on macOS and Linux (the line of its README).
 pub const DGRN_SHELL_LINE: &str =
     "curl -fsSL https://github.com/mithyer/dogr-backend/releases/latest/download/install.sh | sh";
+
+/// The installer script of dogr-backend for Windows (PowerShell), published next to the shell one.
+pub const DGRN_PS_SCRIPT_URL: &str =
+    "https://github.com/mithyer/dogr-backend/releases/latest/download/install.ps1";
+
+/// What a person runs in PowerShell to install dogr-backend on Windows (the same form as herdr-core's line).
+pub const DGRN_POWERSHELL_LINE: &str = "powershell -c \"irm https://github.com/mithyer/dogr-backend/releases/latest/download/install.ps1 | iex\"";
 
 /// How long the download of the script may take (curl's own limit, `--max-time`).
 pub const DOWNLOAD_SECONDS: u64 = 120;
@@ -87,6 +97,55 @@ pub fn can_run_here() -> bool {
     cfg!(unix)
 }
 
+/// Whether the window can run the installation of dogr-backend itself on this system.
+///
+/// # Returns
+/// `true` on macOS, Linux and Windows (each has an installer script: `install.sh`, or `install.ps1` for PowerShell).
+// TEST:install::tests[a_powershell_installer_runs_only_on_windows]
+pub fn can_install_dgrn_here() -> bool {
+    cfg!(unix) || cfg!(windows)
+}
+
+/// The interpreter that runs a downloaded installer script, which also decides the script's file, folder and names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptShell {
+    /// `sh`, for `install.sh` (macOS and Linux).
+    Sh,
+    /// Windows PowerShell, for `install.ps1`.
+    PowerShell,
+}
+
+impl ScriptShell {
+    /// The interpreter of the system the app runs on.
+    ///
+    /// # Returns
+    /// [`ScriptShell::PowerShell`] on Windows, [`ScriptShell::Sh`] elsewhere.
+    pub fn here() -> Self {
+        if cfg!(windows) {
+            ScriptShell::PowerShell
+        } else {
+            ScriptShell::Sh
+        }
+    }
+
+    /// Whether this interpreter exists on the system the app runs on (a PowerShell script is never run by `sh`, nor the
+    /// other way round).
+    fn runs_here(self) -> bool {
+        match self {
+            ScriptShell::Sh => cfg!(unix),
+            ScriptShell::PowerShell => cfg!(windows),
+        }
+    }
+
+    /// The name the downloaded script is saved under.
+    fn file_name(self) -> &'static str {
+        match self {
+            ScriptShell::Sh => "install.sh",
+            ScriptShell::PowerShell => "install.ps1",
+        }
+    }
+}
+
 /// Finds a program on the search path, with the usual program folders added the way the app does at start
 /// (`dogr_platform::path::completed`).
 ///
@@ -113,7 +172,8 @@ pub fn find_program(
         .find(|candidate| is_file(candidate))
 }
 
-/// Finds `name` on this computer, as the app would run it by bare name.
+/// Finds `name` on this computer, as the app would run it by bare name. The system's program suffix is added (`curl`
+/// is `curl.exe` on Windows), so a search for a tool works on every system.
 ///
 /// # Parameters
 /// - `name`: the file name.
@@ -121,12 +181,13 @@ pub fn find_program(
 /// # Returns
 /// The path, or `None`.
 fn find_here(name: &str) -> Option<PathBuf> {
+    let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .filter(|h| !h.is_empty())
         .map(PathBuf::from);
     find_program(
-        name,
+        &name,
         std::env::var_os("PATH").as_ref(),
         home.as_deref(),
         &|p| p.is_dir(),
@@ -176,6 +237,37 @@ pub fn install_dir(home: &Path, chosen: Option<OsString>) -> PathBuf {
     }
 }
 
+/// The folder the dogr-backend installer puts its program into.
+///
+/// # Parameters
+/// - `home`: the person's home folder.
+/// - `chosen`: the value of `DGRN_INSTALL_DIR` in the environment, when it is set.
+/// - `local_app_data`: the value of `LOCALAPPDATA` in the environment, when it is set (only the PowerShell script uses it).
+/// - `shell`: which script runs.
+///
+/// # Returns
+/// `chosen` when it is not empty; else `~/.local/bin` for `install.sh`, and `%LOCALAPPDATA%\Programs\dogr-backend` for
+/// `install.ps1` (`<home>\AppData\Local` stands in when `LOCALAPPDATA` is missing).
+// TEST:install::tests[the_windows_script_installs_into_local_app_data_unless_the_environment_says]
+pub fn dgrn_install_dir(
+    home: &Path,
+    chosen: Option<OsString>,
+    local_app_data: Option<OsString>,
+    shell: ScriptShell,
+) -> PathBuf {
+    match shell {
+        ScriptShell::Sh => install_dir(home, chosen),
+        ScriptShell::PowerShell => match chosen.filter(|c| !c.is_empty()) {
+            Some(dir) => PathBuf::from(dir),
+            None => local_app_data
+                .filter(|l| !l.is_empty())
+                .map_or_else(|| home.join("AppData").join("Local"), PathBuf::from)
+                .join("Programs")
+                .join("dogr-backend"),
+        },
+    }
+}
+
 /// The address of the dogr-backend installer script.
 ///
 /// The script follows `DGRN_RELEASES_URL` for what it downloads, so the script itself is taken from the same service:
@@ -183,17 +275,19 @@ pub fn install_dir(home: &Path, chosen: Option<OsString>) -> PathBuf {
 ///
 /// # Parameters
 /// - `releases`: the value of `DGRN_RELEASES_URL` in the environment, when it is set.
+/// - `shell`: which script is wanted (`install.sh` or `install.ps1`).
 ///
 /// # Returns
-/// `<releases>/latest/download/install.sh` for a non-empty value, else [`DGRN_SCRIPT_URL`].
+/// `<releases>/latest/download/<script>` for a non-empty value, else [`DGRN_SCRIPT_URL`] or [`DGRN_PS_SCRIPT_URL`].
 // TEST:install::tests[the_dogr_backend_script_comes_from_the_release_service_that_is_named]
-pub fn dgrn_script_url(releases: Option<OsString>) -> String {
+pub fn dgrn_script_url(releases: Option<OsString>, shell: ScriptShell) -> String {
     let chosen = releases
         .map(|r| r.to_string_lossy().trim().trim_end_matches('/').to_owned())
         .filter(|r| !r.is_empty());
-    match chosen {
-        Some(base) => format!("{base}/latest/download/install.sh"),
-        None => DGRN_SCRIPT_URL.to_owned(),
+    match (chosen, shell) {
+        (Some(base), shell) => format!("{base}/latest/download/{}", shell.file_name()),
+        (None, ScriptShell::Sh) => DGRN_SCRIPT_URL.to_owned(),
+        (None, ScriptShell::PowerShell) => DGRN_PS_SCRIPT_URL.to_owned(),
     }
 }
 
@@ -211,6 +305,8 @@ pub struct Installer {
     pub programs: &'static [&'static str],
     /// How long the script may run.
     pub run_limit: Duration,
+    /// The interpreter that runs the script (`sh`, or PowerShell for a Windows script).
+    pub shell: ScriptShell,
     /// Tells whether an installed program really is herdr-core (it answers `--version` with `hc ...`); a test gives a
     /// check that needs no real program.
     pub verify: fn(&Path) -> bool,
@@ -239,6 +335,7 @@ impl Installer {
             bin_dir: install_dir(home, std::env::var_os("HC_INSTALL_DIR")),
             programs: &["hc", "herdr-core"],
             run_limit: RUN_LIMIT,
+            shell: ScriptShell::Sh,
             verify: runs_as_core,
         }
     }
@@ -251,12 +348,33 @@ impl Installer {
     /// - `home`: the person's home folder.
     // TEST:install::tests[the_dogr_backend_installer_looks_for_its_own_program]
     pub fn official_dgrn(home: &Path) -> Self {
+        Self::official_dgrn_with(home, ScriptShell::here())
+    }
+
+    /// The installation of dogr-backend for a chosen interpreter: [`Installer::official_dgrn`] takes the one of this
+    /// system, a test names the other one to see what it would do.
+    ///
+    /// # Parameters
+    /// - `home`: the person's home folder.
+    /// - `shell`: which script runs. PowerShell leaves `dogr-backend.exe` and `dgrn.exe` into
+    ///   `%LOCALAPPDATA%\Programs\dogr-backend`.
+    // TEST:install::tests[the_dogr_backend_installer_looks_for_its_own_program]
+    pub fn official_dgrn_with(home: &Path, shell: ScriptShell) -> Self {
         Installer {
-            script_url: dgrn_script_url(std::env::var_os("DGRN_RELEASES_URL")),
+            script_url: dgrn_script_url(std::env::var_os("DGRN_RELEASES_URL"), shell),
             env: Vec::new(),
-            bin_dir: install_dir(home, std::env::var_os("DGRN_INSTALL_DIR")),
-            programs: &["dogr-backend", "dgrn"],
+            bin_dir: dgrn_install_dir(
+                home,
+                std::env::var_os("DGRN_INSTALL_DIR"),
+                std::env::var_os("LOCALAPPDATA"),
+                shell,
+            ),
+            programs: match shell {
+                ScriptShell::Sh => &["dogr-backend", "dgrn"],
+                ScriptShell::PowerShell => &["dogr-backend.exe", "dgrn.exe"],
+            },
             run_limit: RUN_LIMIT,
+            shell,
             verify: runs_as_dgrn,
         }
     }
@@ -265,10 +383,15 @@ impl Installer {
     /// person who named another release service sees the line that matches.
     ///
     /// # Returns
-    /// `curl -fsSL <script address> | sh`.
+    /// `curl -fsSL <script address> | sh`, or for a PowerShell script `powershell -c "irm <script address> | iex"`.
     // TEST:install::tests[the_dogr_backend_script_comes_from_the_release_service_that_is_named]
     pub fn shell_line(&self) -> String {
-        format!("curl -fsSL {} | sh", self.script_url)
+        match self.shell {
+            ScriptShell::Sh => format!("curl -fsSL {} | sh", self.script_url),
+            ScriptShell::PowerShell => {
+                format!("powershell -c \"irm {} | iex\"", self.script_url)
+            }
+        }
     }
 
     /// Downloads the script, runs it, and checks the result. It blocks until it ends: call it off the window's thread.
@@ -277,18 +400,23 @@ impl Installer {
     /// The path of the installed program (`hc` or `dogr-backend`), or why it did not work.
     // TEST:install::tests[a_script_that_installs_is_run_and_checked, a_script_that_fails_says_what_it_printed, a_download_that_fails_is_told_apart, an_installer_that_leaves_no_hc_is_told_apart]
     pub fn run(&self) -> Result<PathBuf, InstallError> {
-        // A one-line gate: the script is a POSIX shell script.
-        if !can_run_here() {
+        // A one-line gate: a shell script needs `sh`, a PowerShell script needs Windows.
+        if !self.shell.runs_here() {
             return Err(InstallError::Unsupported);
         }
         // What the script itself needs (it downloads a manifest and unpacks an archive); better said now than half-way.
-        for tool in ["curl", "tar"] {
+        // The PowerShell script uses the system's own `tar.exe` and says so itself when it is missing.
+        let tools: &[&'static str] = match self.shell {
+            ScriptShell::Sh => &["curl", "tar"],
+            ScriptShell::PowerShell => &["curl"],
+        };
+        for &tool in tools {
             if find_here(tool).is_none() {
                 return Err(InstallError::MissingTool(tool));
             }
         }
         let folder = Scratch::new();
-        let script = folder.path().join("install.sh");
+        let script = folder.path().join(self.shell.file_name());
         let max_time = DOWNLOAD_SECONDS.to_string();
         let download = dogr_platform::spawn::curl()
             .args(["-fsSL", "--max-time", &max_time, "-o"])
@@ -333,7 +461,8 @@ impl Installer {
             .find(|found| found.is_file() && (self.verify)(found))
     }
 
-    /// Runs the downloaded script with `sh`, ends it when it takes longer than the limit.
+    /// Runs the downloaded script (with `sh`, or with PowerShell for a Windows script), ends it when it takes longer
+    /// than the limit.
     ///
     /// # Parameters
     /// - `script`: the file.
@@ -341,7 +470,23 @@ impl Installer {
     /// # Returns
     /// What it printed (both streams), or [`InstallError::Script`] with the last lines of it.
     fn run_script(&self, script: &Path) -> Result<String, InstallError> {
-        let mut command = dogr_platform::spawn::command("sh");
+        let mut command = match self.shell {
+            ScriptShell::Sh => dogr_platform::spawn::command("sh"),
+            // `-ExecutionPolicy Bypass` is for this one run only: a downloaded script would otherwise be refused on a
+            // computer whose policy forbids scripts. `-NonInteractive` makes a question end the script instead of
+            // waiting for a person who cannot see the window.
+            ScriptShell::PowerShell => {
+                let mut command = dogr_platform::spawn::command("powershell");
+                command.args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                ]);
+                command
+            }
+        };
         command.envs(self.env.iter().map(|(k, v)| (k, v)));
         let mut child = command
             .arg(script)
@@ -445,8 +590,9 @@ impl Drop for Scratch {
 #[cfg(test)]
 mod tests {
     use super::{
-        DGRN_SCRIPT_URL, DGRN_SHELL_LINE, InstallError, Installer, POWERSHELL_LINE, SHELL_LINE,
-        command_line, dgrn_script_url, find_program, install_dir, tail,
+        DGRN_POWERSHELL_LINE, DGRN_PS_SCRIPT_URL, DGRN_SCRIPT_URL, DGRN_SHELL_LINE, InstallError,
+        Installer, POWERSHELL_LINE, SHELL_LINE, ScriptShell, command_line, dgrn_install_dir,
+        dgrn_script_url, find_program, install_dir, tail,
     };
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
@@ -530,11 +676,15 @@ mod tests {
     // TEST:install[dgrn_script_url]
     #[test]
     fn the_dogr_backend_script_comes_from_the_release_service_that_is_named() {
-        assert_eq!(dgrn_script_url(None), DGRN_SCRIPT_URL);
-        assert_eq!(dgrn_script_url(Some(OsString::new())), DGRN_SCRIPT_URL);
-        assert_eq!(dgrn_script_url(Some(OsString::from("  "))), DGRN_SCRIPT_URL);
+        let sh = ScriptShell::Sh;
+        assert_eq!(dgrn_script_url(None, sh), DGRN_SCRIPT_URL);
+        assert_eq!(dgrn_script_url(Some(OsString::new()), sh), DGRN_SCRIPT_URL);
         assert_eq!(
-            dgrn_script_url(Some(OsString::from("http://127.0.0.1:9/rel/"))),
+            dgrn_script_url(Some(OsString::from("  ")), sh),
+            DGRN_SCRIPT_URL
+        );
+        assert_eq!(
+            dgrn_script_url(Some(OsString::from("http://127.0.0.1:9/rel/")), sh),
             "http://127.0.0.1:9/rel/latest/download/install.sh"
         );
         // The line to copy and the address the button downloads are the same.
@@ -542,11 +692,91 @@ mod tests {
             DGRN_SHELL_LINE,
             format!("curl -fsSL {DGRN_SCRIPT_URL} | sh")
         );
-        let mut named = Installer::official_dgrn(Path::new("/home/me"));
-        named.script_url = dgrn_script_url(Some(OsString::from("http://127.0.0.1:9/rel")));
+        let mut named = Installer::official_dgrn_with(Path::new("/home/me"), sh);
+        named.script_url = dgrn_script_url(Some(OsString::from("http://127.0.0.1:9/rel")), sh);
         assert_eq!(
             named.shell_line(),
             "curl -fsSL http://127.0.0.1:9/rel/latest/download/install.sh | sh"
+        );
+        // The Windows script is the other file of the same release, and its line is the PowerShell one.
+        let ps = ScriptShell::PowerShell;
+        assert_eq!(dgrn_script_url(None, ps), DGRN_PS_SCRIPT_URL);
+        assert_eq!(
+            dgrn_script_url(Some(OsString::from("http://127.0.0.1:9/rel/")), ps),
+            "http://127.0.0.1:9/rel/latest/download/install.ps1"
+        );
+        assert_eq!(
+            DGRN_POWERSHELL_LINE,
+            format!("powershell -c \"irm {DGRN_PS_SCRIPT_URL} | iex\"")
+        );
+        let mut windows = Installer::official_dgrn_with(Path::new("/home/me"), ps);
+        windows.script_url = DGRN_PS_SCRIPT_URL.to_owned();
+        assert_eq!(windows.shell_line(), DGRN_POWERSHELL_LINE);
+    }
+
+    /// The Windows script leaves its program in `%LOCALAPPDATA%\Programs\dogr-backend`, unless the environment names
+    /// a folder; the shell script keeps its own default.
+    // TEST:install[dgrn_install_dir]
+    #[test]
+    fn the_windows_script_installs_into_local_app_data_unless_the_environment_says() {
+        let home = Path::new("/home/me");
+        let ps = ScriptShell::PowerShell;
+        let local = Some(OsString::from("/win/local"));
+        let want = PathBuf::from("/win/local")
+            .join("Programs")
+            .join("dogr-backend");
+        assert_eq!(dgrn_install_dir(home, None, local.clone(), ps), want);
+        assert_eq!(
+            dgrn_install_dir(home, Some(OsString::new()), local.clone(), ps),
+            want
+        );
+        // A named folder wins over everything, as the script's own `DGRN_INSTALL_DIR` does.
+        assert_eq!(
+            dgrn_install_dir(home, Some(OsString::from("/opt/dgrn")), local, ps),
+            PathBuf::from("/opt/dgrn")
+        );
+        // Without `LOCALAPPDATA` the usual place under the home folder stands in.
+        assert_eq!(
+            dgrn_install_dir(home, None, None, ps),
+            home.join("AppData")
+                .join("Local")
+                .join("Programs")
+                .join("dogr-backend")
+        );
+        // The shell script does not look at `LOCALAPPDATA` at all.
+        assert_eq!(
+            dgrn_install_dir(
+                home,
+                None,
+                Some(OsString::from("/win/local")),
+                ScriptShell::Sh
+            ),
+            PathBuf::from("/home/me/.local/bin")
+        );
+    }
+
+    /// A PowerShell script is never run by `sh` (nor the other way round), so on a Unix system it ends at once with
+    /// the plain "no installer here", before anything is downloaded.
+    // TEST:install[can_install_dgrn_here, ScriptShell::runs_here]
+    #[test]
+    fn a_powershell_installer_runs_only_on_windows() {
+        let mut installer =
+            Installer::official_dgrn_with(Path::new("/home/me"), ScriptShell::PowerShell);
+        // An address that could not be reached: a download would not end in `Unsupported`.
+        installer.script_url = "http://127.0.0.1:9/install.ps1".to_owned();
+        if cfg!(windows) {
+            assert_ne!(installer.run(), Err(InstallError::Unsupported));
+        } else {
+            assert_eq!(installer.run(), Err(InstallError::Unsupported));
+        }
+        assert!(super::can_install_dgrn_here());
+        assert_eq!(
+            ScriptShell::here(),
+            if cfg!(windows) {
+                ScriptShell::PowerShell
+            } else {
+                ScriptShell::Sh
+            }
         );
     }
 
@@ -554,8 +784,12 @@ mod tests {
     // TEST:install[Installer::official_dgrn]
     #[test]
     fn the_dogr_backend_installer_looks_for_its_own_program() {
-        let installer = Installer::official_dgrn(Path::new("/home/me"));
+        let installer = Installer::official_dgrn_with(Path::new("/home/me"), ScriptShell::Sh);
         assert_eq!(installer.programs, ["dogr-backend", "dgrn"]);
+        // On Windows the programs carry their suffix, because the check looks for the files by their names.
+        let windows = Installer::official_dgrn_with(Path::new("/home/me"), ScriptShell::PowerShell);
+        assert_eq!(windows.programs, ["dogr-backend.exe", "dgrn.exe"]);
+        assert_eq!(windows.shell, ScriptShell::PowerShell);
         assert_eq!(
             Installer::official(Path::new("/home/me")).programs,
             ["hc", "herdr-core"]
@@ -600,6 +834,7 @@ mod tests {
             bin_dir: bin,
             programs: &["hc", "herdr-core"],
             run_limit: Duration::from_secs(20),
+            shell: ScriptShell::Sh,
             // The fake installers write a file that is not a real core.
             verify: |_| true,
         };

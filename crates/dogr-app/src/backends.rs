@@ -76,8 +76,11 @@ pub fn bare_version(line: &str) -> String {
 /// What this system can do about a backend that is missing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Can {
-    /// Whether the official install script of herdr-core and of dogr-backend can run here.
+    /// Whether the official install script of herdr-core can run here (a shell script: macOS and Linux).
     pub script: bool,
+    /// Whether the official install script of dogr-backend can run here (the shell script on macOS and Linux, a
+    /// PowerShell script on Windows).
+    pub dgrn_script: bool,
     /// Whether Dogr can download and place the Rex program by itself ([`crate::rex_install::SUPPORTED`]).
     pub rex_download: bool,
     /// Whether Rex has a program for this system at all ([`crate::rex_probe::SUPPORTED`]): where Dogr cannot install it,
@@ -89,10 +92,11 @@ impl Can {
     /// What this system can do.
     ///
     /// # Returns
-    /// The three answers of the running system.
+    /// The answers of the running system.
     pub fn here() -> Can {
         Can {
             script: dogr_hc::install::can_run_here(),
+            dgrn_script: dogr_hc::install::can_install_dgrn_here(),
             rex_download: crate::rex_install::SUPPORTED,
             rex_program: crate::rex_probe::SUPPORTED,
         }
@@ -220,6 +224,9 @@ fn missing(kind: BackendKind, can: Can, work: &Work) -> Current {
         BackendKind::Rex if can.rex_download => Current::Install { busy: false, held },
         BackendKind::Rex if can.rex_program => Current::Get,
         BackendKind::Rex => Current::Unavailable,
+        // dogr-backend has its own script for Windows, so it can be offered where herdr-core's cannot.
+        BackendKind::DogrBackend if can.dgrn_script => Current::Install { busy: false, held },
+        BackendKind::DogrBackend => Current::Unavailable,
         _ if can.script => Current::Install { busy: false, held },
         _ => Current::Unavailable,
     }
@@ -247,6 +254,7 @@ mod tests {
     /// A system that can do everything.
     const ALL: Can = Can {
         script: true,
+        dgrn_script: true,
         rex_download: true,
         rex_program: true,
     };
@@ -371,6 +379,7 @@ mod tests {
         // A system with none of it has nothing to offer.
         let none = Can {
             script: false,
+            dgrn_script: false,
             rex_download: false,
             rex_program: false,
         };
@@ -380,6 +389,28 @@ mod tests {
                 Current::Unavailable
             );
         }
+    }
+
+    /// Windows has a script for dogr-backend but none for herdr-core: only dogr-backend gets its install button.
+    // TEST:backends[missing]
+    #[test]
+    fn a_system_with_only_the_dogr_backend_script_offers_only_that_install() {
+        let state = looked(Presence::Missing, Presence::Missing, Presence::Missing);
+        let windows = Can {
+            script: false,
+            rex_download: false,
+            rex_program: false,
+            ..ALL
+        };
+        let rows = rows(&state, windows, "");
+        assert_eq!(
+            of(&rows, BackendKind::DogrBackend).current,
+            Current::Install {
+                busy: false,
+                held: false
+            }
+        );
+        assert_eq!(of(&rows, BackendKind::Herdr).current, Current::Unavailable);
     }
 
     #[test]
