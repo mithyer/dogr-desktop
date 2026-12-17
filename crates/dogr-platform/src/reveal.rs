@@ -63,11 +63,18 @@ mod tests {
 
     #[test]
     fn the_command_selects_the_path_in_finder() {
-        let cmd = reveal_command(Path::new("/h/Dogr Backend.app")).unwrap();
+        // An absolute path in the shape of this system: Windows does not call `/h/...` absolute (it has no drive), so
+        // the command would be refused there.
+        let path = if cfg!(windows) {
+            r"C:\h\Dogr Backend.app"
+        } else {
+            "/h/Dogr Backend.app"
+        };
+        let cmd = reveal_command(Path::new(path)).unwrap();
         assert_eq!(cmd.get_program(), "open");
         let args: Vec<_> = cmd.get_args().filter_map(|a| a.to_str()).collect();
         // One argument for the whole path: the space in the name must not split it.
-        assert_eq!(args, ["-R", "/h/Dogr Backend.app"]);
+        assert_eq!(args, ["-R", path]);
     }
 
     #[test]
