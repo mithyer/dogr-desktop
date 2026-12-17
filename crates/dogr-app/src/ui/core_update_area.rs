@@ -7,9 +7,10 @@
 //! that restart, so after a good update the window starts itself again, like the "Restart now" of the session choice:
 //! it is the same step as at the start and needs no second way to follow a core that was restarted under it.
 //!
-//! The corner of the window where the reminders stand ([`DogrApp::toasts`]) is wired here too: the reminder about a core
-//! that the start could not update ([`DogrApp::core_toast`], rules in `crate::core_toast`) above the one about a newer
-//! Dogr (`ui/app_update_area.rs`).
+//! The corner of the window where the reminders stand ([`DogrApp::toasts`]) is wired here too: the reminder about the
+//! questions macOS asks for a dogr-backend (`ui/access_area.rs`) on top, then the one about a core that the start could
+//! not update ([`DogrApp::core_toast`], rules in `crate::core_toast`), then the one about a newer Dogr
+//! (`ui/app_update_area.rs`).
 use super::*;
 use crate::core_toast;
 use crate::session::CoreUpdate;
@@ -56,20 +57,25 @@ impl DogrApp {
         .detach();
     }
 
-    /// The bottom right corner of the window: the reminders that are showing, stacked with the most urgent on top (the
-    /// core that could not be updated, then a newer Dogr). The corner takes no clicks itself; each card does.
+    /// The bottom right corner of the window: the reminders that are showing, stacked with the most urgent on top (a
+    /// question macOS is asking for a terminal's program, which holds that terminal up; then the core that could not be
+    /// updated; then a newer Dogr). The corner takes no clicks itself; each card does.
     ///
     /// # Parameters
     /// - `cx`: the view context (the click handlers).
     ///
     /// # Returns
     /// The corner; `None` when no reminder shows.
-    // TEST:core_toast::tests, update_toast::tests (what shows); the stacking is checked in a real window
+    // TEST:access_toast::tests, core_toast::tests, update_toast::tests (what shows); the stacking is checked in a real window
     pub(super) fn toasts(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let cards: Vec<AnyElement> = [self.core_toast(cx), self.update_toast(cx)]
-            .into_iter()
-            .flatten()
-            .collect();
+        let cards: Vec<AnyElement> = [
+            self.access_toast(cx),
+            self.core_toast(cx),
+            self.update_toast(cx),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         if cards.is_empty() {
             return None;
         }

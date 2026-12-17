@@ -100,6 +100,22 @@ impl<T: Clone> Registry<T> {
         self.of_machine(&pane.0.machine)
     }
 
+    /// Every held connection with its value, for a look that asks all of them (the folder questions of macOS, see
+    /// `ui/access_area.rs`).
+    ///
+    /// # Returns
+    /// The pairs ordered by connection id, so that the order never depends on the map's hashing.
+    // TEST:backend::tests[every_connection_is_listed_in_the_order_of_its_id]
+    pub fn entries(&self) -> Vec<(ConnectionId, T)> {
+        let mut all: Vec<(ConnectionId, T)> = self
+            .by_connection
+            .iter()
+            .map(|(id, value)| (id.clone(), value.clone()))
+            .collect();
+        all.sort_by(|a, b| a.0.cmp(&b.0));
+        all
+    }
+
     /// How many connections are held.
     pub fn len(&self) -> usize {
         self.by_connection.len()
@@ -370,6 +386,28 @@ mod tests {
         registry.remove(&pane.0.machine.connection);
         assert!(registry.is_empty());
         assert!(registry.of_pane(&pane).is_none());
+    }
+
+    #[test]
+    fn every_connection_is_listed_in_the_order_of_its_id() {
+        let mut registry: Registry<u8> = Registry::new();
+        assert!(registry.entries().is_empty());
+        for (id, value) in [("rex-b", 2), ("dgrn-a", 1), ("rex-c", 3)] {
+            registry.insert(ConnectionId::new(id), value);
+        }
+        let listed: Vec<(String, u8)> = registry
+            .entries()
+            .into_iter()
+            .map(|(id, value)| (id.as_str().to_owned(), value))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("dgrn-a".to_owned(), 1),
+                ("rex-b".to_owned(), 2),
+                ("rex-c".to_owned(), 3)
+            ]
+        );
     }
 
     #[test]

@@ -209,9 +209,50 @@ impl DogrApp {
         Some(self.toast_card("update-toast", text, failed, toast.summary, close, buttons))
     }
 
+    /// The close cross of a card of the bottom right corner: a small square with a cross, a hint "Close" on hover, and a
+    /// click that runs `on_close` and redraws the window. Each reminder passes what its own closing means (a version
+    /// that stays hidden, a flag, the questions that were shown).
+    ///
+    /// # Parameters
+    /// - `id`: the element id of the cross; it also keys its hover hint, so it must differ between the cards.
+    /// - `cx`: the view context (the click handler and the hint).
+    /// - `on_close`: what closing does to the window's state.
+    ///
+    /// # Returns
+    /// The cross, for the `close` parameter of [`DogrApp::toast_card`].
+    // The drawing is checked in a real window; what each closing sets is tested with the rules of that card
+    // (access_toast::tests, core_toast::tests, app_update::tests).
+    pub(super) fn toast_close(
+        &self,
+        id: &'static str,
+        cx: &mut Context<Self>,
+        on_close: impl Fn(&mut Self) + 'static,
+    ) -> AnyElement {
+        let p = &self.palette;
+        div()
+            .id(id)
+            .size(self.ui(20.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_sm()
+            .text_color(p.muted)
+            .hover(|s| s.bg(p.hover).text_color(p.foreground))
+            .cursor_pointer()
+            .tip(self, cx, id, t("common.close"))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                on_close(this);
+                cx.notify();
+            }))
+            .child(Icon::new(IconName::Close).size_3p5())
+            // Returned as `AnyElement`: an `impl IntoElement` would keep `cx` borrowed for as long as the caller holds it.
+            .into_any_element()
+    }
+
     /// One card of the bottom right corner: a dot, a sentence, a close cross, an optional small text and a row of buttons.
-    /// The reminders of this window ([`DogrApp::update_toast`], [`DogrApp::core_toast`]) share it so they look alike; the
-    /// corner itself ([`DogrApp::toasts`]) stacks them.
+    /// The reminders of this window ([`DogrApp::update_toast`], [`DogrApp::core_toast`], [`DogrApp::access_toast`]) share
+    /// it so they look alike; the corner itself ([`DogrApp::toasts`]) stacks them.
     ///
     /// # Parameters
     /// - `id`: the element id of the card (its small text gets `<id>-summary`).

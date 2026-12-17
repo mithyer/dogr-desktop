@@ -47,8 +47,8 @@ use dogr_hc::feed::{Feed, Update};
 use dogr_hc::git::GitBook;
 use dogr_shell::herdr::{Connection, DocumentSnapshot};
 use dogr_shell::{
-    AttachmentHandle, BackendKind, CallOptions, LinkState, Machine, Origin, Pane, ScopedMachineId,
-    StreamItem, World,
+    AttachmentHandle, BackendKind, CallOptions, ConnectionId, FolderAccess, LinkState, Machine,
+    Origin, Pane, ScopedMachineId, StreamItem, World,
 };
 use dogr_term::fonts;
 use dogr_term::paint::GridFont;
@@ -69,6 +69,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod access_area;
 mod app_update_area;
 mod backends_area;
 mod choice_area;
@@ -452,6 +453,16 @@ pub struct DogrApp {
     /// settings from it). In memory only: it comes back at the next start while the core is still older
     /// (`ui/core_update_area.rs`, `core_toast`).
     core_toast_dismissed: bool,
+    /// The latest report of each open connection that announces the questions macOS asks for its program (a dogr-backend
+    /// run from its Mac app; `ui/access_area.rs`). A connection that closes loses its report.
+    access_reports: HashMap<ConnectionId, FolderAccess>,
+    /// The questions whose reminder the person closed. In memory only; a question that comes later has a later time, so it
+    /// is a new key and shows the reminder again (`access_toast::plan`).
+    access_dismissed: HashSet<crate::access_toast::Key>,
+    /// The connections whose report is being asked for right now: one ask per connection at a time.
+    access_asking: HashSet<ConnectionId>,
+    /// The timer that asks for those reports (see `start_access_timer`).
+    _access_timer: Option<Task<()>>,
     /// The timer of the automatic look for a newer Dogr (see `start_update_timer`).
     _update_timer: Option<Task<()>>,
     /// The workspaces list shows only what needs the person (the header's bell switch). In memory only.
@@ -773,6 +784,10 @@ impl DogrApp {
             can_install: Self::running_install().is_some(),
             update_dismissed: None,
             core_toast_dismissed: false,
+            access_reports: HashMap::new(),
+            access_dismissed: HashSet::new(),
+            access_asking: HashSet::new(),
+            _access_timer: None,
             _update_timer: None,
             only_needs: false,
             held: RefCell::new(Vec::new()),
@@ -889,6 +904,9 @@ impl DogrApp {
         }
         // The look for a newer Dogr needs no core: it runs behind the setup page too.
         app.start_update_timer(cx);
+        // The look for folder questions asks only the connections that exist at the moment, so it needs no core either:
+        // with none open (or none that announces the report) every round does nothing.
+        app.start_access_timer(cx);
         app
     }
 
