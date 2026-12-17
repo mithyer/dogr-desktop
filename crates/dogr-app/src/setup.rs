@@ -78,6 +78,23 @@ pub fn failure_of(error: &InstallError) -> Failure {
     }
 }
 
+/// The words for a failed installation of dogr-backend (the add panel's button). The sentences about the installer
+/// itself (a missing program, a download, a script) are the same as for herdr-core's; the two that name the program
+/// have their own.
+///
+/// # Parameters
+/// - `error`: why the installation did not finish.
+// TEST:setup::tests[the_dogr_backend_install_names_its_own_program]
+pub fn dgrn_failure_of(error: &InstallError) -> Failure {
+    let mut failure = failure_of(error);
+    failure.key = match error {
+        InstallError::Unsupported => "desktop.add.dgrn.install.error.unsupported",
+        InstallError::NotFound => "desktop.add.dgrn.install.error.notFound",
+        _ => failure.key,
+    };
+    failure
+}
+
 /// The words for a file the person chose that is not herdr-core.
 ///
 /// # Parameters
@@ -145,6 +162,41 @@ mod tests {
             failure_of(&InstallError::Script("  \n".into())).detail,
             None
         );
+    }
+
+    /// The two sentences that name the program say dogr-backend; the others are shared with herdr-core's installer, and
+    /// the detail is kept as it is.
+    // TEST:setup[dgrn_failure_of]
+    #[test]
+    fn the_dogr_backend_install_names_its_own_program() {
+        assert_eq!(
+            dgrn_failure_of(&InstallError::Unsupported).key,
+            "desktop.add.dgrn.install.error.unsupported"
+        );
+        assert_eq!(
+            dgrn_failure_of(&InstallError::NotFound).key,
+            "desktop.add.dgrn.install.error.notFound"
+        );
+        let download = dgrn_failure_of(&InstallError::Download("curl: (22) 404".to_owned()));
+        assert_eq!(download.key, "desktop.setup.error.download");
+        assert_eq!(download.detail.as_deref(), Some("curl: (22) 404"));
+        assert_eq!(
+            dgrn_failure_of(&InstallError::MissingTool("tar"))
+                .detail
+                .as_deref(),
+            Some("tar")
+        );
+        // The keys are picked by a `match`, which the scan of literal calls does not see: each has twelve texts.
+        for error in [
+            InstallError::Unsupported,
+            InstallError::MissingTool("curl"),
+            InstallError::Download(String::new()),
+            InstallError::Script(String::new()),
+            InstallError::NotFound,
+        ] {
+            let key = dgrn_failure_of(&error).key;
+            crate::i18n::twelve_texts(key).unwrap_or_else(|why| panic!("{error:?}: {why}"));
+        }
     }
 
     /// The page names the file that was refused.

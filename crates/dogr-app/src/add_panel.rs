@@ -6,6 +6,9 @@
 //! the name ([`crate::rex_hosts::new_host`]) and hands the finished record to the window ([`AddEvent::AddedRex`]), which
 //! keeps it and connects. Adding needs no call and no terminal. A dogr-backend core of this computer is added the same
 //! way ([`crate::dgrn_hosts::new_host`], [`AddEvent::AddedDgrn`]) once the panel has found its program ([`DgrnProbe`]).
+//! When the program is missing, the button "Install dogr-backend" runs its official installer
+//! ([`dogr_hc::install::Installer::official_dgrn`], off the window's thread) and the line to run by hand is shown beside
+//! it; nothing is installed otherwise.
 //!
 //! A machine reached over ssh is added through a core, so while a dogr-backend is connected the panel asks which core
 //! should add it ([`ThroughCore`]); with none connected there is no question and herdr-core adds it, as before.
@@ -31,17 +34,20 @@
 // TEST:add_panel::tests (this file)
 use crate::backend::Handle;
 use crate::dgrn_hosts::{self, DgrnHost};
-use crate::i18n::t;
+use crate::i18n::{t, tf};
 use crate::palette::Palette;
 use crate::rex_hosts::{
     EndpointError, EndpointKind, NewHostError, RexHost, first_kind, new_host, usable,
 };
 use crate::rex_install::{self, Problem};
 use crate::rex_probe::{self, RexProbe};
+use crate::setup::{self, Failure};
+use dogr_hc::install::{self as hc_install, InstallError, Installer};
 use dogr_hc::machines::{
     AddError, AddRequest, SshHost, add_command, add_command_of, add_machine, ssh_hosts_of_file,
 };
 use gpui_kit::component::Disableable as _;
+use gpui_kit::component::IconName;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
@@ -149,6 +155,13 @@ pub struct AddPanel {
     dgrn_probe: Option<DgrnProbe>,
     /// The running look; replaced by the next one and dropped with the panel.
     dgrn_task: Option<Task<()>>,
+    /// Whether the install of dogr-backend that the person asked for is running. While it runs no look is made and the
+    /// whole panel is held by the veil. Closing the panel does not stop the script; it ends by itself.
+    dgrn_installing: bool,
+    /// Why the last install of dogr-backend did not work (shown in the error colour, under the state).
+    dgrn_note: Option<Failure>,
+    /// Whether the program that was found came from the install button just now (the page then says so).
+    dgrn_installed_now: bool,
     /// The session of a dogr-backend core (empty: the usual one).
     dgrn_session: Entity<InputState>,
     /// The colours of the theme.
@@ -251,6 +264,9 @@ impl AddPanel {
             dgrn_error: None,
             dgrn_probe: None,
             dgrn_task: None,
+            dgrn_installing: false,
+            dgrn_note: None,
+            dgrn_installed_now: false,
             dgrn_session,
             palette,
             base: Base::Core,
@@ -290,14 +306,16 @@ impl AddPanel {
         }
     }
 
-    /// Whether an install or a start of Rex is running. The window keeps the panel open meanwhile: a click outside or
-    /// Esc does not close it (`DogrApp::close_pop`), and the panel itself blocks every control (see `render`).
+    /// Whether an install or a start of Rex, or an install of dogr-backend, is running. The window keeps the panel open
+    /// meanwhile: a click outside or Esc does not close it (`DogrApp::close_pop`), and the panel itself blocks every
+    /// control (see `render`).
     ///
     /// # Returns
-    /// `true` from the press of "Install and start" or "Start the server" until its result is taken.
+    /// `true` from the press of "Install and start", "Start the server" or "Install dogr-backend" until its result is
+    /// taken.
     // No automatic test: the workspace has no window test harness yet (see docs/design.md, "The lock while it runs").
     pub fn is_working(&self) -> bool {
-        self.rex_work.is_some()
+        self.rex_work.is_some() || self.dgrn_installing
     }
 
     /// Adds the machine through the core; the answer arrives later as an event or as an error line.
@@ -398,7 +416,14 @@ impl AddPanel {
     /// - `cx`: the panel's context.
     // TEST:dgrn_bin::tests (the look itself)
     fn check_dgrn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // An install that is running ends with its own look; one made now would answer about the time before it.
+        if self.dgrn_installing {
+            return;
+        }
         self.dgrn_probe = Some(DgrnProbe::Checking);
+        // What the earlier install said is about the time before this look.
+        self.dgrn_note = None;
+        self.dgrn_installed_now = false;
         cx.notify();
         // Replacing the task drops the earlier look, so a slow old answer never overwrites a newer one.
         self.dgrn_task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -413,6 +438,56 @@ impl AddPanel {
             let _ = this.update_in(cx, |panel, _window, cx| {
                 panel.dgrn_probe = Some(found.map_or(DgrnProbe::Missing, DgrnProbe::Found));
                 panel.dgrn_task = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Installs dogr-backend with its official installer. Only the button "Install dogr-backend" calls this: nothing is
+    /// installed otherwise. The script downloads a program of some megabytes, so it runs off the window's thread; the
+    /// panel is held by the veil meanwhile. A program that ends up there and answers as a dogr-backend is remembered for
+    /// the connections the window opens ([`dogr_hc::dgrn_bin::use_program`]), so a folder outside the usual places works.
+    ///
+    /// # Parameters
+    /// - `window`: the window (the answer is taken through it).
+    /// - `cx`: the panel's context.
+    // TEST:install::tests[the_dogr_backend_installer_takes_its_own_names_only] (the install itself)
+    fn install_dgrn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_working() || !hc_install::can_run_here() {
+            return;
+        }
+        self.dgrn_installing = true;
+        self.dgrn_note = None;
+        self.dgrn_installed_now = false;
+        // A look that is still on its way would answer about the time before the install.
+        self.dgrn_task = None;
+        cx.notify();
+        self.work_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let home = std::env::var_os("HOME")
+                        .filter(|home| !home.is_empty())
+                        .map(PathBuf::from)
+                        .ok_or_else(|| InstallError::Script("HOME is not set".to_owned()))?;
+                    let bin = Installer::official_dgrn(&home).run()?;
+                    // The installer checked that the program runs; the line it printed is what the page shows.
+                    let line = dogr_hc::dgrn_bin::version(&bin).ok_or(InstallError::NotFound)?;
+                    Ok::<_, InstallError>((bin, line))
+                })
+                .await;
+            let _ = this.update_in(cx, |panel, _window, cx| {
+                panel.dgrn_installing = false;
+                panel.work_task = None;
+                match result {
+                    Ok((bin, line)) => {
+                        dogr_hc::dgrn_bin::use_program(bin);
+                        panel.dgrn_probe = Some(DgrnProbe::Found(line));
+                        panel.dgrn_installed_now = true;
+                    }
+                    // Nothing counts as installed: the look before the install (missing) stands, with the reason.
+                    Err(error) => panel.dgrn_note = Some(setup::dgrn_failure_of(&error)),
+                }
                 cx.notify();
             });
         }));
@@ -815,19 +890,38 @@ impl AddPanel {
         )
     }
 
-    /// What the page says for a dogr-backend core: what it is, what the look for its program found, and the button that
-    /// looks again.
+    /// What the page says for a dogr-backend core: what it is, what the look for its program found, and what helps when
+    /// the program is missing: "Install dogr-backend" (where its installer runs), the line to run by hand with a copy
+    /// button, and the button that looks again.
     ///
     /// # Parameters
     /// - `p`: the colours.
-    /// - `cx`: the panel's context (the button listens through it).
+    /// - `cx`: the panel's context (the buttons listen through it).
     fn dgrn_notice(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
-        let missing = self.dgrn_probe == Some(DgrnProbe::Missing);
+        // While the install runs the veil covers the panel and the state is not asked again.
+        let missing = !self.dgrn_installing && self.dgrn_probe == Some(DgrnProbe::Missing);
+        // The install is offered only where the installer script can run (macOS and Linux).
+        let can_install = missing && hc_install::can_run_here();
         let words = match &self.dgrn_probe {
             None | Some(DgrnProbe::Checking) => t("desktop.add.dgrn.probe.checking"),
+            Some(DgrnProbe::Found(_)) if self.dgrn_installed_now => {
+                t("desktop.add.dgrn.install.done")
+            }
             Some(DgrnProbe::Found(_)) => t("desktop.add.dgrn.probe.found"),
+            // With a button the sentence only says what is true; without one it also says what to do.
+            Some(DgrnProbe::Missing) if hc_install::can_run_here() => {
+                t("desktop.add.dgrn.probe.absent")
+            }
             Some(DgrnProbe::Missing) => t("desktop.add.dgrn.probe.missing"),
         };
+        // What the installer would do, from the same value the button uses, so the page never names another folder.
+        let installer = can_install.then(|| {
+            let home = std::env::var_os("HOME")
+                .filter(|home| !home.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_default();
+            (Installer::official_dgrn(&home), home)
+        });
         v_flex()
             .gap_1()
             .child(
@@ -852,11 +946,94 @@ impl AddPanel {
                 ),
                 _ => None,
             })
+            // Before anything is downloaded the page says what the button will do and where it puts the program.
+            .children(installer.as_ref().map(|(installer, home)| {
+                let place = setup::place_text(&installer.bin_dir, home);
+                div()
+                    .text_xs()
+                    .text_color(p.muted)
+                    .child(tf("desktop.add.dgrn.install.note", &[&place]))
+            }))
+            // Why the last install did not work: the sentence, and under it what the computer said (data, shown as it is).
+            .children(self.dgrn_note.as_ref().filter(|_| missing).map(|failure| {
+                v_flex()
+                    .gap_0p5()
+                    .text_xs()
+                    .text_color(p.blocked)
+                    .child(t(failure.key))
+                    .children(
+                        failure
+                            .detail
+                            .clone()
+                            .map(|detail| div().min_w_0().child(detail)),
+                    )
+            }))
             .children(missing.then(|| {
-                Button::new("dgrn-again")
-                    .small()
-                    .label(t("desktop.add.rex.probe.again"))
-                    .on_click(cx.listener(|this, _, window, cx| this.check_dgrn(window, cx)))
+                h_flex()
+                    .gap_2()
+                    .children(can_install.then(|| {
+                        Button::new("dgrn-install")
+                            .primary()
+                            .small()
+                            .label(t("desktop.add.dgrn.install.run"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.install_dgrn(window, cx);
+                            }))
+                    }))
+                    .child({
+                        let again = Button::new("dgrn-again")
+                            .small()
+                            .label(t("desktop.add.rex.probe.again"))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.check_dgrn(window, cx)),
+                            );
+                        // Where nothing can be installed from here, looking again after a hand install is the main button.
+                        if can_install { again } else { again.primary() }
+                    })
+            }))
+            // The same installation by hand, with a copy button, for a person who wants to see the line first.
+            .children(installer.map(|(installer, _)| {
+                let line = installer.shell_line();
+                let shown = SharedString::from(line.clone());
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(p.muted)
+                            .child(t("desktop.add.dgrn.install.manual")),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_start()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .bg(p.chrome)
+                                    .text_xs()
+                                    // The command, exactly as it runs: data, not a sentence.
+                                    .child(shown),
+                            )
+                            .child(
+                                Button::new("dgrn-copy")
+                                    .outline()
+                                    .small()
+                                    .icon(IconName::Copy)
+                                    .label(t("common.copy"))
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            line.clone(),
+                                        ));
+                                    })),
+                            ),
+                    )
             }))
     }
 
@@ -926,6 +1103,8 @@ impl Render for AddPanel {
         let p = self.palette.clone();
         let rex = self.base == Base::Rex;
         let dgrn = self.base == Base::Dgrn;
+        // Which of the three kinds shows as chosen: exactly one (herdr-core was shown as chosen beside dogr-backend before).
+        let chosen = chosen_bases(self.base);
         // A machine added through a core (herdr-core or a connected dogr-backend), as against a record kept here.
         let core = self.base == Base::Core;
         // What is said under the inputs: the core's answer for a machine of a core, our own sentence for the others.
@@ -981,11 +1160,14 @@ impl Render for AddPanel {
         let blocked = (rex && !usable(self.rex_kind, rex_probe::SUPPORTED))
             // A dogr-backend core is kept only when its program was found: a record without one could not connect.
             || (dgrn && !matches!(self.dgrn_probe, Some(DgrnProbe::Found(_))));
-        let veil = self.rex_work.map(|work| {
-            let words = match work {
-                RexWork::Installing => t("desktop.add.rex.install.busy"),
-                RexWork::Starting => t("desktop.add.rex.start.busy"),
-            };
+        // The words of what is running: a Rex install or start, or the install of dogr-backend.
+        let busy_words = match (self.rex_work, self.dgrn_installing) {
+            (Some(RexWork::Installing), _) => Some(t("desktop.add.rex.install.busy")),
+            (Some(RexWork::Starting), _) => Some(t("desktop.add.rex.start.busy")),
+            (None, true) => Some(t("desktop.add.dgrn.install.busy")),
+            (None, false) => None,
+        };
+        let veil = busy_words.map(|words| {
             div()
                 .absolute()
                 .inset_0()
@@ -1014,21 +1196,21 @@ impl Render for AddPanel {
                 h_flex()
                     .gap_1()
                     .child(
-                        chip("add-base-core", t("desktop.add.base.core"), !rex, &p).on_click(
+                        chip("add-base-core", t("desktop.add.base.core"), chosen[0], &p).on_click(
                             cx.listener(|this, _, window, cx| {
                                 this.choose_base(Base::Core, window, cx);
                             }),
                         ),
                     )
                     .child(
-                        chip("add-base-rex", t("desktop.add.base.rex"), rex, &p).on_click(
+                        chip("add-base-rex", t("desktop.add.base.rex"), chosen[1], &p).on_click(
                             cx.listener(|this, _, window, cx| {
                                 this.choose_base(Base::Rex, window, cx);
                             }),
                         ),
                     )
                     .child(
-                        chip("add-base-dgrn", t("desktop.add.base.dgrn"), dgrn, &p).on_click(
+                        chip("add-base-dgrn", t("desktop.add.base.dgrn"), chosen[2], &p).on_click(
                             cx.listener(|this, _, window, cx| {
                                 this.choose_base(Base::Dgrn, window, cx);
                             }),
@@ -1143,6 +1325,19 @@ impl Render for AddPanel {
             // Last, so that it lies over everything above.
             .children(veil)
     }
+}
+
+/// Which of the three kinds of machine shows as chosen.
+///
+/// # Parameters
+/// - `base`: the kind that is being added.
+///
+/// # Returns
+/// The flags of herdr-core, Rex and dogr-backend in this order; exactly one is `true`. herdr-core used to be told by
+/// "not Rex", so it stayed filled beside dogr-backend.
+// TEST:add_panel::tests[exactly_one_kind_shows_as_chosen]
+fn chosen_bases(base: Base) -> [bool; 3] {
+    [base == Base::Core, base == Base::Rex, base == Base::Dgrn]
 }
 
 /// One choice of a row of choices: a small box, filled when it is the chosen one. The caller adds the click.
@@ -1318,8 +1513,8 @@ fn nanos_now() -> u128 {
 mod tests {
     // Named imports on purpose: `use super::*` would pull GPUI's `test` macro in and break `#[test]`.
     use super::{
-        DgrnError, Problem, RexError, START_ERROR_KEY, dgrn_error_key, dgrn_terminal_command,
-        error_words, rex_error_key, shell_quote, terminal_command,
+        Base, DgrnError, Problem, RexError, START_ERROR_KEY, chosen_bases, dgrn_error_key,
+        dgrn_terminal_command, error_words, rex_error_key, shell_quote, terminal_command,
     };
     use crate::dgrn_hosts::{NewHostError as DgrnNewHostError, SessionError};
     use crate::rex_hosts::{EndpointError, NewHostError};
@@ -1349,6 +1544,16 @@ mod tests {
         ] {
             crate::i18n::twelve_texts(key).unwrap();
         }
+    }
+
+    /// Whatever kind is being added, exactly one chip shows as chosen, and it is the one of that kind (herdr-core stayed
+    /// filled beside dogr-backend before).
+    // TEST:add_panel[chosen_bases]
+    #[test]
+    fn exactly_one_kind_shows_as_chosen() {
+        assert_eq!(chosen_bases(Base::Core), [true, false, false]);
+        assert_eq!(chosen_bases(Base::Rex), [false, true, false]);
+        assert_eq!(chosen_bases(Base::Dgrn), [false, false, true]);
     }
 
     /// Each way a dogr-backend core can be refused has a sentence in all twelve languages.
