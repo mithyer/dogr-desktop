@@ -2193,7 +2193,18 @@ lasting checks are two unit tests (the look-up runs off the runtime thread, and 
 asks about opening a program on a removable volume, nobody sees it, and the core waits. Built onto the internal disk
 (`CARGO_TARGET_DIR=/tmp/dogr-bk-target cargo test --locked -p dogr-backend`) all 53 test targets pass: 944 tests, 5 ignored, about 320 s
 (`foreground`: 2.3 s, against a failure after 27 s). The lasting fix for a build kept on the external disk is the one-time `dgrn-dev`
-signing that `dogr-backend/AGENTS.md` describes; it needs the owner's click on the system question once and was not done here.
+signing that `dogr-backend/AGENTS.md` describes.
+
+**Done and checked on 2026-12-17.** The signing was set up but never took effect: the newer cargo (Rust 1.100) links the core binary to
+`build/dogr-backend/<hash>/out/dogr_backend`, a name `scripts/dev-link` did not know, so every build stayed ad-hoc signed while the
+setup looked complete (the linker's test used the old name, so it stayed green). `dev-link` now knows the new name and its test covers it
+(dogr-backend `6f62ecd`; the test fails without the fix). With the signed core (`dev.dogr.backend`, certificate `dgrn-dev`) macOS asked
+once, "dogr-backend would like to access files in your Documents folder"; the owner answered Allow, and nothing else was asked (no
+removable-volume question). Result, with the build on the external disk: `foreground` 7 of 7 in 7 s; the same file passes again after a
+rebuild with no new question, so the permission follows the stable signature; `cargo test --locked --workspace` gives 981 passed,
+0 failed, 5 ignored. Until the answer is given the core cannot start, so every test that starts one fails after about 27 s: that is the
+sign to look at the screen for a system dialog. Cleanup: a test run that stalls on the dialog leaves `hold` processes of the build
+folder (stop them by their process ids) and `/var/tmp/dgrn-test-*` folders; the owner's own processes must be the same before and after.
 
 ### What was asked of dogr-backend (proposals and their outcome, 2026-12-16; nothing here waits for them)
 
