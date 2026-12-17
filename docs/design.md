@@ -1403,6 +1403,18 @@ runtime check is not claimed.
 | Texts | New keys (twelve languages, in `resources/strings.csv`): `desktop.menu.parentAsk.title`, `desktop.menu.parentAsk.body`, `desktop.menu.parentAsk.create`, `desktop.menu.error.parentNotMade`. Cancel is `common.cancel`. |
 | Tests | `worktree[a_missing_parent_is_made_only_when_asked, a_parent_to_make_inside_the_repository_is_refused_before_anything_is_made, a_parent_that_cannot_be_made_says_why, every_exit_code_has_its_error]`, `menu[a_missing_parent_asks_once, every_problem_has_words]`, live `a_worktree_is_added_on_the_machine_that_owns_the_repository` (the parent is made on both the scratch core and the loop machine). **Not checked in a real window** (the owner checks it: type a parent that does not exist and press Create: the question shows; Cancel returns to the form; Create folder makes the folder and opens the shell in the new worktree; a parent inside the repository still shows its red line). |
 
+### The rows reach the bottom edge of a pane (2026-12-17)
+
+| Item | Decision |
+|---|---|
+| What the owner asked | Every pane had a short strip under its last row that showed nothing; "make the terminal area taller, no row at the bottom". |
+| Cause | Two things added up (measured in a real window on the live-check host with a screen filled with a blue background: the blue ended 23 points above the window's bottom): the 8 px padding under the screen, and the leftover of the division of the pane's height by the cell height (anything from nothing up to one row). A program that paints its own background (a full-screen program, a coloured status line) showed that strip in the page colour. |
+| Rule | The screen has no padding at the bottom (`TerminalView::paint`: the area is the view minus the padding at the top, left and right). The leftover of the division is shared out over the rows: `cell_metrics::fit_row_height(area, rows, cell)` returns the area divided by the rows, never more than the font's cell plus an eighth (`MAX_ROW_STRETCH`; a pane of two or three rows would have to stretch a lot, the text would look spread out, so there a gap stays). For a pane of 50 rows the rows are about 2 percent taller (a third of a pixel at 18 px). |
+| What stays as it was | The number of columns and rows, and the cell size the program is told, come from the font's own cell (`TerminalView::measured`), never from the stretched one, so they do not change with every pixel of height and no program is told a new size because of the stretch. Everything else (drawing, mouse, selection, scrolling, pictures, the underline of a link) reads the stretched cell (`TerminalView::metrics`, set at every paint). Pictures are placed by row, so they follow the rows. |
+| Sharp edges | A row can now start at a fraction of a device pixel, so `paint::row_span` puts both edges of every row on whole device pixels (a row is a pixel taller than its neighbour here and there) and neighbouring rows share the edge: no seams between background quads, the glyphs and sprites start on a pixel, the cursor and the search tint follow the same rows. |
+| Tests | `cell_metrics[rows_are_stretched_to_fill_the_area, a_small_pane_stretches_only_a_little, no_leftover_means_no_stretch]`, `paint[row_edges_meet_without_gaps, row_edges_end_at_the_bottom_of_the_area]`. Window check (live-check host, release build, screen filled with a blue background): the blue reaches the window's bottom edge (before: 23 points short). |
+| Left out | The gap at the right (8 px padding and the scroll bar's lane) is unchanged. A pane of fewer than eight rows keeps a gap under its last row. |
+
 ### Two ways to make a worktree: a new branch, or an existing one (2026-12-02)
 
 | Item | Decision |

@@ -14,7 +14,7 @@
 //! paste. Where the code differs, it is written for `gpui-fast`'s
 //! public API and for one view per `Entity` instead of herdr-app's shared `Rc<RefCell<Grid>>`.
 use crate::backlog::{self, Backlog};
-use crate::cell_metrics::{CellMetrics, measure};
+use crate::cell_metrics::{CellMetrics, fit_row_height, measure};
 use crate::fonts;
 use crate::history::{
     self, Cancel, Coverage, Cursor, Failure, Found, HistorySelection, HistorySource, Outcome,
@@ -410,11 +410,16 @@ pub struct TerminalView {
     focus_listeners: Vec<Subscription>,
     /// The font the screen is drawn with.
     font: GridFont,
-    /// Space around the screen, in logical pixels.
+    /// Space around the screen, in logical pixels, at the top, left and right. The bottom has none: the rows reach
+    /// the bottom edge of the view (see `fit_row_height`).
     padding: Pixels,
     /// The page colour behind the screen.
     background: Hsla,
-    /// Cell size of the font, measured on the first paint.
+    /// The cell of the font as measured on the first paint: what the number of columns and rows and the cell the
+    /// program is told come from. It never depends on the size of the view.
+    measured: Option<CellMetrics>,
+    /// The cell the screen is drawn and hit-tested with: `measured`, with the row height stretched a little so that
+    /// the rows fill the view down to its bottom edge. Set at every paint (`None` until the first one).
     metrics: Option<CellMetrics>,
     /// Columns and rows the program was told it has.
     grid: (u16, u16),
@@ -582,6 +587,7 @@ impl TerminalView {
             font,
             padding: px(padding),
             background: hsla_of(theme().bg),
+            measured: None,
             metrics: None,
             grid: (cols, rows),
             origin: Point::default(),
@@ -1368,6 +1374,7 @@ impl TerminalView {
         }
         self.font.size = size;
         // `None` makes `paint` measure the font again.
+        self.measured = None;
         self.metrics = None;
         cx.notify();
     }
@@ -2858,16 +2865,33 @@ impl TerminalView {
     }
     /// Draws the screen; when the area fits another number of cells, tells the program.
     fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let metrics = *self.metrics.get_or_insert_with(|| {
+        let measured = *self.measured.get_or_insert_with(|| {
             measure(window, self.font.family, fonts::REGULAR, self.font.size)
                 .expect("the bundled font parses")
         });
         self.scale = window.scale_factor();
         self.origin = bounds.origin + point(self.padding, self.padding);
-        let inner = bounds.size - size(self.padding * 2., self.padding * 2.);
-        let cols = ((inner.width / metrics.size.width).floor() as u16).max(2);
-        let rows = ((inner.height / metrics.size.height).floor() as u16).max(1);
-        let cell = device_cell(metrics.size, self.scale);
+        // DOGR: no padding at the bottom, so the last row ends at the view's bottom edge.
+        let inner = bounds.size - size(self.padding * 2., self.padding);
+        // The grid and the cell the program is told come from the font's own cell, so they do not change with every
+        // pixel the view grows by.
+        let cols = ((inner.width / measured.size.width).floor() as u16).max(2);
+        let rows = ((inner.height / measured.size.height).floor() as u16).max(1);
+        let cell = device_cell(measured.size, self.scale);
+        // What is left under the last whole row is shared out over the rows, so the content reaches the bottom edge
+        // (a program that paints its own background to the last row shows no empty strip under it).
+        let metrics = CellMetrics {
+            size: size(
+                measured.size.width,
+                px(fit_row_height(
+                    f32::from(inner.height),
+                    rows,
+                    f32::from(measured.size.height),
+                )),
+            ),
+            ..measured
+        };
+        self.metrics = Some(metrics);
         if cell != self.cell_device {
             // The first size, and a new cell (a font change): the screen and the program take the grid at once, and
             // nothing waits for a redraw. The cell first: a program woken by the new size asks for it right away.

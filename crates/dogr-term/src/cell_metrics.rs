@@ -82,6 +82,35 @@ pub fn decoration_lines(
         strike_thickness: st_thick.ceil().max(1.0),
     }
 }
+/// The most a row may be made taller than the font's own cell so that the rows reach the bottom of the area, as a
+/// share of the cell (an eighth). A pane with only a few rows would have to stretch a lot to fill its area; the text
+/// would then look spread out, so there a gap under the last row stays instead.
+pub const MAX_ROW_STRETCH: f32 = 0.125;
+
+/// The height every row gets so that the rows fill the area down to its bottom edge.
+///
+/// The area holds `rows` whole cells and less than one cell more. Without this the leftover is an empty strip under
+/// the last row; here it is shared out over the rows (each a little taller, a share of a pixel for a tall pane).
+///
+/// # Parameters
+/// - `area`: the height of the area the rows live in, in logical pixels.
+/// - `rows`: how many rows the program was told it has (the number of whole cells that fit).
+/// - `cell`: the height of one cell of the font, in logical pixels.
+///
+/// # Returns
+/// The row height: `cell` when nothing is left over (or the area is too small for one cell), else the area divided
+/// by the rows, but never more than `cell` plus [`MAX_ROW_STRETCH`].
+// TEST:cell_metrics::tests[rows_are_stretched_to_fill_the_area, a_small_pane_stretches_only_a_little, no_leftover_means_no_stretch]
+pub fn fit_row_height(area: f32, rows: u16, cell: f32) -> f32 {
+    let natural = f32::from(rows.max(1)) * cell;
+    // The area is smaller than the rows it was given (a single row in a tiny area, or a screen kept at a larger
+    // arrangement): nothing to fill.
+    if area.is_nan() || area <= natural || cell <= 0.0 {
+        return cell;
+    }
+    (area / f32::from(rows.max(1))).min(cell * (1.0 + MAX_ROW_STRETCH))
+}
+
 /// The x-height of a face in font units: the `OS/2` value, else the height of the glyph `x`, else three quarters of
 /// the capital height (itself taken from `OS/2`, the glyph `H`, or three quarters of the ascent).
 fn x_height_units(face: &ttf_parser::Face, ascent: f32) -> f32 {
@@ -213,6 +242,27 @@ pub fn measure(
 mod tests {
     use super::*;
     use ttf_parser::LineMetrics;
+    /// Rows of a tall pane share the leftover: 50 rows of 18 in an area of 915 get 18.3 each, and they end at the edge.
+    #[test]
+    fn rows_are_stretched_to_fill_the_area() {
+        let h = fit_row_height(915.0, 50, 18.0);
+        assert!((h - 18.3).abs() < 1e-4);
+        assert!((h * 50.0 - 915.0).abs() < 1e-3);
+    }
+    /// A pane with few rows would have to stretch a lot; the stretch stops at an eighth of the cell.
+    #[test]
+    fn a_small_pane_stretches_only_a_little() {
+        // Two rows of 18 in an area of 53: the share would be 26.5, the cap is 20.25.
+        let h = fit_row_height(53.0, 2, 18.0);
+        assert!((h - 18.0 * (1.0 + MAX_ROW_STRETCH)).abs() < 1e-4);
+    }
+    /// An area that holds the rows exactly, or is smaller than them, leaves the cell as the font has it.
+    #[test]
+    fn no_leftover_means_no_stretch() {
+        assert_eq!(fit_row_height(900.0, 50, 18.0), 18.0);
+        assert_eq!(fit_row_height(10.0, 1, 18.0), 18.0);
+        assert_eq!(fit_row_height(f32::NAN, 5, 18.0), 18.0);
+    }
     /// A font line with the given position (up from the baseline) and thickness, in font units.
     fn line(position: i16, thickness: i16) -> Option<LineMetrics> {
         Some(LineMetrics {

@@ -161,16 +161,21 @@ fn paint_frame_clipped(
     cx: &mut App,
 ) {
     let (cw, ch) = (metrics.size.width, metrics.size.height);
+    // DOGR: a row's height may be a little more than the font's cell (see `cell_metrics::fit_row_height`), so a row
+    // does not start where a whole number of cells would put it. Both edges of every row sit on whole device pixels
+    // and neighbouring rows share one, so nothing shows between them and the text stays sharp.
+    let scale = window.scale_factor();
+    let row_at = |y: usize| row_span(origin.y, ch, y, scale);
     // Backgrounds first, so text and sprites land on top. A wide character's background covers two cells.
     for (y, row) in frame.rows.iter().enumerate() {
-        let row_y = origin.y + ch * y as f32;
+        let (row_y, row_h) = row_at(y);
         for (x, cell) in row.iter().enumerate() {
             if let Some(bg) = cell.bg {
                 let w = if cell.wide { cw * 2. } else { cw };
                 window.paint_quad(fill(
                     Bounds {
                         origin: point(origin.x + cw * x as f32, row_y),
-                        size: size(w, ch),
+                        size: size(w, row_h),
                     },
                     hsla_of(bg),
                 ));
@@ -192,10 +197,11 @@ fn paint_frame_clipped(
             } else {
                 MATCH_OTHER
             });
+            let (row_y, row_h) = row_at(span.row as usize);
             window.paint_quad(fill(
                 Bounds {
-                    origin: point(origin.x + cw * from as f32, origin.y + ch * span.row as f32),
-                    size: size(cw * (to - from) as f32, ch),
+                    origin: point(origin.x + cw * from as f32, row_y),
+                    size: size(cw * (to - from) as f32, row_h),
                 },
                 tint,
             ));
@@ -204,24 +210,21 @@ fn paint_frame_clipped(
     // Pictures the program put under the text sit over the backgrounds, so they show where the text is not.
     paint_images(images, true, origin, clip, window);
     for (y, row) in frame.rows.iter().enumerate() {
-        let row_y = origin.y + ch * y as f32;
-        paint_row_text(row, row_y, origin.x, metrics, font, window, cx);
+        let (row_y, row_h) = row_at(y);
+        paint_row_text(row, row_y, row_h, origin.x, metrics, font, window, cx);
         // DOGR: herdr-app draws these after the text of the row too; blanks, box characters and the tail of a wide
         // character get them as well because they are found from the cells alone.
         paint_decorations(&row_decorations(row), row_y, origin.x, metrics, window);
     }
     paint_images(images, false, origin, clip, window);
     if let Some(cursor) = &frame.cursor {
-        let at = point(
-            origin.x + cw * cursor.x as f32,
-            origin.y + ch * cursor.y as f32,
-        );
+        let (row_y, row_h) = row_at(cursor.y as usize);
         paint_cursor(
             cursor.shape,
             hsla_of(cursor.color),
             Bounds {
-                origin: at,
-                size: size(cw, ch),
+                origin: point(origin.x + cw * cursor.x as f32, row_y),
+                size: size(cw, row_h),
             },
             window,
         );
@@ -386,10 +389,32 @@ pub fn paint_marked(
         color,
     ));
 }
+/// The top and the height of one row, both edges on whole device pixels.
+///
+/// # Parameters
+/// - `origin_y`: the top of the first row.
+/// - `row_height`: the height of a row (the font's cell, or a little more, see `cell_metrics::fit_row_height`).
+/// - `row`: which row.
+/// - `scale`: device pixels per logical pixel.
+///
+/// # Returns
+/// The top of the row and its height. The bottom edge of one row is the top edge of the next, to the pixel.
+// TEST:paint::tests[row_edges_meet_without_gaps, row_edges_end_at_the_bottom_of_the_area]
+fn row_span(origin_y: Pixels, row_height: Pixels, row: usize, scale: f32) -> (Pixels, Pixels) {
+    let snap = |v: f32| (v * scale).round() / scale;
+    let (top, height, y) = (f32::from(origin_y), f32::from(row_height), row as f32);
+    let (from, to) = (snap(top + height * y), snap(top + height * (y + 1.0)));
+    (px(from), px(to - from))
+}
+
 /// Draws the text of one row in runs of one style; box and block characters are drawn alone and end a run.
+///
+/// `row_h` is the height of this row on the screen (see [`row_span`]); the text itself keeps the font's baseline.
+#[allow(clippy::too_many_arguments)]
 fn paint_row_text(
     row: &[Cell],
     row_y: Pixels,
+    row_h: Pixels,
     left: Pixels,
     m: &CellMetrics,
     font: &GridFont,
@@ -408,7 +433,7 @@ fn paint_row_text(
         if sprites::is_sprite(&first.text) {
             let cell = Bounds {
                 origin: point(left + cw * x as f32, row_y),
-                size: size(cw, ch),
+                size: size(cw, row_h),
             };
             sprites::paint(&first.text, cell, text_color(first), window);
             x += 1;
@@ -659,7 +684,9 @@ mod tests {
     // Named imports, not `super::*`: that would bring in GPUI's own `test` macro, which hides the built-in `#[test]`.
     use super::{
         Cell, Rgb, SearchSpan, Underline, hsla_of, link_cells, match_cells, row_decorations,
+        row_span,
     };
+    use gpui_kit::px;
     /// A cell with a character and nothing else set.
     fn cell(text: &str) -> Cell {
         Cell {
@@ -748,6 +775,31 @@ mod tests {
         assert_eq!(colour, hsla_of(Rgb(255, 0, 0)).opacity(0.6));
         let plain = row_decorations(&[underlined("a", Underline::Single)]);
         assert_eq!(plain[0].underline.unwrap().1.a, 1.0);
+    }
+    /// The bottom edge of a row is the top edge of the next one, and every edge is a whole device pixel, whatever the
+    /// (fractional) row height and the position of the first row.
+    #[test]
+    fn row_edges_meet_without_gaps() {
+        for (origin, height, scale) in [(4.0, 18.3, 2.0), (0.25, 17.0, 2.0), (3.3, 18.0, 1.0)] {
+            for row in 0..60 {
+                let (top, h) = row_span(px(origin), px(height), row, scale);
+                let (next, _) = row_span(px(origin), px(height), row + 1, scale);
+                let (top, h, next) = (f32::from(top), f32::from(h), f32::from(next));
+                assert!((top + h - next).abs() < 1e-3, "gap at row {row}");
+                assert!(
+                    (top * scale - (top * scale).round()).abs() < 1e-3,
+                    "row {row} starts inside a pixel"
+                );
+            }
+        }
+    }
+    /// The last row of an area that its rows fill ends at the area's bottom edge, not above it.
+    #[test]
+    fn row_edges_end_at_the_bottom_of_the_area() {
+        // 50 rows stretched to fill 915 logical pixels from 4.0 on a 2x screen.
+        let height = 915.0 / 50.0;
+        let (top, h) = row_span(px(4.0), px(height), 49, 2.0);
+        assert!((f32::from(top + h) - 919.0).abs() < 0.5 / 2.0 + 1e-3);
     }
     /// A link's underline is cut to the cells of its row, and one past the row's end draws nothing.
     #[test]
