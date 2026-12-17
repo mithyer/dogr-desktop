@@ -793,6 +793,7 @@ mod tests {
             folder: folder.to_owned(),
             nested: false,
             is_worktree: false,
+            missing: false,
             last_pane: None,
             children: vec![Child::Tab(TabGroup {
                 id: format!("{id}-tab"),

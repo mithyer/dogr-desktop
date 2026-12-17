@@ -435,6 +435,114 @@ pub fn add(
     }
 }
 
+/// The script that makes a worktree whose folder was deleted outside Dogr again, from its branch. Arguments: `$1` the main
+/// checkout, `$2` the branch, `$3` the folder the worktree had.
+///
+/// Exit codes are those of [`SCRIPT`] that can happen here: 11 not a repository, 14 the folder exists (it is there
+/// again; nothing is touched), 16 git refused (its sentence is on the error output), 17 no such branch (it was deleted
+/// too), 19 the parent folder could not be made. The line `dogr-worktree:<folder>` is printed before anything changes.
+///
+/// Git still lists a worktree whose folder was deleted by hand (as "prunable"), and with it holds the branch, so a plain
+/// `add` would be refused. The script first drops the registration of this one folder with `git worktree remove` (the
+/// folder does not exist, so no file is touched, and git refuses a locked one). It does not `prune`: that would drop the
+/// registrations of every other missing worktree too, including one on a disk that is only unplugged, and it does not
+/// use `add -f`, which would also let a second work tree take a branch that a living one has checked out. If the
+/// registration cannot be dropped, `add` is refused by git and its sentence is shown.
+const RESTORE_SCRIPT: &str = r#"top=$1; branch=$2; target=$3
+[ -d "$top" ] && git -C "$top" rev-parse --git-dir >/dev/null 2>&1 || exit 11
+printf 'dogr-worktree:%s\n' "$target"
+[ -e "$target" ] && exit 14
+git -C "$top" show-ref --verify --quiet "refs/heads/$branch" || exit 17
+git -C "$top" worktree remove -- "$target" >/dev/null 2>&1
+mkdir -p -- "$(dirname -- "$target")" || exit 19
+git -C "$top" worktree add --quiet -- "$target" "$branch" || exit 16
+"#;
+
+/// The argument list that runs [`RESTORE_SCRIPT`].
+///
+/// # Parameters
+/// - `top`: the main checkout of the repository.
+/// - `branch`: the branch the worktree had.
+/// - `folder`: the folder the worktree had.
+///
+/// # Returns
+/// The argument list for `machine.exec`.
+// TEST:worktree::tests[a_deleted_worktree_is_made_again_from_its_branch]
+pub fn restore_argv(top: &str, branch: &str, folder: &str) -> Vec<String> {
+    [
+        "sh",
+        "-c",
+        RESTORE_SCRIPT,
+        "dogr-worktree-restore",
+        top,
+        branch,
+        folder,
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
+/// Makes a worktree again whose folder was deleted outside Dogr (`git worktree add <folder> <branch>`, after dropping the
+/// stale registration of that folder). Nothing is forced and no file of the person is touched: the folder does not exist
+/// when it runs, and when it does exist the call stops with [`AddError::TargetExists`].
+///
+/// A retry after a lost answer is safe: when the folder exists and git lists it with this branch, the earlier try had
+/// finished and the folder is returned as a success.
+///
+/// # Parameters
+/// - `terminals`: the handle of the machine's connection.
+/// - `machine`: the machine that owns the repository.
+/// - `top`: the main checkout of the repository (never a worktree folder).
+/// - `branch`: the branch the worktree had.
+/// - `folder`: the folder the worktree had (an absolute path).
+///
+/// # Returns
+/// The worktree's folder as the machine spells it, or why it was not made again ([`AddError::BranchMissing`] when the
+/// branch was deleted too, [`AddError::Git`] with git's sentence when it refused, for example a branch that another
+/// work tree has checked out).
+// TEST:worktree::tests[a_deleted_worktree_is_made_again_from_its_branch, a_restore_is_refused_when_the_branch_is_gone_or_taken]
+pub fn restore(
+    terminals: &dyn Terminals,
+    machine: &ScopedMachineId,
+    top: &str,
+    branch: &str,
+    folder: &str,
+) -> Result<String, AddError> {
+    if !ref_ok(branch) {
+        return Err(AddError::Branch);
+    }
+    if !crate::git::askable(top) {
+        return Err(AddError::NotRepository);
+    }
+    if !crate::git::askable(folder) {
+        return Err(AddError::Parent);
+    }
+    let result = exec(
+        terminals,
+        machine,
+        &restore_argv(top, branch, folder),
+        None,
+        ADD_LIMIT,
+    )
+    .map_err(|e| AddError::Unknown(format!("{e:#}")))?;
+    match read_outcome(&result) {
+        Err(AddError::TargetExists(found)) => {
+            // The folder is there: our own earlier try may have finished before its answer was lost.
+            let ours = list_worktrees(terminals, machine, top).is_ok_and(|trees| {
+                trees
+                    .iter()
+                    .any(|t| t.path == found && t.branch.as_deref() == Some(branch))
+            });
+            if ours {
+                Ok(found)
+            } else {
+                Err(AddError::TargetExists(found))
+            }
+        }
+        other => other,
+    }
+}
+
 /// The longest `git worktree remove` may run (a large work tree is deleted file by file).
 const REMOVE_LIMIT: Duration = Duration::from_secs(120);
 
@@ -542,7 +650,7 @@ mod tests {
     use super::{
         AddError, BranchState, DEFAULT_PARENTS, RemoveError, SCRIPT, Source, branch_state,
         default_parent, main_checkout, parent_ok, read_outcome, read_remove, ref_ok, remove_argv,
-        script_argv, slug,
+        restore_argv, script_argv, slug,
     };
     use crate::exec::ExecResult;
     use crate::git::Worktree;
@@ -1096,6 +1204,103 @@ mod tests {
             timed_out: false,
             ..ExecResult::default()
         })
+    }
+
+    /// Runs the restore script as the machine would and reads the outcome.
+    fn run_restore(area: &Area, branch: &str, folder: &str) -> Result<String, AddError> {
+        let argv = restore_argv(area.repo().to_str().unwrap(), branch, folder);
+        let out = Command::new(&argv[0])
+            .args(&argv[1..])
+            .env_clear()
+            .env("HOME", area.home())
+            .env("PATH", "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .output()
+            .unwrap();
+        read_outcome(&ExecResult {
+            code: out.status.code(),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            timed_out: false,
+            ..ExecResult::default()
+        })
+    }
+
+    #[test]
+    fn a_deleted_worktree_is_made_again_from_its_branch() {
+        let area = Area::new();
+        let first = area.add("feat/one", "", "").1.expect("added");
+        let other = area.add("feat/two", "", "").1.expect("added");
+        // Both folders are deleted by hand: git still lists them (as prunable) and holds their branches.
+        std::fs::remove_dir_all(&first).unwrap();
+        std::fs::remove_dir_all(&other).unwrap();
+        assert_eq!(
+            run_restore(&area, "feat/one", &first).expect("restored"),
+            first
+        );
+        assert!(Path::new(&first).is_dir());
+        assert_eq!(branch_of(&first), "feat/one");
+        // Only that one folder's registration was dropped: the other missing worktree is still listed, untouched.
+        let listed = Command::new("git")
+            .args(["-C", area.repo().to_str().unwrap(), "worktree", "list"])
+            .env("HOME", area.home())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .output()
+            .unwrap();
+        let listed = String::from_utf8_lossy(&listed.stdout).into_owned();
+        assert!(
+            listed.contains(&other),
+            "the other registration stays: {listed}"
+        );
+        // A parent folder that is gone too is made again.
+        let parent = area.base.join("gone/dir");
+        let third = area
+            .add_making("feat/three", parent.to_str().unwrap())
+            .1
+            .expect("added");
+        std::fs::remove_dir_all(area.base.join("gone")).unwrap();
+        assert_eq!(
+            run_restore(&area, "feat/three", &third).expect("restored with its parent"),
+            third
+        );
+        assert_eq!(branch_of(&third), "feat/three");
+        // The folder is there again (somebody restored it first): nothing is touched and the answer says so.
+        assert_eq!(
+            run_restore(&area, "feat/one", &first),
+            Err(AddError::TargetExists(first.clone()))
+        );
+        assert_eq!(branch_of(&first), "feat/one");
+    }
+
+    #[test]
+    fn a_restore_is_refused_when_the_branch_is_gone_or_taken() {
+        let area = Area::new();
+        let folder = area.add("feat/one", "", "").1.expect("added");
+        std::fs::remove_dir_all(&folder).unwrap();
+        // The branch was deleted too (after the registration was dropped): nothing can be made again.
+        let target = area.base.join("nowhere");
+        let target = target.to_str().unwrap();
+        assert_eq!(
+            run_restore(&area, "never-was", target),
+            Err(AddError::BranchMissing)
+        );
+        assert!(!Path::new(target).exists());
+        // A living work tree has the branch: git refuses a second one and says so, and no folder is made.
+        area.git(&["worktree", "remove", "--force", "--", &folder]);
+        let living = area.add_existing("feat/one").1.expect("checked out");
+        match run_restore(&area, "feat/one", target) {
+            Err(AddError::Git(why)) => assert!(!why.is_empty(), "git says why"),
+            other => panic!("expected git's refusal, got {other:?}"),
+        }
+        assert!(!Path::new(target).exists());
+        assert!(Path::new(&living).is_dir(), "the living one is untouched");
+        // A main checkout that is not a repository is refused first.
+        let argv = restore_argv("/nonexistent", "feat/one", target);
+        assert_eq!(argv[4], "/nonexistent");
+        let out = Command::new(&argv[0]).args(&argv[1..]).output().unwrap();
+        assert_eq!(out.status.code(), Some(11));
     }
 
     #[test]

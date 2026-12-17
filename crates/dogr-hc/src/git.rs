@@ -497,6 +497,18 @@ impl GitBook {
             .retain(|(m, f), _| m != machine || keep.contains(f.as_str()));
     }
 
+    /// Forgets the answer for one folder, so the next refresh asks about it at once (a folder that was just made again
+    /// does not have to wait for the answer of the time it was missing to grow old).
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's name; empty for this computer.
+    /// - `folder`: the folder.
+    // TEST:git::tests[forgetting_drops_what_is_gone]
+    pub fn forget_folder(&mut self, machine: &str, folder: &str) {
+        self.entries
+            .remove(&(machine.to_owned(), folder.to_owned()));
+    }
+
     /// Forgets a machine completely (it was removed, or it went offline).
     ///
     /// # Parameters
@@ -772,6 +784,10 @@ mod tests {
             book.get("n", "/a").is_some(),
             "another machine is not touched"
         );
+        // One folder can be forgotten alone, so that it is asked again at once.
+        book.forget_folder("m", "/a");
+        assert!(book.get("m", "/a").is_none());
+        assert_eq!(book.due("m", &folders(&["/a"]), t0), folders(&["/a"]));
         book.forget_machine("n");
         assert!(book.get("n", "/a").is_none());
         // A machine that is forgotten while a refresh runs can be refreshed again.

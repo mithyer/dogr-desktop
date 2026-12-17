@@ -15,7 +15,7 @@ use dogr_shell::{Machine, Pane, Tab, Workspace};
 
 use crate::agent_dots::Level;
 use crate::model::machine_key;
-use crate::store::Store;
+use crate::store::{Store, WorktreeMemory};
 use crate::unseen::Unseen;
 use crate::world_view::{PaneView, TabView, WorkspaceView};
 
@@ -130,6 +130,11 @@ pub struct Card {
     /// or, when that checkout is not open, as a first-level card. Such a card shows no subtitle (see `card_view`).
     // TEST:workspaces[a_worktree_hangs_inside_its_main_checkout, a_worktree_card_stays_a_worktree_card_without_its_main_checkout]
     pub is_worktree: bool,
+    /// Whether this card is a linked worktree whose folder was deleted outside Dogr (git's answer is gone, the machine
+    /// says the folder does not exist, and Dogr remembers it was a worktree). The card keeps its place, is drawn grey and
+    /// a click on its header asks what to do instead of choosing it (see `ui/missing_area.rs`).
+    // TEST:workspaces[a_deleted_worktree_keeps_its_place_and_is_marked_missing]
+    pub missing: bool,
     /// The key of the pane that was chosen last among this card's panes (a worktree's panes included), as the store
     /// keeps it; it may name a pane that is gone, so read it through [`Card::remembered`].
     pub last_pane: Option<String>,
@@ -321,10 +326,48 @@ pub struct Inputs<'a> {
     pub unseen: &'a Unseen,
     /// What git says about a folder (the answer is cloned; `None` when unknown or not a repository).
     pub git: &'a dyn Fn(&str) -> Option<GitFacts>,
+    /// Whether the machine said, for a space id, that the folder of the worktree it was last seen in does not exist (see
+    /// `DogrApp::gone`). Only a space with no answer from git and a remembered worktree ([`Store::worktree_memory`])
+    /// is drawn as a missing worktree; a failed call or an unknown answer is `false`.
+    pub gone: &'a dyn Fn(&str) -> bool,
     /// The current time, milliseconds since the epoch (for the age text).
     pub now_ms: u64,
     /// Show only the panes that need a person (the filter switch).
     pub only_needs: bool,
+}
+
+/// What Dogr keeps of a git answer about a linked worktree.
+///
+/// # Parameters
+/// - `facts`: git's answer for a space's folder.
+///
+/// # Returns
+/// The memory to keep when the folder is a linked worktree; `None` for a main checkout.
+// TEST:workspaces[a_worktree_memory_gives_back_the_facts_it_was_made_from]
+pub fn worktree_memory_of(facts: &GitFacts) -> Option<WorktreeMemory> {
+    facts.is_worktree().then(|| WorktreeMemory {
+        top: facts.top.clone(),
+        git_dir: facts.git_dir.clone(),
+        common_dir: facts.common_dir.clone(),
+        branch: facts.branch.clone(),
+        detached: facts.detached,
+    })
+}
+
+/// The facts a worktree had when it was last seen, to draw its card where it hung while its folder is gone.
+///
+/// # Parameters
+/// - `memory`: what was kept ([`Store::worktree_memory`]).
+// TEST:workspaces[a_worktree_memory_gives_back_the_facts_it_was_made_from]
+pub fn remembered_facts(memory: &WorktreeMemory) -> GitFacts {
+    GitFacts {
+        folder: memory.top.clone(),
+        top: memory.top.clone(),
+        branch: memory.branch.clone(),
+        detached: memory.detached,
+        git_dir: memory.git_dir.clone(),
+        common_dir: memory.common_dir.clone(),
+    }
 }
 
 /// The folder a space lives in, for git: the folder it was made in, else the folder of its first pane.
@@ -796,7 +839,13 @@ pub fn after_close(
 }
 
 /// One space as a card, without its worktrees.
-fn make_card(space: &Workspace, facts: Option<&GitFacts>, nested: bool, inputs: &Inputs) -> Card {
+fn make_card(
+    space: &Workspace,
+    facts: Option<&GitFacts>,
+    nested: bool,
+    missing: bool,
+    inputs: &Inputs,
+) -> Card {
     let key = machine_key(inputs.machine);
     // The person's name, else the name the space was first seen with (it does not follow the first pane).
     let title = inputs.store.space_title(&key, space);
@@ -810,6 +859,7 @@ fn make_card(space: &Workspace, facts: Option<&GitFacts>, nested: bool, inputs: 
         title,
         nested,
         is_worktree: facts.is_some_and(GitFacts::is_worktree),
+        missing,
         last_pane: inputs
             .store
             .last_pane(&key, space.space_id())
@@ -854,6 +904,7 @@ fn sort_children(card: &mut Card, key: &str, inputs: &Inputs) {
 pub fn build(inputs: &Inputs) -> Vec<Card> {
     let machine = inputs.machine;
     let key = machine_key(machine);
+    let mut missing: HashSet<&str> = HashSet::new();
     let facts: HashMap<&str, Option<GitFacts>> = machine
         .workspaces
         .iter()
@@ -864,6 +915,17 @@ pub fn build(inputs: &Inputs) -> Vec<Card> {
             } else {
                 (inputs.git)(&folder)
             };
+            // A worktree whose folder was deleted outside Dogr gets no answer from git. When the machine has said the
+            // folder is gone and Dogr remembers the space was a worktree, the card keeps its place from what was last
+            // seen (hanging in its main checkout's card) and is marked missing, instead of turning into a first-level card.
+            let found = found.or_else(|| {
+                if !(inputs.gone)(s.space_id()) {
+                    return None;
+                }
+                let memory = inputs.store.worktree_memory(&key, s.space_id())?;
+                missing.insert(s.space_id());
+                Some(remembered_facts(memory))
+            });
             (s.space_id(), found)
         })
         .collect();
@@ -924,13 +986,25 @@ pub fn build(inputs: &Inputs) -> Vec<Card> {
         let Some(space) = top.iter().find(|s| s.space_id() == id) else {
             continue;
         };
-        let mut card = make_card(space, facts[space.space_id()].as_ref(), false, inputs);
+        let mut card = make_card(
+            space,
+            facts[space.space_id()].as_ref(),
+            false,
+            missing.contains(space.space_id()),
+            inputs,
+        );
         for other in machine.workspaces.iter().filter(|s| nested(s)) {
             let Some(f) = facts[other.space_id()].as_ref() else {
                 continue;
             };
             if owner_of(other, f) == Some(space.space_id()) {
-                let mut kid = make_card(other, Some(f), true, inputs);
+                let mut kid = make_card(
+                    other,
+                    Some(f),
+                    true,
+                    missing.contains(other.space_id()),
+                    inputs,
+                );
                 sort_children(&mut kid, &key, inputs);
                 if !kid.children.is_empty() || !inputs.only_needs {
                     card.children.push(Child::Worktree(Box::new(kid)));
@@ -1096,8 +1170,9 @@ mod tests {
     use super::{
         BAR_CARD, BAR_ROW, BAR_WORKTREE, Bar, Card, Child, Inputs, NO_BRANCH, PaneRow, after_close,
         age_text, agent_title, branch_line, build, card_hover_key, cards_holding, exact_age_text,
-        first_pane, folder_tail, git_branch, git_line, initial, keys, program_name, row_hover_key,
-        row_title, space_count, tab_key, urgent, worktree_key,
+        first_pane, folder_tail, git_branch, git_line, initial, keys, program_name,
+        remembered_facts, row_hover_key, row_title, space_count, tab_key, urgent, worktree_key,
+        worktree_memory_of,
     };
     use crate::agent_dots::Level;
     use crate::store::Store;
@@ -1178,6 +1253,7 @@ mod tests {
             store: &store,
             unseen: &unseen,
             git,
+            gone: &|_| false,
             now_ms: 100_000,
             only_needs,
         })
@@ -1555,6 +1631,7 @@ mod tests {
                 store: &store,
                 unseen: &unseen,
                 git: &repo_git,
+                gone: &|_| false,
                 now_ms: 100_000,
                 only_needs,
             })
@@ -1600,6 +1677,7 @@ mod tests {
                 store,
                 unseen: &unseen,
                 git: &repo_git,
+                gone: &|_| false,
                 now_ms: 100_000,
                 only_needs: false,
             })
@@ -1636,6 +1714,100 @@ mod tests {
         assert_eq!(cards[0].git_line.as_deref(), Some("repo · fix-1"));
     }
 
+    /// Builds the cards of one machine with a store, the machine's own answer about which spaces are gone, and git's
+    /// answers (only the main checkout answers: the worktree folder was deleted).
+    fn cards_with_gone(m: &Machine, store: &Store, gone: &[&str]) -> Vec<Card> {
+        let unseen = Unseen::new();
+        let only_main = |folder: &str| (folder == "/w/repo").then(|| facts(folder, "main", None));
+        let gone = |id: &str| gone.contains(&id);
+        build(&Inputs {
+            machine: m,
+            store,
+            unseen: &unseen,
+            git: &only_main,
+            gone: &gone,
+            now_ms: 100_000,
+            only_needs: false,
+        })
+    }
+
+    #[test]
+    fn a_deleted_worktree_keeps_its_place_and_is_marked_missing() {
+        let m = machine(vec![
+            space(
+                "repo",
+                "/w/repo",
+                vec![pane("t1", "pi", AgentStatus::Idle, "/w/repo")],
+            ),
+            space(
+                "fix",
+                "/w/fix",
+                vec![pane("t3", "pi", AgentStatus::Idle, "/w/fix")],
+            ),
+        ]);
+        let mut store = Store::empty(None);
+        store.set_worktree_memory(
+            &mk(),
+            "fix",
+            worktree_memory_of(&facts("/w/fix", "fix-1", Some("fix"))),
+            1,
+        );
+        // The machine said the folder is gone: the card stays inside its main checkout's card, marked missing.
+        let cards = cards_with_gone(&m, &store, &["fix"]);
+        assert_eq!(cards.len(), 1, "it is not a first-level card");
+        let [Child::Tab(_), Child::Worktree(w)] = cards[0].children.as_slice() else {
+            panic!(
+                "the worktree hangs in the main checkout: {:?}",
+                cards[0].children
+            )
+        };
+        assert!(w.id == "fix" && w.nested && w.is_worktree && w.missing);
+        assert!(!cards[0].missing);
+        // Nobody said so yet (the check has not answered, or it failed): the card is a plain one, as before.
+        let unknown = cards_with_gone(&m, &store, &[]);
+        assert_eq!(unknown.len(), 2);
+        assert!(unknown.iter().all(|c| !c.missing && !c.nested));
+        // A space that was never seen as a worktree is not turned into one by a "gone" answer.
+        let plain = cards_with_gone(&m, &Store::empty(None), &["fix"]);
+        assert_eq!(plain.len(), 2);
+        assert!(plain.iter().all(|c| !c.missing && !c.nested));
+    }
+
+    #[test]
+    fn a_deleted_worktree_without_its_main_checkout_stays_a_grey_card() {
+        let m = machine(vec![space(
+            "fix",
+            "/w/fix",
+            vec![pane("t3", "pi", AgentStatus::Idle, "/w/fix")],
+        )]);
+        let mut store = Store::empty(None);
+        store.set_worktree_memory(
+            &mk(),
+            "fix",
+            worktree_memory_of(&facts("/w/fix", "fix-1", Some("fix"))),
+            1,
+        );
+        let cards = cards_with_gone(&m, &store, &["fix"]);
+        assert_eq!(cards.len(), 1);
+        assert!(cards[0].missing && cards[0].is_worktree && !cards[0].nested);
+        // Like a living worktree, it names its repository and its branch from what was remembered.
+        assert_eq!(cards[0].git_line.as_deref(), Some("repo · fix-1"));
+    }
+
+    #[test]
+    fn a_worktree_memory_gives_back_the_facts_it_was_made_from() {
+        let tree = facts("/w/fix/src", "fix-1", Some("fix"));
+        let memory = worktree_memory_of(&tree).expect("a linked worktree is remembered");
+        // The folder of the card is the worktree's own top, whatever pane folder git was asked about.
+        let back = remembered_facts(&memory);
+        assert_eq!(back.top, "/w/fix");
+        assert!(back.is_worktree());
+        assert_eq!((back.branch.as_str(), back.detached), ("fix-1", false));
+        assert_eq!(back.main_checkout().as_deref(), Some("/w/repo"));
+        // A main checkout is not remembered: only worktrees can go missing.
+        assert_eq!(worktree_memory_of(&facts("/w/repo", "main", None)), None);
+    }
+
     #[test]
     fn a_worktrees_tabs_follow_the_saved_order() {
         let mut fix = space("fix", "/w/fix", Vec::new());
@@ -1667,6 +1839,7 @@ mod tests {
             store: &store,
             unseen: &unseen,
             git: &repo_git,
+            gone: &|_| false,
             now_ms: 0,
             only_needs: false,
         });
@@ -1803,6 +1976,7 @@ mod tests {
                 store,
                 unseen: &unseen,
                 git: &repo_git,
+                gone: &|_| false,
                 now_ms: 0,
                 only_needs: false,
             })
@@ -1835,6 +2009,7 @@ mod tests {
             store: &store,
             unseen: &unseen,
             git: &|_| None,
+            gone: &|_| false,
             now_ms: 0,
             only_needs: false,
         });
@@ -1898,6 +2073,7 @@ mod tests {
             folder: String::new(),
             nested: false,
             is_worktree: false,
+            missing: false,
             last_pane: None,
             children: tabs
                 .into_iter()

@@ -147,6 +147,25 @@ pub(crate) mod layout;
 /// Reading the saved file of format 1 (machines and panes named by text) and giving its keys the ids of the library.
 pub mod legacy;
 
+/// What Dogr last saw of a space whose folder is a linked git worktree: enough to draw the card where it hung and to
+/// make the worktree again if its folder is deleted outside Dogr (see `workspaces::build` and `ui/missing_area.rs`).
+/// Written whenever git's answer for the space's folder is known, so it is the last time the folder was seen alive.
+// TEST:store::tests[a_worktree_memory_is_kept_and_written_only_when_it_changes]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeMemory {
+    /// The worktree's folder (the top of its work tree), the one that goes missing.
+    pub top: String,
+    /// The git directory of the worktree (inside the common directory).
+    pub git_dir: String,
+    /// The common git directory of the repository: names the main checkout and the card the worktree hangs in.
+    pub common_dir: String,
+    /// The branch, or the short commit when the head was detached.
+    pub branch: String,
+    /// The head was not on a branch, so there is no branch to restore from.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub detached: bool,
+}
+
 /// What is kept about one space.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SpaceData {
@@ -174,6 +193,10 @@ pub struct SpaceData {
     /// for a space that has terminals.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hollow: Option<String>,
+    /// What was last seen of the space's folder while it was a linked worktree; none for a space that is not one. It is
+    /// replaced at every answer of git for the folder, so it never outlives a change of the folder or of its kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<WorktreeMemory>,
     /// The folder the person gave the workspace in Dogr, instead of the one the core's layout document says (the
     /// document is shared with herdr-app, so Dogr never writes it). Applied to every world that arrives, see
     /// `DogrApp::with_folders`; none while the core's own folder is used.
@@ -1425,6 +1448,66 @@ impl Store {
         true
     }
 
+    /// What was last seen of a space's folder while it was a linked worktree (see [`SpaceData::worktree`]).
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's key.
+    /// - `space`: the space id.
+    // TEST:store::tests[a_worktree_memory_is_kept_and_written_only_when_it_changes]
+    pub fn worktree_memory(&self, machine: &str, space: &str) -> Option<&WorktreeMemory> {
+        self.data
+            .machines
+            .get(machine)?
+            .spaces
+            .get(space)?
+            .worktree
+            .as_ref()
+    }
+
+    /// Remembers what git said about a space's folder while it was a linked worktree, or forgets it (the folder is not
+    /// one now).
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's key.
+    /// - `space`: the space id.
+    /// - `memory`: what to keep, or `None` to forget.
+    /// - `now`: unix seconds now (a kept entry counts as seen, so it is not deleted as old).
+    ///
+    /// # Returns
+    /// Whether it differed from what was kept (only then the file has to be written).
+    // TEST:store::tests[a_worktree_memory_is_kept_and_written_only_when_it_changes]
+    pub fn set_worktree_memory(
+        &mut self,
+        machine: &str,
+        space: &str,
+        memory: Option<WorktreeMemory>,
+        now: u64,
+    ) -> bool {
+        if self.worktree_memory(machine, space) == memory.as_ref() {
+            return false;
+        }
+        match memory {
+            // Forgetting must not make an entry that is not there.
+            None => {
+                if let Some(entry) = self
+                    .data
+                    .machines
+                    .get_mut(machine)
+                    .and_then(|m| m.spaces.get_mut(space))
+                {
+                    entry.worktree = None;
+                }
+            }
+            Some(memory) => {
+                let entry = self.space_mut(machine, space);
+                entry.worktree = Some(memory);
+                entry.seen = now;
+            }
+        }
+        self.dirty = true;
+        true
+    }
+
     /// Whether a card of a machine is kept without a terminal (see [`SpaceData::hollow`]).
     ///
     /// # Parameters
@@ -1768,7 +1851,7 @@ impl Store {
 mod tests {
     use super::{
         ALIAS_LIMIT, CLOSED_KEEP, DGRN_VERSION, FILE, LIFE_SECONDS, Mode, REX_VERSION, SplitDir,
-        SplitNode, Store, V1_COPY, V2_COPY, V3_COPY, VERSION, ordered, splits_key,
+        SplitNode, Store, V1_COPY, V2_COPY, V3_COPY, VERSION, WorktreeMemory, ordered, splits_key,
     };
     use crate::dgrn_hosts::DgrnHost;
     use crate::model::Remembered;
@@ -1871,6 +1954,39 @@ mod tests {
         assert_eq!(loaded.parent("box", "wt"), None);
         assert!(loaded.set_parent("", "wt", "sp1", 1000));
         assert_eq!(loaded.parent("", "wt"), Some("sp1"));
+    }
+
+    #[test]
+    fn a_worktree_memory_is_kept_and_written_only_when_it_changes() {
+        let dir = Scratch::new("worktree-memory");
+        let mut store = Store::empty(Some(dir.0.clone()));
+        let memory = || WorktreeMemory {
+            top: "/trees/fix".into(),
+            git_dir: "/r/.git/worktrees/fix".into(),
+            common_dir: "/r/.git".into(),
+            branch: "fix".into(),
+            detached: false,
+        };
+        assert_eq!(store.worktree_memory("", "wt"), None);
+        // Forgetting what is not there changes nothing and makes no entry.
+        assert!(!store.set_worktree_memory("", "wt", None, 1000));
+        assert!(!store.is_dirty());
+        assert!(store.set_worktree_memory("", "wt", Some(memory()), 1000));
+        store.flush().unwrap();
+        // The same answer again changes nothing, so a ten-second refresh does not write the file.
+        assert!(!store.set_worktree_memory("", "wt", Some(memory()), 1000));
+        assert!(!store.is_dirty());
+        // It comes back from the file; another machine has none.
+        let mut loaded = Store::load(Some(&dir.0), 1000).store;
+        assert_eq!(loaded.worktree_memory("", "wt"), Some(&memory()));
+        assert_eq!(loaded.worktree_memory("box", "wt"), None);
+        // A new branch replaces it, and a folder that is no worktree any more forgets it.
+        let mut moved = memory();
+        moved.branch = "other".into();
+        assert!(loaded.set_worktree_memory("", "wt", Some(moved.clone()), 1000));
+        assert_eq!(loaded.worktree_memory("", "wt"), Some(&moved));
+        assert!(loaded.set_worktree_memory("", "wt", None, 1000));
+        assert_eq!(loaded.worktree_memory("", "wt"), None);
     }
 
     #[test]

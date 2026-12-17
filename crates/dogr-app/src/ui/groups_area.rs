@@ -210,11 +210,14 @@ impl DogrApp {
     pub(super) fn machine_cards(&self, machine: &Machine, only_needs: bool) -> Vec<Card> {
         let key = machine_key(machine);
         let facts = |folder: &str| self.git.get(&key, folder).cloned();
+        // A space whose worktree folder was deleted outside Dogr stays a worktree card (grey), see `missing`.
+        let gone = |space: &str| self.gone.is_gone(&key, space);
         workspaces::build(&workspaces::Inputs {
             machine,
             store: &self.store,
             unseen: &self.unseen,
             git: &facts,
+            gone: &gone,
             now_ms: super::spaces_area::now_ms(),
             only_needs,
         })

@@ -455,6 +455,7 @@ impl DogrApp {
         let key = identity::machine_key(machine);
         self.store.forget_machine(&key);
         self.git.forget_machine(&key);
+        self.gone.forget_machine(&key);
         self.flush_store();
         self.dgrn_changed(cx);
         true

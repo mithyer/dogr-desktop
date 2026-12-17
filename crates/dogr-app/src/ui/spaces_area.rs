@@ -49,6 +49,9 @@ const ROW_MARKS: f32 = 16.0;
 /// How strong the card or row of a machine that cannot be reached is drawn (its last facts, faded).
 const AWAY_OPACITY: f32 = 0.5;
 
+/// How faded the card of a worktree whose folder was deleted outside Dogr is drawn (grey, but still readable).
+const MISSING_OPACITY: f32 = 0.55;
+
 /// The start of the anchor key of the plus on a workspace card (`card-plus:<machine>:<space>`).
 const CARD_PLUS_KEY: &str = "card-plus";
 
@@ -63,6 +66,9 @@ pub(super) enum Page {
     Remove,
     /// The page that changes a workspace's folder (a form; see `ui/folder_area.rs`; only workspaces have it).
     Folder,
+    /// The question of a worktree card whose folder was deleted outside Dogr: restore it from its branch, remove the
+    /// card, or leave it (see `ui/missing_area.rs`).
+    Missing,
 }
 
 impl InfoPop {
@@ -199,7 +205,13 @@ impl DogrApp {
         self._git_timer = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(GIT_TICK).await;
-                if this.update(cx, |app, cx| app.refresh_git(cx)).is_err() {
+                if this
+                    .update(cx, |app, cx| {
+                        app.refresh_git(cx);
+                        app.refresh_gone(cx);
+                    })
+                    .is_err()
+                {
                     return;
                 }
             }
@@ -276,6 +288,8 @@ impl DogrApp {
                     .await;
                 let _ = this.update(cx, |app, cx| {
                     app.git.finish(&key, &asked, found, Instant::now());
+                    // A linked worktree seen now is remembered, so that its card survives the folder being deleted.
+                    app.remember_worktrees(&key);
                     cx.notify();
                 });
             })
@@ -562,11 +576,14 @@ impl DogrApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let facts = |folder: &str| self.git.get(key, folder).cloned();
+        // A space whose worktree folder was deleted outside Dogr stays a worktree card (grey), see `missing`.
+        let gone = |space: &str| self.gone.is_gone(key, space);
         let cards = workspaces::build(&Inputs {
             machine,
             store: &self.store,
             unseen: &self.unseen,
             git: &facts,
+            gone: &gone,
             now_ms: now_ms(),
             only_needs: self.only_needs,
         });
@@ -925,6 +942,8 @@ impl DogrApp {
         let hover_state = context.fold;
         let space = card.id.clone();
         let machine = context.machine.clone();
+        // A worktree whose folder was deleted outside Dogr: its click asks what to do instead of opening the card.
+        let missing = card.missing;
         // The pane that was chosen last in this card; the most urgent one when none was (or it is gone).
         let target = card.target().map(|r| r.key.clone());
         let menu = (machine.clone(), space.clone());
@@ -939,6 +958,7 @@ impl DogrApp {
         let title_key = format!("card-title:{machine}:{space}");
         let menu_title_key = title_key.clone();
         let menu_anchor = title_key.clone();
+        let fold_anchor = title_key.clone();
         // The card is a hover group: the plus in its header shows while the pointer is anywhere on the card, except on a
         // worktree box inside it (that box blocks the pointer, see the end of this function). Ids repeat between
         // machines, so the machine is part of the name.
@@ -949,7 +969,12 @@ impl DogrApp {
             .items_start()
             .cursor_pointer()
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                if chosen {
+                if missing {
+                    // The folded card around the header must not take the click again.
+                    cx.stop_propagation();
+                    let anchor = this.trigger(&title_key, window);
+                    this.open_missing_page(&pick_machine, &space, anchor, window, cx);
+                } else if chosen {
                     let pop = InfoPop::Space {
                         machine: machine.clone(),
                         space: space.clone(),
@@ -1034,10 +1059,11 @@ impl DogrApp {
         // A backend that arranges its own windows (a Rex session) has no menu to open: its plus opens a new window in the
         // session with one terminal (the header plus of the machine starts a session of its own).
         let new_window_card = self.backend_arranges(&context.machine);
-        if self
-            .model
-            .machine(&context.machine)
-            .is_some_and(MachineView::connected)
+        if !card.missing
+            && self
+                .model
+                .machine(&context.machine)
+                .is_some_and(MachineView::connected)
         {
             let plus_key = format!("{CARD_PLUS_KEY}:{}:{}", context.machine, card.id);
             let (plus_machine, plus_space, key) =
@@ -1316,8 +1342,13 @@ impl DogrApp {
             outer
                 .cursor_pointer()
                 .hover(|s| s.bg(p.hover))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.choose_card(&fold_machine, &fold_space, fold_target.as_deref(), cx);
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    if missing {
+                        let anchor = this.trigger(&fold_anchor, window);
+                        this.open_missing_page(&fold_machine, &fold_space, anchor, window, cx);
+                    } else {
+                        this.choose_card(&fold_machine, &fold_space, fold_target.as_deref(), cx);
+                    }
                 }))
                 .on_mouse_down(
                     MouseButton::Right,
@@ -1335,6 +1366,12 @@ impl DogrApp {
         // A machine that cannot be reached shows its last facts faded (it can still be chosen).
         let outer = if context.away {
             outer.opacity(AWAY_OPACITY)
+        } else {
+            outer
+        };
+        // A worktree whose folder was deleted outside Dogr is grey: nothing can be added to it, its click asks what to do.
+        let outer = if card.missing {
+            outer.opacity(MISSING_OPACITY)
         } else {
             outer
         };
@@ -1811,6 +1848,7 @@ impl DogrApp {
         self.rename_input = None;
         self.folder_form = None;
         self.removal = super::remove_area::RemovalForm::default();
+        self.restoring = super::missing_area::RestoreForm::default();
         window.focus(&self.pop_focus, cx);
         self.info_pop = Some(pop.with_page(Page::Details));
         self.focus_pending = true;
@@ -1964,12 +2002,21 @@ impl DogrApp {
             Page::Folder => self.folder_page(pop, machine, found, cx),
             // The question, with the box that also deletes the git worktree (see `ui/remove_area.rs`).
             Page::Remove => self.remove_page(pop, machine, found, cx),
+            Page::Missing => self.missing_page(pop, machine, found, cx),
             Page::Details => {
                 let folder = workspaces::space_folder(found);
-                let facts = self.git.get(machine, &folder);
+                // A worktree whose folder was deleted outside Dogr has no git facts any more: its details show what was
+                // remembered of it (see `missing`).
+                let facts = self.git.get(machine, &folder).cloned().or_else(|| {
+                    self.gone
+                        .is_gone(machine, space)
+                        .then(|| self.store.worktree_memory(machine, space))
+                        .flatten()
+                        .map(workspaces::remembered_facts)
+                });
                 // A linked worktree (made by `git worktree add`) says so in its details even when its main checkout is
                 // not a space of this machine and it therefore stands as a card of its own.
-                let is_worktree = facts.is_some_and(|f| f.is_worktree());
+                let is_worktree = facts.as_ref().is_some_and(|f| f.is_worktree());
                 let mut rows = Vec::new();
                 if !folder.is_empty() {
                     let change = pop.with_page(Page::Folder);
@@ -2105,7 +2152,7 @@ impl DogrApp {
             Page::Rename => self.name_page(pop, "names.rename.pane.title", original, cx),
             // A pane has no "remove" question any more: the button of its details window closes it at once (below), so
             // that page is never asked for; it falls back to the details if it ever is.
-            Page::Details | Page::Remove | Page::Folder => {
+            Page::Details | Page::Remove | Page::Folder | Page::Missing => {
                 let git_facts = askable_facts(self, &key, facts.cwd);
                 let status = match self.unseen.level(pane) {
                     Some(level) => t(level_text(level)),

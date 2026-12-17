@@ -30,6 +30,7 @@ pub mod identity;
 pub mod layout;
 pub mod layout_io;
 pub mod menu;
+pub mod missing;
 pub mod model;
 pub mod notify;
 pub mod palette;

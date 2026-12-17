@@ -24,6 +24,7 @@ use crate::i18n::{t, tf};
 use crate::icons::{ROW_SIDE, branch_icon, fork_icon, pencil_icon, program_icon, swap_icon};
 use crate::identity;
 use crate::layout;
+use crate::missing::GoneBook;
 use crate::model::{Model, machine_key};
 use crate::palette::{self, Palette};
 use crate::pop_window::{self, ArrowDir, Hint, PopWindow};
@@ -84,6 +85,7 @@ mod groups_area;
 mod hollow_area;
 mod hover_area;
 mod layout_sync_area;
+mod missing_area;
 mod new_area;
 mod notify_area;
 mod preview_area;
@@ -376,6 +378,8 @@ pub struct DogrApp {
     /// The remove page of a workspace while it is open: the box "Also delete the git worktree" and the run of git (see
     /// `ui/remove_area.rs`).
     removal: remove_area::RemovalForm,
+    /// The page of a worktree card whose folder was deleted outside Dogr (what the restore is doing).
+    restoring: missing_area::RestoreForm,
     /// The page that stands where the terminal would be while there is no usable herdr-core (see `ui/setup_area.rs`).
     setup: Option<setup_area::SetupPage>,
     /// The folders the core gave to the workspaces that have a folder of the person's own (key: machine key and space id),
@@ -402,6 +406,8 @@ pub struct DogrApp {
     unseen: Unseen,
     /// The git facts of the folders on screen, by machine (refreshed by `_git_timer`).
     git: GitBook,
+    /// Which worktree folders were found deleted (asked of the machine, see `missing`).
+    gone: GoneBook,
     /// Which coding agents each machine has (asked when a workspace's "add" menu opens, kept for a minute).
     agents: AgentBook,
     /// The inputs and the state of the "new workspace" page and the "add to workspace" menu while one is open.
@@ -647,7 +653,9 @@ fn info_pop_is_centered(pop: Option<&InfoPop>) -> bool {
         Some(InfoPop::Details { removing, .. }) => *removing,
         // Only a space still asks before it is removed; a pane is closed at once.
         // The folder page is a form like the "new workspace" page.
-        Some(InfoPop::Space { page, .. }) => matches!(page, Page::Remove | Page::Folder),
+        Some(InfoPop::Space { page, .. }) => {
+            matches!(page, Page::Remove | Page::Folder | Page::Missing)
+        }
         Some(
             InfoPop::Why { .. }
             | InfoPop::Rename { .. }
@@ -727,6 +735,7 @@ impl DogrApp {
             rename_input: None,
             folder_form: None,
             removal: remove_area::RemovalForm::default(),
+            restoring: missing_area::RestoreForm::default(),
             setup: None,
             core_folders: HashMap::new(),
             leaving: HashSet::new(),
@@ -738,6 +747,7 @@ impl DogrApp {
             anchors: Rc::new(RefCell::new(HashMap::new())),
             unseen: Unseen::new(),
             git: GitBook::new(),
+            gone: GoneBook::new(),
             agents: AgentBook::new(),
             new_form: None,
             homes: HashMap::new(),
@@ -1570,6 +1580,7 @@ impl DogrApp {
                         // Its local names, order and splits go with it.
                         app.store.forget_machine(&forgotten);
                         app.git.forget_machine(&forgotten);
+                        app.gone.forget_machine(&forgotten);
                         app.flush_store();
                         app.refresh_feed_of(&owner);
                     }
@@ -1970,6 +1981,7 @@ impl DogrApp {
         self.rename_input = None;
         self.folder_form = None;
         self.removal = remove_area::RemovalForm::default();
+        self.restoring = missing_area::RestoreForm::default();
         self.new_form = None;
         self.group_form = None;
         self.focus_pending = true;
@@ -3263,6 +3275,7 @@ mod tests {
             removing: true,
         })));
         assert!(info_pop_is_centered(Some(&space_page(Page::Remove))));
+        assert!(info_pop_is_centered(Some(&space_page(Page::Missing))));
         // The page that changes a workspace's folder is a form.
         assert!(info_pop_is_centered(Some(&space_page(Page::Folder))));
         // A pane is closed at once, so its windows keep the arrow.

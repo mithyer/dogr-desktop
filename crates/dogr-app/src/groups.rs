@@ -439,6 +439,7 @@ mod tests {
             folder: String::new(),
             nested: false,
             is_worktree: false,
+            missing: false,
             last_pane: None,
             children: vec![Child::Tab(TabGroup {
                 id: format!("{id}-t"),
