@@ -152,7 +152,7 @@ impl DogrApp {
             .gap_0p5()
             .text_xs()
             .text_color(self.palette.blocked)
-            .child(t(failure.key))
+            .child(failure.text())
             // A program name, a path, curl's or the script's own lines: data, shown as it is.
             .children(
                 failure

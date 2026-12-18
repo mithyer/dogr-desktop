@@ -1481,7 +1481,7 @@ impl Render for SettingsPanel {
                             },
                             &[&version_note::program_name(*kind)],
                         )))
-                        .child(self.hint(t(failure.key)))
+                        .child(self.hint(failure.text()))
                         .children(
                             failure
                                 .detail

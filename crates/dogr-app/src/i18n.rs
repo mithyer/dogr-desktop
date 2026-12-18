@@ -274,6 +274,38 @@ pub(crate) fn twelve_texts(key: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Checks that a parameterized key has a text in all twelve languages and that filling `args` leaves no `%@` or `%lld`
+/// place behind.
+///
+/// # Parameters
+/// - `key`: the key.
+/// - `args`: the placeholder values to format with.
+///
+/// # Returns
+/// Each language tag with its formatted text, or why a language failed.
+#[cfg(test)]
+pub(crate) fn twelve_texts_with(
+    key: &str,
+    args: &[&dyn Display],
+) -> Result<Vec<(&'static str, String)>, String> {
+    twelve_texts(key)?;
+    if EMBEDDED.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::with_capacity(LANGUAGES.len());
+    for language in LANGUAGES {
+        let strings = Strings::parse(EMBEDDED, language);
+        let formatted = strings.text_with(key, args);
+        if formatted.contains("%@") || formatted.contains("%lld") {
+            return Err(format!(
+                "key {key:?} in {language} left an unfilled place: {formatted:?}"
+            ));
+        }
+        out.push((language, formatted));
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

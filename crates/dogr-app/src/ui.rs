@@ -20,7 +20,7 @@ use crate::agent_dots::{self, DotPlan, Level, MAX_ROWS};
 use crate::attached_io::{self, AttachedIo, Opened};
 use crate::backend;
 use crate::choice::ChoiceMemory;
-use crate::dgrn_hosts::{self, CoreKind, FixedCore};
+use crate::dgrn_hosts::{self, FixedCore};
 use crate::dgrs_tool;
 use crate::i18n::{t, tf};
 use crate::icons::{ROW_SIDE, branch_icon, fork_icon, pencil_icon, program_icon, swap_icon};
@@ -39,6 +39,7 @@ use crate::settings_panel::{PanelState, SettingsEvent, SettingsPanel, ThemeRow};
 use crate::size_note::SizeNotes;
 use crate::store::{self, Store};
 use crate::unseen::Unseen;
+use crate::version_note;
 use crate::workspaces::{self, Card, Child, Inputs, PaneRow, UrgentRow};
 use crate::world_view::{
     MachineView, PaneView, TabView, WorkspaceView, WorldView, empty_world, no_documents,
@@ -560,6 +561,40 @@ fn launch_target(world: &World, key: &str) -> Option<ScopedMachineId> {
 // TEST:ui::tests[a_launch_is_remote_unless_it_is_for_this_computer]
 fn launch_is_remote(world: &World, key: &str) -> bool {
     !(key.is_empty() || world.machine(key).is_some_and(|m| m.is_this_computer()))
+}
+
+/// Whether a launch targets this computer itself (an empty key, a herdr-core host, or a dogr-backend host), so local
+/// tools like `dgrs` belong on its `PATH`.
+///
+/// # Parameters
+/// - `world`: the machines the window knows.
+/// - `key`: the machine's key, or empty for this computer.
+// TEST:ui::tests[a_core_terminal_launches_on_its_own_host_machine]
+fn launch_is_on_this_computer(world: &World, key: &str) -> bool {
+    key.is_empty()
+        || world
+            .machine(key)
+            .is_some_and(MachineView::is_on_this_computer)
+}
+
+/// Finds the machine key of a local core's own host machine, so a terminal launched for that core opens on its own
+/// card instead of jumping to another core on this computer.
+///
+/// # Parameters
+/// - `world`: the machines the window knows.
+/// - `through`: the core record's id (`DgrnHost::id`).
+///
+/// # Returns
+/// The host machine's key when present and connected, else empty (so [`launch_target`] falls back to any local core).
+// TEST:ui::tests[a_core_terminal_launches_on_its_own_host_machine]
+fn core_host_key(world: &World, through: &str) -> String {
+    let connection = dgrn_hosts::connection_of(through);
+    world
+        .machines
+        .iter()
+        .find(|m| m.id.connection == connection && m.is_on_this_computer() && m.connected())
+        .map(MachineView::key)
+        .unwrap_or_default()
 }
 
 /// What to start in a new terminal ([`DogrApp::launch_terminal`]).
@@ -1332,7 +1367,7 @@ impl DogrApp {
             return;
         };
         // `dgrs` is found in terminals of this computer only: another machine has no such folder.
-        let path = (!launch_is_remote(&self.model.world, &launch.machine))
+        let path = launch_is_on_this_computer(&self.model.world, &launch.machine)
             .then(dgrs_tool::path_for_local_terminals)
             .flatten();
         // What the backend applies is asked of the handle, never read from the backend's name.
@@ -1943,10 +1978,11 @@ impl DogrApp {
                 this.add_dgrn_host(host.clone(), cx);
             }
             AddEvent::Cancelled => this.close_add(cx),
-            AddEvent::RunInTerminal { argv } => {
+            AddEvent::RunInTerminal { through, argv } => {
                 this.close_add(cx);
-                // Runs on the machine the core runs on, where `hc` is.
-                this.start_terminal(String::new(), argv.clone(), cx);
+                // Prefer opening the terminal on the core that asked for it, falling back to any local core.
+                let machine = core_host_key(&this.model.world, through);
+                this.start_terminal(machine, argv.clone(), cx);
             }
         })
         .detach();
@@ -2905,15 +2941,13 @@ impl DogrApp {
                         if backend::kind_of(&machine.id) == BackendKind::Rex {
                             t("desktop.rex.forget.message")
                         } else if let Some(host) = self.dgrn_core_card(&machine.id) {
-                            if dgrn_hosts::kind_of_id(&host) == CoreKind::HerdrCore {
-                                t("desktop.herdr.forget.message")
-                            } else {
-                                t("desktop.dgrn.forget.message")
-                            }
-                        } else if backend::kind_of(&machine.id) == BackendKind::DogrBackend {
-                            t("desktop.machines.forget.message.dgrn")
+                            let name = version_note::program_name(
+                                dgrn_hosts::kind_of_id(&host).backend_kind(),
+                            );
+                            tf("desktop.core.forget.message", &[&name])
                         } else {
-                            t("desktop.machines.forget.message")
+                            let name = version_note::program_name(backend::kind_of(&machine.id));
+                            tf("desktop.machines.forget.message", &[&name])
                         },
                     ))
                     .child(
@@ -3276,10 +3310,12 @@ impl Render for DogrApp {
 mod tests {
     // Named imports, not `super::*`: the glob would bring in gpui's own `test` macro and shadow `#[test]`.
     use super::{
-        InfoPop, MenuPage, Page, add_opens_by_itself, info_pop_is_centered, launch_is_remote,
-        launch_target,
+        InfoPop, MenuPage, Page, add_opens_by_itself, core_host_key, info_pop_is_centered,
+        launch_is_on_this_computer, launch_is_remote, launch_target,
     };
     use crate::testing as t;
+    use crate::world_view::MachineView as _;
+    use dogr_shell::{ConnectionId, LinkState};
 
     /// The add panel opens by itself on a first start only: any core or any Rex server on the list means there is
     /// something to show.
@@ -3395,5 +3431,52 @@ mod tests {
         assert_eq!(launch_target(&world, &t::machine_key("box")), None);
         // A world with no machine at all has no "this computer" either.
         assert_eq!(launch_target(&t::world(vec![]), ""), None);
+    }
+
+    /// A terminal opened for a core runs on that core's own host machine (and still counts as local for `PATH`),
+    /// instead of jumping to herdr-core when both are connected.
+    // TEST:ui[core_host_key, launch_is_on_this_computer]
+    #[test]
+    fn a_core_terminal_launches_on_its_own_host_machine() {
+        let herdr = t::machine("this", vec![]);
+        let mut dgrn = t::machine("here", vec![]);
+        dgrn.id.connection = ConnectionId::new("dgrn-abc");
+        let mut remote_on_dgrn = t::machine_on("vps", vec![]);
+        remote_on_dgrn.id.connection = ConnectionId::new("dgrn-abc");
+        let dgrn_key = dgrn.key();
+        let herdr_key = herdr.key();
+        let remote_key = remote_on_dgrn.key();
+
+        let world = t::world(vec![herdr, dgrn, remote_on_dgrn]);
+        assert_eq!(core_host_key(&world, "abc"), dgrn_key);
+        assert_eq!(core_host_key(&world, "local-core"), herdr_key);
+        // Only the core's host machine is treated as local; a remote machine on the same core stays remote.
+        assert!(launch_is_on_this_computer(&world, &dgrn_key));
+        assert!(launch_is_on_this_computer(&world, &herdr_key));
+        assert!(!launch_is_on_this_computer(&world, &remote_key));
+
+        // If that core is disconnected, `core_host_key` returns empty so `launch_target` can fall back.
+        let mut offline_dgrn = t::machine("here", vec![]);
+        offline_dgrn.id.connection = ConnectionId::new("dgrn-abc");
+        offline_dgrn.link = LinkState::Unreachable;
+        let fallback_world = t::world(vec![t::machine("this", vec![]), offline_dgrn]);
+        assert_eq!(core_host_key(&fallback_world, "abc"), "");
+    }
+
+    /// Both forget-message keys substitute the backend name cleanly in all twelve languages.
+    #[test]
+    fn forget_messages_name_each_core_in_twelve_languages() {
+        for key in [
+            "desktop.core.forget.message",
+            "desktop.machines.forget.message",
+        ] {
+            for name in ["herdr-core", "dogr-backend"] {
+                let rows = crate::i18n::twelve_texts_with(key, &[&name])
+                    .unwrap_or_else(|why| panic!("{key}: {why}"));
+                for (lang, text) in rows {
+                    assert!(text.contains(name), "{lang} ({key}): {text:?}");
+                }
+            }
+        }
     }
 }

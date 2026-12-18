@@ -600,10 +600,7 @@ mod tests {
     fn a_failed_install_is_told_with_its_backend() {
         let mut state = looked(Presence::Missing, Presence::Missing, Presence::Missing);
         assert_eq!(failure(&state), None);
-        let why = Failure {
-            key: "desktop.setup.error.download",
-            detail: None,
-        };
+        let why = Failure::plain("desktop.setup.error.download", None);
         state.work = Work::Failed(BackendKind::Rex, Step::Install, why.clone());
         assert_eq!(
             failure(&state),
@@ -747,10 +744,7 @@ mod tests {
             Presence::Missing,
             Presence::Found("0.9.0".into()),
         );
-        let why = Failure {
-            key: "desktop.add.rex.install.error.damaged",
-            detail: None,
-        };
+        let why = Failure::plain("desktop.add.rex.install.error.damaged", None);
         state.work = Work::Failed(BackendKind::Rex, Step::Update, why.clone());
         assert_eq!(
             failure(&state),

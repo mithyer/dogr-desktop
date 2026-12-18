@@ -8,6 +8,8 @@
 //! This file is the plain data: which page, what stage it is in, and which text a failure gets. The drawing and the
 //! actions are in `ui/setup_area.rs`.
 use dogr_hc::install::InstallError;
+use dogr_shell::BackendKind;
+use gpui_kit::SharedString;
 
 /// Why the page is shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,9 +55,34 @@ pub enum Stage {
 pub struct Failure {
     /// The key of the sentence that says what happened.
     pub key: &'static str,
+    /// Optional program name filled into the sentence's `%@` place (for example `herdr-core` or `dogr-backend`).
+    pub arg: Option<&'static str>,
     /// What the computer said (a program name, curl's or the script's last lines, a path): shown as it is, under the
     /// sentence.
     pub detail: Option<String>,
+}
+
+impl Failure {
+    /// A failure whose sentence takes no placeholder argument.
+    ///
+    /// # Parameters
+    /// - `key`: the key of the sentence that says what happened.
+    /// - `detail`: optional raw detail shown under the sentence.
+    pub fn plain(key: &'static str, detail: Option<String>) -> Self {
+        Failure {
+            key,
+            arg: None,
+            detail,
+        }
+    }
+
+    /// The failure sentence in the active language, filling [`Failure::arg`] when present.
+    pub fn text(&self) -> SharedString {
+        match self.arg {
+            Some(arg) => crate::i18n::tf(self.key, &[&arg]),
+            None => crate::i18n::t(self.key),
+        }
+    }
 }
 
 /// The words for a failed installation.
@@ -64,34 +91,45 @@ pub struct Failure {
 /// - `error`: why the installation did not finish.
 // TEST:setup::tests[every_install_failure_has_words]
 pub fn failure_of(error: &InstallError) -> Failure {
-    let (key, detail) = match error {
-        InstallError::Unsupported => ("desktop.setup.error.unsupported", None),
-        InstallError::MissingTool(name) => ("desktop.setup.error.tool", Some((*name).to_owned())),
-        InstallError::Download(said) => ("desktop.setup.error.download", Some(said.clone())),
-        InstallError::Script(said) => ("desktop.setup.error.script", Some(said.clone())),
-        InstallError::NotFound => ("desktop.setup.error.notFound", None),
+    let (key, arg, detail) = match error {
+        InstallError::Unsupported => ("desktop.setup.error.unsupported", None, None),
+        InstallError::MissingTool(name) => {
+            ("desktop.setup.error.tool", None, Some((*name).to_owned()))
+        }
+        InstallError::Download(said) => ("desktop.setup.error.download", None, Some(said.clone())),
+        InstallError::Script(said) => ("desktop.setup.error.script", None, Some(said.clone())),
+        InstallError::NotFound => (
+            "desktop.setup.error.notFound",
+            Some(crate::version_note::program_name(BackendKind::Herdr)),
+            None,
+        ),
     };
     Failure {
         key,
+        arg,
         // An empty detail is nothing to show.
         detail: detail.filter(|d| !d.trim().is_empty()),
     }
 }
 
 /// The words for a failed installation of dogr-backend (the add panel's button). The sentences about the installer
-/// itself (a missing program, a download, a script) are the same as for herdr-core's; the two that name the program
-/// have their own.
+/// itself (a missing program, a download, a script) are the same as for herdr-core's; an unsupported OS keeps its own
+/// sentence and a missing binary fills `dogr-backend` into the shared not-found sentence.
 ///
 /// # Parameters
 /// - `error`: why the installation did not finish.
 // TEST:setup::tests[the_dogr_backend_install_names_its_own_program]
 pub fn dgrn_failure_of(error: &InstallError) -> Failure {
     let mut failure = failure_of(error);
-    failure.key = match error {
-        InstallError::Unsupported => "desktop.add.dgrn.install.error.unsupported",
-        InstallError::NotFound => "desktop.add.dgrn.install.error.notFound",
-        _ => failure.key,
-    };
+    match error {
+        InstallError::Unsupported => {
+            failure.key = "desktop.add.dgrn.install.error.unsupported";
+        }
+        InstallError::NotFound => {
+            failure.arg = Some(crate::version_note::program_name(BackendKind::DogrBackend));
+        }
+        _ => {}
+    }
     failure
 }
 
@@ -101,10 +139,7 @@ pub fn dgrn_failure_of(error: &InstallError) -> Failure {
 /// - `path`: what they chose.
 // TEST:setup::tests[a_file_that_is_not_the_core_names_the_file]
 pub fn not_a_core(path: &str) -> Failure {
-    Failure {
-        key: "desktop.setup.error.notCore",
-        detail: Some(path.to_owned()),
-    }
+    Failure::plain("desktop.setup.error.notCore", Some(path.to_owned()))
 }
 
 /// Where the installer puts herdr-core, as the page says it (a short form with the home folder written as `~`).
@@ -164,7 +199,7 @@ mod tests {
         );
     }
 
-    /// The two sentences that name the program say dogr-backend; the others are shared with herdr-core's installer, and
+    /// The sentence that names the program says dogr-backend; the others are shared with herdr-core's installer, and
     /// the detail is kept as it is.
     // TEST:setup[dgrn_failure_of]
     #[test]
@@ -173,10 +208,10 @@ mod tests {
             dgrn_failure_of(&InstallError::Unsupported).key,
             "desktop.add.dgrn.install.error.unsupported"
         );
-        assert_eq!(
-            dgrn_failure_of(&InstallError::NotFound).key,
-            "desktop.add.dgrn.install.error.notFound"
-        );
+        let not_found = dgrn_failure_of(&InstallError::NotFound);
+        assert_eq!(not_found.key, "desktop.setup.error.notFound");
+        assert_eq!(not_found.arg, Some("dogr-backend"));
+        assert_eq!(failure_of(&InstallError::NotFound).arg, Some("herdr-core"));
         let download = dgrn_failure_of(&InstallError::Download("curl: (22) 404".to_owned()));
         assert_eq!(download.key, "desktop.setup.error.download");
         assert_eq!(download.detail.as_deref(), Some("curl: (22) 404"));
@@ -186,7 +221,8 @@ mod tests {
                 .as_deref(),
             Some("tar")
         );
-        // The keys are picked by a `match`, which the scan of literal calls does not see: each has twelve texts.
+        // The keys are picked by a `match`, which the scan of literal calls does not see: each has twelve texts, and
+        // parameterized ones substitute the backend name cleanly in every language.
         for error in [
             InstallError::Unsupported,
             InstallError::MissingTool("curl"),
@@ -194,8 +230,25 @@ mod tests {
             InstallError::Script(String::new()),
             InstallError::NotFound,
         ] {
-            let key = dgrn_failure_of(&error).key;
-            crate::i18n::twelve_texts(key).unwrap_or_else(|why| panic!("{error:?}: {why}"));
+            for failure in [failure_of(&error), dgrn_failure_of(&error)] {
+                match failure.arg {
+                    Some(arg) => {
+                        let rows = crate::i18n::twelve_texts_with(failure.key, &[&arg])
+                            .unwrap_or_else(|why| panic!("{error:?}: {why}"));
+                        for (lang, text) in rows {
+                            assert!(
+                                text.contains(arg),
+                                "{lang} ({}) missed {arg:?}: {text:?}",
+                                failure.key
+                            );
+                        }
+                    }
+                    None => {
+                        crate::i18n::twelve_texts(failure.key)
+                            .unwrap_or_else(|why| panic!("{error:?}: {why}"));
+                    }
+                }
+            }
         }
     }
 

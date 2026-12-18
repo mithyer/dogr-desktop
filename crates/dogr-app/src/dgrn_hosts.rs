@@ -53,6 +53,19 @@ pub enum CoreKind {
     DogrBackend,
 }
 
+impl CoreKind {
+    /// The library backend kind that matches this core kind.
+    ///
+    /// # Returns
+    /// [`dogr_shell::BackendKind::Herdr`] for herdr-core, [`dogr_shell::BackendKind::DogrBackend`] for dogr-backend.
+    pub fn backend_kind(self) -> dogr_shell::BackendKind {
+        match self {
+            CoreKind::HerdrCore => dogr_shell::BackendKind::Herdr,
+            CoreKind::DogrBackend => dogr_shell::BackendKind::DogrBackend,
+        }
+    }
+}
+
 /// A core the whole run is tied to (`DOGR_SESSION`, see `crate::settings::fixed_core`): it is not a saved record but is
 /// shown and connected like one, and the herdr-core sessions the person saved are left alone for the run.
 #[derive(Clone, Debug)]

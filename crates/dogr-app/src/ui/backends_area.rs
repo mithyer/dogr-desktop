@@ -97,10 +97,7 @@ fn install_here(kind: BackendKind, home: &Path) -> Result<Installed, Failure> {
             let source = rex_install::Source::official().ok_or(Problem::Download);
             let bin = source
                 .and_then(|source| rex_install::install(home, &source))
-                .map_err(|problem| Failure {
-                    key: problem.key(),
-                    detail: None,
-                })?;
+                .map_err(|problem| Failure::plain(problem.key(), None))?;
             Ok(Installed {
                 bin,
                 remember: false,
@@ -281,10 +278,7 @@ impl DogrApp {
                 self.backends.work = Work::Failed(
                     BackendKind::Rex,
                     Step::Update,
-                    Failure {
-                        key: problem.key(),
-                        detail: None,
-                    },
+                    Failure::plain(problem.key(), None),
                 );
             }
         }
