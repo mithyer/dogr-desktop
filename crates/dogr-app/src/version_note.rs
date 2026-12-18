@@ -29,6 +29,26 @@ pub fn program_name(kind: BackendKind) -> &'static str {
     }
 }
 
+/// The address of the project page of a backend, which its name in the settings table opens.
+///
+/// # Parameters
+/// - `kind`: the kind of backend.
+///
+/// # Returns
+/// The `https` address of herdr-core's, dogr-backend's or Rex's page (herdr-core is the answer for a kind the table does
+/// not list, as in [`program_name`]).
+// TEST:version_note::tests[a_program_name_opens_its_project_page]
+pub fn program_url(kind: BackendKind) -> &'static str {
+    match kind {
+        BackendKind::Rex => "https://www.superlogical.com/rex",
+        BackendKind::DogrBackend => "https://github.com/mithyer/dogr-backend",
+        _ => "https://github.com/herdrdev/herdr-core",
+    }
+}
+
+/// The address of the project page of the dogr-shell library, which its heading in the settings opens.
+pub const SHELL_URL: &str = "https://github.com/mithyer/dogr-shell";
+
 /// The short name of a kind of backend for the small tag on a machine's card (the full name shows in its hint and in its
 /// details). Like [`program_name`] it is a program's name, so it is not translated.
 ///
@@ -222,6 +242,23 @@ mod tests {
         assert_eq!(notes[0].running, "0.0.1");
         assert_eq!(notes[0].tested, tested(BackendKind::Rex));
         assert!(notes_for(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_program_name_opens_its_project_page() {
+        for kind in crate::backends::KINDS {
+            // Every table row has an https page of its own, and the three pages differ.
+            assert!(program_url(kind).starts_with("https://"));
+        }
+        assert_eq!(
+            program_url(BackendKind::DogrBackend),
+            "https://github.com/mithyer/dogr-backend"
+        );
+        assert_ne!(
+            program_url(BackendKind::Herdr),
+            program_url(BackendKind::Rex)
+        );
+        assert!(SHELL_URL.starts_with("https://github.com/mithyer/"));
     }
 
     #[test]

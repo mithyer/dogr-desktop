@@ -763,6 +763,28 @@ impl SettingsPanel {
             .child(text)
     }
 
+    /// The name of a program as a link: on hover it is underlined, and a click opens the program's project page in the
+    /// browser. The caller puts it in a row (`h_flex`) so that only the name, not the whole cell, answers the pointer.
+    ///
+    /// # Parameters
+    /// - `id`: the element id (unique among what the window draws).
+    /// - `name`: the text shown (a program's name).
+    /// - `url`: the page to open.
+    ///
+    /// # Returns
+    /// The link element, which the caller may style further (a heading adds its weight).
+    fn program_link(&self, id: String, name: SharedString, url: &'static str) -> Stateful<Div> {
+        div()
+            .id(SharedString::from(id))
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .hover(|style| style.underline())
+            .on_click(move |_, _, _| {
+                dogr_term::links::open(&dogr_term::links::Target::Url(url.to_owned()));
+            })
+            .child(name)
+    }
+
     /// The way to update a backend by hand: a sentence, the command as it is typed, and a copy button.
     ///
     /// # Parameters
@@ -1187,7 +1209,17 @@ impl Render for SettingsPanel {
         // beside the core's.
         let shell = v_flex()
             .gap_1()
-            .child(self.heading(t("desktop.settings.shell.title")))
+            // The library's name opens its page, like the names in the backends table.
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.foreground)
+                    .child(h_flex().child(self.program_link(
+                        "shell-link".to_owned(),
+                        t("desktop.settings.shell.title"),
+                        version_note::SHELL_URL,
+                    ))),
+            )
             .child(
                 h_flex()
                     .justify_between()
@@ -1299,8 +1331,12 @@ impl Render for SettingsPanel {
                         .gap_2()
                         .items_center()
                         .text_sm()
-                        // The name of a program is not translated.
-                        .child(div().w(px(112.0)).child(version_note::program_name(kind)))
+                        // The name of a program is not translated; it opens the program's page.
+                        .child(div().w(px(112.0)).child(h_flex().child(self.program_link(
+                            format!("backend-{}-link", version_note::program_name(kind)),
+                            SharedString::from(version_note::program_name(kind)),
+                            version_note::program_url(kind),
+                        ))))
                         .child(
                             div()
                                 .flex_1()
