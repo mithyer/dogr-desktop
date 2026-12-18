@@ -120,8 +120,9 @@ const DETAILS_MARK: f32 = 28.0;
 /// section, is about 770 high.
 const POP_MAX_HEIGHT: f32 = 800.0;
 
-/// The width of the settings dialog at a scale of 100 %, in logical pixels.
-const SETTINGS_WIDTH: f32 = 560.0;
+/// The width of the settings dialog at a scale of 100 %, in logical pixels (wider since 2026-12-18: the backends table and
+/// the machine rows need the room).
+const SETTINGS_WIDTH: f32 = 720.0;
 
 /// The width of a centred form (a new workspace, a new or an open worktree) at a scale of 100 %, in logical pixels.
 const FORM_WIDTH: f32 = 440.0;
@@ -2164,9 +2165,15 @@ impl DogrApp {
         } else {
             pop
         };
-        // Forms and questions open in the middle of the window, not next to the element that was pressed.
+        // Forms and questions open in the middle of the window, not next to the element that was pressed. The settings
+        // page hangs from the top centre instead, so that its top edge stays put while its tabs change in height.
+        let settings_shown = self.add.is_none() && self.settings_panel.is_some();
         Some(if self.pop_centered() {
-            pop.centered()
+            if settings_shown {
+                pop.centered().top()
+            } else {
+                pop.centered()
+            }
         } else {
             pop
         })

@@ -7,6 +7,7 @@
 //!
 //! One kind of panel has no trigger to point at: the settings page. [`PopWindow::centered`] makes it a dialog in the
 //! middle of the window, with no arrow, over a veil that fades the window behind it; the closing is the same.
+//! [`PopWindow::top`] hangs such a dialog from the top centre of the window instead (the settings page does).
 //!
 //! The side, the flip and the clamp into the window are done by `gpui_kit::base::Positioner`; this file adds the
 //! panel's chrome, the arrow and the closing. The arithmetic of the arrow is plain `f32` code at the top of the file so
@@ -51,6 +52,11 @@ pub const BORDER: f32 = 1.0;
 /// The space kept between a centred dialog and the edge of the window (more than [`WINDOW_MARGIN`]: a dialog in the
 /// middle must show that it floats).
 pub const DIALOG_MARGIN: f32 = 24.0;
+
+/// The space kept above a dialog that is anchored to the top of the window ([`PopWindow::top`]): more than
+/// [`DIALOG_MARGIN`], so the dialog sits a little below the window's top edge (the see-through title bar included)
+/// instead of touching it.
+pub const DIALOG_TOP_GAP: f32 = 48.0;
 
 /// How strongly the veil behind a centred dialog hides the window (the canvas colour at this opacity).
 pub const DIALOG_VEIL: f32 = 0.6;
@@ -105,6 +111,33 @@ pub fn dialog_size(
         max_height
             .min(viewport_height * DIALOG_HEIGHT_SHARE)
             .min(viewport_height - 2.0 * DIALOG_MARGIN)
+            .max(0.0),
+    )
+}
+
+/// The size of a dialog that hangs from the top of the window ([`DIALOG_TOP_GAP`] below its edge).
+///
+/// # Parameters
+/// - `width`: the wanted width.
+/// - `max_height`: the wanted height limit.
+/// - `viewport_width`: the window's width.
+/// - `viewport_height`: the window's height.
+///
+/// # Returns
+/// The same as [`dialog_size`], with the height limit lowered so that the gap above and [`DIALOG_MARGIN`] below both
+/// stay free (it matters only in a low window: otherwise the share of the height is the limit already).
+// TEST:pop_window[a_top_dialog_keeps_its_gap_to_the_top_and_the_margin_below]
+pub fn top_dialog_size(
+    width: f32,
+    max_height: f32,
+    viewport_width: f32,
+    viewport_height: f32,
+) -> (f32, f32) {
+    let (width, height) = dialog_size(width, max_height, viewport_width, viewport_height);
+    (
+        width,
+        height
+            .min(viewport_height - DIALOG_TOP_GAP - DIALOG_MARGIN)
             .max(0.0),
     )
 }
@@ -663,6 +696,9 @@ pub struct PopWindow {
     /// Whether the panel is a dialog in the middle of the window (no arrow, a veil behind it) instead of a window at
     /// its trigger.
     centered: bool,
+    /// Whether a dialog hangs from the top centre of the window ([`DIALOG_TOP_GAP`] below its edge) instead of sitting in
+    /// the middle. Only a dialog ([`PopWindow::centered`]) reads it.
+    top: bool,
     /// A part that stays under the scrolling page, always in sight (a dialog only), and its height in logical pixels.
     /// The height is fixed and given by the caller, because the page above it must be told how much room is left.
     footer: Option<(AnyElement, f32)>,
@@ -712,6 +748,7 @@ impl PopWindow {
             on_close: Rc::new(on_close),
             content: content.into_any_element(),
             centered: false,
+            top: false,
             footer: None,
         }
     }
@@ -735,6 +772,15 @@ impl PopWindow {
     // TEST:pop_window[a_dialog_keeps_its_margin_to_the_window]
     pub fn centered(mut self) -> Self {
         self.centered = true;
+        self
+    }
+
+    /// Hangs a dialog ([`PopWindow::centered`]) from the top centre of the window, [`DIALOG_TOP_GAP`] below its edge,
+    /// instead of putting it in the middle: a page whose height changes between its tabs then keeps its top edge in the
+    /// same place, and only its bottom edge moves. The veil and the closing are the same.
+    // TEST:pop_window[a_top_dialog_keeps_its_gap_to_the_top_and_the_margin_below]
+    pub fn top(mut self) -> Self {
+        self.top = true;
         self
     }
 
@@ -868,7 +914,12 @@ impl PopWindow {
     fn render_dialog(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = self.palette;
         let viewport = window.viewport_size();
-        let (width, max_height) = dialog_size(
+        let size_of = if self.top {
+            top_dialog_size
+        } else {
+            dialog_size
+        };
+        let (width, max_height) = size_of(
             self.width,
             self.max_height,
             f32::from(viewport.width),
@@ -960,13 +1011,14 @@ impl PopWindow {
             });
         // The dialog sits in a full-window box that centres it; that box has no hit area of its own, so a click beside
         // the dialog reaches the veil under it.
-        let centre = div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(shell);
+        // A top dialog is at the window's top centre: a gap above it, then it grows downwards.
+        let centre = div().absolute().inset_0().flex().justify_center();
+        let centre = if self.top {
+            centre.items_start().pt(px(DIALOG_TOP_GAP))
+        } else {
+            centre.items_center()
+        };
+        let centre = centre.child(shell);
         div()
             .absolute()
             .inset_0()
@@ -979,9 +1031,9 @@ impl PopWindow {
 mod tests {
     // Named imports, not `super::*`: the glob would bring in gpui's own `test` macro and shadow `#[test]`.
     use super::{
-        ARROW_BASE, ARROW_HEIGHT, ArrowDir, BORDER, CORNER_RADIUS, DIALOG_MARGIN, FOOTER_GAP, Hint,
-        Placement, Rect, arrow_offset, arrow_points_at_trigger, arrow_triangle, dialog_size,
-        scroll_limit, trigger_middle,
+        ARROW_BASE, ARROW_HEIGHT, ArrowDir, BORDER, CORNER_RADIUS, DIALOG_MARGIN, DIALOG_TOP_GAP,
+        FOOTER_GAP, Hint, Placement, Rect, arrow_offset, arrow_points_at_trigger, arrow_triangle,
+        dialog_size, scroll_limit, top_dialog_size, trigger_middle,
     };
     use crate::palette::Palette;
     use gpui_kit::{Bounds, SharedString};
@@ -993,6 +1045,20 @@ mod tests {
         w: 300.0,
         h: 200.0,
     };
+
+    #[test]
+    fn a_top_dialog_keeps_its_gap_to_the_top_and_the_margin_below() {
+        // Room enough: the same size as a centred dialog (the share of the height is the limit).
+        assert_eq!(
+            top_dialog_size(720.0, f32::MAX, 1400.0, 900.0),
+            dialog_size(720.0, f32::MAX, 1400.0, 900.0)
+        );
+        // A low window: the gap above and the margin below are both kept.
+        let (_, height) = top_dialog_size(720.0, f32::MAX, 1400.0, 120.0);
+        assert_eq!(height, 120.0 - DIALOG_TOP_GAP - DIALOG_MARGIN);
+        // A window lower than both leaves nothing, never a negative height.
+        assert_eq!(top_dialog_size(720.0, f32::MAX, 1400.0, 40.0).1, 0.0);
+    }
 
     #[test]
     fn a_dialog_keeps_its_margin_to_the_window() {

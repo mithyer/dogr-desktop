@@ -7,7 +7,7 @@
 //! gap between it and the settings panel; this file only fills the card. What goes in it (addresses, QR codes, sizes) is
 //! plain data in `crate::community`.
 //!
-//! Layout (at a scale of 100 %, 560 wide):
+//! Layout (at a scale of 100 %, 720 wide):
 //!
 //! ```text
 //! +----------------------------------------------------------+
