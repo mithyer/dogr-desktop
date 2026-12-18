@@ -20,7 +20,7 @@ use crate::cell_metrics::{
 use crate::fonts;
 use crate::history::{
     self, Cancel, Coverage, Cursor, Failure, Found, HistorySelection, HistorySource, Outcome,
-    SearchOutcome, Spot, State as HistoryState, Window as HistoryWindow, spot_at,
+    Query, SearchOutcome, Spot, State as HistoryState, Window as HistoryWindow, spot_at,
 };
 use crate::images::{DrawnImage, ImageCache, Whole, picture_at};
 use crate::input::{
@@ -33,6 +33,7 @@ use crate::paint::{
     GridFont, hsla_of, paint_frame, paint_link_underlines, paint_marked, paint_wait,
 };
 use crate::paste::{self, Clip, Refusal, Upload};
+use crate::pattern;
 use crate::pictures::Decoded;
 use crate::read_pictures::{self, PictureSource, ReadPictures};
 use crate::scrollbar;
@@ -180,6 +181,16 @@ impl EventEmitter<FindRequested> for TerminalView {}
 /// finished. The app draws the bar's count again.
 pub struct FindChanged;
 impl EventEmitter<FindChanged> for TerminalView {}
+
+/// Why a search shows nothing although words are typed, besides "no match": the app says it in its own words.
+// TEST: none; checked in a real window against a scratch dogr-backend
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FindProblem {
+    /// The typed text is not a regular expression (a syntax error, or a program over the size limit).
+    BadPattern,
+    /// The search of a regular expression could not be done: the backend refused the pattern or failed to read.
+    Failed,
+}
 
 /// The pause between two bounded search steps while the search has not finished (about two frames).
 const FIND_BUSY: Duration = Duration::from_millis(33);
@@ -525,6 +536,13 @@ pub struct TerminalView {
     find_dirty: bool,
     /// The text the search looks for (the reader of a window starts its own search with it).
     find_needle: String,
+    /// Whether the text is read as a regular expression. The matches are then found by the backend, and drawn here from
+    /// [`TerminalView::find_pattern`] (libghostty's own search only knows plain text, so it is not started).
+    find_regex: bool,
+    /// The compiled expression while the search reads one and the text is a valid one.
+    find_pattern: Option<regex::Regex>,
+    /// What went wrong with the search of an expression, if anything.
+    find_problem: Option<FindProblem>,
     /// The search of the whole history, when the terminal's backend can do it (`None`: the live screen's own search is
     /// the only one).
     find_remote: Option<RemoteFind>,
@@ -644,6 +662,9 @@ impl TerminalView {
             find_queued: None,
             find_dirty: false,
             find_needle: String::new(),
+            find_regex: false,
+            find_pattern: None,
+            find_problem: None,
             find_remote: None,
             find_generation: 0,
             parked: None,
@@ -947,7 +968,12 @@ impl TerminalView {
         self.apply_history_selection();
         // An open search of the whole history draws its matches on the reader as well (the reader is a new screen state
         // that knows nothing of the search), and the match the person went to is the selected one.
-        if self.find_open && self.find_remote.is_some() && !self.find_needle.is_empty() {
+        // (An expression is drawn from its own matches at paint time, not by libghostty's plain-text search.)
+        if self.find_open
+            && self.find_remote.is_some()
+            && !self.find_regex
+            && !self.find_needle.is_empty()
+        {
             let needle = self.find_needle.clone();
             self.vt.start_search(&needle);
         }
@@ -1806,9 +1832,13 @@ impl TerminalView {
     ///
     /// # Parameters
     /// - `needle`: the text to look for (case does not matter).
+    /// - `regex`: read the text as a regular expression. Only a terminal whose backend says it can
+    ///   ([`TerminalView::find_can_regex`]) searches one; the matches then come from the backend's whole history and are
+    ///   drawn on the screen from the compiled expression. A text that is not an expression finds nothing and sets
+    ///   [`TerminalView::find_problem`].
     /// - `cx`: the view context (starts the task, asks for a redraw).
-    // TEST:vt::tests[terminal_search_matches_case_insensitively_and_wraps_navigation, terminal_search_covers_scrollback_and_its_state_is_per_terminal]; the task and the app's bar are checked in a real window
-    pub fn find_set(&mut self, needle: &str, cx: &mut Context<Self>) {
+    // TEST:vt::tests[terminal_search_matches_case_insensitively_and_wraps_navigation, terminal_search_covers_scrollback_and_its_state_is_per_terminal]; pattern::tests; the task and the app's bar are checked in a real window
+    pub fn find_set(&mut self, needle: &str, regex: bool, cx: &mut Context<Self>) {
         // The live screen's own search looks into its text, so the reader makes way for it; a search of the whole history
         // (when the backend has one) is started beside it and brings the matches the screen does not hold.
         self.stop_remote_find();
@@ -1817,9 +1847,34 @@ impl TerminalView {
         self.find_queued = None;
         self.find_dirty = false;
         self.find_needle = needle.to_owned();
+        self.find_regex = regex;
+        self.find_pattern = None;
+        self.find_problem = None;
         self.vt.set_search_focus(None);
-        self.vt.start_search(needle);
-        self.start_remote_find(cx);
+        if regex {
+            // libghostty's search would look for the expression's own characters and draw those: it stays off, and the
+            // matches of the backend's search are drawn from the compiled expression (see `TerminalView::paint_frame`).
+            self.vt.clear_search();
+            if !needle.is_empty() {
+                match pattern::compile(needle) {
+                    Ok(compiled) => {
+                        self.find_pattern = Some(compiled);
+                        self.start_remote_find(cx);
+                        // No search of the history was possible (the backend cannot read an expression).
+                        if self.find_remote.is_none() {
+                            self.find_problem = Some(FindProblem::Failed);
+                        }
+                    }
+                    Err(why) => {
+                        tracing::debug!("the search text is not a regular expression: {why}");
+                        self.find_problem = Some(FindProblem::BadPattern);
+                    }
+                }
+            }
+        } else {
+            self.vt.start_search(needle);
+            self.start_remote_find(cx);
+        }
         self.ensure_find_task(cx);
         cx.emit(FindChanged);
         cx.notify();
@@ -1867,6 +1922,9 @@ impl TerminalView {
         self.find_dirty = false;
         self.find_task = None;
         self.find_needle.clear();
+        self.find_regex = false;
+        self.find_pattern = None;
+        self.find_problem = None;
         // The screen on show and the live screen parked behind a reader both draw matches until they are told not to.
         self.vt.set_search_focus(None);
         self.vt.clear_search();
@@ -1884,6 +1942,22 @@ impl TerminalView {
             Some(remote) => remote.found.progress(),
             None => self.vt.search_progress(),
         }
+    }
+
+    /// Whether this terminal's backend can search the whole history for a regular expression, so the find page may
+    /// offer the switch to one.
+    pub fn find_can_regex(&self) -> bool {
+        self.history.usable()
+            && self
+                .history
+                .source
+                .as_ref()
+                .is_some_and(|source| source.can_search() && source.can_regex_search())
+    }
+
+    /// What went wrong with the search of a regular expression, if anything (`None` for a search of plain text).
+    pub fn find_problem(&self) -> Option<FindProblem> {
+        self.find_problem
     }
 
     /// Tells the view how far down the window something covers the screen while the search is open, so that the
@@ -2036,12 +2110,13 @@ impl TerminalView {
     /// - `cx`: the view context.
     // TEST:history::tests[a_search_counts_the_rows_before_its_first_page, pages_make_one_list_newest_first]; checked in a real window against a scratch dogr-backend
     fn start_remote_find(&mut self, cx: &mut Context<Self>) {
-        let Some(source) = self
-            .history
-            .source
-            .clone()
-            .filter(|source| self.history.usable() && source.can_search())
-        else {
+        let Some(source) = self.history.source.clone().filter(|source| {
+            self.history.usable()
+                    && source.can_search()
+                    // An expression is only sent to a backend that reads it as one: any other would look for its
+                    // characters and answer with matches that are not matches.
+                    && (!self.find_regex || source.can_regex_search())
+        }) else {
             return;
         };
         if self.find_needle.is_empty() {
@@ -2051,7 +2126,7 @@ impl TerminalView {
         self.find_generation += 1;
         let generation = self.find_generation;
         let cancel = Cancel::new();
-        let (query, flag) = (self.find_needle.clone(), cancel.clone());
+        let (query, regex, flag) = (self.find_needle.clone(), self.find_regex, cancel.clone());
         let task = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(history::SEARCH_SETTLE).await;
             let mut before: Option<Cursor> = None;
@@ -2062,7 +2137,10 @@ impl TerminalView {
                     .spawn(async move {
                         history::search_step(
                             source.as_ref(),
-                            &query,
+                            Query {
+                                text: &query,
+                                regex,
+                            },
                             cols,
                             rows,
                             before,
@@ -2125,9 +2203,13 @@ impl TerminalView {
                 if let SearchOutcome::Failed(why) = &outcome {
                     tracing::warn!("the search of the far history failed: {why}");
                 }
-                // The live screen's own search is what is left; a reader on show makes way for it.
+                // The live screen's own search is what is left; a reader on show makes way for it. (An expression has
+                // no such search to fall back on: it says the search failed.)
                 self.stop_remote_find();
                 self.leave_history();
+                if self.find_regex {
+                    self.find_problem = Some(FindProblem::Failed);
+                }
                 cx.emit(FindChanged);
                 cx.notify();
                 return None;
@@ -2996,8 +3078,19 @@ impl TerminalView {
         let shown = match self.frozen.clone() {
             Some(old) => old,
             None => {
+                let mut frame = self.vt.frame();
+                // The matches of a regular expression are found in the cells that are on show (libghostty's search
+                // does not know expressions); the match of the chosen row is drawn as the selected one.
+                if let Some(compiled) = self.find_pattern.as_ref().filter(|_| self.find_open) {
+                    frame.search_spans = pattern::spans(
+                        &frame.rows,
+                        compiled,
+                        self.vt.scrollbar().offset,
+                        self.vt.search_focus(),
+                    );
+                }
                 let live = Painted {
-                    frame: Rc::new(self.vt.frame()),
+                    frame: Rc::new(frame),
                     pictures: live_pictures,
                 };
                 self.last_drawn = Some(live.clone());

@@ -38,6 +38,7 @@ pub mod images;
 pub mod input;
 pub mod paint;
 pub mod paste;
+pub mod pattern;
 pub mod pictures;
 pub mod read_pictures;
 pub mod restore;

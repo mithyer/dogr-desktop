@@ -2035,6 +2035,14 @@ impl Vt {
         self.search_progress
     }
 
+    /// The row chosen from outside as the selected match (see [`Vt::set_search_focus`]), if one is.
+    ///
+    /// DOGR: new, not from herdr-app.
+    // TEST:vt::tests[a_chosen_row_is_drawn_as_the_selected_match]
+    pub fn search_focus(&self) -> Option<u32> {
+        self.search_focus
+    }
+
     /// Make one bounded unit of progress. Interactive searches must not call
     /// Ghostty's blocking `run` on the UI thread.
     pub fn progress_search(&mut self) -> bool {

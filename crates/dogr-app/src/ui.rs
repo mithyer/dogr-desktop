@@ -494,6 +494,9 @@ pub struct DogrApp {
     size_notes: SizeNotes,
     /// The words typed on the find page for each pane, kept while the page is closed, by pane address.
     find_words: HashMap<String, String>,
+    /// The panes whose find words are searched as a regular expression (the switch of the find page), by pane address;
+    /// kept while the page is closed. A pane whose backend cannot search for a pattern ignores it.
+    find_regex: HashSet<String>,
     /// The commands used lately on the commands page of the search panel, newest first (kept until the app closes).
     recent_commands: Vec<crate::commands::Command>,
     /// The search panel while it is open (see `ui/search_area.rs`).
@@ -800,6 +803,7 @@ impl DogrApp {
             note_task: None,
             size_notes: SizeNotes::default(),
             find_words: HashMap::new(),
+            find_regex: HashSet::new(),
             recent_commands: Vec::new(),
             search: None,
             find_pending: None,

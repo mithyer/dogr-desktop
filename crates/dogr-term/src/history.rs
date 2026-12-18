@@ -278,10 +278,17 @@ pub trait HistorySource: Send + Sync {
         false
     }
 
+    /// Whether this source can read the text of a search as a regular expression ([`Query::regex`]). A source that
+    /// cannot would look for the pattern's own characters, so the caller must not ask it to.
+    // TEST:history_io::tests[a_search_reads_a_pattern_only_when_it_is_asked_to]
+    fn can_regex_search(&self) -> bool {
+        false
+    }
+
     /// One page of a search over the whole history, newest match first.
     ///
     /// # Parameters
-    /// - `query`: the text to find.
+    /// - `query`: what to find.
     /// - `cols`: the width the rows of the hits are counted at.
     /// - `before`: where to go on from; `None` starts at the newest line.
     /// - `limit`: how many matches at most.
@@ -291,7 +298,7 @@ pub trait HistorySource: Send + Sync {
     /// The page, or why it could not be read ([`Failure::Cancelled`] when `cancel` stopped it).
     fn search(
         &self,
-        query: &str,
+        query: Query<'_>,
         cols: u16,
         before: Option<Cursor>,
         limit: u32,
@@ -636,6 +643,34 @@ pub fn reload(
     }
 }
 
+/// What a search looks for: the typed text and how it is read.
+// TEST:history::tests[a_search_step_hands_the_way_of_reading_to_the_source]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Query<'a> {
+    /// The typed text.
+    pub text: &'a str,
+    /// Read the text as a regular expression instead of looking for the text itself.
+    pub regex: bool,
+}
+
+impl<'a> Query<'a> {
+    /// A search for the text itself.
+    ///
+    /// # Parameters
+    /// - `text`: the text to find.
+    pub fn literal(text: &'a str) -> Self {
+        Self { text, regex: false }
+    }
+
+    /// A search for a regular expression.
+    ///
+    /// # Parameters
+    /// - `text`: the expression.
+    pub fn pattern(text: &'a str) -> Self {
+        Self { text, regex: true }
+    }
+}
+
 /// How one call of a search ended, as the view takes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SearchOutcome {
@@ -654,7 +689,7 @@ pub enum SearchOutcome {
 ///
 /// # Parameters
 /// - `source`: where the matches come from.
-/// - `query`: the text to find.
+/// - `query`: what to find.
 /// - `cols`, `rows`: the screen's grid.
 /// - `before`: where to go on from; `None` for the first call.
 /// - `cancel`: set when the answer is no longer wanted.
@@ -665,7 +700,7 @@ pub enum SearchOutcome {
 // TEST:history::tests[a_search_counts_the_rows_before_its_first_page, a_search_that_was_cancelled_says_so, a_source_without_search_is_unavailable]
 pub fn search_step(
     source: &dyn HistorySource,
-    query: &str,
+    query: Query<'_>,
     cols: u16,
     rows: u16,
     before: Option<Cursor>,
@@ -1387,6 +1422,8 @@ mod tests {
         building: std::sync::atomic::AtomicU32,
         pages: std::sync::Mutex<Vec<SearchPage>>,
         asked: std::sync::Mutex<Vec<Option<Cursor>>>,
+        /// The text and the way of reading of every call.
+        queries: std::sync::Mutex<Vec<(String, bool)>>,
     }
 
     impl HistorySource for Finder {
@@ -1408,15 +1445,23 @@ mod tests {
             true
         }
 
+        fn can_regex_search(&self) -> bool {
+            true
+        }
+
         fn search(
             &self,
-            _: &str,
+            query: Query<'_>,
             _: u16,
             before: Option<Cursor>,
             limit: u32,
             _: &Cancel,
         ) -> Result<SearchPage, Failure> {
             assert_eq!(limit, SEARCH_PAGE);
+            self.queries
+                .lock()
+                .unwrap()
+                .push((query.text.to_owned(), query.regex));
             self.asked.lock().unwrap().push(before);
             let mut pages = self.pages.lock().unwrap();
             if pages.is_empty() {
@@ -1432,6 +1477,7 @@ mod tests {
             building: std::sync::atomic::AtomicU32::new(building),
             pages: std::sync::Mutex::new(pages),
             asked: std::sync::Mutex::new(Vec::new()),
+            queries: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -1441,7 +1487,7 @@ mod tests {
         let source = finder(2, vec![page(&[900, 500], Some(7)), page(&[100], None)]);
         let slept = std::cell::Cell::new(0);
         let cancel = Cancel::new();
-        let first = search_step(&source, "x", 80, 24, None, &cancel, &|_| {
+        let first = search_step(&source, Query::literal("x"), 80, 24, None, &cancel, &|_| {
             slept.set(slept.get() + 1)
         });
         // Two rounds of waiting for the count, then one count, then the page.
@@ -1452,7 +1498,15 @@ mod tests {
         };
         let cursor = first.next.expect("more to come");
         // The next page goes on from the cursor and does not count again.
-        let second = search_step(&source, "x", 80, 24, Some(cursor), &cancel, &|_| {});
+        let second = search_step(
+            &source,
+            Query::literal("x"),
+            80,
+            24,
+            Some(cursor),
+            &cancel,
+            &|_| {},
+        );
         assert_eq!(source.counted.load(Ordering::SeqCst), 1);
         assert!(matches!(second, SearchOutcome::Page(p) if p.done));
         assert_eq!(*source.asked.lock().unwrap(), vec![None, Some(cursor)]);
@@ -1465,7 +1519,7 @@ mod tests {
         let other = cancel.clone();
         other.cancel();
         assert!(cancel.is_cancelled());
-        let outcome = search_step(&source, "x", 80, 24, None, &cancel, &|_| {});
+        let outcome = search_step(&source, Query::literal("x"), 80, 24, None, &cancel, &|_| {});
         assert_eq!(outcome, SearchOutcome::Cancelled);
         assert!(source.asked.lock().unwrap().is_empty());
     }
@@ -1474,12 +1528,64 @@ mod tests {
     fn a_source_without_search_is_unavailable() {
         let source = fake(1000, 0);
         assert!(!source.can_search());
-        let outcome = search_step(&source, "x", 80, 24, None, &Cancel::new(), &|_| {});
+        let outcome = search_step(
+            &source,
+            Query::literal("x"),
+            80,
+            24,
+            None,
+            &Cancel::new(),
+            &|_| {},
+        );
         assert_eq!(outcome, SearchOutcome::Unavailable);
         // A source that fails says why.
         let broken = finder(0, Vec::new());
-        let outcome = search_step(&broken, "x", 80, 24, None, &Cancel::new(), &|_| {});
+        let outcome = search_step(
+            &broken,
+            Query::literal("x"),
+            80,
+            24,
+            None,
+            &Cancel::new(),
+            &|_| {},
+        );
         assert_eq!(outcome, SearchOutcome::Failed("no more pages".to_owned()));
+    }
+
+    /// The way the typed text is read goes through the step to the source unchanged, once for every page.
+    #[test]
+    fn a_search_step_hands_the_way_of_reading_to_the_source() {
+        let source = finder(0, vec![page(&[900], Some(7)), page(&[100], None)]);
+        let cancel = Cancel::new();
+        let first = search_step(
+            &source,
+            Query::pattern("a.c"),
+            80,
+            24,
+            None,
+            &cancel,
+            &|_| {},
+        );
+        let SearchOutcome::Page(first) = first else {
+            panic!("a page was expected");
+        };
+        let cursor = first.next;
+        let _ = search_step(
+            &source,
+            Query::literal("a.c"),
+            80,
+            24,
+            cursor,
+            &cancel,
+            &|_| {},
+        );
+        assert_eq!(
+            *source.queries.lock().unwrap(),
+            vec![("a.c".to_owned(), true), ("a.c".to_owned(), false)]
+        );
+        assert!(source.can_regex_search());
+        // A source that does not say it can read a pattern is not asked to by default.
+        assert!(!fake(1000, 0).can_regex_search());
     }
 
     #[test]

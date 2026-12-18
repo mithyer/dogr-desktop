@@ -10,12 +10,14 @@ use crate::backend::Handle;
 use dogr_shell::commands::{CommandName, Terminals};
 use dogr_shell::live::Terminal;
 use dogr_shell::{
-    ActionRequired, CallOptions, CancelToken, Error, ErrorKind, HistoryAnchor, HistoryAround,
-    HistoryColor, HistoryCursor, HistoryFetch, HistoryMetrics, HistoryPage, HistoryRange,
-    HistorySearch, HistorySearchPage, HistoryState, HistoryStyle, HistoryTarget, Size, Underline,
+    ActionRequired, CallOptions, CancelToken, Capability, Error, ErrorKind, HistoryAnchor,
+    HistoryAround, HistoryColor, HistoryCursor, HistoryFetch, HistoryMetrics, HistoryPage,
+    HistoryRange, HistorySearch, HistorySearchPage, HistoryState, HistoryStyle, HistoryTarget,
+    Size, Underline,
 };
 use dogr_term::history::{
-    Cancel, Cursor, Failure, HistorySelection, HistorySource, Hit, RowAnchor, SearchPage, Window,
+    Cancel, Cursor, Failure, HistorySelection, HistorySource, Hit, Query, RowAnchor, SearchPage,
+    Window,
 };
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -90,6 +92,12 @@ impl HistorySource for HistoryRead {
     fn can_search(&self) -> bool {
         self.handle.supports(CommandName::HistorySearch)
     }
+    // TEST:history_io::tests[a_search_reads_a_pattern_only_when_it_is_asked_to]; the ability itself is checked against a scratch dogr-backend
+    fn can_regex_search(&self) -> bool {
+        // A backend that does not declare the ability would look for the pattern's own characters (and the library
+        // refuses the call before it sends anything), so the window does not offer the switch to one.
+        self.can_search() && self.handle.info().supports(Capability::RegexSearch)
+    }
 
     fn can_copy(&self) -> bool {
         self.handle.supports(CommandName::HistoryCopy)
@@ -129,7 +137,7 @@ impl HistorySource for HistoryRead {
     // TEST:history_io::tests[a_search_page_keeps_the_hits_with_rows_and_the_place_to_go_on_from, a_cancelled_call_is_not_a_failure]
     fn search(
         &self,
-        query: &str,
+        query: Query<'_>,
         cols: u16,
         before: Option<Cursor>,
         limit: u32,
@@ -165,17 +173,23 @@ impl HistorySource for HistoryRead {
 /// The request for one page of a search.
 ///
 /// # Parameters
-/// - `query`: the text to find.
+/// - `query`: what to find, and whether the text is a regular expression.
 /// - `cols`: the width the rows of the hits are counted at (the grid the view shows).
 /// - `before`: where the last page ended; `None` starts at the newest line.
 /// - `limit`: how many matches at most.
 ///
 /// # Returns
 /// The request; the backend reads the whole range it is allowed to, so the window of lines is not limited here.
-// TEST:history_io::tests[a_search_asks_for_the_width_and_the_place_it_goes_on_from]
-fn search_request(query: &str, cols: u16, before: Option<Cursor>, limit: u32) -> HistorySearch {
+// TEST:history_io::tests[a_search_asks_for_the_width_and_the_place_it_goes_on_from, a_search_reads_a_pattern_only_when_it_is_asked_to]
+fn search_request(
+    query: Query<'_>,
+    cols: u16,
+    before: Option<Cursor>,
+    limit: u32,
+) -> HistorySearch {
     HistorySearch {
-        query: query.to_owned(),
+        query: query.text.to_owned(),
+        regex: query.regex,
         before: before.map(|cursor| HistoryCursor {
             seq: cursor.seq,
             byte_offset: cursor.byte_offset,
@@ -836,7 +850,7 @@ mod tests {
     #[test]
     fn a_search_asks_for_the_width_and_the_place_it_goes_on_from() {
         let request = search_request(
-            "needle",
+            Query::literal("needle"),
             90,
             Some(Cursor {
                 seq: 7,
@@ -856,7 +870,21 @@ mod tests {
         );
         assert_eq!(request.scan_lines, None);
         // The first call starts at the newest line.
-        assert_eq!(search_request("a", 80, None, 10).before, None);
+        assert_eq!(
+            search_request(Query::literal("a"), 80, None, 10).before,
+            None
+        );
+    }
+
+    /// The way the text is read goes into the request as typed: a pattern is marked as one, a literal is not.
+    #[test]
+    fn a_search_reads_a_pattern_only_when_it_is_asked_to() {
+        let plain = search_request(Query::literal("a.c"), 80, None, 10);
+        assert!(!plain.regex);
+        assert_eq!(plain.query, "a.c");
+        let pattern = search_request(Query::pattern("a.c|\\d+"), 80, None, 10);
+        assert!(pattern.regex);
+        assert_eq!(pattern.query, "a.c|\\d+");
     }
 
     #[test]

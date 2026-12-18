@@ -162,6 +162,8 @@ pub(super) struct SearchPanel {
     pub(super) find_pane: Option<String>,
     /// The matches the find page lists now, newest first (see [`crate::find::window`]).
     pub(super) find_lines: Vec<SearchLine>,
+    /// Where the find page's list is scrolled to (it follows the selected match until the wheel or the bar moves it).
+    pub(super) find_scroll: crate::find::ListScroll,
     /// Everything that can be gone to, as it was when the panel opened.
     entries: Vec<Entry>,
     /// The words that name each kind of thing in the person's language (typed in front, they put that kind first).
@@ -263,6 +265,7 @@ impl DogrApp {
             command_pane: None,
             find_pane: None,
             find_lines: Vec::new(),
+            find_scroll: crate::find::ListScroll::default(),
             entries,
             kind_words,
             hits,
@@ -651,9 +654,15 @@ impl DogrApp {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(pages);
         if finding {
-            // The count of matches and the two buttons that step through them, and the lines of a few matches.
+            // The count of matches and the buttons, and the lines of the matches. The card takes the pointer from the
+            // terminal below it, so that the wheel over the panel scrolls the list and never the terminal.
             field = field.child(self.find_tail(cx));
-            card = card.child(field);
+            card = card
+                .occlude()
+                .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                    this.find_wheel(event, cx);
+                }))
+                .child(field);
             if !panel.find_lines.is_empty() {
                 card = card.child(self.find_list(cx));
             }
