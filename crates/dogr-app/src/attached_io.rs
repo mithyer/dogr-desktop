@@ -91,6 +91,28 @@ fn on_focus(explicit_size: bool, focused: bool) -> OnFocus {
     }
 }
 
+/// What to do when claiming the terminal's size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OnClaim {
+    /// Tell the backend this view has focus (backends without explicit size ownership, such as herdr-core).
+    Focus,
+    /// Take explicit ownership of the size and send this window's grid again.
+    ClaimAndResize,
+}
+
+/// What to do on an explicit size claim ("Take size" or gaining focus with an explicit owner).
+///
+/// # Parameters
+/// - `explicit_size`: whether the size of the terminal has an explicit owner.
+// TEST:attached_io::tests[claim_focuses_non_explicit_backends_and_takes_explicit_ones]
+fn on_claim(explicit_size: bool) -> OnClaim {
+    if explicit_size {
+        OnClaim::ClaimAndResize
+    } else {
+        OnClaim::Focus
+    }
+}
+
 /// One attached terminal of any backend, as the terminal view sees it.
 pub struct AttachedIo {
     /// The attachment's calls: input, resize, focus, ownership of the size, acknowledgements. A handle never keeps the
@@ -168,15 +190,20 @@ impl TerminalIo for AttachedIo {
         }
     }
     fn claim_size(&self) {
-        // A backend without an owner of the size follows the window that was active last: there is nothing to claim.
-        if !self.explicit_size {
-            return;
-        }
-        self.take_ownership();
-        // Owning the size is not having it: the owner's size is told again, so the program has this window's grid.
-        let (cols, rows) = self.grid.get();
-        if cols != 0 && rows != 0 {
-            let _ = self.handle.resize(cols, rows);
+        match on_claim(self.explicit_size) {
+            // Backends without an explicit size owner (`herdr-core`) treat focus as the active-window signal: reassert
+            // focus before `TerminalView::take_size` re-sends the grid.
+            OnClaim::Focus => {
+                let _ = self.handle.set_focus(true);
+            }
+            OnClaim::ClaimAndResize => {
+                self.take_ownership();
+                // Owning the size is not having it: the owner's size is told again, so the program has this window's grid.
+                let (cols, rows) = self.grid.get();
+                if cols != 0 && rows != 0 {
+                    let _ = self.handle.resize(cols, rows);
+                }
+            }
         }
     }
     fn cell_size(&self, width: u32, height: u32) {
@@ -360,5 +387,11 @@ mod tests {
         // A terminal that follows the window active last: both changes are told, and nothing is claimed.
         assert_eq!(on_focus(false, true), OnFocus::Tell(true));
         assert_eq!(on_focus(false, false), OnFocus::Tell(false));
+    }
+
+    #[test]
+    fn claim_focuses_non_explicit_backends_and_takes_explicit_ones() {
+        assert_eq!(on_claim(true), OnClaim::ClaimAndResize);
+        assert_eq!(on_claim(false), OnClaim::Focus);
     }
 }
