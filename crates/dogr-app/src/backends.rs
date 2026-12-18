@@ -452,8 +452,8 @@ mod tests {
         // The recommended versions are the library's own, whatever the look says.
         assert_eq!(of(&rows, BackendKind::Herdr).recommended, "0.1.23");
         assert_eq!(of(&rows, BackendKind::Rex).recommended, "1.0.1");
-        // The first dogr-backend build with the regular expression search of the find page.
-        assert_eq!(of(&rows, BackendKind::DogrBackend).recommended, "0.1.23-d3");
+        // The newest published dogr-backend build (d4: relay repaint, fixed macOS slots; d3 added the regular expression search).
+        assert_eq!(of(&rows, BackendKind::DogrBackend).recommended, "0.1.23-d4");
     }
 
     #[test]
@@ -484,7 +484,7 @@ mod tests {
     fn an_older_version_is_marked() {
         let state = looked(
             Presence::Found("0.1.20".into()),
-            Presence::Found("0.1.23-d3".into()),
+            Presence::Found("0.1.23-d4".into()),
             Presence::Found("0.9.0".into()),
         );
         let rows = rows(&state, ALL, &Live::default());
@@ -644,7 +644,7 @@ mod tests {
         // A version that is not older has no button, offered or not.
         let current = looked(
             Presence::Found("0.1.23".into()),
-            Presence::Found("0.1.23-d3".into()),
+            Presence::Found("0.1.23-d4".into()),
             Presence::Missing,
         );
         let rows_current = super::rows(&current, ALL, &ready);
