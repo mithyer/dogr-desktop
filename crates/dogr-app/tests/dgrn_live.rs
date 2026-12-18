@@ -161,7 +161,7 @@ fn a_core_is_found_connected_and_used_like_the_window_does() {
         host_id: None,
     };
     let (out, events) = async_channel::unbounded();
-    let _attempt = dgrn_link::start(host.clone(), 1, out);
+    let _attempt = dgrn_link::start(host.clone(), 1, out, None);
     let (linked, world) = wait_for(&events, "the first world", |event| match event {
         LinkEvent::Linked { linked, world, .. } => Some((linked, world)),
         LinkEvent::Failed { why, .. } => panic!("the connection failed: {why}"),

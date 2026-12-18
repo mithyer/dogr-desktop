@@ -1,25 +1,31 @@
-//! dogr-backend cores in the window: one connection for each core of the person's list, the retries, and the one world
-//! that the window shows (herdr-core's machines first, then the Rex servers', then the cores').
+//! The cores in the window: one connection for each core of the person's list (a session of herdr-core or of
+//! dogr-backend on this computer), the retries, and the one world that the window shows (the cores' machines first, then
+//! the Rex servers').
 //!
 //! The rules of what a card says are in `crate::dgrn_world` and the connection and its follow-up are in
 //! `crate::dgrn_link` (plain data or plain threads, tested on their own). This file only wires them to the window, the
 //! same way `ui/rex_area.rs` does for Rex servers: it starts a connection for every record, takes the events they send,
 //! keeps what is known about each core ([`HostLink`]), and lays the cores' machines over the world ([`DogrApp::with_dgrn`]).
 //!
-//! A core is a local session of `dgrn`, so a core that cannot be reached is not a different computer: its card carries the
-//! reason and the connection is tried again every [`RETRY_AFTER`], and when the window comes back to the front. The
-//! timer's retries and the foreground's retries are the same here, because nothing is started by them: `dgrn connect`
-//! starts the core's session itself, as the person opens it on purpose.
+//! A core is a local session of `hc` or `dgrn`, so a core that cannot be reached is not a different computer: its card
+//! carries the reason and the connection is tried again every [`RETRY_AFTER`], and when the window comes back to the
+//! front. The timer's retries and the foreground's retries are the same here, because nothing is started by them:
+//! `<program> connect` starts the core's session itself, as the person opens it on purpose.
+//!
+//! A run can be tied to one core by the environment (`DOGR_SESSION`, see `crate::settings::fixed_core`): that core is not
+//! a saved record but is listed first like one ([`DogrApp::core_hosts`]), and the herdr-core records of the person's list
+//! are left alone for that run, so a test never reaches the person's own cores.
 //!
 //! Unlike a Rex server, a core also has layout documents (the workspaces' shared names and folders, the records of what
 //! each window showed). They are kept per link and joined with herdr-core's by [`DogrApp::all_documents`], so the store
 //! and the "seen" marks read every core the same way.
 use super::*;
 use crate::add_panel::ThroughCore;
-use crate::dgrn_hosts::{self, DgrnHost};
+use crate::dgrn_hosts::{self, CoreKind, DgrnHost};
 use crate::dgrn_link::{self, Attempt, LinkEvent, Linked};
 use crate::dgrn_world;
 use crate::rex_world::{self, Slot};
+use crate::session::{CoreVersions, Upgrade};
 use crate::version_note::{self, ServerNote};
 use std::borrow::Cow;
 use std::time::Duration;
@@ -75,7 +81,7 @@ impl DgrnState {
 
 impl DogrApp {
     /// Opens the connection of every core of the list and starts reading what they report. Call it once, after the
-    /// window knows its first world (a window with no herdr-core shows the install page and no cores).
+    /// window knows its first world (the cards of the cores, as connecting).
     ///
     /// # Parameters
     /// - `cx`: the view context.
@@ -93,12 +99,7 @@ impl DogrApp {
                 }
             }
         }));
-        let ids: Vec<String> = self
-            .store
-            .dgrn_hosts()
-            .iter()
-            .map(|host| host.id.clone())
-            .collect();
+        let ids: Vec<String> = self.core_hosts().into_iter().map(|host| host.id).collect();
         for id in ids {
             self.connect_dgrn_host(&id, cx);
         }
@@ -110,21 +111,91 @@ impl DogrApp {
         .detach();
     }
 
+    /// The cores the window shows, in the order of their cards: the one this run is tied to (if any), then the person's
+    /// records.
+    ///
+    /// A run that is tied to one core leaves the herdr-core records of the person's list alone (they would reach the
+    /// person's own sessions), but still shows the dogr-backend ones, as it always did.
+    ///
+    /// # Returns
+    /// A copy of each record (they are small).
+    // TEST:dgrn_hosts::tests[a_run_tied_to_one_core_leaves_the_herdr_core_records_alone]
+    pub(super) fn core_hosts(&self) -> Vec<DgrnHost> {
+        dgrn_hosts::listed(self.fixed.as_ref(), self.store.dgrn_hosts())
+    }
+
+    /// Whether a record is the core this run is tied to (it is not in the person's list, so it cannot be forgotten).
+    ///
+    /// # Parameters
+    /// - `id`: the record's id.
+    pub(super) fn is_fixed_core(&self, id: &str) -> bool {
+        self.fixed.as_ref().is_some_and(|fixed| fixed.host.id == id)
+    }
+
+    /// The core whose version the settings page and the update button talk about, with its versions.
+    ///
+    /// Several herdr-core sessions can be connected at once, each with its own version. The one that needs the person's
+    /// attention comes first (older than the recommended version, or one the start could not update); else the first
+    /// connected one.
+    ///
+    /// # Returns
+    /// The record and what its start learned, or `None` when no herdr-core session is connected.
+    // TEST:session::tests[the_core_that_needs_attention_is_the_one_the_settings_talk_about]
+    pub(super) fn core_focus(&self) -> Option<(DgrnHost, CoreVersions)> {
+        let known: Vec<(DgrnHost, CoreVersions)> = self
+            .core_hosts()
+            .into_iter()
+            .filter_map(|host| {
+                let versions = self
+                    .dgrn
+                    .links
+                    .get(&host.id)?
+                    .linked
+                    .as_ref()?
+                    .versions
+                    .clone()?;
+                Some((host, versions))
+            })
+            .collect();
+        let all: Vec<CoreVersions> = known.iter().map(|(_, versions)| versions.clone()).collect();
+        known.into_iter().nth(session::focus_index(&all))
+    }
+
+    /// The versions the settings page shows (see [`DogrApp::core_focus`]).
+    ///
+    /// # Returns
+    /// The focus core's versions; while none is connected, only the recommended version is filled in.
+    pub(super) fn core_versions(&self) -> CoreVersions {
+        self.core_focus().map_or_else(
+            || CoreVersions {
+                recommended: dogr_hc::update::core_recommended().to_owned(),
+                ..CoreVersions::default()
+            },
+            |(_, versions)| versions,
+        )
+    }
+
     /// Opens the connection of one core, replacing what it had (a retry, or a core that was just added).
     ///
     /// # Parameters
     /// - `id`: the record's id.
     /// - `cx`: the view context.
     pub(super) fn connect_dgrn_host(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(host) = self.store.dgrn_hosts().iter().find(|h| h.id == id).cloned() else {
+        let Some(host) = self.core_hosts().into_iter().find(|h| h.id == id) else {
             return;
         };
+        // A scratch core is reached through the launch made for this run (its own session, `XDG_*` and `HOME`).
+        let scratch = self
+            .fixed
+            .as_ref()
+            .filter(|fixed| fixed.host.id == id)
+            .and_then(|fixed| fixed.scratch.clone());
         let attempt = self.dgrn.next_attempt;
         self.dgrn.next_attempt += 1;
         // The terminals attached through the old connection end with it; they are attached again through the new one.
         self.handles.remove(&dgrn_hosts::connection_of(id));
         self.forget_dgrn_terminals(id);
-        let running = dgrn_link::start(host, attempt, self.dgrn.sender.clone());
+        let running = dgrn_link::start(host, attempt, self.dgrn.sender.clone(), scratch);
         // Replacing the link drops the old attempt and the old timer: its connection closes and its events go stale.
         self.dgrn.links.insert(
             id.to_owned(),
@@ -184,6 +255,8 @@ impl DogrApp {
         {
             return;
         }
+        // A scratch core starts empty: its first connection gets a first shell, so the window never opens blank.
+        let mut first_shell = false;
         match event {
             LinkEvent::Linked {
                 linked,
@@ -191,6 +264,9 @@ impl DogrApp {
                 documents,
                 ..
             } => {
+                first_shell = self.scratch
+                    && self.is_fixed_core(&host)
+                    && world.machines.iter().all(|m| m.pane_count() == 0);
                 // A local core's computer id is adopted when it changes (a core made again gets a new one); the card of the
                 // core then takes the new key at the next world.
                 if !linked.host_id.is_empty()
@@ -198,6 +274,19 @@ impl DogrApp {
                 {
                     self.flush_store();
                 }
+                // A herdr-core that is older than the app expects and could not be updated by itself: say so where the person
+                // looks, and where to do it by hand (the settings have the button and the command).
+                if let Some(CoreVersions {
+                    upgrade: Upgrade::Failed { .. },
+                    current,
+                    recommended,
+                }) = &linked.versions
+                {
+                    self.status =
+                        tf("desktop.core.updateFailedStatus", &[current, recommended]).to_string();
+                }
+                // A core answers: the page that installs herdr-core is not needed any more.
+                self.setup = None;
                 if let Some(link) = self.dgrn.links.get_mut(&host) {
                     link.slot = Slot::Live(world);
                     link.documents = Some(documents);
@@ -218,6 +307,7 @@ impl DogrApp {
                 }
             }
             LinkEvent::Failed { why, .. } | LinkEvent::Lost { why, .. } => {
+                let said = why.clone();
                 if let Some(link) = self.dgrn.links.get_mut(&host) {
                     link.running = None;
                     link.linked = None;
@@ -226,10 +316,23 @@ impl DogrApp {
                 }
                 self.handles.remove(&dgrn_hosts::connection_of(&host));
                 self.forget_dgrn_terminals(&host);
+                // A herdr-core cannot start without herdr-core on this computer: the terminal column offers to install it
+                // (a core that is there but did not answer shows its reason on its card, and is tried again).
+                if dgrn_hosts::kind_of_id(&host) == CoreKind::HerdrCore
+                    && self.setup.is_none()
+                    && dogr_hc::core_bin::found().is_none()
+                {
+                    self.open_setup(&said);
+                }
                 self.retry_dgrn_later(&host, attempt, cx);
             }
         }
         self.dgrn_changed(cx);
+        // The owner's own cores are never given a terminal unasked: only the scratch core of a test run is.
+        if first_shell {
+            let argv = session::shell_argv(self.scratch, false);
+            self.start_terminal(String::new(), argv, cx);
+        }
     }
 
     /// Opens the connection again after [`RETRY_AFTER`], unless something replaced it in the meantime.
@@ -264,9 +367,8 @@ impl DogrApp {
     /// # Parameters
     /// - `cx`: the view context.
     fn dgrn_changed(&mut self, cx: &mut Context<Self>) {
-        // herdr-core's world is applied again as it is: the cores are merged into it on the way (`with_dgrn`).
-        let world = self.core_world.clone();
-        self.apply_world(world, cx);
+        // The world is laid out again from the links: the cores are merged into it on the way (`with_dgrn`).
+        self.apply_world(cx);
         cx.notify();
     }
 
@@ -274,15 +376,14 @@ impl DogrApp {
     /// link yet is shown as connecting, so the first frame already has its card.
     ///
     /// # Parameters
-    /// - `world`: the world so far (herdr-core's).
+    /// - `world`: the world so far (empty: the cores are the first machines of the window).
     ///
     /// # Returns
     /// The world with the cores' machines added.
     pub(super) fn with_dgrn(&self, world: World) -> World {
         let connecting = Slot::Connecting;
-        let cores: Vec<(&DgrnHost, &Slot)> = self
-            .store
-            .dgrn_hosts()
+        let hosts = self.core_hosts();
+        let cores: Vec<(&DgrnHost, &Slot)> = hosts
             .iter()
             .map(|host| {
                 let slot = self
@@ -296,15 +397,14 @@ impl DogrApp {
         dgrn_world::merged(&world, &cores)
     }
 
-    /// The documents of every connection the window reads: herdr-core's, and those of each core that is connected. The
-    /// store (the shared names and folders) and the marks of what was seen read them as one.
+    /// The documents of every connection the window reads: those of each core that is connected. The store (the shared
+    /// names and folders) and the marks of what was seen read them as one.
     ///
     /// # Returns
-    /// herdr-core's own snapshot when no core adds anything (no copy is made), else a snapshot with the cores' entries
-    /// after it.
+    /// The empty base snapshot when no core adds anything (no copy is made), else a snapshot with the cores' entries.
     pub(super) fn all_documents(&self) -> Cow<'_, DocumentSnapshot> {
         let mut joined: Option<DocumentSnapshot> = None;
-        for host in self.store.dgrn_hosts() {
+        for host in self.core_hosts() {
             let Some(link) = self.dgrn.links.get(&host.id) else {
                 continue;
             };
@@ -327,47 +427,43 @@ impl DogrApp {
     /// # Parameters
     /// - `owner`: the machine the write was about.
     pub(super) fn refresh_feed_of(&self, owner: &ScopedMachineId) {
-        self.refresh_core_feed(dgrn_hosts::host_of(owner));
+        if let Some(host) = dgrn_hosts::host_of(owner) {
+            self.refresh_core_feed(host);
+        }
     }
 
     /// Asks the follow-up of one core to read its world again.
     ///
     /// # Parameters
-    /// - `core`: the id of the dogr-backend record, or `None` for herdr-core.
-    pub(super) fn refresh_core_feed(&self, core: Option<&str>) {
-        match core {
-            Some(host) => {
-                if let Some(linked) = self
-                    .dgrn
-                    .links
-                    .get(host)
-                    .and_then(|link| link.linked.as_ref())
-                {
-                    linked.feed.refresh();
-                }
-            }
-            None => {
-                if let Some(feed) = &self.feed {
-                    feed.refresh();
-                }
-            }
+    /// - `core`: the id of the core's record.
+    pub(super) fn refresh_core_feed(&self, core: &str) {
+        if let Some(linked) = self
+            .dgrn
+            .links
+            .get(core)
+            .and_then(|link| link.linked.as_ref())
+        {
+            linked.feed.refresh();
         }
     }
 
-    /// The cores that can add a machine over ssh besides herdr-core: the dogr-backend cores that are connected now.
+    /// The cores that can add a machine over ssh: the ones that are connected now, of both programs (the Add panel lists
+    /// the ones of the kind that is chosen).
     ///
     /// # Returns
-    /// One entry for each connected core, in the order of the person's list.
+    /// One entry for each connected core, in the order of the cards.
     pub(super) fn through_cores(&self) -> Vec<ThroughCore> {
-        self.store
-            .dgrn_hosts()
-            .iter()
+        self.core_hosts()
+            .into_iter()
             .filter_map(|host| {
+                let handle = self.handles.get(&host.connection_id())?;
                 Some(ThroughCore {
-                    id: host.id.clone(),
-                    name: host.name.clone(),
-                    session: host.session.clone(),
-                    handle: self.handles.get(&host.connection_id())?,
+                    kind: host.kind(),
+                    // A herdr-core without a name is listed by its program and session, like its card.
+                    name: host.title(None),
+                    id: host.id,
+                    session: host.session,
+                    handle,
                 })
             })
             .collect()
@@ -447,6 +543,10 @@ impl DogrApp {
         let Some(host) = self.dgrn_core_card(machine) else {
             return false;
         };
+        // The core a run is tied to is not in the person's list: there is nothing to remove, and the card stays.
+        if self.is_fixed_core(&host) {
+            return true;
+        }
         self.handles.remove(&dgrn_hosts::connection_of(&host));
         self.forget_dgrn_terminals(&host);
         // Dropping the link ends the attempt: the connection closes (and the `dgrn connect` under it) and its events go stale.
@@ -481,13 +581,14 @@ impl DogrApp {
     /// # Returns
     /// One note for each older core, in the order of the person's list.
     pub(super) fn older_cores(&self) -> Vec<ServerNote> {
+        // The herdr-core sessions have their own line on the settings page (their version is managed by the window).
         let open: Vec<(String, dogr_shell::BackendInfo)> = self
-            .store
-            .dgrn_hosts()
-            .iter()
+            .core_hosts()
+            .into_iter()
+            .filter(|host| host.kind() == CoreKind::DogrBackend)
             .filter_map(|host| {
                 let handle = self.handles.get(&host.connection_id())?;
-                Some((host.name.clone(), handle.info()))
+                Some((host.name, handle.info()))
             })
             .collect();
         version_note::notes_for(&open)

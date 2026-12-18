@@ -223,7 +223,7 @@ impl DogrApp {
         let rows = backends::rows(
             &self.backends,
             backends::Can::here(),
-            &self.core_versions.current,
+            &self.core_versions().current,
         );
         let failure = backends::failure(&self.backends).map(|(kind, why)| (kind, why.clone()));
         (rows, failure)

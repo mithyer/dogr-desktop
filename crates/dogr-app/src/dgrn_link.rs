@@ -1,8 +1,9 @@
-//! The connection to one dogr-backend core and the thread that follows its world.
+//! The connection to one core of the person's list and the thread that follows its world.
 //!
-//! One core of the person's list ([`DgrnHost`]) is a session of the `dgrn` program on THIS computer, reached the way
-//! herdr-core is: the window starts `dgrn connect` with `DGRN_SESSION` set, speaks the herdr protocol over its
-//! pipes and follows the core with a [`Feed`] (machines, terminals and the window's own documents). Opening a connection
+//! One core of the person's list ([`DgrnHost`]) is a session of herdr-core (`hc connect` with `HC_SESSION` set) or of
+//! dogr-backend (`dgrn connect` with `DGRN_SESSION` set) on THIS computer. The window speaks the herdr protocol over its
+//! pipes and follows the core with a [`Feed`] (machines, terminals and the window's own documents). A herdr-core
+//! session is also checked for its version and updated when it is older, as the window always did for its one core. Opening a connection
 //! can take a while (the program may have to start the core), so everything here runs on a thread of its own and tells
 //! the window by [`LinkEvent`]s. The window decides what to do with them (see `ui/dgrn_area.rs`); this module never
 //! touches a screen.
@@ -11,7 +12,8 @@
 //! servers, kept in the same way (an attempt number on every event, an [`Attempt`] whose drop ends everything).
 // TEST:dgrn_link::tests (this file), dgrn_live (crates/dogr-hc/tests/dgrn_live.rs)
 use crate::backend;
-use crate::dgrn_hosts::DgrnHost;
+use crate::dgrn_hosts::{CoreKind, DgrnHost};
+use crate::session::{self, CoreVersions};
 use dogr_hc::compat::{self, Mismatch};
 use dogr_hc::feed::{Feed, Update};
 use dogr_hc::{Launch, link};
@@ -31,6 +33,9 @@ pub struct Linked {
     /// The id of the computer the core runs on (its own machine's id): the record keeps it for the card of a core that is
     /// not connected.
     pub host_id: String,
+    /// The core's version, the recommended one and what the start did about an older core. `Some` for a herdr-core
+    /// session only (dogr-backend versions are not managed by the window).
+    pub versions: Option<CoreVersions>,
 }
 
 /// What a connection attempt and the follow-up that comes after it tell the window.
@@ -142,19 +147,30 @@ pub fn refusal(mismatch: &Mismatch) -> String {
 /// - `host`: the core's record (a copy is kept by the thread).
 /// - `attempt`: the number of this attempt; a retry uses a higher one. It is also the epoch of the core's watch.
 /// - `out`: where the events go; the thread ends when every receiver is gone.
+/// - `scratch`: the launch of a scratch core (an isolated herdr-core session made for a test run) when this record stands
+///   for one; its core is never updated by the window. `None` for the person's own cores.
 ///
 /// # Returns
 /// The running attempt. Keep it for as long as the connection is wanted; dropping it ends everything.
-// TEST:dgrn_link::tests[a_missing_program_is_a_failed_attempt, a_missing_program_is_told_in_words]
-pub fn start(host: DgrnHost, attempt: u64, out: async_channel::Sender<LinkEvent>) -> Attempt {
+// TEST:dgrn_link::tests[a_missing_program_is_a_failed_attempt, a_missing_program_is_told_in_words, a_herdr_core_is_launched_by_its_session]
+pub fn start(
+    host: DgrnHost,
+    attempt: u64,
+    out: async_channel::Sender<LinkEvent>,
+    scratch: Option<Launch>,
+) -> Attempt {
     let session = host.session.clone();
-    // The program is looked for on the thread of the attempt: the look runs programs and, last, the person's login shell.
-    spawn_link(
-        host,
-        Box::new(move || launch_after(dogr_hc::dgrn_bin::ensure(), &session)),
-        attempt,
-        out,
-    )
+    let is_scratch = scratch.is_some();
+    let make: MakeLaunch = match (host.kind(), scratch) {
+        (_, Some(launch)) => Box::new(move || Ok(launch)),
+        (CoreKind::HerdrCore, None) => Box::new(move || Ok(Launch::session(&session))),
+        // The program is looked for on the thread of the attempt: the look runs programs and, last, the person's login
+        // shell.
+        (CoreKind::DogrBackend, None) => {
+            Box::new(move || launch_after(dogr_hc::dgrn_bin::ensure(), &session))
+        }
+    };
+    spawn_link(host, make, attempt, out, is_scratch)
 }
 
 /// The sentence for a computer where no dogr-backend program was found (data for the card, like the other errors).
@@ -192,7 +208,7 @@ pub fn start_with(
     attempt: u64,
     out: async_channel::Sender<LinkEvent>,
 ) -> Attempt {
-    spawn_link(host, Box::new(move || Ok(launch)), attempt, out)
+    spawn_link(host, Box::new(move || Ok(launch)), attempt, out, false)
 }
 
 /// How a thread of an attempt gets its launch: at once, or after it looked for the program.
@@ -205,6 +221,7 @@ type MakeLaunch = Box<dyn FnOnce() -> Result<Launch, String> + Send>;
 /// - `make_launch`: makes the launch on the thread (its failure is the attempt's failure).
 /// - `attempt`: the number of this attempt.
 /// - `out`: where the events go.
+/// - `scratch`: whether the core is a scratch one (a herdr-core of that kind is never updated).
 ///
 /// # Returns
 /// The running attempt.
@@ -213,6 +230,7 @@ fn spawn_link(
     make_launch: MakeLaunch,
     attempt: u64,
     out: async_channel::Sender<LinkEvent>,
+    scratch: bool,
 ) -> Attempt {
     let failure_out = out.clone();
     let failure_host = host.id.clone();
@@ -224,7 +242,7 @@ fn spawn_link(
         .name("dogr-dgrn-link".to_owned())
         .spawn(move || {
             let id = host.id.clone();
-            match make_launch().and_then(|launch| connect(&host, &launch, attempt)) {
+            match make_launch().and_then(|launch| connect(&host, &launch, attempt, scratch)) {
                 Err(why) => {
                     let _ = out.send_blocking(LinkEvent::Failed {
                         host: id,
@@ -273,13 +291,14 @@ fn spawn_link(
     }
 }
 
-/// Opens the connection: starts `dgrn connect`, checks what the core reports, and starts the feed under the record's
-/// connection id.
+/// Opens the connection: starts `hc connect` or `dgrn connect`, checks what the core reports, and starts the feed under
+/// the record's connection id.
 ///
 /// # Parameters
 /// - `host`: the core's record.
-/// - `launch`: how to start `dgrn connect`.
+/// - `launch`: how to start `<program> connect`.
 /// - `attempt`: the attempt's number (the feed's epoch).
+/// - `scratch`: whether the core is a scratch one (an older herdr-core of that kind is not updated).
 ///
 /// # Returns
 /// The open connection with the first world and documents, or the words of why not (the connection is closed again).
@@ -287,17 +306,30 @@ fn connect(
     host: &DgrnHost,
     launch: &Launch,
     attempt: u64,
+    scratch: bool,
 ) -> Result<(Linked, World, DocumentSnapshot), String> {
-    let connection = link::connect_as(launch, OpenOptions::default(), BackendKind::DogrBackend)
-        .map_err(|error| error.message)?;
+    let (connection, versions) = match host.kind() {
+        // The window's old way with its one core: update an older one, refuse one that does not fit.
+        CoreKind::HerdrCore => {
+            let (connection, versions) = session::open_core(launch, scratch)?;
+            (connection, Some(versions))
+        }
+        CoreKind::DogrBackend => {
+            let connection =
+                link::connect_as(launch, OpenOptions::default(), BackendKind::DogrBackend)
+                    .map_err(|error| error.message)?;
+            if let Err(mismatch) = compat::check_abilities(&connection.info()) {
+                let _ = connection.close();
+                return Err(refusal(&mismatch));
+            }
+            (connection, None)
+        }
+    };
     // Whatever goes wrong from here on, the process behind the connection must not be left running.
     let refuse = |why: String| {
         let _ = connection.close();
         why
     };
-    if let Err(mismatch) = compat::check_abilities(&connection.info()) {
-        return Err(refuse(refusal(&mismatch)));
-    }
     let id = host.connection_id();
     let (feed, world, documents) =
         Feed::start_for(&connection, id.clone(), attempt).map_err(|error| refuse(error.message))?;
@@ -311,6 +343,7 @@ fn connect(
             live,
             feed: Arc::new(feed),
             host_id,
+            versions,
         },
         world,
         documents,
@@ -408,6 +441,18 @@ mod tests {
             events.recv_blocking().is_err(),
             "no event after the failure"
         );
+    }
+
+    /// A herdr-core session is launched through `hc` with `HC_SESSION`; a given scratch launch is used as it is.
+    // TEST:dgrn_link::tests[a_herdr_core_is_launched_by_its_session]
+    #[test]
+    fn a_herdr_core_is_launched_by_its_session() {
+        let launch = Launch::session("work");
+        assert_eq!(launch.env, vec![("HC_SESSION".into(), "work".into())]);
+        // The record decides the kind, so the same session text can be either kind of core.
+        let herdr = crate::dgrn_hosts::legacy_host("work");
+        assert_eq!(herdr.kind(), CoreKind::HerdrCore);
+        assert_eq!(host().kind(), CoreKind::DogrBackend);
     }
 
     /// No program found is a sentence that names `dgrn`; a found one makes the launch of the core's own session.

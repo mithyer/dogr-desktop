@@ -1082,8 +1082,7 @@ impl DogrApp {
                 let name = machine_key(machine);
                 let (icon, word, tint) = self.machine_state(machine);
                 // A machine that waits for a login cannot be helped by dialling again: the person has to log in.
-                let can_retry =
-                    !machine.is_this_computer() && machine.link == LinkState::Unreachable;
+                let can_retry = machine.link == LinkState::Unreachable;
                 v_flex()
                     .id(("group-away", index))
                     .w_full()

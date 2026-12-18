@@ -42,6 +42,12 @@ pub const REX_VERSION: u32 = 3;
 /// it must meet a format it refuses (and sets aside) instead. A person who has no such core keeps format 2 or 3.
 pub const DGRN_VERSION: u32 = 4;
 
+/// The format version this build writes once the list of cores has been made ([`Data::cores_listed`]): from then on the
+/// herdr-core sessions are records of the same list as the dogr-backend cores ([`Data::dgrn_hosts`], one record per
+/// core, either kind). Format 5 is format 4 with that flag added. An older build would read a herdr-core record as a
+/// dogr-backend core and start the wrong program, so it must meet a format it refuses (and sets aside) instead.
+pub const CORES_VERSION: u32 = 5;
+
 /// The file name that the file of format 2 is kept under, once, when it is first replaced by one of format 3 or 4 (the way
 /// back to a build from before Rex servers; see "Rollback" in `docs/design.md`).
 pub const V2_COPY: &str = "workspace.v2.json";
@@ -49,6 +55,10 @@ pub const V2_COPY: &str = "workspace.v2.json";
 /// The file name that the file of format 3 is kept under, once, when it is first replaced by one of format 4 (the way back
 /// to a build from before dogr-backend cores; see "Rollback" in `docs/design.md`).
 pub const V3_COPY: &str = "workspace.v3.json";
+
+/// The file name that the file of format 4 is kept under, once, when it is first replaced by one of format 5 (the way back
+/// to a build from before herdr-core sessions became records; see "Rollback" in `docs/design.md`).
+pub const V4_COPY: &str = "workspace.v4.json";
 
 /// The file name that the file of format 1 is kept under, once, when it is upgraded (the way back; see "Rollback" in
 /// `docs/dogr-shell-integration.md`).
@@ -300,6 +310,11 @@ pub struct Data {
     /// [`DGRN_VERSION`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dgrn_hosts: Vec<DgrnHost>,
+    /// Whether the list of cores above holds every core of the person, the herdr-core sessions included. A file from
+    /// before format 5 has no such key (`false`): the core it used was not a record then, so the first start that knows
+    /// records makes one for it ([`Store::list_cores`]). A brand new file starts with `true`. Present only in format 5.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cores_listed: bool,
     /// How many times the person started each coding agent from a card's "add to workspace" menu, by the agent's table
     /// key (`claude`, `codex`). One count for all machines: it is a habit of the person, not of a computer, so a
     /// machine seen for the first time already lists the agents in the person's order. The menu sorts by it.
@@ -324,6 +339,7 @@ impl Default for Data {
             layout_outbox: BTreeMap::new(),
             rex_hosts: Vec::new(),
             dgrn_hosts: Vec::new(),
+            cores_listed: false,
             agent_uses: BTreeMap::new(),
         }
     }
@@ -501,8 +517,12 @@ impl Store {
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // Nothing was saved before: there is no old core to turn into a record, so the list is whole from the
+                // start (a person who has no machine yet is asked to add one instead).
+                let mut store = Store::empty(Some(dir.to_owned()));
+                store.data.cores_listed = true;
                 return Loaded {
-                    store: Store::empty(Some(dir.to_owned())),
+                    store,
                     problem: None,
                 };
             }
@@ -514,7 +534,7 @@ impl Store {
             Ok(probe) => probe.version,
             Err(e) => return Self::broken(dir, e.to_string()),
         };
-        if version > DGRN_VERSION {
+        if version > CORES_VERSION {
             return Self::broken(
                 dir,
                 format!("written by a newer version (format {version})"),
@@ -602,7 +622,9 @@ impl Store {
         }
         // The format follows what the file holds: 4 only while there are dogr-backend cores, 3 only while there are Rex
         // servers, so that nobody who does not use them is moved to a format an older build cannot read.
-        self.data.version = if !self.data.dgrn_hosts.is_empty() {
+        self.data.version = if self.data.cores_listed {
+            CORES_VERSION
+        } else if !self.data.dgrn_hosts.is_empty() {
             DGRN_VERSION
         } else if !self.data.rex_hosts.is_empty() {
             REX_VERSION
@@ -615,11 +637,17 @@ impl Store {
         if self.data.version > VERSION
             && let Ok(on_disk) = std::fs::read_to_string(dir.join(FILE))
             && let Ok(probe) = serde_json::from_str::<Probe>(&on_disk)
+            && probe.version < self.data.version
         {
-            if probe.version == VERSION {
-                keep_copy(dir, V2_COPY, &on_disk)?;
-            } else if probe.version == REX_VERSION && self.data.version == DGRN_VERSION {
-                keep_copy(dir, V3_COPY, &on_disk)?;
+            // The copy is named after the format of the file that is about to go (formats 2, 3 and 4 have one).
+            let name = match probe.version {
+                VERSION => Some(V2_COPY),
+                REX_VERSION => Some(V3_COPY),
+                DGRN_VERSION => Some(V4_COPY),
+                _ => None,
+            };
+            if let Some(name) = name {
+                keep_copy(dir, name, &on_disk)?;
             }
         }
         let mut text = serde_json::to_string_pretty(&self.data).map_err(std::io::Error::other)?;
@@ -751,6 +779,39 @@ impl Store {
             return false;
         }
         host.host_id = Some(host_id.to_owned());
+        self.dirty = true;
+        true
+    }
+
+    /// Whether the list of cores holds every core of the person (see [`Data::cores_listed`]).
+    pub fn cores_listed(&self) -> bool {
+        self.data.cores_listed
+    }
+
+    /// Makes the list of cores whole, once: a file from before herdr-core sessions were records gets one record for the
+    /// session the window used then, under the id the old single connection had (so that every name, colour, order and
+    /// layout the person saved for its machines is found again). After this the file is format 5.
+    ///
+    /// # Parameters
+    /// - `session`: the session the old window talked to, when it was the person's own core (`None` when it was a
+    ///   temporary core, or the run is tied to a core by the environment: nothing is added then and the list is not
+    ///   marked whole, so a later ordinary run still migrates).
+    ///
+    /// # Returns
+    /// `true` when the store changed.
+    // TEST:store::tests[an_old_file_gets_one_record_for_its_session_once, a_new_file_starts_with_a_whole_list_of_cores]
+    pub fn list_cores(&mut self, session: Option<&str>) -> bool {
+        if self.data.cores_listed {
+            return false;
+        }
+        let Some(session) = session else {
+            return false;
+        };
+        let record = crate::dgrn_hosts::legacy_host(session);
+        if !self.data.dgrn_hosts.iter().any(|kept| kept.id == record.id) {
+            self.data.dgrn_hosts.insert(0, record);
+        }
+        self.data.cores_listed = true;
         self.dirty = true;
         true
     }
@@ -1884,8 +1945,9 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::{
-        ALIAS_LIMIT, CLOSED_KEEP, DGRN_VERSION, FILE, LIFE_SECONDS, Mode, REX_VERSION, SplitDir,
-        SplitNode, Store, V1_COPY, V2_COPY, V3_COPY, VERSION, WorktreeMemory, ordered, splits_key,
+        ALIAS_LIMIT, CLOSED_KEEP, CORES_VERSION, DGRN_VERSION, FILE, LIFE_SECONDS, Mode,
+        REX_VERSION, SplitDir, SplitNode, Store, V1_COPY, V2_COPY, V3_COPY, V4_COPY, VERSION,
+        WorktreeMemory, ordered, splits_key,
     };
     use crate::dgrn_hosts::DgrnHost;
     use crate::model::Remembered;
@@ -2673,15 +2735,15 @@ mod tests {
         assert!(again.store.dgrn_hosts().is_empty());
     }
 
-    /// A file of a format newer than this build knows is set aside, and formats 3 and 4 are not mistaken for one.
-    // TEST:store::tests[a_format_5_file_is_set_aside_and_formats_3_and_4_are_read]
+    /// A file of a format newer than this build knows is set aside, and formats 3, 4 and 5 are not mistaken for one.
+    // TEST:store::tests[a_format_6_file_is_set_aside_and_formats_3_to_5_are_read]
     #[test]
-    fn a_format_5_file_is_set_aside_and_formats_3_and_4_are_read() {
-        let dir = Scratch::new("format5");
-        std::fs::write(dir.0.join(FILE), r#"{"version": 5, "machines": {}}"#).unwrap();
+    fn a_format_6_file_is_set_aside_and_formats_3_to_5_are_read() {
+        let dir = Scratch::new("format6");
+        std::fs::write(dir.0.join(FILE), r#"{"version": 6, "machines": {}}"#).unwrap();
         assert!(Store::load(Some(&dir.0), 1000).problem.is_some());
         assert!(dir.0.join(format!("{FILE}.broken")).exists());
-        for version in [3, 4] {
+        for version in [3, 4, 5] {
             std::fs::write(
                 dir.0.join(FILE),
                 format!(r#"{{"version": {version}, "machines": {{}}}}"#),
@@ -2689,6 +2751,53 @@ mod tests {
             .unwrap();
             assert!(Store::load(Some(&dir.0), 1000).problem.is_none());
         }
+    }
+
+    /// A file from before herdr-core sessions were records gets one record for its session, once, and becomes format 5;
+    /// the format 4 file it was is kept beside it, once.
+    // TEST:store::tests[an_old_file_gets_one_record_for_its_session_once]
+    #[test]
+    fn an_old_file_gets_one_record_for_its_session_once() {
+        let dir = Scratch::new("cores-listed");
+        std::fs::write(
+            dir.0.join(FILE),
+            r#"{"version": 4, "machines": {}, "dgrn_hosts": [{"id": "d1", "name": "", "session": "default"}]}"#,
+        )
+        .unwrap();
+        let mut store = Store::load(Some(&dir.0), 1000).store;
+        assert!(!store.cores_listed());
+        // A run tied to a core by the environment adds nothing and leaves the list open.
+        assert!(!store.list_cores(None));
+        assert!(!store.cores_listed());
+        assert!(store.list_cores(Some("work")));
+        assert!(!store.list_cores(Some("other")), "only once");
+        let ids: Vec<&str> = store.dgrn_hosts().iter().map(|h| h.id.as_str()).collect();
+        assert_eq!(ids, [crate::dgrn_hosts::LEGACY_ID, "d1"]);
+        store.flush().unwrap();
+        assert!(read(&dir, FILE).contains("\"version\": 5"));
+        assert!(read(&dir, V4_COPY).contains("\"version\": 4"));
+        // Removing every record does not open the list again, so the old session is not brought back.
+        assert!(store.remove_dgrn_host(crate::dgrn_hosts::LEGACY_ID));
+        assert!(store.remove_dgrn_host("d1"));
+        store.flush().unwrap();
+        let again = Store::load(Some(&dir.0), 1000).store;
+        assert!(again.cores_listed());
+        assert!(again.dgrn_hosts().is_empty());
+        assert_eq!(again.data().version, CORES_VERSION);
+    }
+
+    /// A folder with no file starts with a whole list (a new person has no old core), and writes nothing until something
+    /// changes.
+    // TEST:store::tests[a_new_file_starts_with_a_whole_list_of_cores]
+    #[test]
+    fn a_new_file_starts_with_a_whole_list_of_cores() {
+        let dir = Scratch::new("cores-new");
+        let mut store = Store::load(Some(&dir.0), 1000).store;
+        assert!(store.cores_listed());
+        assert!(!store.list_cores(Some("default")));
+        assert!(store.dgrn_hosts().is_empty());
+        store.flush().unwrap();
+        assert!(!dir.0.join(FILE).exists());
     }
 
     /// When the copy of the format 2 file cannot be written, the file is not replaced; the flush says so and tries the

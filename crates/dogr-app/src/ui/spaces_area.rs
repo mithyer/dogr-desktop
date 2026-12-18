@@ -341,8 +341,8 @@ impl DogrApp {
             }
             None => self.blank(t("blank.workspaces")),
             Some(m) if m.workspaces.is_empty() => {
-                // This computer never dials; an added machine is connecting while its link says so.
-                let connecting = !m.is_this_computer() && m.link == LinkState::Connecting;
+                // A machine is connecting while its link says so.
+                let connecting = m.link == LinkState::Connecting;
                 self.blank(t(if connecting {
                     "overview.connecting"
                 } else {

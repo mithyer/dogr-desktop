@@ -280,9 +280,8 @@ impl DogrApp {
     /// # Parameters
     /// - `cx`: the view context.
     fn rex_changed(&mut self, cx: &mut Context<Self>) {
-        // The core's world is applied again as it is: the servers are merged into it on the way (`with_rex`).
-        let world = self.core_world.clone();
-        self.apply_world(world, cx);
+        // The cores' worlds are applied again as they are: the servers are merged into them on the way (`with_rex`).
+        self.apply_world(cx);
         cx.notify();
     }
 

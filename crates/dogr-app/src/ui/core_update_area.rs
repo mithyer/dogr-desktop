@@ -30,10 +30,14 @@ impl DogrApp {
         if self.scratch || self.core_update == CoreUpdate::Busy {
             return;
         }
+        // The core the settings talk about (the one that needs attention), by the session its record names.
+        let Some((host, _)) = self.core_focus() else {
+            return;
+        };
         self.core_update = CoreUpdate::Busy;
         self.refresh_settings(window, cx);
         cx.notify();
-        let launch = Launch::session(&self.session_name_in_use);
+        let launch = Launch::session(&host.session);
         let recommended = update::core_recommended();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
@@ -106,7 +110,7 @@ impl DogrApp {
     /// The card; `None` when the start did not fail to update a core, or the person closed it.
     // TEST:core_toast::tests[only_a_failed_update_shows_the_reminder, a_closed_reminder_stays_closed]; the drawing is checked in a real window
     fn core_toast(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let toast = core_toast::plan(&self.core_versions, self.core_toast_dismissed)?;
+        let toast = core_toast::plan(&self.core_versions(), self.core_toast_dismissed)?;
         let text = tf(
             "desktop.core.updateFailedStatus",
             &[&toast.current, &toast.recommended],

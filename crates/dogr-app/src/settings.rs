@@ -135,11 +135,14 @@ pub struct Settings {
     /// [`UI_SCALE_STEP`] from [`MIN_UI_SCALE`] to [`MAX_UI_SCALE`]. The terminal text has its own size above.
     #[serde(rename = "uiScale")]
     pub ui_scale: u32,
-    /// Which herdr-core to use; a change takes effect when the app starts again.
+    /// What older versions let the person choose on the settings page: their own herdr-core, or a temporary one. The
+    /// page does not show it any more (the cores are records the person adds, see `crate::dgrn_hosts`); it is read once
+    /// to turn the old choice into a record (`crate::store::Store::list_cores`), and a saved
+    /// [`SessionKind::Temporary`] still starts a temporary core ([`fixed_core`]).
     pub session: SessionKind,
-    /// The herdr-core session used when [`Settings::session`] is [`SessionKind::Own`]: [`DEFAULT_SESSION`] (the core
-    /// every `hc` command reaches without a name) or a name of the person's choice, cleaned by
-    /// [`clean_session_name`]. A session of another name has its own terminals and machines.
+    /// The herdr-core session older versions used when [`Settings::session`] is [`SessionKind::Own`]: [`DEFAULT_SESSION`]
+    /// (the core every `hc` command reaches without a name) or a name the person chose, cleaned by
+    /// [`clean_session_name`]. Read once with [`Settings::session`] to make the record of that core.
     #[serde(rename = "sessionName")]
     pub session_name: String,
     /// The quick commands: buttons in the terminal bar that open a floating terminal and run a command (see
@@ -285,29 +288,35 @@ pub fn clean_worktree_parent(raw: &str) -> String {
     }
 }
 
-/// Which core a run talks to: the environment (`DOGR_SESSION`) when it says so, else the saved choice.
+/// A core the whole run is tied to, instead of the cores the person saved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fixed {
+    /// A temporary core of its own, in a scratch folder, removed when the app ends.
+    Scratch,
+    /// One session of the person's own herdr-core.
+    Named(String),
+}
+
+/// Whether a run is tied to one core. The environment (`DOGR_SESSION`) says so for a test or a picture; a saved choice of
+/// [`SessionKind::Temporary`] (older versions had it on the settings page) does too. Every other run uses the cores the
+/// person saved (`crate::dgrn_hosts`).
 ///
 /// # Parameters
-/// - `env`: the value of `DOGR_SESSION`, if set. `scratch` is a temporary core of its own, `default` is the
-///   person's default session, any other value that is already a clean session name is that session; anything else
-///   (empty, with odd characters) is ignored, so a typo cannot silently reach another core.
+/// - `env`: the value of `DOGR_SESSION`, if set. `scratch` is a temporary core of its own, `default` is the person's
+///   default session, any other value that is already a clean session name is that session; anything else (empty, with
+///   odd characters) is ignored, so a typo cannot silently reach another core.
 /// - `saved`: the saved kind.
-/// - `saved_name`: the saved session name (cleaned).
 ///
 /// # Returns
-/// The kind and, for [`SessionKind::Own`], the session name to reach.
-// TEST:settings::tests[the_environment_chooses_the_session_for_a_run]
-pub fn session_in_use(
-    env: Option<&str>,
-    saved: SessionKind,
-    saved_name: &str,
-) -> (SessionKind, String) {
+/// The core the run is tied to, or `None` for an ordinary run.
+// TEST:settings::tests[the_environment_ties_a_run_to_one_core]
+pub fn fixed_core(env: Option<&str>, saved: SessionKind) -> Option<Fixed> {
     match env {
-        Some("scratch") => (SessionKind::Temporary, saved_name.to_owned()),
+        Some("scratch") => Some(Fixed::Scratch),
         Some(name) if !name.is_empty() && clean_session_name(name) == name => {
-            (SessionKind::Own, name.to_owned())
+            Some(Fixed::Named(name.to_owned()))
         }
-        _ => (saved, saved_name.to_owned()),
+        _ => (saved == SessionKind::Temporary).then_some(Fixed::Scratch),
     }
 }
 
@@ -787,37 +796,29 @@ mod tests {
         assert_eq!(Settings::load(&scratch.0).settings.session_name, "abc");
     }
 
+    // TEST:settings::tests[the_environment_ties_a_run_to_one_core]
     #[test]
-    fn the_environment_chooses_the_session_for_a_run() {
-        use super::session_in_use;
+    fn the_environment_ties_a_run_to_one_core() {
+        use super::{Fixed, fixed_core};
         let own = SessionKind::Own;
         let temporary = SessionKind::Temporary;
-        // Nothing in the environment: the saved choice.
-        assert_eq!(session_in_use(None, own, "work"), (own, "work".to_owned()));
-        assert_eq!(
-            session_in_use(None, temporary, "work"),
-            (temporary, "work".to_owned())
-        );
+        // Nothing in the environment: the saved cores, unless the old saved choice was a temporary core.
+        assert_eq!(fixed_core(None, own), None);
+        assert_eq!(fixed_core(None, temporary), Some(Fixed::Scratch));
         // `scratch` is always a scratch core, whatever is saved.
-        assert_eq!(session_in_use(Some("scratch"), own, "work").0, temporary);
+        assert_eq!(fixed_core(Some("scratch"), own), Some(Fixed::Scratch));
         // `default` and any clean name reach that session of the person's own core.
         assert_eq!(
-            session_in_use(Some("default"), temporary, "work"),
-            (own, "default".to_owned())
+            fixed_core(Some("default"), temporary),
+            Some(Fixed::Named("default".to_owned()))
         );
         assert_eq!(
-            session_in_use(Some("test-1"), temporary, "work"),
-            (own, "test-1".to_owned())
+            fixed_core(Some("test-1"), own),
+            Some(Fixed::Named("test-1".to_owned()))
         );
         // A value that is not a clean name (or empty) is ignored: the saved choice stays.
-        assert_eq!(
-            session_in_use(Some("a b"), temporary, "work"),
-            (temporary, "work".to_owned())
-        );
-        assert_eq!(
-            session_in_use(Some(""), own, "work"),
-            (own, "work".to_owned())
-        );
+        assert_eq!(fixed_core(Some("a b"), temporary), Some(Fixed::Scratch));
+        assert_eq!(fixed_core(Some(""), own), None);
     }
 
     #[test]

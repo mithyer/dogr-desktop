@@ -30,20 +30,22 @@ pub trait MachineView {
     /// - `key`: a machine key.
     fn key_is(&self, key: &str) -> bool;
 
-    /// Whether this is the computer the core runs on (the one the window shows as "this computer").
+    /// Whether this is the host machine of a herdr-core record of this computer (a core of the kind the window starts
+    /// terminals for with the window's own shell). Like any other card it keeps a link state, a retry and a forget button
+    /// (every core is a record the person can add and remove); only the shell that a new terminal gets depends on it.
     fn is_this_computer(&self) -> bool;
 
     /// Whether the machine is the computer this window runs on, as far as a card SAYS so (its route text and picture).
     ///
     /// This is wider than [`MachineView::is_this_computer`]: the host machine of a dogr-backend core lives on this
-    /// computer too (the core is a session of the local `dgrn` program), but it is not "this computer" for the window's
-    /// own rules (it keeps a link state, a retry and a forget button). Use this one for words and pictures, and to tell
-    /// WHERE a terminal's files are (its folder and the files it names are on this computer's disk, so a Cmd-click opens
-    /// them and a picture is read from the disk); never to decide what a machine may do.
+    /// computer too (the core is a session of the local `dgrn` program), but its terminals start with the machine's own
+    /// shell. Use this one for words and pictures, and to tell WHERE a terminal's files are (its folder and the files it
+    /// names are on this computer's disk, so a Cmd-click opens them and a picture is read from the disk); never to
+    /// decide what a machine may do.
     // TEST:world_view::tests[a_dogr_backend_machine_connects_when_its_core_answers]
     fn is_on_this_computer(&self) -> bool;
 
-    /// Whether the machine answers; this computer always does.
+    /// Whether the machine answers (every machine is asked, the ones of this computer too: a core can be off).
     fn connected(&self) -> bool;
 
     /// The name of the terminal service behind the machine, for the label on its card and in its details (what the
@@ -92,10 +94,10 @@ impl MachineView for Machine {
 
     fn is_this_computer(&self) -> bool {
         // A Rex server's own machine is also the host of its connection, but it is another computer than this one:
-        // only the host of the window's own herdr-core connection is this computer, and any other connection's host
-        // is connected only while its server answers (even on a socket of this computer, so that a lost server never
-        // shows as a machine that is always there).
-        self.origin == Origin::Host && self.id.connection == identity::connection_id()
+        // only the host of a herdr-core record's connection is this computer; the host of any other connection is
+        // connected only while its server answers (even on a socket of this computer, so that a lost server never shows
+        // as a machine that is always there).
+        self.origin == Origin::Host && crate::dgrn_hosts::is_herdr_connection(&self.id.connection)
     }
 
     fn is_on_this_computer(&self) -> bool {
@@ -105,7 +107,7 @@ impl MachineView for Machine {
     }
 
     fn connected(&self) -> bool {
-        self.is_this_computer() || self.link == LinkState::Connected
+        self.link == LinkState::Connected
     }
 
     fn mux_name(&self) -> &'static str {
@@ -377,11 +379,15 @@ mod tests {
     use crate::testing as t;
     use dogr_hc::facts::AgentStatus;
 
+    /// The host machine of a herdr-core is this computer, and like every other machine it is connected only while its
+    /// core answers (a core can be off, or its program missing).
     #[test]
-    fn this_computer_is_the_host_and_always_connected() {
+    fn this_computer_is_the_host_and_connected_while_its_core_answers() {
         let mut this = t::machine("this", vec![]);
         this.link = LinkState::Unreachable;
         assert!(this.is_this_computer());
+        assert!(!this.connected());
+        this.link = LinkState::Connected;
         assert!(this.connected());
         let mut away = t::machine_on("box", vec![]);
         assert!(!away.is_this_computer());

@@ -29,7 +29,7 @@ use dogr_shell::{LinkState, Machine, Origin, World};
 // TEST:dgrn_world::tests[a_core_without_a_world_has_a_card_with_its_state]
 pub fn placeholder(host: &DgrnHost, link: LinkState, why: Option<String>) -> Machine {
     let native = host.host_id.as_deref().unwrap_or("core");
-    rex_world::card(host.connection_id(), native, &host.name, link, why)
+    rex_world::card(host.connection_id(), native, &host.title(None), link, why)
 }
 
 /// The machines of one core as the window shows them.
@@ -51,7 +51,7 @@ pub fn machines_of(host: &DgrnHost, slot: &Slot) -> Vec<Machine> {
             .map(|mut machine| {
                 // The machine the core runs on; the machines added into the core keep the names they have.
                 if machine.origin == Origin::Host && machine.id.connection == host.connection_id() {
-                    machine.name = host.name.clone();
+                    machine.name = host.title(Some(&machine.name));
                 }
                 machine
             })

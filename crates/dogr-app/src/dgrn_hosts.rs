@@ -1,16 +1,22 @@
-//! The dogr-backend cores the person added, as plain data.
+//! The cores of this computer the person added (herdr-core and dogr-backend), as plain data.
 //!
-//! A dogr-backend (`dgrn`) is a second kind of core beside herdr-core. The window keeps no single one of it: like a Rex
-//! server, each one is a saved record and a connection of its own, so that several of them (and herdr-core) can be open
-//! at the same time. A record names a SESSION of the local `dgrn` program (`DGRN_SESSION`, see
-//! `docs/handoff-dogr-backend.md`, "5a"); other computers are added INTO that core with `machine.add`, not as records.
+//! A core of this computer is a SESSION of a local program: `hc` for herdr-core (`HC_SESSION`) or `dgrn` for a
+//! dogr-backend (`DGRN_SESSION`, see `docs/handoff-dogr-backend.md`, "5a"). The window keeps no single one of them: like
+//! a Rex server, each one is a saved record and a connection of its own, so that several of them, of either kind and of
+//! different sessions of one program, can be open at the same time and each has its own machine card. Other computers
+//! are added INTO a core with `machine.add`, not as records.
 //! This module is the data and the rules: what a record holds, which session names are accepted, how a record gets its
-//! id and how a connection id is made from it. It has no window code and starts nothing (the connection is
-//! `crate::dgrn_link`). The records are saved in `workspace.json`, format 4 (`crate::store`).
+//! id, what kind of core an id says and how a connection id is made from it. It has no window code and starts nothing
+//! (the connection is `crate::dgrn_link`). The records are saved in `workspace.json`, format 4 (`crate::store`).
 //!
 //! A record's `id` is made once, when the core is added, and never changes. The id of the connection (and so the key of
 //! the core's machines, `crate::identity`) is built from it, not from the session name, so the person can rename the
 //! record without every name, colour and choice saved under a machine's key being lost.
+//!
+//! The kind of core is told by the id, so that a caller that holds only an id (or a machine's connection) knows how to
+//! reach it: a dogr-backend's id is a plain hexadecimal number and its connection is `dgrn-<id>`; a herdr-core's id
+//! starts with `hc-` (or is [`LEGACY_ID`], the one that the window's single herdr-core connection had before the
+//! sessions became records) and is its own connection id.
 // TEST:dgrn_hosts::tests (this file), store::tests[the_first_dgrn_host_makes_format_4_and_keeps_the_older_file_once]
 use dogr_shell::ConnectionId;
 use serde::{Deserialize, Serialize};
@@ -29,6 +35,36 @@ pub const DEFAULT_SESSION: &str = "default";
 /// a dogr-backend from one of herdr-core or of a Rex server by it, because a machine's own fields cannot say so.
 pub const CONNECTION_PREFIX: &str = "dgrn-";
 
+/// The start of the id of every herdr-core record made by the add page (the rest is a hexadecimal number). The id is the
+/// connection id too, so the machines of a herdr-core carry it in their keys.
+pub const HERDR_PREFIX: &str = "hc-";
+
+/// The id of the herdr-core record that stands for the window's old single connection. The saved key of every machine
+/// of that connection starts with it, so it never changes (it is [`dogr_hc::link::CONNECTION`]): the record that is made
+/// from an older file, and the scratch core of a test run, take it so that nothing saved is lost.
+pub const LEGACY_ID: &str = dogr_hc::link::CONNECTION;
+
+/// Which program a core of this computer is a session of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoreKind {
+    /// herdr-core, reached with `hc connect` and `HC_SESSION`.
+    HerdrCore,
+    /// A dogr-backend, reached with `dgrn connect` and `DGRN_SESSION`.
+    DogrBackend,
+}
+
+/// A core the whole run is tied to (`DOGR_SESSION`, see `crate::settings::fixed_core`): it is not a saved record but is
+/// shown and connected like one, and the herdr-core sessions the person saved are left alone for the run.
+#[derive(Clone, Debug)]
+pub struct FixedCore {
+    /// The record that stands for the core (a herdr-core one with [`LEGACY_ID`], so that what a test run saved under the
+    /// old single connection is found).
+    pub host: DgrnHost,
+    /// How to reach a scratch core made for the run (an isolated session of `hc`, never updated by the window); `None`
+    /// for a named session of the person's own herdr-core.
+    pub scratch: Option<dogr_hc::Launch>,
+}
+
 /// Why a typed session name is not one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionError {
@@ -40,14 +76,17 @@ pub enum SessionError {
     BadCharacter,
 }
 
-/// One dogr-backend core of the person.
+/// One core of this computer that the person added: a session of herdr-core or of a dogr-backend ([`DgrnHost::kind`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DgrnHost {
     /// Made when the core was added; never changes. See the module text.
     pub id: String,
-    /// The name shown for the core's first machine until the person gives it a name of their own.
+    /// The name shown for the core's first machine until the person gives it a name of their own. Empty for a
+    /// herdr-core that was not named: its machine keeps the name the core gives it (the computer's own name), see
+    /// [`DgrnHost::title`].
     pub name: String,
-    /// The session of the local `dgrn` this record connects to (`DGRN_SESSION`); [`DEFAULT_SESSION`] for the usual one.
+    /// The session of the local program this record connects to (`HC_SESSION` or `DGRN_SESSION`); [`DEFAULT_SESSION`]
+    /// for the usual one.
     pub session: String,
     /// The id of the computer the core runs on (its first machine's own id), learned at a connection. The card of a core
     /// that is not connected carries it, so the card keeps its saved name, colour and place whether or not the core is up.
@@ -61,11 +100,58 @@ impl DgrnHost {
     /// The id the library gives the connection of this core, which is part of the key of its machines.
     ///
     /// # Returns
-    /// `dgrn-<id>`: not equal to the id of herdr-core's connection or of a Rex server's, and the same for as long as the
-    /// record lives.
+    /// `dgrn-<id>` for a dogr-backend, the id itself for a herdr-core ([`connection_of`]): not equal to the id of a Rex
+    /// server's connection, and the same for as long as the record lives.
     // TEST:dgrn_hosts::tests[the_connection_id_follows_the_record_and_not_the_session]
     pub fn connection_id(&self) -> ConnectionId {
         connection_of(&self.id)
+    }
+
+    /// The program this record is a session of.
+    ///
+    /// # Returns
+    /// The kind the id says ([`kind_of_id`]).
+    // TEST:dgrn_hosts::tests[the_kind_of_a_core_is_told_by_its_id]
+    pub fn kind(&self) -> CoreKind {
+        kind_of_id(&self.id)
+    }
+
+    /// The name to put on the card of this core's first machine.
+    ///
+    /// # Parameters
+    /// - `own`: the name the core gave that machine (the computer's own name), when it is connected and told one.
+    ///
+    /// # Returns
+    /// The record's name when the person gave one. A herdr-core without a name keeps the computer's own name (or
+    /// `herdr-core` while that is not known), with the session added after it for any session but the usual one, so that
+    /// two sessions of one computer can be told apart on the cards.
+    // TEST:dgrn_hosts::tests[a_herdr_core_without_a_name_keeps_the_computers_name_and_tells_its_session]
+    pub fn title(&self, own: Option<&str>) -> String {
+        if !self.name.is_empty() {
+            return self.name.clone();
+        }
+        let base = own.filter(|name| !name.is_empty()).unwrap_or("herdr-core");
+        if self.session == DEFAULT_SESSION {
+            base.to_owned()
+        } else {
+            format!("{base} ({})", self.session)
+        }
+    }
+}
+
+/// Which program an id says its core is a session of.
+///
+/// # Parameters
+/// - `id`: a record's id.
+///
+/// # Returns
+/// [`CoreKind::HerdrCore`] for an id that starts with [`HERDR_PREFIX`] or is [`LEGACY_ID`]; any other id is a dogr-backend's.
+// TEST:dgrn_hosts::tests[the_kind_of_a_core_is_told_by_its_id]
+pub fn kind_of_id(id: &str) -> CoreKind {
+    if id == LEGACY_ID || id.starts_with(HERDR_PREFIX) {
+        CoreKind::HerdrCore
+    } else {
+        CoreKind::DogrBackend
     }
 }
 
@@ -93,16 +179,33 @@ pub fn is_dgrn_connection(connection: &ConnectionId) -> bool {
     connection.as_str().starts_with(CONNECTION_PREFIX)
 }
 
-/// The id of the record a dogr-backend machine was read from.
+/// Whether a connection is one of the herdr-core records (made by the add page, or the old single connection).
+///
+/// # Parameters
+/// - `connection`: the connection id.
+///
+/// # Returns
+/// `true` when the id is [`LEGACY_ID`] or starts with [`HERDR_PREFIX`].
+// TEST:dgrn_hosts::tests[a_machine_is_told_by_its_connection]
+pub fn is_herdr_connection(connection: &ConnectionId) -> bool {
+    kind_of_id(connection.as_str()) == CoreKind::HerdrCore
+}
+
+/// The id of the record a machine of a core of this computer was read from.
 ///
 /// # Parameters
 /// - `id`: the machine's scoped id.
 ///
 /// # Returns
-/// The record's id ([`DgrnHost::id`]), or `None` for a machine that is not a dogr-backend's.
+/// The record's id ([`DgrnHost::id`]) for a machine of a dogr-backend or of a herdr-core record, or `None` for any other
+/// machine (a Rex server's).
 // TEST:dgrn_hosts::tests[a_machine_is_told_by_its_connection]
 pub fn host_of(id: &dogr_shell::ScopedMachineId) -> Option<&str> {
-    id.connection.as_str().strip_prefix(CONNECTION_PREFIX)
+    let connection = id.connection.as_str();
+    if let Some(host) = connection.strip_prefix(CONNECTION_PREFIX) {
+        return Some(host);
+    }
+    is_herdr_connection(&id.connection).then_some(connection)
 }
 
 /// The connection id of a core, from the id of its record (what `DgrnHost::connection_id` says, for a caller that only
@@ -112,10 +215,13 @@ pub fn host_of(id: &dogr_shell::ScopedMachineId) -> Option<&str> {
 /// - `host`: the record's id ([`DgrnHost::id`]).
 ///
 /// # Returns
-/// `dgrn-<host>`; [`host_of`] is its inverse.
+/// `dgrn-<host>` for a dogr-backend, `host` itself for a herdr-core; [`host_of`] is its inverse.
 // TEST:dgrn_hosts::tests[the_connection_id_follows_the_record_and_not_the_session]
 pub fn connection_of(host: &str) -> ConnectionId {
-    ConnectionId::new(format!("{CONNECTION_PREFIX}{host}"))
+    match kind_of_id(host) {
+        CoreKind::HerdrCore => ConnectionId::new(host),
+        CoreKind::DogrBackend => ConnectionId::new(format!("{CONNECTION_PREFIX}{host}")),
+    }
 }
 
 /// Checks the text a person typed for a session name.
@@ -194,6 +300,26 @@ pub fn new_id(existing: &[DgrnHost], now_nanos: u128) -> String {
     }
 }
 
+/// Makes the id of a new herdr-core record.
+///
+/// # Parameters
+/// - `existing`: the records that are kept already; the new id is not one of theirs.
+/// - `now_nanos`: the time now in nanoseconds since 1970 (a parameter so a test can make the same time twice).
+///
+/// # Returns
+/// [`HERDR_PREFIX`] and a short lowercase hexadecimal number.
+// TEST:dgrn_hosts::tests[a_new_herdr_core_is_a_record_of_its_own_kind]
+pub fn new_herdr_id(existing: &[DgrnHost], now_nanos: u128) -> String {
+    let mut number = now_nanos;
+    loop {
+        let id = format!("{HERDR_PREFIX}{number:x}");
+        if existing.iter().all(|host| host.id != id) {
+            return id;
+        }
+        number += 1;
+    }
+}
+
 /// Why the add page cannot make a record of what the person typed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NewHostError {
@@ -204,12 +330,12 @@ pub enum NewHostError {
     AlreadyAdded,
 }
 
-/// Makes the record of a core the person is adding.
+/// Makes the record of a dogr-backend core the person is adding.
 ///
 /// # Parameters
 /// - `session_text`: what was typed for the session; empty means [`DEFAULT_SESSION`].
 /// - `name_text`: what was typed for the name; empty means "name it after its session" ([`default_name`]).
-/// - `existing`: the records that are kept (the new record is not a second one of the same session).
+/// - `existing`: the records that are kept (the new record is not a second one of the same session of the same program).
 /// - `now_nanos`: the time now in nanoseconds since 1970, for the id ([`new_id`]).
 ///
 /// # Returns
@@ -222,7 +348,10 @@ pub fn new_host(
     now_nanos: u128,
 ) -> Result<DgrnHost, NewHostError> {
     let session = parse_session(session_text).map_err(NewHostError::Session)?;
-    if existing.iter().any(|host| host.session == session) {
+    if existing
+        .iter()
+        .any(|host| host.kind() == CoreKind::DogrBackend && host.session == session)
+    {
         return Err(NewHostError::AlreadyAdded);
     }
     let name = clean_name(name_text).unwrap_or_else(|| default_name(&session));
@@ -232,6 +361,78 @@ pub fn new_host(
         session,
         host_id: None,
     })
+}
+
+/// Makes the record of a herdr-core session of this computer the person is adding.
+///
+/// # Parameters
+/// - `session_text`: what was typed for the session; empty means [`DEFAULT_SESSION`].
+/// - `name_text`: what was typed for the name; empty keeps the name the core gives its machine ([`DgrnHost::title`]).
+/// - `existing`: the records that are kept (the new record is not a second one of the same herdr-core session).
+/// - `now_nanos`: the time now in nanoseconds since 1970, for the id ([`new_herdr_id`]).
+///
+/// # Returns
+/// The new record, or why there is none.
+// TEST:dgrn_hosts::tests[a_new_herdr_core_is_a_record_of_its_own_kind]
+pub fn new_herdr_host(
+    session_text: &str,
+    name_text: &str,
+    existing: &[DgrnHost],
+    now_nanos: u128,
+) -> Result<DgrnHost, NewHostError> {
+    let session = parse_session(session_text).map_err(NewHostError::Session)?;
+    if existing
+        .iter()
+        .any(|host| host.kind() == CoreKind::HerdrCore && host.session == session)
+    {
+        return Err(NewHostError::AlreadyAdded);
+    }
+    Ok(DgrnHost {
+        id: new_herdr_id(existing, now_nanos),
+        name: clean_name(name_text).unwrap_or_default(),
+        session,
+        host_id: None,
+    })
+}
+
+/// The cores a window shows, in the order of their cards.
+///
+/// # Parameters
+/// - `fixed`: the core the run is tied to (`DOGR_SESSION`), if any.
+/// - `saved`: the records of the person's list.
+///
+/// # Returns
+/// The core the run is tied to first, then the saved records. A run that is tied to one core leaves the saved herdr-core
+/// records out (they would reach the person's own sessions, which a test must never do) but keeps the dogr-backend ones.
+// TEST:dgrn_hosts::tests[a_run_tied_to_one_core_leaves_the_herdr_core_records_alone]
+pub fn listed(fixed: Option<&FixedCore>, saved: &[DgrnHost]) -> Vec<DgrnHost> {
+    fixed
+        .iter()
+        .map(|fixed| fixed.host.clone())
+        .chain(
+            saved
+                .iter()
+                .filter(|host| fixed.is_none() || host.kind() == CoreKind::DogrBackend)
+                .cloned(),
+        )
+        .collect()
+}
+
+/// The record that stands for the single herdr-core connection older versions of the window kept.
+///
+/// # Parameters
+/// - `session`: the session that connection used (already cleaned).
+///
+/// # Returns
+/// A herdr-core record with [`LEGACY_ID`], so that every key saved under the old connection is still the key of its machines.
+// TEST:dgrn_hosts::tests[the_old_single_connection_becomes_a_record_that_keeps_its_keys]
+pub fn legacy_host(session: &str) -> DgrnHost {
+    DgrnHost {
+        id: LEGACY_ID.to_owned(),
+        name: String::new(),
+        session: session.to_owned(),
+        host_id: None,
+    }
 }
 
 #[cfg(test)]
@@ -247,6 +448,31 @@ mod tests {
             session: session.to_owned(),
             host_id: None,
         }
+    }
+
+    /// A run tied to one core lists it first and leaves the saved herdr-core records out; a free run lists the records as
+    /// they are.
+    // TEST:dgrn_hosts::tests[a_run_tied_to_one_core_leaves_the_herdr_core_records_alone]
+    #[test]
+    fn a_run_tied_to_one_core_leaves_the_herdr_core_records_alone() {
+        let herdr = legacy_host("default");
+        let dogr = host("a1", "work");
+        let saved = vec![herdr.clone(), dogr.clone()];
+        // Not tied: everything saved, in order.
+        let free = listed(None, &saved);
+        assert_eq!(
+            free.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(),
+            [LEGACY_ID, "a1"]
+        );
+        // Tied: the fixed core first, the person's herdr-core record gone, the dogr-backend one kept.
+        let fixed = FixedCore {
+            host: legacy_host("test-1"),
+            scratch: None,
+        };
+        let tied = listed(Some(&fixed), &saved);
+        assert_eq!(tied.len(), 2);
+        assert_eq!(tied[0].session, "test-1");
+        assert_eq!(tied[1].id, "a1");
     }
 
     /// An empty text is the usual session; a plain name is kept; a long or odd one is refused.
@@ -316,9 +542,90 @@ mod tests {
         let rex = id(crate::rex_hosts::connection_of("ab12"));
         assert!(is_dgrn(&mine));
         assert_eq!(host_of(&mine), Some("ab12"));
-        assert!(!is_dgrn(&core) && host_of(&core).is_none());
+        // The old single connection is a herdr-core record now: it has a record id, but it is not a dogr-backend.
+        assert!(!is_dgrn(&core) && host_of(&core) == Some("local-core"));
+        assert!(is_herdr_connection(&core.connection));
+        let added = id(connection_of("hc-1f"));
+        assert!(!is_dgrn(&added) && host_of(&added) == Some("hc-1f"));
         assert!(!is_dgrn(&rex) && host_of(&rex).is_none());
+        assert!(!is_herdr_connection(&rex.connection) && !is_herdr_connection(&mine.connection));
         assert!(is_dgrn_connection(&connection_of("x")));
+    }
+
+    /// The id says which program a record is a session of, and the connection id follows from it.
+    #[test]
+    fn the_kind_of_a_core_is_told_by_its_id() {
+        assert_eq!(kind_of_id("ab12"), CoreKind::DogrBackend);
+        assert_eq!(kind_of_id("hc-ab12"), CoreKind::HerdrCore);
+        assert_eq!(kind_of_id(LEGACY_ID), CoreKind::HerdrCore);
+        assert_eq!(host("ab12", "default").kind(), CoreKind::DogrBackend);
+        assert_eq!(host("hc-ab12", "default").kind(), CoreKind::HerdrCore);
+        // A herdr-core is its own connection; a dogr-backend's is prefixed.
+        assert_eq!(
+            host("hc-ab12", "default").connection_id().as_str(),
+            "hc-ab12"
+        );
+        assert_eq!(connection_of(LEGACY_ID).as_str(), "local-core");
+        assert_eq!(host_of_connection_roundtrip("hc-ab12"), "hc-ab12");
+        assert_eq!(host_of_connection_roundtrip("ab12"), "ab12");
+    }
+
+    /// `host_of(connection_of(id))` is the id again, for both kinds.
+    fn host_of_connection_roundtrip(id: &str) -> String {
+        let machine = ScopedMachineId::new(connection_of(id), MachineId::new("m"));
+        host_of(&machine).expect("a core's machine").to_owned()
+    }
+
+    /// A herdr-core without a name keeps the computer's own name, and says its session unless it is the usual one.
+    #[test]
+    fn a_herdr_core_without_a_name_keeps_the_computers_name_and_tells_its_session() {
+        let mut core = host("hc-1", "default");
+        core.name = String::new();
+        assert_eq!(core.title(Some("studio")), "studio");
+        assert_eq!(core.title(None), "herdr-core");
+        core.session = "work".to_owned();
+        assert_eq!(core.title(Some("studio")), "studio (work)");
+        assert_eq!(core.title(Some("")), "herdr-core (work)");
+        // A name the person gave is shown as it is.
+        core.name = "Mine".to_owned();
+        assert_eq!(core.title(Some("studio")), "Mine");
+    }
+
+    /// Two sessions of herdr-core are two records; the same session twice is refused; a dogr-backend session of the same
+    /// name is another record.
+    #[test]
+    fn a_new_herdr_core_is_a_record_of_its_own_kind() {
+        let kept = [legacy_host("default")];
+        let work = new_herdr_host("work", "", &kept, 5).expect("a new session");
+        assert_eq!(work.kind(), CoreKind::HerdrCore);
+        assert!(work.id.starts_with("hc-") && work.name.is_empty());
+        assert_eq!(work.connection_id().as_str(), work.id);
+        assert_eq!(
+            new_herdr_host("", "", &kept, 5),
+            Err(NewHostError::AlreadyAdded)
+        );
+        assert_eq!(
+            new_herdr_host("a/b", "", &kept, 5),
+            Err(NewHostError::Session(SessionError::BadCharacter))
+        );
+        // The same session of the other program is no clash.
+        assert!(new_host("", "", &kept, 5).is_ok());
+        let both = [kept[0].clone(), work.clone()];
+        assert_ne!(new_herdr_id(&both, 5), work.id);
+        let named = new_herdr_host("x", " Mine ", &both, 6).expect("new");
+        assert_eq!(named.name, "Mine");
+    }
+
+    /// The old single connection keeps its id, so the keys saved under it stay the keys of its machines.
+    #[test]
+    fn the_old_single_connection_becomes_a_record_that_keeps_its_keys() {
+        let old = legacy_host("work");
+        assert_eq!(old.id, "local-core");
+        assert_eq!(old.connection_id(), dogr_hc::link::connection_id());
+        assert_eq!(
+            (old.kind(), old.session.as_str()),
+            (CoreKind::HerdrCore, "work")
+        );
     }
 
     /// A new record is named, gets a new id, and a second record for one session is refused.

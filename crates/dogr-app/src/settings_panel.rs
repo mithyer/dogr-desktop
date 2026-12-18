@@ -1,5 +1,6 @@
-//! The settings panel: theme, language, interface text scale, terminal text size, which herdr-core (and which of
-//! its sessions) the window talks to, and the look for a newer Dogr.
+//! The settings panel: theme, language, interface text scale, terminal text size, the backends installed on this
+//! computer, and the look for a newer Dogr. (Which core session a machine card belongs to is no setting any more: each
+//! card names its session in its details, and the add page makes one card per session.)
 //!
 //! The panel only shows and asks. It never changes the app itself: each choice is sent to the window as a
 //! [`SettingsEvent`], which applies it, saves it and sends the new state back with [`SettingsPanel::show`]. So there
@@ -17,8 +18,8 @@ use crate::notify::{self, Field, Rules};
 use crate::palette::Palette;
 use crate::session::{CoreUpdate, CoreVersions, Upgrade, can_update};
 use crate::settings::{
-    DEFAULT_SESSION, HAS_CTRL_V_PASTE_SWITCH, MAX_FONT_SIZE, MAX_UI_SCALE, MIN_FONT_SIZE,
-    MIN_UI_SCALE, SYSTEM_LANGUAGE, SessionKind, Settings, UI_SCALE_STEP, clean_session_name,
+    HAS_CTRL_V_PASTE_SWITCH, MAX_FONT_SIZE, MAX_UI_SCALE, MIN_FONT_SIZE, MIN_UI_SCALE,
+    SYSTEM_LANGUAGE, Settings, UI_SCALE_STEP,
 };
 use crate::setup::Failure;
 use crate::theme_picker::{ThemePicker, ThemePickerEvent};
@@ -27,7 +28,6 @@ use dogr_shell::BackendKind;
 use dogr_theme::catalog::Problem;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::searchable_list::SearchableListItem;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::switch::Switch;
@@ -54,18 +54,11 @@ pub enum SettingsEvent {
     UiScale(u32),
     /// The person changed the notification rules (the whole new set; the window keeps it tidy and saves it).
     Notify(Rules),
-    /// The person picked which herdr-core to use.
-    Session(SessionKind),
-    /// The person typed the name of the session of their own herdr-core (already cleaned by
-    /// [`clean_session_name`]; `default` when the field is empty).
-    SessionName(String),
     /// The person typed the default parent folder of new worktrees (trimmed, and one the machine would take: see
     /// [`crate::settings::clean_worktree_parent`]; empty means the built-in place).
     WorktreeParent(String),
     /// The person asked to read the themes folder again.
     ReloadThemes,
-    /// The person asked to start the app again (for a changed session).
-    Restart,
     /// The person asked to install a backend that is not on this computer (a button of the backends table). The window
     /// downloads and checks it, then looks again ([`crate::backends`]).
     InstallBackend(BackendKind),
@@ -92,10 +85,9 @@ pub enum SettingsEvent {
 pub struct PanelState {
     /// The saved choices.
     pub settings: Settings,
-    /// The session this run really uses (it can differ from the saved choice until the next start).
-    pub session_in_use: SessionKind,
-    /// The name of the session this run really uses when it is the person's own core.
-    pub session_name_in_use: String,
+    /// Whether this run is tied to a temporary scratch core (`DOGR_SESSION=scratch`): its core runs from the installed
+    /// `hc`, so the page offers no update for it.
+    pub scratch: bool,
     /// The version of herdr-core the window is connected to, the recommended one, and what the start did about it.
     pub core: CoreVersions,
     /// What the "Update now" button is doing.
@@ -360,35 +352,6 @@ fn position(rows: &[Choice], value: &str) -> Option<IndexPath> {
         .map(IndexPath::new)
 }
 
-/// What the session name field shows for a saved name: nothing for the default session (the field then shows its
-/// placeholder, `default`), so the person sees that they have not chosen a name.
-///
-/// # Parameters
-/// - `name`: the saved, cleaned session name.
-// TEST:settings_panel::tests[the_session_field_is_empty_for_the_default_session]
-fn shown_session_name(name: &str) -> String {
-    if name == DEFAULT_SESSION {
-        String::new()
-    } else {
-        name.to_owned()
-    }
-}
-
-/// Whether the window must start again for the saved session choice to take effect.
-///
-/// # Parameters
-/// - `state`: what the panel shows: the saved choices and what this run uses.
-///
-/// # Returns
-/// `true` when the saved kind differs from the one in use, or when the person's own core is chosen and the saved
-/// session name differs from the one in use.
-// TEST:settings_panel::tests[a_restart_is_needed_only_when_the_session_really_changes]
-fn restart_needed(state: &PanelState) -> bool {
-    let chosen = state.settings.session;
-    chosen != state.session_in_use
-        || (chosen == SessionKind::Own && state.settings.session_name != state.session_name_in_use)
-}
-
 /// Looks at the person's link to `dgrs` ([`dgrs_tool::person_state`]); a few file calls, made only when the panel is built
 /// or shown again.
 fn look_at_dgrs() -> LinkState {
@@ -505,8 +468,6 @@ pub struct SettingsPanel {
     themes: Entity<ThemePicker>,
     /// The language drop-down.
     languages: Entity<SelectState<gpui_kit::component::select::SearchableVec<Choice>>>,
-    /// The field for the name of the session of the person's own core (empty means `default`).
-    session_name: Entity<InputState>,
     /// The field for the default parent folder of new worktrees (empty means the built-in place).
     worktree_parent: Entity<InputState>,
     /// What is at the person's link to the `dgrs` command ([`dgrs_tool`]), looked at when the panel opens, whenever it is
@@ -573,26 +534,6 @@ impl SettingsPanel {
             },
         )
         .detach();
-        let session_name = cx.new(|cx| {
-            let mut input =
-                InputState::new(window, cx).placeholder(SharedString::from(DEFAULT_SESSION));
-            input.set_value(shown_session_name(&state.settings.session_name), window, cx);
-            input
-        });
-        // Every change is kept at once (cleaned), so a name typed and then left with Esc or a click outside is not
-        // lost; Enter and leaving the field also show the cleaned text.
-        cx.subscribe_in(
-            &session_name,
-            window,
-            |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => this.keep_session_name(false, window, cx),
-                InputEvent::PressEnter { .. } | InputEvent::Blur => {
-                    this.keep_session_name(true, window, cx)
-                }
-                InputEvent::Focus => {}
-            },
-        )
-        .detach();
         let worktree_parent = cx.new(|cx| {
             let mut input = InputState::new(window, cx)
                 .placeholder(SharedString::from(dogr_hc::worktree::DEFAULT_PARENTS));
@@ -618,7 +559,6 @@ impl SettingsPanel {
             state,
             themes,
             languages,
-            session_name,
             worktree_parent,
             dgrs: look_at_dgrs(),
             dgrs_failure: None,
@@ -644,29 +584,6 @@ impl SettingsPanel {
         self.dgrs_failure = dgrs_failure_of(result);
         self.dgrs = look_at_dgrs();
         cx.notify();
-    }
-
-    /// Takes the session name from its field: tells the window the cleaned name when it differs from the saved one.
-    ///
-    /// # Parameters
-    /// - `tidy`: also rewrite the field with the cleaned text (done on Enter and when the field is left, never while
-    ///   the person is typing).
-    /// - `window`: the window.
-    /// - `cx`: the panel's context.
-    // TEST:settings_panel::tests[the_session_field_is_empty_for_the_default_session]
-    fn keep_session_name(&mut self, tidy: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let typed = self.session_name.read(cx).value().to_string();
-        let clean = clean_session_name(&typed);
-        if tidy {
-            let shown = shown_session_name(&clean);
-            if typed != shown {
-                self.session_name
-                    .update(cx, |input, cx| input.set_value(shown, window, cx));
-            }
-        }
-        if clean != self.state.settings.session_name {
-            cx.emit(SettingsEvent::SessionName(clean));
-        }
     }
 
     /// Takes the default parent folder of new worktrees from its field: tells the window the text when the machine would
@@ -733,20 +650,6 @@ impl SettingsPanel {
             );
             select.set_selected_index(language_at, window, cx);
         });
-        // The session name field follows the saved name, but never while the person is typing in it.
-        let shown = shown_session_name(&state.settings.session_name);
-        let typing = self
-            .session_name
-            .read(cx)
-            .focus_handle(cx)
-            .is_focused(window);
-        if !typing {
-            self.session_name.update(cx, |input, cx| {
-                if input.value().as_ref() != shown.as_str() {
-                    input.set_value(shown, window, cx);
-                }
-            });
-        }
         // The worktree folder field follows the saved text, but never while the person is typing in it.
         let typing = self
             .worktree_parent
@@ -1221,68 +1124,6 @@ impl Render for SettingsPanel {
                 }))
                 .child(self.hint(t("desktop.notify.system")));
         }
-        let chosen = state.settings.session;
-        let session = v_flex()
-            .gap_2()
-            .child(self.heading(t("desktop.settings.session.title")))
-            .child(
-                RadioGroup::vertical("session")
-                    .selected_index(Some(match chosen {
-                        SessionKind::Own => 0,
-                        SessionKind::Temporary => 1,
-                    }))
-                    .child(Radio::new("session-own").label(t("desktop.settings.session.own")))
-                    .child(
-                        Radio::new("session-temporary")
-                            .label(t("desktop.settings.session.temporary")),
-                    )
-                    .on_click(cx.listener(|_, index: &usize, _, cx| {
-                        cx.emit(SettingsEvent::Session(if *index == 0 {
-                            SessionKind::Own
-                        } else {
-                            SessionKind::Temporary
-                        }));
-                    })),
-            )
-            // The name of the session of the person's own core: empty means `default`, the one `hc` reaches without a
-            // name (and herdr-app shares). Another name is a separate set of terminals and machines.
-            .children((chosen == SessionKind::Own).then(|| {
-                v_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(p.muted)
-                            .child(t("desktop.settings.session.name")),
-                    )
-                    .child(Input::new(&self.session_name))
-            }))
-            .child(match chosen {
-                SessionKind::Temporary => self.hint(t("desktop.settings.session.temporary.hint")),
-                // The `default` session is the one the person's other tools use too: say it is for real, in red.
-                SessionKind::Own if state.settings.session_name == DEFAULT_SESSION => self
-                    .hint(t("desktop.settings.session.own.hint"))
-                    .text_color(p.blocked),
-                SessionKind::Own => self.hint(t("desktop.settings.session.named.hint")),
-            })
-            .children(restart_needed(&state).then(|| {
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_xs()
-                            .text_color(p.foreground)
-                            .child(t("desktop.settings.restart.notice")),
-                    )
-                    .child(
-                        Button::new("restart")
-                            .primary()
-                            .label(t("desktop.settings.restart.action"))
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Restart))),
-                    )
-            }));
         // herdr-core: the version this app recommends, the one that runs, and what the start did about an older core
         // (it is updated before the window opens, see `session::connect`). The library that talks to the core (dogr-shell) has its
         // own small section above it: its version is what a report names beside the core's.
@@ -1310,7 +1151,7 @@ impl Render for SettingsPanel {
             });
             // The person can ask for the update again, here, when the start could not do it (or the core was older and the
             // session is a scratch one: then there is no button, the sentence above says why).
-            let offer = can_update(&state.core, state.session_in_use == SessionKind::Temporary);
+            let offer = can_update(&state.core, state.scratch);
             let busy = state.core_update == CoreUpdate::Busy;
             let update_failed = match &state.core_update {
                 CoreUpdate::Failed(why) => Some(why.clone()),
@@ -1675,7 +1516,7 @@ impl Render for SettingsPanel {
             .map(IntoElement::into_any_element)
             .collect(),
             SettingsTab::Notifications => vec![notifications.into_any_element()],
-            SettingsTab::Backends => [Some(session), Some(backends_table), core, Some(shell)]
+            SettingsTab::Backends => [Some(backends_table), core, Some(shell)]
                 .into_iter()
                 .flatten()
                 .map(IntoElement::into_any_element)
@@ -1754,41 +1595,14 @@ impl Render for SettingsPanel {
 mod tests {
     use super::{
         AppProblem, AppUpdate, DgrFailure, ENDONYMS, Install, InstallProblem, InstallStep,
-        PanelState, SettingsTab, core_note, dgrs_failure_of, dgrs_plan, install_note,
-        language_choices, position, restart_needed, shown_session_name, shown_version, update_note,
+        SettingsTab, core_note, dgrs_failure_of, dgrs_plan, install_note, language_choices,
+        position, shown_version, update_note,
     };
     use crate::app_update::{Asset, Offer};
     use crate::dgrs_tool::{LinkError, LinkState};
     use crate::i18n::LANGUAGES;
-    use crate::session::{CoreUpdate, CoreVersions, Upgrade};
-    use crate::settings::{DEFAULT_SESSION, SYSTEM_LANGUAGE, SessionKind, Settings};
-
-    /// A panel state for the session tests: the saved choice and what the run uses.
-    fn state(saved: SessionKind, name: &str, in_use: SessionKind, name_in_use: &str) -> PanelState {
-        PanelState {
-            settings: Settings {
-                session: saved,
-                session_name: name.to_owned(),
-                ..Settings::default()
-            },
-            session_in_use: in_use,
-            session_name_in_use: name_in_use.to_owned(),
-            core: CoreVersions::default(),
-            core_update: CoreUpdate::default(),
-            backends: Vec::new(),
-            backends_failure: None,
-            servers: Vec::new(),
-            app_update: None,
-            app_install: None,
-            can_install: false,
-            themes: Vec::new(),
-            problems: Vec::new(),
-            themes_dir: None,
-            config_dir: None,
-            notice: None,
-            shortcuts: Default::default(),
-        }
-    }
+    use crate::session::Upgrade;
+    use crate::settings::SYSTEM_LANGUAGE;
 
     /// Every page has a label in the table of texts, and the tab bar's place of each is its place in the list (the click
     /// on the bar gives that number back).
@@ -1923,27 +1737,6 @@ mod tests {
         // A core that did not say its version shows a dash, never an empty cell.
         assert_eq!(shown_version(""), "\u{2013}");
         assert_eq!(shown_version("0.1.22"), "0.1.22");
-    }
-
-    #[test]
-    fn the_session_field_is_empty_for_the_default_session() {
-        assert_eq!(shown_session_name(DEFAULT_SESSION), "");
-        assert_eq!(shown_session_name("work"), "work");
-    }
-
-    #[test]
-    fn a_restart_is_needed_only_when_the_session_really_changes() {
-        use SessionKind::{Own, Temporary};
-        // Nothing changed: no restart.
-        assert!(!restart_needed(&state(Own, "default", Own, "default")));
-        // Another name in the person's own core, or another kind, needs a restart.
-        assert!(restart_needed(&state(Own, "work", Own, "default")));
-        assert!(restart_needed(&state(Temporary, "default", Own, "default")));
-        assert!(restart_needed(&state(Own, "default", Temporary, "default")));
-        // The name does not matter while the scratch core is chosen and in use.
-        assert!(!restart_needed(&state(
-            Temporary, "work", Temporary, "default"
-        )));
     }
 
     #[test]

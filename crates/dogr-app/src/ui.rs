@@ -19,6 +19,7 @@ use crate::agent_dots::{self, DotPlan, Level, MAX_ROWS};
 use crate::attached_io::{self, AttachedIo, Opened};
 use crate::backend;
 use crate::choice::ChoiceMemory;
+use crate::dgrn_hosts::{self, CoreKind, FixedCore};
 use crate::dgrs_tool;
 use crate::i18n::{t, tf};
 use crate::icons::{ROW_SIDE, branch_icon, fork_icon, pencil_icon, program_icon, swap_icon};
@@ -31,8 +32,8 @@ use crate::pop_window::{self, ArrowDir, Hint, PopWindow};
 use crate::pump::{self, Pumped};
 use crate::quick_panel::QuickPanel;
 use crate::reorder::{Carried, Over};
-use crate::session::{self, Backend};
-use crate::settings::{self, SessionKind, Settings};
+use crate::session;
+use crate::settings::{self, Settings};
 use crate::settings_panel::{PanelState, SettingsEvent, SettingsPanel, ThemeRow};
 use crate::size_note::SizeNotes;
 use crate::store::{self, Store};
@@ -43,9 +44,8 @@ use crate::world_view::{
 };
 use dogr_hc::agents::AgentBook;
 use dogr_hc::facts::AgentStatus;
-use dogr_hc::feed::{Feed, Update};
 use dogr_hc::git::GitBook;
-use dogr_shell::herdr::{Connection, DocumentSnapshot};
+use dogr_shell::herdr::DocumentSnapshot;
 use dogr_shell::{
     AttachmentHandle, BackendKind, CallOptions, ConnectionId, FolderAccess, LinkState, Machine,
     Origin, Pane, ScopedMachineId, StreamItem, World,
@@ -212,10 +212,9 @@ pub struct Startup {
     pub catalog: Catalog,
     /// The colours of the theme in use at the start (the environment can name another than the saved one).
     pub tokens: dogr_theme::Theme,
-    /// The session this run uses.
-    pub session_in_use: SessionKind,
-    /// The name of the session this run uses when it is the person's own core (`default` or their own choice).
-    pub session_name_in_use: String,
+    /// The core this run is tied to (`DOGR_SESSION`, or an old saved "temporary session"), or `None` for an ordinary run
+    /// that connects to the cores of the person's list (`crate::settings::fixed_core`).
+    pub fixed: Option<FixedCore>,
 }
 
 /// A sentence about the settings file that the panel shows in red.
@@ -277,18 +276,12 @@ pub struct DogrApp {
     /// before it came, and after it left the window). The fold and show buttons of the columns draw only while this
     /// place is in the zone they belong to ([`layout::zone_at`]).
     corner_pointer: Option<(f32, f32)>,
-    /// The connection to the core, if it started.
-    connection: Option<Connection>,
-    /// The open connections as library handles, by connection id: the core's from the start, and each Rex server's while it
-    /// is linked (`ui/rex_area.rs`). The one way to find what to ask about a machine or a pane (`crate::backend`).
+    /// The open connections as library handles, by connection id: each core's while it is linked (`ui/dgrn_area.rs`), and
+    /// each Rex server's (`ui/rex_area.rs`). The one way to find what to ask about a machine or a pane (`crate::backend`).
     handles: backend::Handles,
-    /// The feed of the core; dropping it stops the follow-up. [`Feed::refresh`] reads everything again.
-    feed: Option<Feed>,
-    /// The layout documents of the core's machines as of the last feed update (`ui/layout_sync_area.rs`).
+    /// The base the cores' layout documents are joined onto (`ui/dgrn_area.rs`, `all_documents`): empty, because every
+    /// core is a link of its own and brings its documents with it.
     documents: DocumentSnapshot,
-    /// The newest world the feed gave, before the app's own names and order are laid over it; the layout documents are
-    /// applied to it again when they change without the world changing.
-    core_world: World,
     /// Owning cores with one layout write in progress, so edits for that session stay ordered.
     layout_writes: HashSet<String>,
     /// Retries durable layout edits after a transient write or connection failure.
@@ -297,22 +290,22 @@ pub struct DogrApp {
     seen_writes: HashSet<String>,
     /// When the records were last offered for writing, to keep a failing core from being asked at every frame.
     seen_flushed_at: Option<std::time::Instant>,
-    /// Whether the core is a scratch one (decides the shell a new space starts).
+    /// Whether the run is tied to a scratch core (decides the shell a new space starts).
     scratch: bool,
-    /// The core's version, the one this app recommends and what the start did about an older core (settings page).
-    core_versions: session::CoreVersions,
+    /// The core this run is tied to, if any: it is listed first like a saved record, and the person's own herdr-core
+    /// records are left alone (`ui/dgrn_area.rs`, `core_hosts`).
+    fixed: Option<FixedCore>,
     /// What the backends table of the settings knows: the last look at this computer and the install in progress
     /// (`ui/backends_area.rs`, rules in [`crate::backends`]).
     backends: crate::backends::BackendsState,
     /// What the settings' "Update now" button is doing (`ui/core_update_area.rs`).
     core_update: session::CoreUpdate,
-    /// Keeps the task that applies the feed's worlds alive.
-    _world: Option<Task<()>>,
     /// The Rex servers of the person's list: their connections and what is known about each (`ui/rex_area.rs`).
     rex: rex_area::RexState,
     /// What the window expects while it edits the layout of Rex tabs (`ui/rex_edit_area.rs`).
     rex_edit: rex_edit_area::RexEdit,
-    /// The dogr-backend cores of the person's list: their connections and what is known about each (`ui/dgrn_area.rs`).
+    /// The cores of the person's list (herdr-core and dogr-backend sessions): their connections and what is known about each
+    /// (`ui/dgrn_area.rs`).
     dgrn: dgrn_area::DgrnState,
     /// The terminals that are attached, by pane key.
     panes: HashMap<String, PaneTerminal>,
@@ -365,10 +358,6 @@ pub struct DogrApp {
     config_dir: Option<std::path::PathBuf>,
     /// The themes to choose from.
     catalog: Catalog,
-    /// The session this run uses (the saved choice applies from the next start).
-    session_in_use: SessionKind,
-    /// The name of that session when it is the person's own core (the saved name applies from the next start).
-    session_name_in_use: String,
     /// A sentence about the settings file for the settings panel.
     notice: Option<Notice>,
     /// Whether `workspace.json` was unreadable at the start (the settings panel says so).
@@ -536,10 +525,13 @@ pub struct DogrApp {
 // TEST:ui::tests[a_launch_without_a_machine_goes_to_this_computer, a_launch_on_a_machine_that_is_gone_finds_nothing]
 fn launch_target(world: &World, key: &str) -> Option<ScopedMachineId> {
     if key.is_empty() {
-        return world
-            .machines
-            .iter()
-            .find(|m| m.is_this_computer())
+        // The cores of this computer can each be off: a connected herdr-core first, then any connected core of this
+        // computer, then whatever is there (the start then fails with the machine's own words).
+        let here = || world.machines.iter().filter(|m| m.is_on_this_computer());
+        return here()
+            .find(|m| m.is_this_computer() && m.connected())
+            .or_else(|| here().find(|m| m.connected()))
+            .or_else(|| here().next())
             .map(|m| m.id.clone());
     }
     world.machine(key).map(|m| m.id.clone())
@@ -690,16 +682,33 @@ fn info_pop_is_centered(pop: Option<&InfoPop>) -> bool {
     }
 }
 
+/// Whether the add panel opens by itself at the start.
+///
+/// # Parameters
+/// - `cores`: how many cores the window lists (the one a run is tied to included).
+/// - `rex_servers`: how many Rex servers the person kept.
+///
+/// # Returns
+/// `true` only when there is neither a core nor a server: the window would show nothing else.
+// TEST:ui[the_add_panel_opens_by_itself_only_when_there_is_nothing_to_show]
+fn add_opens_by_itself(cores: usize, rex_servers: usize) -> bool {
+    cores == 0 && rex_servers == 0
+}
+
 impl DogrApp {
     /// Builds the window's content.
     ///
     /// # Parameters
-    /// - `backend`: the started connection, or the reason it did not start.
-    /// - `startup`: the settings, the theme list and the theme in use.
+    /// - `startup`: the settings, the theme list and the theme in use, and the core a test run is tied to.
     /// - `cx`: the view context.
-    pub fn new(backend: Result<Backend, String>, startup: Startup, cx: &mut Context<Self>) -> Self {
+    pub fn new(startup: Startup, cx: &mut Context<Self>) -> Self {
         let palette = Palette::new(&startup.tokens);
         let terminal_theme = palette::terminal_theme(&startup.tokens);
+        // A run tied to a scratch core runs its terminals the way a scratch core needs (see `session::shell_argv`).
+        let scratch = startup
+            .fixed
+            .as_ref()
+            .is_some_and(|fixed| fixed.scratch.is_some());
         let mut app = DogrApp {
             model: Model::default(),
             palette,
@@ -708,20 +717,16 @@ impl DogrApp {
             column_px: (layout::MACHINES_RANGE.0, layout::SPACES_RANGE.0),
             folded: startup.settings.folded,
             corner_pointer: None,
-            connection: None,
             handles: backend::Handles::new(),
-            feed: None,
             documents: no_documents(),
-            core_world: empty_world(),
             layout_writes: HashSet::new(),
             _layout_retry: None,
             seen_writes: HashSet::new(),
             seen_flushed_at: None,
-            scratch: true,
-            core_versions: session::CoreVersions::default(),
+            scratch,
+            fixed: startup.fixed,
             backends: crate::backends::BackendsState::default(),
             core_update: session::CoreUpdate::default(),
-            _world: None,
             rex: rex_area::RexState::new(),
             rex_edit: rex_edit_area::RexEdit::default(),
             dgrn: dgrn_area::DgrnState::new(),
@@ -747,8 +752,6 @@ impl DogrApp {
             settings: startup.settings,
             config_dir: startup.config_dir,
             catalog: startup.catalog,
-            session_in_use: startup.session_in_use,
-            session_name_in_use: startup.session_name_in_use,
             notice: startup.settings_broken.then_some(Notice::Broken),
             store_broken: startup.store_broken,
             // Before `store` is moved: the choice that was kept the last time.
@@ -822,95 +825,41 @@ impl DogrApp {
         Self::end_float_on_quit(cx);
         // A click on a system notification brings the app to the front on its pane.
         Self::listen_to_notifications(cx);
-        match backend {
-            Ok(backend) => {
-                // The folders the person gave to workspaces are laid over the first world, as over every later one.
-                // Shared names and retained empty parents belong to the owning core, even on the first frame.
-                app.documents = backend.documents;
-                // The old file's machine names become the machines of this world before anything is read by key.
-                app.resolve_old_names(&backend.first);
-                app.core_world = backend.first.clone();
-                // The cores of the dogr-backend list are shown from the first frame, as connecting; the store reads the
-                // documents of every connection against the machines of every connection.
-                let with_cores = app.with_dgrn(backend.first);
-                let documents = app.all_documents().into_owned();
-                app.store
-                    .receive_layouts(&with_cores, &documents, store::now_secs());
-                let first = app.with_hollow(with_cores);
-                let first = app.with_folders(first);
-                // The servers of the Rex list are shown from the first frame, as connecting.
-                let first = app.with_rex(first);
-                app.model = Model::new(first);
-                app.model.select_first_pane();
-                // The pane that was chosen when the window was closed comes back (when it is there already).
-                app.settle_choice(cx);
-                app.connection = Some(backend.connection);
-                // The core's handle: what a pane of the core is asked through, the same way as a Rex server's.
-                app.handles
-                    .insert(dogr_hc::link::connection_id(), backend.handle);
-                app.scratch = backend.scratch;
-                app.core_versions = backend.versions;
-                // A core that is older than the app expects and could not be updated by itself: say so where the person
-                // looks, and where to do it by hand (the settings have the button and the command).
-                if let session::Upgrade::Failed { .. } = app.core_versions.upgrade {
-                    app.status = tf(
-                        "desktop.core.updateFailedStatus",
-                        &[&app.core_versions.current, &app.core_versions.recommended],
-                    )
-                    .to_string();
-                }
-                let updates = backend.feed.updates.clone();
-                app.feed = Some(backend.feed);
-                // Each change of the world or of the layout documents arrives here; the channel closes when the core is
-                // lost.
-                app._world = Some(cx.spawn(async move |this, cx| {
-                    while let Ok(update) = updates.recv().await {
-                        let applied = this.update(cx, |app, cx| match update {
-                            Update::World(world) => app.apply_world(world, cx),
-                            // New documents change what the shared names and folders say, not the world: the world
-                            // that is already known is laid out again with them.
-                            Update::Documents(documents) => {
-                                app.documents = documents;
-                                let world = app.core_world.clone();
-                                app.apply_world(world, cx);
-                            }
-                        });
-                        if applied.is_err() {
-                            return;
-                        }
-                    }
-                    let _ = this.update(cx, |app, cx| {
-                        app.set_status(t("machines.state.offline").to_string(), cx)
-                    });
-                }));
-                app.ensure_attached(cx);
-                app.start_git_timer(cx);
-                app.start_notify_timer(cx);
-                app.flush_shared_layout(cx);
-                // The marks of the agents start from what the other windows recorded: what finished while this window was
-                // closed is news, what a window already showed is not.
-                app.take_in_seen();
-                app.unseen.update(
-                    &app.model.world.machines,
-                    app.model.selection.pane.as_deref(),
-                );
-                app.flush_seen(cx);
-                app.start_layout_retry(cx);
-                app.start_blink_timer(cx);
-                app.start_age_timer(cx);
-                app.start_rex(cx);
-                app.start_dgrn(cx);
-                // A scratch core starts empty: give the window a first shell so it never opens blank. The owner's own
-                // core is never given a terminal unasked.
-                if app.scratch && app.model.world.machines.iter().all(|m| m.pane_count() == 0) {
-                    let argv = session::shell_argv(app.scratch, false);
-                    app.start_terminal(String::new(), argv, cx);
-                }
-            }
-            // No core to show: the page that installs it (or says why the connection failed) stands in the terminal column.
-            Err(why) => app.open_setup(&why),
-        }
-        // The look for a newer Dogr needs no core: it runs behind the setup page too.
+        // Every core is a link of its own (`ui/dgrn_area.rs`): the first frame already has its cards, as connecting, and the
+        // store reads the documents of every connection against the machines of every connection.
+        let with_cores = app.with_dgrn(empty_world());
+        // The old file's machine names become the machines of this world before anything is read by key.
+        app.resolve_old_names(&with_cores);
+        let documents = app.all_documents().into_owned();
+        app.store
+            .receive_layouts(&with_cores, &documents, store::now_secs());
+        // The folders the person gave to workspaces are laid over the first world, as over every later one.
+        let first = app.with_hollow(with_cores);
+        let first = app.with_folders(first);
+        // The servers of the Rex list are shown from the first frame, as connecting.
+        let first = app.with_rex(first);
+        app.model = Model::new(first);
+        app.model.select_first_pane();
+        // The pane that was chosen when the window was closed comes back (when it is there already).
+        app.settle_choice(cx);
+        app.ensure_attached(cx);
+        app.start_git_timer(cx);
+        app.start_notify_timer(cx);
+        app.flush_shared_layout(cx);
+        // The marks of the agents start from what the other windows recorded: what finished while this window was
+        // closed is news, what a window already showed is not.
+        app.take_in_seen();
+        app.unseen.update(
+            &app.model.world.machines,
+            app.model.selection.pane.as_deref(),
+        );
+        app.flush_seen(cx);
+        app.start_layout_retry(cx);
+        app.start_blink_timer(cx);
+        app.start_age_timer(cx);
+        app.start_rex(cx);
+        app.start_dgrn(cx);
+        // The look for a newer Dogr needs no core: it runs while every core is still connecting or lost.
         app.start_update_timer(cx);
         // The look for folder questions asks only the connections that exist at the moment, so it needs no core either:
         // with none open (or none that announces the report) every round does nothing.
@@ -948,19 +897,16 @@ impl DogrApp {
         }
     }
 
-    /// Takes a new world from the feed: keeps the choice while it exists, lets go of terminals whose pane is gone,
-    /// attaches the chosen pane.
+    /// Lays the world out again from what every link knows now: keeps the choice while it exists, lets go of terminals
+    /// whose pane is gone, attaches the chosen pane. It is called whenever a core or a Rex server tells something new.
     ///
     /// # Parameters
-    /// - `world`: the newest world.
     /// - `cx`: the view context.
-    fn apply_world(&mut self, world: World, cx: &mut Context<Self>) {
-        // The core's own world, kept to lay it out again when only the layout documents change.
-        self.core_world = world.clone();
+    fn apply_world(&mut self, cx: &mut Context<Self>) {
+        // The machines of the cores come first, and the layouts are read from the documents of every connection (see
+        // `ui/dgrn_area.rs`): a document whose machine is missing here would be forgotten.
+        let world = self.with_dgrn(empty_world());
         self.resolve_old_names(&world);
-        // The machines of the dogr-backend cores follow the core's, and the layouts are read from the documents of every
-        // connection (see `ui/dgrn_area.rs`): a document whose machine is missing here would be forgotten.
-        let world = self.with_dgrn(world);
         let documents = self.all_documents().into_owned();
         self.store
             .receive_layouts(&world, &documents, store::now_secs());
@@ -1640,9 +1586,8 @@ impl DogrApp {
         let notice = (!notices.is_empty()).then(|| notices.join("\n"));
         PanelState {
             settings: self.settings.clone(),
-            session_in_use: self.session_in_use,
-            session_name_in_use: self.session_name_in_use.clone(),
-            core: self.core_versions.clone(),
+            scratch: self.scratch,
+            core: self.core_versions(),
             core_update: self.core_update.clone(),
             backends,
             backends_failure,
@@ -1750,14 +1695,6 @@ impl DogrApp {
                 self.settings.notify = (*rules).valid();
                 self.save_settings();
             }
-            SettingsEvent::Session(kind) => {
-                self.settings.session = *kind;
-                self.save_settings();
-            }
-            SettingsEvent::SessionName(name) => {
-                self.settings.session_name = settings::clean_session_name(name);
-                self.save_settings();
-            }
             SettingsEvent::WorktreeParent(text) => {
                 self.settings.worktree_parent = settings::clean_worktree_parent(text);
                 self.save_settings();
@@ -1768,7 +1705,6 @@ impl DogrApp {
                 let name = self.settings.theme.clone();
                 self.apply_theme(&name, cx);
             }
-            SettingsEvent::Restart => self.restart(cx),
             SettingsEvent::InstallBackend(kind) => self.install_backend(*kind, window, cx),
             SettingsEvent::UpdateCore => self.update_core_now(window, cx),
             SettingsEvent::CheckUpdate => self.check_for_update(true, cx),
@@ -1934,6 +1870,22 @@ impl DogrApp {
         }
     }
 
+    /// Opens the "add a machine" panel by itself when there is nothing to show yet: no core on the list (the first start
+    /// of the app) and no Rex server. The panel opens on herdr-core and "This computer", so the usual first step is one
+    /// press of the add button. A run tied to one core by the environment always has that core, so it never asks.
+    ///
+    /// # Parameters
+    /// - `window`: the window (the panel's inputs need it).
+    /// - `cx`: the view context.
+    // TEST:ui[the_add_panel_opens_by_itself_only_when_there_is_nothing_to_show]
+    pub fn open_add_when_empty(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !add_opens_by_itself(self.core_hosts().len(), self.store.rex_hosts().len()) {
+            return;
+        }
+        // The panel is a dialog in the middle of the window: it has no button to point at, so the anchor is not used.
+        self.open_add(Bounds::default(), window, cx);
+    }
+
     /// Opens the "add a machine" panel.
     ///
     /// # Parameters
@@ -1941,10 +1893,6 @@ impl DogrApp {
     /// - `window`: the window (the panel's inputs need it).
     /// - `cx`: the view context.
     fn open_add(&mut self, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        // The core adds the machine; its handle is the one under the core's own connection id.
-        let Some(connection) = self.handles.get(&dogr_hc::link::connection_id()) else {
-            return;
-        };
         if self.add.is_some() {
             return;
         }
@@ -1954,25 +1902,22 @@ impl DogrApp {
         self.pop_anchor = anchor;
         let palette = self.palette.clone();
         let rex_hosts = self.store.rex_hosts().to_vec();
-        let dgrn_hosts = self.store.dgrn_hosts().to_vec();
-        // The dogr-backend cores that are connected can add a machine over ssh too.
+        // Every core of the list counts, the one a run is tied to too: a second session of the same program is refused.
+        let dgrn_hosts = self.core_hosts();
+        // The cores that are connected can add a machine over ssh.
         let cores = self.through_cores();
-        let panel = cx.new(|cx| {
-            AddPanel::new(
-                connection, cores, rex_hosts, dgrn_hosts, palette, window, cx,
-            )
-        });
+        let panel = cx.new(|cx| AddPanel::new(cores, rex_hosts, dgrn_hosts, palette, window, cx));
         cx.subscribe(&panel, |this, _, event: &AddEvent, cx| match event {
             AddEvent::Added { through } => {
                 this.close_add(cx);
                 // The core that added the machine is the one that reads its world again.
-                this.refresh_core_feed(through.as_deref());
+                this.refresh_core_feed(through);
             }
             AddEvent::AddedRex { host } => {
                 this.close_add(cx);
                 this.add_rex_host(host.clone(), cx);
             }
-            AddEvent::AddedDgrn { host } => {
+            AddEvent::AddedCore { host } => {
                 this.close_add(cx);
                 this.add_dgrn_host(host.clone(), cx);
             }
@@ -2488,28 +2433,22 @@ impl DogrApp {
     /// The state of a machine's line as a picture, a word and a colour (the same on its card and in its details).
     ///
     /// # Parameters
-    /// - `machine`: the machine. The one the core runs on has no connection line: it is always here.
+    /// - `machine`: the machine (a core of this computer has a connection line like any other).
     ///
     /// # Returns
     /// The picture, the word (a translated text) and the theme colour of the state.
     fn machine_state(&self, machine: &Machine) -> (IconName, SharedString, Hsla) {
         let p = &self.palette;
-        // The computer the core runs on is always here, whatever its link says.
-        let link = (!machine.is_this_computer()).then_some(&machine.link);
-        match link {
-            None | Some(LinkState::Connected) => {
-                (IconName::CircleCheck, t("machines.state.online"), p.accent)
-            }
-            Some(LinkState::Connecting) => {
-                (IconName::Loader, t("machines.state.connecting"), p.working)
-            }
-            Some(LinkState::NeedsLogin) => (
+        match &machine.link {
+            LinkState::Connected => (IconName::CircleCheck, t("machines.state.online"), p.accent),
+            LinkState::Connecting => (IconName::Loader, t("machines.state.connecting"), p.working),
+            LinkState::NeedsLogin => (
                 IconName::CircleAlert,
                 t("desktop.machines.state.needsLogin"),
                 p.blocked,
             ),
             // A state the library does not know is no news of a working link: it is shown as not reached.
-            Some(_) => (IconName::CircleX, t("machines.state.offline"), p.idle),
+            _ => (IconName::CircleX, t("machines.state.offline"), p.idle),
         }
     }
 
@@ -2603,9 +2542,8 @@ impl DogrApp {
             IconName::Globe
         };
         // The question mark is for a machine that cannot be reached; a machine that is still dialling has nothing to explain.
-        let why_key = (!machine.is_this_computer()
-            && !matches!(machine.link, LinkState::Connected | LinkState::Connecting))
-        .then(|| key.clone());
+        let why_key = (!matches!(machine.link, LinkState::Connected | LinkState::Connecting))
+            .then(|| key.clone());
         let counts = tf(
             "machines.counts %lld %lld",
             &[&machine.workspaces.len(), &machine.pane_count()],
@@ -2945,8 +2883,12 @@ impl DogrApp {
                     .child(div().text_color(p.muted).child(
                         if backend::kind_of(&machine.id) == BackendKind::Rex {
                             t("desktop.rex.forget.message")
-                        } else if self.dgrn_core_card(&machine.id).is_some() {
-                            t("desktop.dgrn.forget.message")
+                        } else if let Some(host) = self.dgrn_core_card(&machine.id) {
+                            if dgrn_hosts::kind_of_id(&host) == CoreKind::HerdrCore {
+                                t("desktop.herdr.forget.message")
+                            } else {
+                                t("desktop.dgrn.forget.message")
+                            }
                         } else if backend::kind_of(&machine.id) == BackendKind::DogrBackend {
                             t("desktop.machines.forget.message.dgrn")
                         } else {
@@ -2982,8 +2924,8 @@ impl DogrApp {
             }
             InfoPop::Details { .. } => {
                 let (state_icon, state_text, state_colour) = self.machine_state(machine);
-                // The computer the core runs on has no line to describe: only an added machine shows the rows below.
-                let info = (!machine.is_this_computer()).then_some(machine);
+                // Every card describes itself, the cores of this computer too (a row without text is left out).
+                let info = Some(machine);
                 let mux = match info.map(|m| m.version_text()).filter(|v| !v.is_empty()) {
                     Some(version) => format!("{} {version}", machine.mux_name()),
                     None => machine.mux_name().to_owned(),
@@ -3027,8 +2969,22 @@ impl DogrApp {
                 // "ADE Backend" is the desktop's own word for what runs the terminals (herdr-core or Rex); the shared iOS key
                 // `machine.details.mux` ("Terminal program") is left as it is for the iOS table.
                 rows.push(info_text_row(p, t("desktop.machines.details.backend"), mux));
-                // Only an added machine can be removed; the one the core runs on is always there.
-                let forget = (!machine.is_this_computer()).then(|| {
+                // The core's session: one computer can have several cards, one for each session of its core.
+                let record = self
+                    .dgrn_core_card(&machine.id)
+                    .and_then(|id| self.core_hosts().into_iter().find(|host| host.id == id));
+                if let Some(host) = &record {
+                    rows.push(info_text_row(
+                        p,
+                        t("desktop.machines.details.session"),
+                        host.session.clone(),
+                    ));
+                }
+                // Every card can be removed, except the core a run is tied to (`DOGR_SESSION`: not in the person's list).
+                let tied = record
+                    .as_ref()
+                    .is_some_and(|host| self.is_fixed_core(&host.id));
+                let forget = (!tied).then(|| {
                     let key = key.clone();
                     Button::new("machine-forget")
                         .danger()
@@ -3298,8 +3254,21 @@ impl Render for DogrApp {
 #[cfg(test)]
 mod tests {
     // Named imports, not `super::*`: the glob would bring in gpui's own `test` macro and shadow `#[test]`.
-    use super::{InfoPop, MenuPage, Page, info_pop_is_centered, launch_is_remote, launch_target};
+    use super::{
+        InfoPop, MenuPage, Page, add_opens_by_itself, info_pop_is_centered, launch_is_remote,
+        launch_target,
+    };
     use crate::testing as t;
+
+    /// The add panel opens by itself on a first start only: any core or any Rex server on the list means there is
+    /// something to show.
+    #[test]
+    fn the_add_panel_opens_by_itself_only_when_there_is_nothing_to_show() {
+        assert!(add_opens_by_itself(0, 0));
+        assert!(!add_opens_by_itself(1, 0));
+        assert!(!add_opens_by_itself(0, 1));
+        assert!(!add_opens_by_itself(2, 3));
+    }
 
     #[test]
     fn pop_windows_are_centred_by_what_they_ask() {

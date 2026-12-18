@@ -14,7 +14,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::store::Mode;
 use crate::workspaces::{Card, UrgentRow, tree_rows, urgency_cmp};
-use crate::world_view::MachineView;
 
 /// The id of the built-in group of all machines. It is never saved in the group list.
 pub const ALL_ID: &str = "all";
@@ -72,11 +71,9 @@ pub fn avatar_slot(machine: &str, slots: usize) -> usize {
 /// - `machine`: the machine.
 // TEST:groups::tests[only_an_offline_or_unpaired_machine_is_away]
 pub fn is_away(machine: &Machine) -> bool {
-    // The machine the core runs on has no link to lose: only another computer can be away. A link state this library does
-    // not know (`LinkState::Other`) is neither away nor broken. A Rex server's machine is the host of its own connection,
-    // but it is another computer: it can be away (the same test as `MachineView::is_this_computer`).
-    !machine.is_this_computer()
-        && matches!(machine.link, LinkState::Unreachable | LinkState::NeedsLogin)
+    // Every machine has a link to lose, the cores of this computer too (a core can be off or its program missing). A link
+    // state this library does not know (`LinkState::Other`) is neither away nor broken.
+    matches!(machine.link, LinkState::Unreachable | LinkState::NeedsLogin)
 }
 
 /// Which space of which machine. Space ids repeat between machines, so a space is always named with its machine.

@@ -1,27 +1,25 @@
-//! Where the window gets its machines, spaces and panes from: one herdr-core connection and a watch of it.
+//! What the window needs to open a herdr-core connection and to start terminals: the version rules of a core (it is updated
+//! when it is older than the app recommends, unless it is a scratch one), the shell a new terminal starts and the ids and
+//! labels of a new space. The connection of every core of the person's list, and its watch, is in `crate::dgrn_link`.
 //!
-//! Two ways to reach a core:
+//! Two kinds of core are reached:
 //!
-//! - **Scratch** (settings "Temporary session", or `DOGR_SESSION=scratch`): an [`IsolatedSession`], a core of its
-//!   own (its own session name, `XDG_*` and `HOME` folders under /tmp) that is stopped and removed when the app
-//!   ends. It never touches the owner's real terminals.
-//! - **The person's own core** (the default; `DOGR_SESSION=default` or a session name): the core `hc` starts for
-//!   the person, with the terminals and machines they already have in that session (`default` unless they named
-//!   another one in the settings). Everything done in the window then happens for real.
+//! - **Scratch** (`DOGR_SESSION=scratch`): an `IsolatedSession`, a core of its own (its own session name, `XDG_*` and
+//!   `HOME` folders under /tmp) that is stopped and removed when the app ends. It never touches the owner's real terminals.
+//! - **The person's own cores**: the sessions of herdr-core the person added with the Add panel (`default` unless they
+//!   named another one); everything done in the window then happens for real.
 //!
 //! This module has no GPUI code, so the rules that do not need a window (labels of a new space, the shell to start) are
 //! unit tested here.
 // TEST:session::tests (this file)
 use dogr_hc::compat::{Mismatch, check};
-use dogr_hc::feed::{Feed, SPACE_LABEL, TAB_LABEL};
-use dogr_hc::scratch::IsolatedSession;
+use dogr_hc::feed::{SPACE_LABEL, TAB_LABEL};
 use dogr_hc::update::{self, Reply};
 use dogr_hc::{Launch, link};
-use dogr_shell::herdr::{Connection, DocumentSnapshot, HerdrLive};
+use dogr_shell::herdr::Connection;
 use dogr_shell::live::{StartOptions, StartSupport};
-use dogr_shell::{ScopedMachineId, Size, World};
+use dogr_shell::{ScopedMachineId, Size};
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -46,25 +44,6 @@ pub const START_SIZE: (u16, u16) = (80, 24);
 pub fn start_grid(core: Option<(u16, u16)>) -> (u16, u16) {
     core.filter(|&(cols, rows)| cols >= 2 && rows >= 1)
         .unwrap_or(START_SIZE)
-}
-
-/// A connection to a core, with what the window needs to follow it.
-pub struct Backend {
-    /// The connection; terminals, machines and layouts are asked through it.
-    pub connection: Connection,
-    /// The same connection as the library's handle (`crate::backend::Handle`): what the window asks about a pane of the core,
-    /// the same way as about a pane of a Rex server.
-    pub handle: Arc<HerdrLive>,
-    /// The running follow-up of the core; dropping it stops the follow-up.
-    pub feed: Feed,
-    /// The first world, so the window can choose a pane before its first frame.
-    pub first: World,
-    /// The first documents (the layout of each machine), read in the same step as the first world.
-    pub documents: DocumentSnapshot,
-    /// Whether this is a scratch session (the person's own terminals are not involved).
-    pub scratch: bool,
-    /// The core's version, the version this app recommends, and what the start did about a core that was older.
-    pub versions: CoreVersions,
 }
 
 /// What the start did about the version of the core.
@@ -124,6 +103,23 @@ pub enum CoreUpdate {
 // TEST:session::tests[the_update_button_is_offered_for_an_older_core_of_the_persons_own]
 pub fn can_update(versions: &CoreVersions, scratch: bool) -> bool {
     !scratch && update::is_older(&versions.current, &versions.recommended)
+}
+
+/// Which of several connected herdr-core sessions the settings page talks about.
+///
+/// # Parameters
+/// - `all`: the versions of each connected herdr-core session, in the order of the cards.
+///
+/// # Returns
+/// The position of the first session that needs the person's attention (older than the recommended version, or one the
+/// start could not update), else 0. Meaningless for an empty list.
+// TEST:session::tests[the_core_that_needs_attention_is_the_one_the_settings_talk_about]
+pub fn focus_index(all: &[CoreVersions]) -> usize {
+    all.iter()
+        .position(|versions| {
+            matches!(versions.upgrade, Upgrade::Failed { .. }) || can_update(versions, false)
+        })
+        .unwrap_or(0)
 }
 
 /// What to do about a core's version at start.
@@ -202,37 +198,17 @@ fn reconnect(launch: &Launch) -> Result<Connection, String> {
     Err(format!("connect: {last}"))
 }
 
-/// Starts the scratch core and follows it.
-///
-/// # Parameters
-/// - `session`: the isolated session (the caller owns it and drops it when the app ends).
-///
-/// # Returns
-/// The backend, or the text of what failed (for example `hc` is not installed).
-pub fn start_scratch(session: &IsolatedSession) -> Result<Backend, String> {
-    if !session.hc(&["server", "start"]) {
-        return Err("the scratch core did not start (is `hc` on PATH?)".into());
-    }
-    connect(&session.launch(), true)
-}
-
-/// Connects to the person's own core in one session (`hc` starts it when it is not running).
-///
-/// # Parameters
-/// - `name`: the session name, already cleaned (`default` is the core every `hc` command reaches without a name).
-///
-/// # Returns
-/// The backend, or the text of what failed.
-pub fn start_user(name: &str) -> Result<Backend, String> {
-    connect(&Launch::session(name), false)
-}
-
-/// Connects and starts the watch.
+/// Opens a herdr-core connection, updates an older core and checks the core fits this app. The caller starts the watch.
 ///
 /// # Parameters
 /// - `launch`: how to start `hc connect`.
-/// - `scratch`: whether the core is a scratch one.
-fn connect(launch: &Launch, scratch: bool) -> Result<Backend, String> {
+/// - `scratch`: whether the core is a scratch one (an older scratch core is not updated: it runs from the installed `hc`).
+///
+/// # Returns
+/// The connection and the versions (the core's, the recommended one and what the start did about an older core), or the
+/// text of what failed.
+// TEST:session::tests[an_older_core_is_updated_unless_it_is_a_scratch_one, a_core_that_does_not_fit_is_refused_but_an_old_one_is_updated_first]
+pub fn open_core(launch: &Launch, scratch: bool) -> Result<(Connection, CoreVersions), String> {
     // The library's error already says the way the install page expects when `hc` is missing (see `dogr_hc::link::connect`).
     let mut connection = link::connect(launch).map_err(|e| format!("connect: {}", e.message))?;
     let recommended = update::core_recommended();
@@ -244,7 +220,7 @@ fn connect(launch: &Launch, scratch: bool) -> Result<Backend, String> {
     match plan(&versions.current, recommended, scratch) {
         Plan::Fine => {}
         Plan::Skip => versions.upgrade = Upgrade::Skipped,
-        // An older core is updated before the window opens, so no connection has to be given up while the person is
+        // An older core is updated before its machines show, so no connection has to be given up while the person is
         // working: `hc update` restarts the core (its terminals keep running) and the window connects to the new one.
         Plan::Update => match update::update_core(launch, recommended) {
             Ok(Reply::Updated(_) | Reply::Unchanged(_)) => {
@@ -269,21 +245,7 @@ fn connect(launch: &Launch, scratch: bool) -> Result<Backend, String> {
     if let Some(why) = check(&connection.info()).err().as_ref().and_then(refusal) {
         return Err(why);
     }
-    // Epoch 1: the first feed of this window. A caller that follows a new connection after this one was lost uses a higher
-    // number, so a late world of the old feed can be told and dropped.
-    let (feed, first, documents) =
-        Feed::start(&connection, 1).map_err(|e| format!("watch: {}", e.message))?;
-    // The handle names the machine the core runs on, which only the first world tells.
-    let handle = crate::backend::core_handle(&connection, &first)?;
-    Ok(Backend {
-        connection,
-        handle,
-        feed,
-        first,
-        documents,
-        scratch,
-        versions,
-    })
+    Ok((connection, versions))
 }
 
 /// The program that a new terminal starts.
@@ -435,6 +397,31 @@ mod tests {
         assert!(!can_update(&versions("0.2.0"), false));
         // A scratch core is never updated by the app.
         assert!(!can_update(&versions("0.1.13"), true));
+    }
+
+    // TEST:session::tests[the_core_that_needs_attention_is_the_one_the_settings_talk_about]
+    #[test]
+    fn the_core_that_needs_attention_is_the_one_the_settings_talk_about() {
+        let fine = CoreVersions {
+            recommended: "0.1.22".into(),
+            current: "0.1.22".into(),
+            upgrade: Upgrade::NotNeeded,
+        };
+        let older = CoreVersions {
+            current: "0.1.13".into(),
+            ..fine.clone()
+        };
+        let failed = CoreVersions {
+            upgrade: Upgrade::Failed {
+                message: "no".into(),
+            },
+            ..fine.clone()
+        };
+        // Nothing wrong: the first one.
+        assert_eq!(focus_index(&[fine.clone(), fine.clone()]), 0);
+        // The older one, or the one that could not be updated, is spoken about first, wherever it is.
+        assert_eq!(focus_index(&[fine.clone(), older]), 1);
+        assert_eq!(focus_index(&[fine.clone(), fine, failed]), 2);
     }
 
     #[test]

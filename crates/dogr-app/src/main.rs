@@ -1,7 +1,7 @@
 //! Dogr Desktop: the window and the three-column screen (machines, spaces, terminal).
 //!
-//! The person's choices (theme, language, text size, which herdr-core) are made in the settings page (the gear in the
-//! machines column, or Cmd+, / Ctrl+,) and kept in `settings.json` in the settings folder
+//! The person's choices (theme, language, text size) are made in the settings page (the gear in the machines column, or
+//! Cmd+, / Ctrl+,) and kept in `settings.json` in the settings folder
 //! (`dogr_platform::dirs::config_dir`; `DOGR_CONFIG_DIR` names another folder, which is how checks avoid the real one).
 //! The person's own theme files go in `themes/` next to it.
 //!
@@ -9,9 +9,9 @@
 //! theme file; `DOGR_LANG` is a language (`en`, `de`, `zh`, ...); `DOGR_SESSION` is `scratch` (a throw-away core),
 //! `default` or a session name (that session of the person's own core).
 //!
-//! Safety: by default (and with the setting "My herdr-core") the window connects to the person's own core, the
-//! `default` session or the one named in the settings; everything done in the window is then real. The setting
-//! "Temporary session" and `DOGR_SESSION=scratch` run against an isolated scratch herdr-core session
+//! The cores (sessions of herdr-core or of a dogr-backend on this computer) are a list the person keeps with the Add
+//! panel; the window connects to every core of the list, so everything done in the window is real. A run tied to one core
+//! by `DOGR_SESSION` ignores the person's herdr-core list: `scratch` runs against an isolated scratch herdr-core session
 //! (`IsolatedSession`: its own session name, `XDG_*` and `HOME` folders under /tmp) that is stopped and removed when the
 //! app ends. Every test and every agent run must use the scratch session.
 
@@ -19,9 +19,9 @@
 // TEST:windows-x64-probe.yml[Verify the executable and record imported DLLs]
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
+use dogr_app::dgrn_hosts::{self, FixedCore};
 use dogr_app::i18n;
-use dogr_app::session;
-use dogr_app::settings::{SessionKind, Settings};
+use dogr_app::settings::{self, Fixed, SessionKind, Settings};
 use dogr_app::ui::{self, DogrApp, Startup};
 use dogr_hc::scratch::IsolatedSession;
 use dogr_term::fonts;
@@ -80,21 +80,46 @@ fn main() {
     if let Some(problem) = &workspace.problem {
         eprintln!("the workspace file could not be read ({problem}); starting empty");
     }
-    let store = workspace.store;
+    let mut store = workspace.store;
     i18n::set_language(i18n::detect_with(Some(&settings.language)));
     let catalog = Catalog::new(config_dir.as_ref().map(|d| d.join("themes")).as_deref());
     let tokens = chosen_theme(&catalog, &settings);
-    let (kind, session_name) = dogr_app::settings::session_in_use(
+    // A run tied to one core (`DOGR_SESSION`, or an old saved "temporary session") is the exception; every other run uses the
+    // cores of the person's list.
+    let tied = settings::fixed_core(
         std::env::var("DOGR_SESSION").ok().as_deref(),
         settings.session,
-        &settings.session_name,
     );
-    let own = kind == SessionKind::Own;
+    if tied.is_none() {
+        // A file from before the cores were records gets one record for the session the window used then (once).
+        let old_session = (settings.session == SessionKind::Own)
+            .then(|| settings::clean_session_name(&settings.session_name));
+        store.list_cores(old_session.as_deref());
+    }
     // The size the window had when it was last resized; the window opens with it (`settings` moves into the closure).
     let window_size = settings.window_size;
-    // Held outside the view so the window-closed hook can stop the core before the process exits.
-    let session = Rc::new(RefCell::new((!own).then(IsolatedSession::new)));
+    // Held outside the view so the window-closed hook can stop the scratch core before the process exits.
+    let session = Rc::new(RefCell::new(
+        (tied == Some(Fixed::Scratch)).then(IsolatedSession::new),
+    ));
     let for_close = session.clone();
+    // The core of a tied run: a record under the id the old single connection had, and the launch of a scratch core.
+    let fixed = match (&tied, session.borrow().as_ref()) {
+        (Some(Fixed::Scratch), Some(scratch)) => {
+            // The scratch core is started here (and not by the connection), so that a failure to start it is the
+            // connection's failure to read: "hc" is missing or the start did not work.
+            let _ = scratch.hc(&["server", "start"]);
+            Some(FixedCore {
+                host: dgrn_hosts::legacy_host(dgrn_hosts::DEFAULT_SESSION),
+                scratch: Some(scratch.launch()),
+            })
+        }
+        (Some(Fixed::Named(name)), _) => Some(FixedCore {
+            host: dgrn_hosts::legacy_host(name),
+            scratch: None,
+        }),
+        _ => None,
+    };
     gpui_kit::application()
         .with_assets(dogr_app::icons::Assets)
         .run(move |cx| {
@@ -126,18 +151,12 @@ fn main() {
                 }
             })
             .detach();
-            let session = session.clone();
             gpui_kit::open_window(
                 ui::window_options(window_size, cx),
                 cx,
                 move |window, cx| {
                     let app = cx.new(|cx| {
-                        let backend = match session.borrow().as_ref() {
-                            Some(scratch) => session::start_scratch(scratch),
-                            None => session::start_user(&session_name),
-                        };
                         DogrApp::new(
-                            backend,
                             Startup {
                                 settings,
                                 config_dir,
@@ -146,14 +165,15 @@ fn main() {
                                 store_broken,
                                 catalog,
                                 tokens,
-                                session_in_use: kind,
-                                session_name_in_use: session_name,
+                                fixed,
                             },
                             cx,
                         )
                     });
                     // The window coming back to the front looks at the connections that were lost meanwhile.
                     app.update(cx, |app, cx| app.watch_foreground(window, cx));
+                    // The first start has nothing to show: the add panel opens by itself (herdr-core, this computer).
+                    app.update(cx, |app, cx| app.open_add_when_empty(window, cx));
                     app
                 },
             )
