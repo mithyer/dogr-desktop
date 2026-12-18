@@ -292,6 +292,28 @@ directly. Keep personal or unreviewed fixtures out of the public repository (see
     - Tests: `python3 tools/test-desktop-publish.py`, `python3 tools/test-macos-notarized.py`,
       `python3 tools/test-macos-preview.py`, `python3 tools/test-third-party-credits.py`,
       `python3 tools/test-windows-package.py`, `python3 tools/test-linux-package.py`.
+14. **Release the submodules first, in a fixed order (owner's decision of 2026-12-19).** A desktop release (rule 12 or 13) ships
+    whatever `dogr-shell/` and `dogr-backend/` point to, and the app recommends the dogr-backend version that
+    `dogr-shell/src/tested.rs` (`TESTED`) names. So before any desktop release, compare the `main` of `dogr-shell/` and the `master` of
+    `dogr-backend/` with the last release of each (`git log <last tag>..HEAD`), tell the owner what has moved, and when something has,
+    go in this order, one step at a time, each after the previous one is public:
+    1. **dogr-backend** (only when it moved and the change is meant to ship): follow its own `AGENTS.md` (CHANGELOG section, then
+       `just release-prepare <version>` and `just release-publish <version>`) and wait until the GitHub release of that tag exists with
+       its files. Its tests that start a core must run with the build on the internal disk (`CARGO_TARGET_DIR=/tmp/dogr-bk-target`),
+       because on a build kept on a separate volume macOS asks a question nobody sees and every such test fails (`docs/design.md`,
+       "Why dogr-backend's own integration tests failed on this Mac").
+    2. **dogr-shell, the recommended backend**: only after step 1, point `TESTED` in `dogr-shell/src/tested.rs` (and the
+       `relation_to` tests in the same file) at the new dogr-backend release. Never name a version that has no published release: the
+       app would offer an update that cannot be installed.
+    3. **dogr-shell, the release**: bump its version by 0.0.1 (both `Cargo.toml` files and its `Cargo.lock`) unless the owner names
+       another number, run its gates (`cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`,
+       `cargo test --locked --workspace`), commit, and push `main`. A tag only when the owner asks.
+    4. **dogr-desktop**: only now move the gitlinks, let `Cargo.lock` follow the new dogr-shell version, renew the fingerprints in
+       `resources/third-party-notices.json` (what the check allows is in `docs/direct-release.md`; never change a hash just to
+       pass), commit, and run rule 12 or 13.
+    A step with nothing new is skipped (only dogr-shell moved: start at step 3). Pushing any of these repositories, tagging, and
+    publishing are the owner's decisions (rule 2): ask once for the whole sequence, and stop and report when a step fails instead of
+    continuing with the later ones.
 
 ## Safety when testing
 
