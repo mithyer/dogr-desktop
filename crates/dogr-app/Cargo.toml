@@ -10,6 +10,7 @@ build = "build.rs"
 [dependencies]
 dogr-term = { path = "../dogr-term" }
 dogr-hc = { path = "../dogr-hc" }
+dogr-remote = { path = "../dogr-remote" }
 dogr-theme = { path = "../dogr-theme" }
 dogr-platform = { path = "../dogr-platform" }
 # The library that opens herdr-core and names machines and panes (see docs/dogr-shell-integration.md).

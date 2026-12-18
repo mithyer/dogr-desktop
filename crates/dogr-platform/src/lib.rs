@@ -8,3 +8,4 @@ pub mod pointer;
 pub mod process;
 pub mod reveal;
 pub mod spawn;
+pub mod ssh;
