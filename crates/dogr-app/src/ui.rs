@@ -1603,6 +1603,7 @@ impl DogrApp {
             // Only the Rex servers: an older dogr-backend core of this computer has its red version and its update button in
             // the backends table, and the reminder in the corner of the window.
             servers: self.older_servers(),
+            disk: self.disk_standing(),
             app_update: self.app_update.clone(),
             app_install: self.app_install.clone(),
             can_install: self.can_install,

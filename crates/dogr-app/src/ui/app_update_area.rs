@@ -243,7 +243,7 @@ impl DogrApp {
     /// - `id`: the element id of the card (its small text gets `<id>-summary`).
     /// - `text`: the sentence.
     /// - `failed`: whether the sentence reports a failure (red dot and text instead of the accent).
-    /// - `summary`: a short extra text under the sentence (three lines at most), if any.
+    /// - `summary`: a short extra text under the sentence (four lines at most), if any.
     /// - `close`: the close cross, already wired by the caller.
     /// - `buttons`: the row of buttons, already wired by the caller.
     ///
@@ -300,7 +300,7 @@ impl DogrApp {
                     .text_sm()
                     .text_color(p.muted)
                     .text_ellipsis()
-                    .line_clamp(3)
+                    .line_clamp(4)
                     .child(summary)
             }))
             .child(buttons)

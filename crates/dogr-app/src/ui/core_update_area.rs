@@ -125,20 +125,21 @@ impl DogrApp {
 
     /// The bottom right corner of the window: the reminders that are showing, stacked with the most urgent on top (a
     /// question macOS is asking for a terminal's program, which holds that terminal up; then the core that could not be
-    /// updated; then a dogr-backend core that is older than tested; then a newer Dogr). The corner takes no clicks
-    /// itself; each card does.
+    /// updated; then a dogr-backend core that is older than tested; then the one-time suggestion of Full Disk Access;
+    /// then a newer Dogr). The corner takes no clicks itself; each card does.
     ///
     /// # Parameters
     /// - `cx`: the view context (the click handlers).
     ///
     /// # Returns
     /// The corner; `None` when no reminder shows.
-    // TEST:access_toast::tests, core_toast::tests, backend_toast::tests, update_toast::tests (what shows); the stacking is checked in a real window
+    // TEST:access_toast::tests (the question card and the suggestion), core_toast::tests, backend_toast::tests, update_toast::tests (what shows); the stacking is checked in a real window
     pub(super) fn toasts(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let cards: Vec<AnyElement> = [
             self.access_toast(cx),
             self.core_toast(cx),
             self.backend_toast(cx),
+            self.advice_toast(cx),
             self.update_toast(cx),
         ]
         .into_iter()

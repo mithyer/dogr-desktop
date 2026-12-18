@@ -1,5 +1,5 @@
 //! The settings panel: theme, language, interface text scale, terminal text size, the backends installed on this
-//! computer, and the look for a newer Dogr. (Which core session a machine card belongs to is no setting any more: each
+//! computer (and whether macOS gives their app Full Disk Access), and the look for a newer Dogr. (Which core session a machine card belongs to is no setting any more: each
 //! card names its session in its details, and the add page makes one card per session.)
 //!
 //! The panel only shows and asks. It never changes the app itself: each choice is sent to the window as a
@@ -9,6 +9,8 @@
 //! Every text is a key of the shared table; file names, paths and the words of an error are shown as they are. The
 //! twelve language names are the languages' own names (data, not UI text), the same as the iOS app shows.
 // TEST:settings_panel::tests (this file)
+use crate::access_buttons::access_buttons;
+use crate::access_toast::{self, Standing};
 use crate::app_install::{Install, Problem as InstallProblem, Step as InstallStep};
 use crate::app_update::{Problem as AppProblem, Status as AppUpdate};
 use crate::backends::{Current, Row};
@@ -102,6 +104,9 @@ pub struct PanelState {
     /// The Rex servers that run an older version than the one the library was tested with (`version_note`); empty when
     /// none is. The page only tells; a Rex server is updated where it runs.
     pub servers: Vec<ServerNote>,
+    /// Where Full Disk Access stands for the dogr-backend app of this computer (`crate::access_toast::standing`); `None`
+    /// while no core has said, which leaves the row out.
+    pub disk: Option<Standing>,
     /// What the app knows about a newer Dogr (`crate::app_update`); `None` on a system that has no update file, where
     /// the section is left out.
     pub app_update: Option<AppUpdate>,
@@ -140,8 +145,8 @@ pub enum SettingsTab {
     Terminal,
     /// What a finished agent says in a system notification.
     Notifications,
-    /// Which herdr-core to use, the table of backends (recommended and current version, install), updates of herdr-core
-    /// and the `dgrs` command.
+    /// Which herdr-core to use, the table of backends (recommended and current version, install), updates of herdr-core,
+    /// whether macOS gives the dogr-backend app Full Disk Access, and the `dgrs` command.
     Backends,
     /// Updates of Dogr itself and where the settings file is.
     About,
@@ -679,6 +684,19 @@ impl SettingsPanel {
             self.dgrs_failure = None;
         }
         cx.notify();
+    }
+
+    /// Shows where Full Disk Access stands, without a new state of everything else: the reports of the cores change on a
+    /// timer that has no window to hand over.
+    ///
+    /// # Parameters
+    /// - `disk`: the new state (`None` leaves the section out).
+    /// - `cx`: the panel's context.
+    pub fn set_disk_access(&mut self, disk: Option<Standing>, cx: &mut Context<Self>) {
+        if self.state.disk != disk {
+            self.state.disk = disk;
+            cx.notify();
+        }
     }
 
     /// Shows what the look for a newer Dogr found, without a new state of everything else: the look ends while the
@@ -1235,6 +1253,32 @@ impl Render for SettingsPanel {
                     )))),
             )
             .children(self.dgrs_rows(cx));
+        // Full Disk Access of the dogr-backend app: the state in a line, and while it is off the steps and the buttons that
+        // lead to the switch (the same row as the card of the corner, which a person may have closed for good). Left out
+        // while no core of this computer has said, so a computer without a dogr-backend app shows nothing here.
+        let disk = state.disk.as_ref().map(|standing| {
+            let off = matches!(standing, Standing::Off { .. });
+            let status = self.hint(t(access_toast::standing_key(standing)));
+            let mut section = v_flex()
+                .gap_1()
+                .child(self.heading(t("desktop.settings.disk.title")))
+                .child(if off {
+                    status.text_color(p.blocked)
+                } else {
+                    status
+                });
+            if let Standing::Off { app } = standing {
+                section =
+                    section
+                        .child(self.hint(t("desktop.access.steps")))
+                        .child(div().pt_1().child(access_buttons(
+                            ["disk-settings", "disk-app", "disk-copy"],
+                            app,
+                            cx,
+                        )));
+            }
+            section
+        });
         // The table of the backends: for each program that can run terminals, the version the app recommends, the one that
         // is on this computer and, when there is none, the button that installs it (docs/design.md, "The backends table").
         let backends_table = {
@@ -1600,7 +1644,7 @@ impl Render for SettingsPanel {
             .map(IntoElement::into_any_element)
             .collect(),
             SettingsTab::Notifications => vec![notifications.into_any_element()],
-            SettingsTab::Backends => [Some(backends_table), Some(shell)]
+            SettingsTab::Backends => [Some(backends_table), disk, Some(shell)]
                 .into_iter()
                 .flatten()
                 .map(IntoElement::into_any_element)

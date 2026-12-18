@@ -184,6 +184,13 @@ pub struct Settings {
     // TEST:settings::tests[a_worktree_parent_is_kept_only_when_the_machine_would_take_it, save_then_load_gives_the_same_settings]
     #[serde(rename = "worktreeParent")]
     pub worktree_parent: String,
+    /// Whether the person closed the one-time card that suggests Full Disk Access for a dogr-backend run from its Mac app
+    /// (`crate::access_toast::advice`). Closing it is final: the settings page keeps a permanent row with the state and the
+    /// buttons (Backends page). A file from before this setting has no key and gets the struct's default (`false`: the
+    /// card may show once).
+    // TEST:settings::tests[an_old_file_has_not_closed_the_disk_advice, save_then_load_gives_the_same_settings]
+    #[serde(rename = "diskAdviceClosed")]
+    pub disk_advice_closed: bool,
 }
 
 impl Default for Settings {
@@ -205,6 +212,7 @@ impl Default for Settings {
             core: None,
             update_check: true,
             worktree_parent: String::new(),
+            disk_advice_closed: false,
         }
     }
 }
@@ -486,6 +494,16 @@ mod tests {
         assert!(!Settings::load(&scratch.0).settings.read_pictures);
     }
 
+    /// A file from before the disk advice has not closed it; an explicit close is kept.
+    #[test]
+    fn an_old_file_has_not_closed_the_disk_advice() {
+        let scratch = Scratch::new("disk-advice");
+        std::fs::write(scratch.0.join(FILE), r#"{ "fontSize": 14 }"#).unwrap();
+        assert!(!Settings::load(&scratch.0).settings.disk_advice_closed);
+        std::fs::write(scratch.0.join(FILE), r#"{ "diskAdviceClosed": true }"#).unwrap();
+        assert!(Settings::load(&scratch.0).settings.disk_advice_closed);
+    }
+
     /// The default folder of new worktrees: none in an old file, kept when the machine would take it, dropped when not.
     #[test]
     fn a_worktree_parent_is_kept_only_when_the_machine_would_take_it() {
@@ -603,6 +621,8 @@ mod tests {
             // The opposite of the default, so the round trip proves the key is kept.
             update_check: false,
             worktree_parent: "../trees".to_owned(),
+            // The opposite of the default, so the round trip proves the key is kept.
+            disk_advice_closed: true,
         };
         settings.save(&scratch.0.join("deeper")).expect("save");
         let loaded = Settings::load(&scratch.0.join("deeper"));

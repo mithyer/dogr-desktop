@@ -11,6 +11,10 @@
 //! The reminder goes away by itself when the report says nothing is asked any more (the person answered, or turned Full
 //! Disk Access on). Closing it hides the questions it showed; a question that comes later has a later time and shows it
 //! again.
+//!
+//! The same report also says whether Full Disk Access is on ([`standing`]). That gives the guidance that does not wait for
+//! a question: a permanent row on the settings page and a card that shows once while it is off ([`advice`]), so a person
+//! meets the one switch that ends every question before the first terminal hangs on one.
 // TEST:access_toast::tests (this file)
 
 use dogr_shell::{ConnectionId, FolderAccess, ProtectedFolder};
@@ -102,6 +106,97 @@ pub fn plan(reports: &HashMap<ConnectionId, FolderAccess>, closed: &HashSet<Key>
         app,
         questions: asked.into_iter().map(|(key, _)| key).collect(),
     })
+}
+
+/// Where Full Disk Access stands for the dogr-backend cores of this window: what the settings row says and whether the
+/// one-time card may show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// Full Disk Access is on: macOS asks no folder question for the app.
+    On,
+    /// Full Disk Access is off: macOS asks about each protected folder separately.
+    Off {
+        /// The path of the app to add under Full Disk Access, as the core reports it (empty when it did not say).
+        app: String,
+    },
+}
+
+/// Reads where Full Disk Access stands from the latest reports.
+///
+/// # Parameters
+/// - `reports`: the latest report of each connection that has one.
+/// - `is_local`: whether an app path is on this computer. A core that runs on another computer (reached through a
+///   machine) reports the path there, and this computer's System Settings cannot grant it anything, so its report is left
+///   out. A report that names no path is kept: the row then has no Finder button but still tells the state.
+///
+/// # Returns
+/// [`Standing::Off`] when any counted report says it is off (the safer word wins, and the core with the smallest connection
+/// id names the app, so the answer never depends on how the map hashed), [`Standing::On`] when every counted report that
+/// knows says it is on, and `None` when no counted report knows yet (nothing is shown, the row is left out).
+// TEST:access_toast::tests[standing_is_nothing_until_a_report_knows, standing_off_beats_on_and_names_the_first_app, a_report_of_another_computer_is_left_out]
+pub fn standing(
+    reports: &HashMap<ConnectionId, FolderAccess>,
+    is_local: &dyn Fn(&str) -> bool,
+) -> Option<Standing> {
+    let mut off: Option<(&ConnectionId, &str)> = None;
+    let mut on = false;
+    for (connection, report) in reports {
+        if !report.app.is_empty() && !is_local(&report.app) {
+            continue;
+        }
+        match report.full_disk_access {
+            Some(true) => on = true,
+            Some(false) if off.is_none_or(|(first, _)| connection < first) => {
+                off = Some((connection, report.app.as_str()));
+            }
+            // An off report of a later connection: the first one keeps naming the app.
+            Some(false) => {}
+            // The core cannot tell yet (before its first check): no word either way.
+            None => {}
+        }
+    }
+    match off {
+        Some((_, app)) => Some(Standing::Off {
+            app: app.to_owned(),
+        }),
+        None => on.then_some(Standing::On),
+    }
+}
+
+/// Decides whether the one-time card that suggests Full Disk Access shows.
+///
+/// # Parameters
+/// - `standing`: where Full Disk Access stands ([`standing`]).
+/// - `closed`: whether the person closed this card before (kept in the settings file, so it is final).
+/// - `question_shown`: whether the card about an open macOS question shows now. That card already carries the same
+///   buttons, so this one waits behind it instead of stacking a second copy of them.
+///
+/// # Returns
+/// The path of the app to add (empty when the core did not say) when the card shows; `None` otherwise.
+// TEST:access_toast::tests[the_advice_shows_only_while_it_is_off_and_neither_closed_nor_hidden_behind_a_question]
+pub fn advice(standing: Option<&Standing>, closed: bool, question_shown: bool) -> Option<&str> {
+    if closed || question_shown {
+        return None;
+    }
+    match standing? {
+        Standing::Off { app } => Some(app.as_str()),
+        Standing::On => None,
+    }
+}
+
+/// The text key of the sentence that says where Full Disk Access stands (the settings row).
+///
+/// # Parameters
+/// - `standing`: where it stands.
+///
+/// # Returns
+/// The key in `resources/strings.csv`.
+// TEST:access_toast::tests[every_folder_and_text_of_the_reminder_has_twelve_languages]
+pub fn standing_key(standing: &Standing) -> &'static str {
+    match standing {
+        Standing::On => "desktop.settings.disk.on",
+        Standing::Off { .. } => "desktop.settings.disk.off",
+    }
 }
 
 /// Lets go of the closed questions that a core no longer asks, so the set stays as small as the questions that are asked.
@@ -318,6 +413,80 @@ mod tests {
         );
     }
 
+    /// A report with only a word about Full Disk Access (no question).
+    fn word(app: &str, full_disk_access: Option<bool>) -> FolderAccess {
+        FolderAccess {
+            full_disk_access,
+            asking: Vec::new(),
+            app: app.to_owned(),
+        }
+    }
+
+    /// Every path is on this computer.
+    fn everywhere(_: &str) -> bool {
+        true
+    }
+
+    #[test]
+    fn standing_is_nothing_until_a_report_knows() {
+        assert_eq!(standing(&HashMap::new(), &everywhere), None);
+        // A core that cannot tell yet says nothing, so neither the row nor the card shows.
+        let reports = HashMap::from([(conn("dgrn-a"), word(APP, None))]);
+        assert_eq!(standing(&reports, &everywhere), None);
+        let reports = HashMap::from([(conn("dgrn-a"), word(APP, Some(true)))]);
+        assert_eq!(standing(&reports, &everywhere), Some(Standing::On));
+    }
+
+    #[test]
+    fn standing_off_beats_on_and_names_the_first_app() {
+        let reports = HashMap::from([
+            (conn("dgrn-b"), word("/b/Dogr Backend.app", Some(false))),
+            (conn("dgrn-a"), word("/a/Dogr Backend.app", Some(false))),
+            (conn("dgrn-c"), word("/c/Dogr Backend.app", Some(true))),
+        ]);
+        // The safer word wins, and the smallest connection id names the app whatever the map's order.
+        assert_eq!(
+            standing(&reports, &everywhere),
+            Some(Standing::Off {
+                app: "/a/Dogr Backend.app".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn a_report_of_another_computer_is_left_out() {
+        let reports = HashMap::from([
+            (
+                conn("dgrn-a"),
+                word("/elsewhere/Dogr Backend.app", Some(false)),
+            ),
+            (conn("dgrn-b"), word(APP, Some(true))),
+        ]);
+        let here = |path: &str| path == APP;
+        // The off report names a path this computer does not have: System Settings here cannot fix it.
+        assert_eq!(standing(&reports, &here), Some(Standing::On));
+        // A report with no path is kept: the state is still true, only the Finder button has nothing to show.
+        let reports = HashMap::from([(conn("dgrn-a"), word("", Some(false)))]);
+        assert_eq!(
+            standing(&reports, &here),
+            Some(Standing::Off { app: String::new() })
+        );
+    }
+
+    #[test]
+    fn the_advice_shows_only_while_it_is_off_and_neither_closed_nor_hidden_behind_a_question() {
+        let off = Standing::Off {
+            app: APP.to_owned(),
+        };
+        assert_eq!(advice(Some(&off), false, false), Some(APP));
+        // Closed for good, or the card about a question (with the same buttons) is up.
+        assert_eq!(advice(Some(&off), true, false), None);
+        assert_eq!(advice(Some(&off), false, true), None);
+        // Nothing to suggest when it is on, or when no core knows.
+        assert_eq!(advice(Some(&Standing::On), false, false), None);
+        assert_eq!(advice(None, false, false), None);
+    }
+
     #[test]
     fn the_settings_address_names_the_full_disk_access_page() {
         assert!(FULL_DISK_ACCESS_URL.starts_with("x-apple.systempreferences:"));
@@ -338,12 +507,21 @@ mod tests {
         ];
         let keys: HashSet<&str> = folders.iter().map(|f| folder_key(*f)).collect();
         assert_eq!(keys.len(), folders.len(), "two folders share a key");
+        let on = standing_key(&Standing::On);
+        let off = standing_key(&Standing::Off { app: String::new() });
+        assert_ne!(on, off, "the two states share a text");
         for key in keys.into_iter().chain([
             "desktop.access.asking",
             "desktop.access.hint",
             "desktop.access.openSettings",
             "desktop.access.showApp",
+            "desktop.access.copyPath",
+            "desktop.access.advice",
+            "desktop.access.steps",
             "desktop.access.separator",
+            "desktop.settings.disk.title",
+            on,
+            off,
         ]) {
             if let Err(why) = crate::i18n::twelve_texts(key) {
                 panic!("{why}");

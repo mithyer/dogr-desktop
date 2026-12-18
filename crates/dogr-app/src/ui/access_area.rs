@@ -5,8 +5,13 @@
 //! connection is kept, and the card in the bottom right corner is made from them. The window never answers a question for
 //! the person and never asks macOS anything itself: the card names the folders, opens System Settings on the Full Disk
 //! Access page and shows the app in Finder.
+//!
+//! The same reports also say whether Full Disk Access is on, which gives the guidance that does not wait for a question: a
+//! one-time card while it is off ([`DogrApp::advice_toast`]) and the state in the settings (pushed to the open panel when
+//! a report changes).
 use super::*;
-use crate::access_toast::{self, CALL_TIMEOUT, FULL_DISK_ACCESS_URL, POLL_EVERY};
+use crate::access_buttons::access_buttons;
+use crate::access_toast::{self, CALL_TIMEOUT, POLL_EVERY};
 use dogr_shell::{Capability, ConnectionId, FolderAccess};
 
 impl DogrApp {
@@ -42,6 +47,7 @@ impl DogrApp {
         self.access_reports
             .retain(|id, _| open.iter().any(|(live, _)| live == id));
         if self.access_reports.len() != before {
+            self.push_disk_standing(cx);
             cx.notify();
         }
         for (id, handle) in open {
@@ -81,6 +87,7 @@ impl DogrApp {
         if self.handles.get(&id).is_none() {
             // The connection closed while the ask was out: its report must not come back.
             if self.access_reports.remove(&id).is_some() {
+                self.push_disk_standing(cx);
                 cx.notify();
             }
             return;
@@ -90,12 +97,14 @@ impl DogrApp {
                 access_toast::forget_answered(&mut self.access_dismissed, &id, &report);
                 if self.access_reports.get(&id) != Some(&report) {
                     self.access_reports.insert(id, report);
+                    self.push_disk_standing(cx);
                     cx.notify();
                 }
             }
             // The core leaves the report out at this moment (it does not run from the app any more): nothing to tell.
             Ok(None) => {
                 if self.access_reports.remove(&id).is_some() {
+                    self.push_disk_standing(cx);
                     cx.notify();
                 }
             }
@@ -103,6 +112,78 @@ impl DogrApp {
             // removes its handle and, at the next look, its report; a card that went away at every slow answer would blink.
             Err(_) => {}
         }
+    }
+
+    /// Where Full Disk Access stands for the cores of this window, read from their latest reports.
+    ///
+    /// # Returns
+    /// The state ([`access_toast::standing`]); `None` while no core on this computer has said (the settings row is then
+    /// left out and the card does not show).
+    // TEST:access_toast::tests[standing_is_nothing_until_a_report_knows, a_report_of_another_computer_is_left_out]
+    pub(super) fn disk_standing(&self) -> Option<access_toast::Standing> {
+        // A path that exists here is an app this computer's System Settings can grant. A core reached through a machine
+        // reports a path of that machine, usually absent here, and a switch on this computer would do nothing for it.
+        access_toast::standing(&self.access_reports, &|app| {
+            std::path::Path::new(app).exists()
+        })
+    }
+
+    /// Hands the state of Full Disk Access to the open settings panel, so that its row follows a report that came in while
+    /// the panel is open (the reports change on a timer that has no window to hand over, like the look for an update).
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    fn push_disk_standing(&self, cx: &mut Context<Self>) {
+        let Some(panel) = self.settings_panel.clone() else {
+            return;
+        };
+        let standing = self.disk_standing();
+        panel.update(cx, |panel, cx| panel.set_disk_access(standing, cx));
+    }
+
+    /// The one-time card that suggests Full Disk Access before any question comes: what it ends (the one-by-one questions),
+    /// the steps, and the same three buttons as the question card. A close cross hides it for good (kept in the settings
+    /// file); the state stays visible in the settings.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context (the click handlers).
+    ///
+    /// # Returns
+    /// The card; `None` while Full Disk Access is on or unknown, after it was closed, and while the card about an open
+    /// question shows (that one has the same buttons).
+    // TEST:access_toast::tests[the_advice_shows_only_while_it_is_off_and_neither_closed_nor_hidden_behind_a_question]; the drawing is checked in a real window
+    pub(super) fn advice_toast(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let question_shown =
+            access_toast::plan(&self.access_reports, &self.access_dismissed).is_some();
+        let standing = self.disk_standing();
+        let app = access_toast::advice(
+            standing.as_ref(),
+            self.settings.disk_advice_closed,
+            question_shown,
+        )?
+        .to_owned();
+        let close = self.toast_close("toast-advice-close", cx, |this| {
+            // Final: the settings row keeps telling the state, so the person is never left without a way back to the steps.
+            this.settings.disk_advice_closed = true;
+            this.save_settings();
+        });
+        let buttons = access_buttons(
+            [
+                "toast-advice-settings",
+                "toast-advice-app",
+                "toast-advice-copy",
+            ],
+            &app,
+            cx,
+        );
+        Some(self.toast_card(
+            "advice-toast",
+            t("desktop.access.advice"),
+            false,
+            Some(t("desktop.access.steps").to_string()),
+            close,
+            buttons,
+        ))
     }
 
     /// The reminder about the questions macOS asks for a dogr-backend: the folders it asks about, a short text on how to
@@ -129,31 +210,16 @@ impl DogrApp {
             // The questions the card showed stay hidden; one that comes later has a later time and shows the card again.
             this.access_dismissed.extend(questions.iter().cloned());
         });
-        let mut buttons = h_flex().gap_2().flex_wrap().items_center().child(
-            Button::new("toast-access-settings")
-                .primary()
-                .small()
-                .label(t("desktop.access.openSettings"))
-                .on_click(cx.listener(|_, _, _, _| {
-                    dogr_term::links::open(&dogr_term::links::Target::Url(
-                        FULL_DISK_ACCESS_URL.to_owned(),
-                    ));
-                })),
+        // A core that did not say where its app is leaves only the button that opens System Settings.
+        let buttons = access_buttons(
+            [
+                "toast-access-settings",
+                "toast-access-app",
+                "toast-access-copy",
+            ],
+            &toast.app,
+            cx,
         );
-        // A core that did not say where its app is leaves nothing to show.
-        if !toast.app.is_empty() {
-            let app = toast.app;
-            buttons = buttons.child(
-                Button::new("toast-access-app")
-                    .outline()
-                    .small()
-                    .label(t("desktop.access.showApp"))
-                    .on_click(cx.listener(move |_, _, _, _| {
-                        // A failed start of Finder has no place to be told here, and the other button still works.
-                        let _ = dogr_platform::reveal::reveal(std::path::Path::new(&app));
-                    })),
-            );
-        }
         Some(self.toast_card(
             "access-toast",
             text,
