@@ -113,6 +113,9 @@ const BAR_HEIGHT: f32 = 36.0;
 /// The diameter of a machine's round mark on its card, in logical pixels at a scale of 100 %.
 const MACHINE_BADGE: f32 = 18.0;
 
+/// The diameter of the machine's mark in the header of its details window, at a UI scale of 100 %.
+const DETAILS_MARK: f32 = 28.0;
+
 /// The height a pop window may take at a scale of 100 %, in logical pixels; the settings page, now with the scale
 /// section, is about 770 high.
 const POP_MAX_HEIGHT: f32 = 800.0;
@@ -2748,7 +2751,10 @@ impl DogrApp {
                             .children(why_button),
                     )
                     .children(machine.connected().then(|| {
+                        // The short name (`hc`, `dgrn`) keeps the card narrow; its hint gives the full name.
+                        let tag_id = format!("machine-tag:{key}");
                         div()
+                            .id(SharedString::from(tag_id.clone()))
                             .flex_none()
                             .px(self.ui(4.0))
                             .rounded_full()
@@ -2756,7 +2762,8 @@ impl DogrApp {
                             .border_color(p.border)
                             .text_size(self.ui(10.0))
                             .text_color(p.muted)
-                            .child(machine.mux_name())
+                            .tip(self, cx, tag_id, SharedString::from(machine.mux_name()))
+                            .child(machine.mux_tag())
                     })),
             )
             .child(
@@ -2844,7 +2851,7 @@ impl DogrApp {
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(t("machines.rename.title")),
+                            .child(t("desktop.machines.edit.title")),
                     )
                     .child(
                         v_flex()
@@ -3033,6 +3040,8 @@ impl DogrApp {
                         h_flex()
                             .gap_2()
                             .items_center()
+                            // The machine's mark (the picture it wears, or the automatic circle) stands left of its name.
+                            .child(self.machine_badge(machine, DETAILS_MARK))
                             .child(
                                 div()
                                     .flex_1()
@@ -3044,11 +3053,12 @@ impl DogrApp {
                                     )),
                             )
                             .child(
+                                // One page edits both the name and the mark.
                                 Button::new("machine-rename")
                                     .outline()
                                     .small()
                                     .icon(pencil_icon())
-                                    .label(t("machines.rename"))
+                                    .label(t("desktop.machines.edit"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.open_rename(rename_key.clone(), window, cx);
                                     })),

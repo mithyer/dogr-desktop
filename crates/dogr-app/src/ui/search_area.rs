@@ -164,6 +164,12 @@ pub(super) struct SearchPanel {
     pub(super) find_lines: Vec<SearchLine>,
     /// Where the find page's list is scrolled to (it follows the selected match until the wheel or the bar moves it).
     pub(super) find_scroll: crate::find::ListScroll,
+    /// What the terminal was last asked to search (`None` while no search is on). The words in the field that differ from
+    /// it have not been searched yet (see [`crate::find::hold`]).
+    pub(super) find_sent: Option<crate::find::Sent>,
+    /// The wait before plain words are searched ([`crate::find::TYPING_REST`]); a new key replaces it, which drops (and so
+    /// cancels) the one before, and it ends with the panel.
+    pub(super) find_rest: Option<Task<()>>,
     /// Everything that can be gone to, as it was when the panel opened.
     entries: Vec<Entry>,
     /// The words that name each kind of thing in the person's language (typed in front, they put that kind first).
@@ -266,6 +272,8 @@ impl DogrApp {
             find_pane: None,
             find_lines: Vec::new(),
             find_scroll: crate::find::ListScroll::default(),
+            find_sent: None,
+            find_rest: None,
             entries,
             kind_words,
             hits,
@@ -370,8 +378,9 @@ impl DogrApp {
         self.search_show(next, window, cx);
     }
 
-    /// Enter in the field: goes to the thing under the cursor ("Go to"), runs the command under it, or goes to the next
-    /// older match, with Shift to the next newer one (find).
+    /// Enter in the field: goes to the thing under the cursor ("Go to"), runs the command under it, or on the find page
+    /// searches the words that have not been searched yet (a regular expression waits for this) and otherwise goes to the
+    /// next older match, with Shift to the next newer one.
     ///
     /// # Parameters
     /// - `shift`: whether Shift was held.
@@ -381,7 +390,7 @@ impl DogrApp {
         match self.search.as_ref().map(|panel| (panel.page, panel.cursor)) {
             Some((Page::Goto, cursor)) => self.search_choose(cursor, cx),
             Some((Page::Commands, cursor)) => self.run_command(cursor, window, cx),
-            Some((Page::Find, _)) => self.find_step(shift, cx),
+            Some((Page::Find, _)) => self.find_enter_key(shift, cx),
             None => {}
         }
     }
@@ -623,6 +632,9 @@ impl DogrApp {
             .px_3()
             .py_1p5()
             .child(Icon::new(IconName::Search).size_4().text_color(p.muted))
+            // The switch to a regular expression sits right after the magnifier, where it is seen (find page only, and only
+            // where the pane's backend can search for one).
+            .children(if finding { self.find_head(cx) } else { None })
             .child(
                 div()
                     .flex_1()

@@ -9,6 +9,12 @@ use dogr_term::view::FindProblem;
 use dogr_term::vt::{SearchLine, SearchProgress};
 use regex::Regex;
 use std::ops::Range;
+use std::time::Duration;
+
+/// How long the find page waits after the last key of a plain search before it searches, so that a burst of typing
+/// searches only its last word. A regular expression does not wait for a rest at all: it is searched when the person
+/// confirms it (see [`Hold::Enter`]).
+pub const TYPING_REST: Duration = Duration::from_millis(500);
 
 /// The most matches the list of the find page shows at once. A short window shows fewer (see [`rows_that_fit`]).
 pub const LIST_ROWS: usize = 20;
@@ -43,6 +49,49 @@ pub enum FindLabel {
     BadPattern,
     /// The search of a regular expression could not be done (the backend refused it or failed to read).
     Failed,
+    /// The text is a regular expression that has not been searched yet: Enter (or the button) searches it.
+    Confirm,
+}
+
+/// What the text in the field has been told to search: the words and whether they were read as a regular expression.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sent {
+    /// The words the terminal was asked to search.
+    pub words: String,
+    /// Whether they were read as a regular expression.
+    pub regex: bool,
+}
+
+/// What the words in the field wait for before they are searched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hold {
+    /// Nothing: the field is empty, or its words (read the same way) are the ones that were searched.
+    None,
+    /// Plain words that wait for the typing rest ([`TYPING_REST`]).
+    Rest,
+    /// A regular expression that waits for the person to confirm it (Enter or the button).
+    Enter,
+}
+
+/// Works out what the field's words wait for.
+///
+/// # Parameters
+/// - `sent`: what the terminal was last asked to search, or `None` when no search is on.
+/// - `words`: the words in the field now.
+/// - `regex`: whether the words are read as a regular expression now.
+///
+/// # Returns
+/// [`Hold::None`] when there is nothing to search or the search already has these words read this way, else
+/// [`Hold::Enter`] for a pattern and [`Hold::Rest`] for plain words.
+// TEST:find::tests[a_pattern_waits_for_enter_and_plain_words_for_the_rest]
+pub fn hold(sent: Option<&Sent>, words: &str, regex: bool) -> Hold {
+    if words.is_empty() || sent.is_some_and(|sent| sent.words == words && sent.regex == regex) {
+        Hold::None
+    } else if regex {
+        Hold::Enter
+    } else {
+        Hold::Rest
+    }
 }
 
 /// The line for the state of a search.
@@ -51,13 +100,23 @@ pub enum FindLabel {
 /// - `typed`: whether the text field holds anything.
 /// - `progress`: how far the view's search is.
 /// - `problem`: what went wrong with the search of a regular expression, if anything.
+/// - `hold`: what the words wait for (a search that is not started yet says so instead of the old count).
 ///
 /// # Returns
 /// The line to show.
-// TEST:find::tests[the_label_follows_the_search, a_problem_is_said_instead_of_the_count]
-pub fn label(typed: bool, progress: SearchProgress, problem: Option<FindProblem>) -> FindLabel {
+// TEST:find::tests[the_label_follows_the_search, a_problem_is_said_instead_of_the_count, a_waiting_search_says_what_it_waits_for]
+pub fn label(
+    typed: bool,
+    progress: SearchProgress,
+    problem: Option<FindProblem>,
+    hold: Hold,
+) -> FindLabel {
     if !typed {
         FindLabel::Empty
+    } else if hold == Hold::Enter {
+        FindLabel::Confirm
+    } else if hold == Hold::Rest {
+        FindLabel::Searching(0)
     } else if let Some(problem) = problem {
         match problem {
             FindProblem::BadPattern => FindLabel::BadPattern,
@@ -436,7 +495,7 @@ mod tests {
     /// Each state of a search has its own line, and nothing typed says nothing whatever the view reports.
     #[test]
     fn the_label_follows_the_search() {
-        let said = |typed, state| label(typed, state, None);
+        let said = |typed, state| label(typed, state, None, Hold::None);
         assert_eq!(said(false, progress(4, Some(1), true)), FindLabel::Empty);
         assert_eq!(
             said(true, progress(0, None, false)),
@@ -457,17 +516,53 @@ mod tests {
     fn a_problem_is_said_instead_of_the_count() {
         let state = progress(3, Some(0), true);
         assert_eq!(
-            label(true, state, Some(FindProblem::BadPattern)),
+            label(true, state, Some(FindProblem::BadPattern), Hold::None),
             FindLabel::BadPattern
         );
         assert_eq!(
-            label(true, state, Some(FindProblem::Failed)),
+            label(true, state, Some(FindProblem::Failed), Hold::None),
             FindLabel::Failed
         );
         assert_eq!(
-            label(false, state, Some(FindProblem::BadPattern)),
+            label(false, state, Some(FindProblem::BadPattern), Hold::None),
             FindLabel::Empty
         );
+    }
+
+    /// A search that has not started says what it waits for in place of the count of the search before it, and only when
+    /// something was typed.
+    #[test]
+    fn a_waiting_search_says_what_it_waits_for() {
+        let old = progress(9, Some(2), true);
+        assert_eq!(
+            label(true, old, None, Hold::Enter),
+            FindLabel::Confirm,
+            "a pattern asks for Enter"
+        );
+        assert_eq!(
+            label(true, old, None, Hold::Rest),
+            FindLabel::Searching(0),
+            "plain words are about to be searched"
+        );
+        assert_eq!(label(false, old, None, Hold::Enter), FindLabel::Empty);
+    }
+
+    /// A pattern waits for Enter, plain words wait for the rest of the typing, and words that were searched (read the same
+    /// way) or no words at all wait for nothing. Reading the same words the other way is a new search.
+    #[test]
+    fn a_pattern_waits_for_enter_and_plain_words_for_the_rest() {
+        let sent = |words: &str, regex| Sent {
+            words: words.to_owned(),
+            regex,
+        };
+        assert_eq!(hold(None, "a.*", true), Hold::Enter);
+        assert_eq!(hold(None, "abc", false), Hold::Rest);
+        assert_eq!(hold(None, "", true), Hold::None);
+        assert_eq!(hold(Some(&sent("abc", false)), "abc", false), Hold::None);
+        assert_eq!(hold(Some(&sent("a.*", true)), "a.*", true), Hold::None);
+        assert_eq!(hold(Some(&sent("ab", true)), "abc", true), Hold::Enter);
+        assert_eq!(hold(Some(&sent("abc", false)), "abc", true), Hold::Enter);
+        assert_eq!(hold(Some(&sent("abc", true)), "abc", false), Hold::Rest);
     }
     /// A click follows a row only when the terminal's list still holds the very same line at that place.
     #[test]

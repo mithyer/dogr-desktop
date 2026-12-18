@@ -50,6 +50,9 @@ pub trait MachineView {
     /// person reads; what the service can do is asked of its handle, see [`crate::backend`]).
     fn mux_name(&self) -> &'static str;
 
+    /// The short form of [`MachineView::mux_name`] for the small tag on the machine's card (`hc`, `dgrn`, `Rex`).
+    fn mux_tag(&self) -> &'static str;
+
     /// How many panes the machine's spaces hold (floating terminals are in no space and are not counted).
     fn pane_count(&self) -> usize;
 
@@ -107,6 +110,10 @@ impl MachineView for Machine {
 
     fn mux_name(&self) -> &'static str {
         crate::version_note::program_name(backend::kind_of(&self.id))
+    }
+
+    fn mux_tag(&self) -> &'static str {
+        crate::version_note::program_tag(backend::kind_of(&self.id))
     }
 
     fn pane_count(&self) -> usize {
@@ -395,6 +402,7 @@ mod tests {
         assert_eq!(rex.origin, Origin::Host);
         assert!(!rex.is_this_computer());
         assert_eq!(rex.mux_name(), "Rex");
+        assert_eq!(rex.mux_tag(), "Rex");
         assert_eq!(t::machine("this", vec![]).mux_name(), "herdr-core");
         rex.link = LinkState::Connected;
         assert!(rex.connected());
@@ -414,6 +422,7 @@ mod tests {
         // It runs on this computer all the same, so its card says so (words and picture only).
         assert!(core.is_on_this_computer());
         assert_eq!(core.mux_name(), "dogr-backend");
+        assert_eq!(core.mux_tag(), "dgrn");
         core.link = LinkState::Connected;
         assert!(core.connected());
         core.link = LinkState::Unreachable;

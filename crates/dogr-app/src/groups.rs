@@ -19,11 +19,17 @@ use crate::world_view::MachineView;
 /// The id of the built-in group of all machines. It is never saved in the group list.
 pub const ALL_ID: &str = "all";
 
-/// The pictures a machine can wear instead of its automatic round badge: twelve animals, six foods and eight things. The list
-/// is the iOS app's, in the same order (`MachineEmoji.choices`); there is no dog on purpose.
-pub const EMOJI: [&str; 26] = [
+/// The pictures a machine can wear instead of its automatic round badge: the first 26 (twelve animals, six foods and eight
+/// things) are the iOS app's list in the same order (`MachineEmoji.choices`); there is no dog on purpose. The 30 after them
+/// (ten animals, eight foods, twelve things) are the desktop's own: the iOS app does not know them and draws its automatic
+/// badge for a machine that wears one (the picture is shared through the core's document, schema 2). Add new ones at the end
+/// only, so that the order of the first ones stays the same on both.
+pub const EMOJI: [&str; 56] = [
     "🐱", "🦊", "🐼", "🐸", "🐙", "🦄", "🐝", "🦉", "🐢", "🐳", "🦋", "🐧", "🍎", "🍋", "🍇", "🍑",
     "🥑", "🍄", "⭐", "🔥", "🌙", "⚡", "🌈", "🍀", "🚀", "💎",
+    // The desktop's own: animals, foods, things.
+    "🐯", "🦁", "🐨", "🐰", "🐹", "🦖", "🐬", "🦈", "🦜", "🐞", "🍓", "🍒", "🍍", "🥝", "🍉", "🥕",
+    "🍕", "🍩", "🎈", "🎯", "🎲", "🧩", "🔮", "🌸", "🌻", "🌵", "🪐", "🛸", "🎸", "🧭",
 ];
 
 /// Keeps a machine's picture only when it is one of [`EMOJI`].
@@ -481,8 +487,15 @@ mod tests {
 
     #[test]
     fn only_the_listed_pictures_are_kept() {
-        assert_eq!(EMOJI.len(), 26);
+        assert_eq!(EMOJI.len(), 56);
+        // The first 26 are the iOS list, in its order; the desktop's own come after them.
+        assert_eq!(EMOJI[0], "🐱");
+        assert_eq!(EMOJI[25], "💎");
+        // No picture is listed twice (a repeated one would show two cells that mean the same).
+        let mut seen = std::collections::HashSet::new();
+        assert!(EMOJI.iter().all(|e| seen.insert(*e)));
         assert_eq!(normalized_emoji("🦊"), Some("🦊"));
+        assert_eq!(normalized_emoji("🎸"), Some("🎸"));
         assert_eq!(normalized_emoji("🐶"), None);
         assert_eq!(normalized_emoji(""), None);
         assert_eq!(normalized_emoji("🦊🦊"), None);

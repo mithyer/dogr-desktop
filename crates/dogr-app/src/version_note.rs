@@ -29,6 +29,23 @@ pub fn program_name(kind: BackendKind) -> &'static str {
     }
 }
 
+/// The short name of a kind of backend for the small tag on a machine's card (the full name shows in its hint and in its
+/// details). Like [`program_name`] it is a program's name, so it is not translated.
+///
+/// # Parameters
+/// - `kind`: the kind of backend a connection speaks to.
+///
+/// # Returns
+/// `Rex`, `dgrn` (dogr-backend's command) or `hc` (herdr-core's command).
+// TEST:version_note::tests[a_note_names_the_program_it_is_about]
+pub fn program_tag(kind: BackendKind) -> &'static str {
+    match kind {
+        BackendKind::Rex => "Rex",
+        BackendKind::DogrBackend => "dgrn",
+        _ => "hc",
+    }
+}
+
 /// What to say about a connected backend's version.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reminder {
@@ -189,5 +206,8 @@ mod tests {
         assert_eq!(notes[0].tested, tested(BackendKind::DogrBackend));
         assert_eq!(notes[1].program, "Rex");
         assert_eq!(program_name(BackendKind::Herdr), "herdr-core");
+        assert_eq!(program_tag(BackendKind::Herdr), "hc");
+        assert_eq!(program_tag(BackendKind::DogrBackend), "dgrn");
+        assert_eq!(program_tag(BackendKind::Rex), "Rex");
     }
 }

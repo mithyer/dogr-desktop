@@ -22,6 +22,10 @@ use dogr_term::vt::SearchLine;
 /// The side of a button of the page at a UI scale of 100 %.
 const BUTTON_SIDE: f32 = 22.0;
 
+/// The height (and least width) of the switch to a regular expression at a UI scale of 100 %: bigger than the small
+/// buttons at the right, because it sits next to the magnifier and has to be seen.
+const SWITCH_SIDE: f32 = 26.0;
+
 /// The height of a row of the list of matches at a UI scale of 100 %.
 const LINE_HEIGHT: f32 = 28.0;
 
@@ -109,6 +113,12 @@ impl DogrApp {
         };
         panel.find_pane = Some(pane.clone());
         panel.find_scroll.follow();
+        // The words that are searched now are the ones in the field, read the way the pane has them (a later change of the
+        // field is compared with them).
+        panel.find_sent = (!words.is_empty()).then(|| find::Sent {
+            words: words.clone(),
+            regex,
+        });
         let input = panel.input.clone();
         input.update(cx, |state, cx| state.set_value(words.clone(), window, cx));
         if !words.is_empty()
@@ -282,6 +292,11 @@ impl DogrApp {
         } else {
             self.find_words.insert(pane, words);
         }
+        // Nothing is searched any more, and a search that was still waiting for the typing rest never starts.
+        if let Some(panel) = self.search.as_mut() {
+            panel.find_rest = None;
+            panel.find_sent = None;
+        }
         if let Some(view) = self.find_view(cx) {
             // The panel no longer covers the screen.
             view.update(cx, |view, cx| {
@@ -291,21 +306,99 @@ impl DogrApp {
         }
     }
 
-    /// Searches again after the words in the field changed (the empty field ends the search).
+    /// The words in the field changed (the person typed, or the switch to a regular expression was used). What happens
+    /// depends on how the words are read ([`find::hold`]):
+    ///
+    /// - plain words are searched after the typing rest ([`find::TYPING_REST`], a new key starts the wait again);
+    /// - a regular expression is not searched while it is typed: the matches of what was searched before go (they are of
+    ///   another expression) and the page asks for Enter;
+    /// - an empty field ends the search at once.
     ///
     /// # Parameters
     /// - `cx`: the view context.
+    // TEST:find::tests[a_pattern_waits_for_enter_and_plain_words_for_the_rest]; the wait and the keys are checked in a real window
     pub(super) fn find_changed(&mut self, cx: &mut Context<Self>) {
         let Some(panel) = self.search.as_ref() else {
             return;
         };
-        let words = panel.input.read(cx).value();
+        let words = panel.input.read(cx).value().to_string();
+        let Some(pane) = panel.find_pane.clone() else {
+            return;
+        };
+        let regex = self.find_reads_patterns(&pane, cx);
+        let held = find::hold(panel.find_sent.as_ref(), &words, regex);
+        let searched = panel.find_sent.is_some();
+        self.find_words.insert(pane, words.clone());
+        match held {
+            find::Hold::Rest => self.find_wait(cx),
+            find::Hold::Enter => {
+                // The matches on show belong to the expression that was searched before: they go until Enter.
+                if searched {
+                    self.find_clear(cx);
+                } else if let Some(panel) = self.search.as_mut() {
+                    panel.find_rest = None;
+                }
+            }
+            find::Hold::None => {
+                // An empty field ends a search that is on; words that are the searched ones again cancel the wait.
+                if words.is_empty() && searched {
+                    self.find_search(cx);
+                } else if let Some(panel) = self.search.as_mut() {
+                    panel.find_rest = None;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Starts the wait before plain words are searched; a wait that was still going is dropped, which cancels it.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    fn find_wait(&mut self, cx: &mut Context<Self>) {
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(find::TYPING_REST).await;
+            // The page may be gone by now (then there is nothing to search).
+            this.update(cx, |this, cx| this.find_run(cx)).ok();
+        });
+        if let Some(panel) = self.search.as_mut() {
+            panel.find_rest = Some(task);
+        }
+    }
+
+    /// Searches the words in the field now, whatever they wait for (Enter, the confirm button, a click on the switch, or
+    /// the end of the wait): a wait that was still going is dropped. An empty field ends the search.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    pub(super) fn find_search(&mut self, cx: &mut Context<Self>) {
+        if let Some(panel) = self.search.as_mut() {
+            panel.find_rest = None;
+        }
+        self.find_run(cx);
+    }
+
+    /// The search itself: reads the field and the pane's way of reading it, tells the terminal, and keeps what was told so
+    /// that later changes are compared with it. (The wait calls this directly, so that it does not drop its own task.)
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    fn find_run(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = self.search.as_ref() else {
+            return;
+        };
+        let words = panel.input.read(cx).value().to_string();
         let regex = panel
             .find_pane
             .as_deref()
             .is_some_and(|pane| self.find_reads_patterns(pane, cx));
-        if let Some(pane) = panel.find_pane.clone() {
-            self.find_words.insert(pane, words.to_string());
+        if let Some(panel) = self.search.as_mut() {
+            panel.find_sent = (!words.is_empty()).then(|| find::Sent {
+                words: words.clone(),
+                regex,
+            });
+            // A new search starts at the newest matches again.
+            panel.find_scroll.follow();
         }
         if let Some(view) = self.find_view(cx) {
             view.update(cx, |view, cx| {
@@ -316,12 +409,49 @@ impl DogrApp {
                 }
             });
         }
-        // A new search starts at the newest matches again.
+        self.find_refresh(cx);
+        cx.notify();
+    }
+
+    /// Ends the search that is on without touching the words in the field (a regular expression was changed, so the
+    /// matches of the old one must not stay), and lists nothing until the new one is searched.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    fn find_clear(&mut self, cx: &mut Context<Self>) {
         if let Some(panel) = self.search.as_mut() {
+            panel.find_rest = None;
+            panel.find_sent = None;
             panel.find_scroll.follow();
+        }
+        if let Some(view) = self.find_view(cx) {
+            view.update(cx, |view, cx| view.find_end(cx));
         }
         self.find_refresh(cx);
         cx.notify();
+    }
+
+    /// Enter in the field of the find page: searches the words that have not been searched yet (a regular expression waits
+    /// for this, plain words may not have had their rest yet), and goes to another match when there is nothing new.
+    ///
+    /// # Parameters
+    /// - `shift`: whether Shift was held (to the next newer match instead of the next older one).
+    /// - `cx`: the view context.
+    // TEST:find::tests[a_pattern_waits_for_enter_and_plain_words_for_the_rest]
+    pub(super) fn find_enter_key(&mut self, shift: bool, cx: &mut Context<Self>) {
+        let Some(panel) = self.search.as_ref() else {
+            return;
+        };
+        let words = panel.input.read(cx).value().to_string();
+        let regex = panel
+            .find_pane
+            .as_deref()
+            .is_some_and(|pane| self.find_reads_patterns(pane, cx));
+        if find::hold(panel.find_sent.as_ref(), &words, regex) == find::Hold::None {
+            self.find_step(shift, cx);
+        } else {
+            self.find_search(cx);
+        }
     }
 
     /// Goes to the match at a place of the list (a click on its line).
@@ -379,13 +509,14 @@ impl DogrApp {
         if panel.page != search_area::Page::Find || panel.find_pane.as_deref() != Some(address) {
             return;
         }
-        let words = panel.input.read(cx).value();
-        if words.is_empty() {
+        // What was searched before the connection was lost, not what is typed now: a regular expression that waits for
+        // Enter must not be searched by this.
+        let Some(sent) = panel.find_sent.clone() else {
             return;
-        }
+        };
         let regex = self.find_reads_patterns(address, cx);
         if let Some(view) = self.panes.get(address).map(|pane| pane.view.clone()) {
-            view.update(cx, |view, cx| view.find_set(&words, regex, cx));
+            view.update(cx, |view, cx| view.find_set(&sent.words, regex, cx));
         }
     }
 
@@ -423,8 +554,8 @@ impl DogrApp {
         self.find_regex.retain(|address| alive.contains(address));
     }
 
-    /// What the field row of the find page shows at the right of the text: the count of matches, the switch to a
-    /// regular expression (only when the pane's backend can search for one) and the two buttons that step through the
+    /// What the field row of the find page shows at the right of the text: the count of matches (or what the words wait
+    /// for), the button that searches a regular expression that was typed, and the two buttons that step through the
     /// matches.
     ///
     /// # Parameters
@@ -432,18 +563,31 @@ impl DogrApp {
     ///
     /// # Returns
     /// The row's end.
-    // TEST:find::tests[the_label_follows_the_search]
+    // TEST:find::tests[the_label_follows_the_search, a_waiting_search_says_what_it_waits_for]
     pub(super) fn find_tail(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette.clone();
         let view = self.find_view(cx);
-        let typed = self
+        let pane = self
             .search
             .as_ref()
-            .is_some_and(|panel| !panel.input.read(cx).value().is_empty());
+            .and_then(|panel| panel.find_pane.clone());
+        let regex = pane
+            .as_deref()
+            .is_some_and(|pane| self.find_reads_patterns(pane, cx));
+        let (typed, hold) = match self.search.as_ref() {
+            Some(panel) => {
+                let words = panel.input.read(cx).value();
+                (
+                    !words.is_empty(),
+                    find::hold(panel.find_sent.as_ref(), &words, regex),
+                )
+            }
+            None => (false, find::Hold::None),
+        };
         let label = match &view {
             Some(view) => {
                 let view = view.read(cx);
-                find::label(typed, view.find_progress(), view.find_problem())
+                find::label(typed, view.find_progress(), view.find_problem(), hold)
             }
             None => FindLabel::Empty,
         };
@@ -456,29 +600,26 @@ impl DogrApp {
             FindLabel::Matches(total) => tf("desktop.find.matches", &[&total]),
             FindLabel::BadPattern => t("desktop.find.badPattern"),
             FindLabel::Failed => t("desktop.find.failed"),
+            FindLabel::Confirm => t("desktop.find.confirm"),
         };
         // What went wrong (nothing found, a pattern that is not one, a failed read) shows in the warning colour.
         let none = matches!(
             label,
             FindLabel::NoMatch | FindLabel::BadPattern | FindLabel::Failed
         );
-        // The switch shows only where the pane's backend can search for a pattern; the choice is kept per pane.
-        let pane = self
-            .search
-            .as_ref()
-            .and_then(|panel| panel.find_pane.clone());
-        let can_regex = view
-            .as_ref()
-            .is_some_and(|view| view.read(cx).find_can_regex());
-        let regex = pane
-            .as_deref()
-            .is_some_and(|pane| self.find_reads_patterns(pane, cx));
-        let toggle = can_regex.then(|| {
-            self.find_toggle(regex, cx)
-                .on_click(cx.listener(|this, _, _window, cx| {
-                    cx.stop_propagation();
-                    this.find_toggle_regex(cx);
-                }))
+        // The button that searches a typed expression shows while words are read as one; it is lit while the expression
+        // waits for it.
+        let go = regex.then(|| {
+            let button = self.find_button("go", IconName::Check, "desktop.find.go", cx);
+            let button = if hold == find::Hold::Enter {
+                button.bg(p.accent).text_color(p.accent_foreground)
+            } else {
+                button
+            };
+            button.on_click(cx.listener(|this, _, _window, cx| {
+                cx.stop_propagation();
+                this.find_search(cx);
+            }))
         });
         let up = self
             .find_button("up", IconName::ChevronUp, "desktop.find.up", cx)
@@ -499,10 +640,16 @@ impl DogrApp {
                 div()
                     .flex_none()
                     .text_xs()
-                    .text_color(if none { p.blocked } else { p.muted })
+                    .text_color(if none {
+                        p.blocked
+                    } else if label == FindLabel::Confirm {
+                        p.accent
+                    } else {
+                        p.muted
+                    })
                     .child(words),
             )
-            .children(toggle)
+            .children(go)
             .child(up)
             .child(down)
             .into_any_element()
@@ -522,15 +669,48 @@ impl DogrApp {
         else {
             return;
         };
-        if !self.find_regex.remove(&pane) {
+        let on = !self.find_regex.remove(&pane);
+        if on {
             self.find_regex.insert(pane);
         }
-        // The same words, read the other way.
-        self.find_changed(cx);
+        // The same words, read the other way. Switching to plain words searches at once (a click is not a burst of typing);
+        // switching to a pattern clears the plain matches and waits for Enter.
+        if on {
+            self.find_changed(cx);
+        } else {
+            self.find_search(cx);
+        }
     }
 
-    /// The button that switches the pattern reading on and off: a `.*` in the box of the other buttons, lit while the
-    /// words are read as a regular expression.
+    /// The switch to a regular expression, for the row of the field right after the magnifier: shown only where the
+    /// pane's backend can search for a pattern (the choice is kept per pane).
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    ///
+    /// # Returns
+    /// The switch with its click action, or `None` when the pane's backend cannot search for a pattern.
+    // TEST: none; checked in a real window (docs/design.md, "Regular expression and a longer list")
+    pub(super) fn find_head(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let can_regex = self
+            .find_view(cx)
+            .is_some_and(|view| view.read(cx).find_can_regex());
+        let regex = self
+            .search
+            .as_ref()
+            .and_then(|panel| panel.find_pane.as_deref())
+            .is_some_and(|pane| self.find_reads_patterns(pane, cx));
+        can_regex.then(|| {
+            self.find_toggle(regex, cx)
+                .on_click(cx.listener(|this, _, _window, cx| {
+                    cx.stop_propagation();
+                    this.find_toggle_regex(cx);
+                }))
+        })
+    }
+
+    /// The button that switches the pattern reading on and off: a `.*` in a bordered box, solid in the accent colour while
+    /// the words are read as a regular expression.
     ///
     /// # Parameters
     /// - `on`: whether the words are read as a pattern now.
@@ -543,24 +723,31 @@ impl DogrApp {
         let id = "find-regex".to_owned();
         let button = div()
             .id(SharedString::from(id.clone()))
-            .size(self.ui(BUTTON_SIDE))
+            .h(self.ui(SWITCH_SIDE))
+            .min_w(self.ui(SWITCH_SIDE))
+            .px(self.ui(6.0))
             .flex_none()
             .flex()
             .items_center()
             .justify_center()
-            .rounded_sm()
-            .text_xs()
+            .rounded_md()
+            .border_1()
+            .text_sm()
             .font_weight(FontWeight::BOLD)
             .cursor_pointer()
             .tip(self, cx, id, t("desktop.find.regex"))
             // A pattern reads as code, and the same two characters are the same in every language.
             .child(SharedString::from(".*"));
         if on {
-            button.bg(p.selected).text_color(p.foreground)
+            button
+                .bg(p.accent)
+                .border_color(p.accent)
+                .text_color(p.accent_foreground)
         } else {
             button
-                .text_color(p.muted)
-                .hover(|s| s.bg(p.hover).text_color(p.foreground))
+                .border_color(p.border)
+                .text_color(p.foreground)
+                .hover(|s| s.bg(p.hover))
         }
     }
 
