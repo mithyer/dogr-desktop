@@ -479,6 +479,8 @@ pub struct TerminalView {
     draining: bool,
     /// The task that gives the waiting output to the screen a slice at a time (ends when the backlog is empty).
     drain_task: Option<Task<()>>,
+    /// The timer that wakes the view if synchronized output stays open past `render_hold_deadline`.
+    hold_task: Option<Task<()>>,
     /// The kitty graphics pictures that are uploaded for drawing.
     images: ImageCache,
     /// The pictures of the last frame (what a click is tested against).
@@ -636,6 +638,7 @@ impl TerminalView {
             backlog: Backlog::new(),
             draining: false,
             drain_task: None,
+            hold_task: None,
             images: ImageCache::default(),
             pictures: Vec::new(),
             area: Size::default(),
@@ -1447,6 +1450,7 @@ impl TerminalView {
     // TEST:backlog::tests
     fn drain(&mut self, cx: &mut Context<Self>) {
         let started = Instant::now();
+        let was_held = self.parked.is_none() && self.vt.is_held();
         // The program's output goes to the live screen state, also while the history reader is on show.
         let live = match self.parked.as_mut() {
             Some(live) => live,
@@ -1478,7 +1482,51 @@ impl TerminalView {
         if !replies.is_empty() {
             self.io.automatic_input(&replies);
         }
-        cx.notify();
+        let now = Instant::now();
+        let deadline = self.vt.render_hold_deadline();
+        if self.parked.is_none() && deadline.is_some() {
+            self.hold_wake(cx);
+        } else {
+            self.hold_task = None;
+        }
+        if !should_defer_hold_notify(self.parked.is_some(), was_held, deadline, now) {
+            cx.notify();
+        }
+    }
+
+    /// Wakes the view right after the synchronized-output hold expires so an unclosed `2026h` still paints.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context (the task ends with the view).
+    // TEST:view::tests[hold_notify_skips_redundant_paints_until_hold_ends_or_expires]
+    fn hold_wake(&mut self, cx: &mut Context<Self>) {
+        if self.hold_task.is_some() {
+            return;
+        }
+        self.hold_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let wait = this
+                    .update(cx, |view, cx| {
+                        let Some(deadline) = view.vt.render_hold_deadline() else {
+                            view.hold_task = None;
+                            return None;
+                        };
+                        let now = Instant::now();
+                        if now > deadline {
+                            view.hold_task = None;
+                            cx.notify();
+                            return None;
+                        }
+                        Some(deadline.saturating_duration_since(now) + Duration::from_millis(1))
+                    })
+                    .ok()
+                    .flatten();
+                match wait {
+                    Some(more) => cx.background_executor().timer(more).await,
+                    None => break,
+                }
+            }
+        }));
     }
 
     /// Starts the task that feeds the rest of a backlog, one turn after another with a short rest between them so
@@ -3506,12 +3554,30 @@ impl Render for TerminalView {
     }
 }
 
+/// Whether `drain` can skip `cx.notify()` because the visible screen stayed inside an active synchronized-output
+/// hold that has not yet passed its deadline.
+///
+/// # Parameters
+/// - `parked`: whether scrollback history is currently parked in place of the live terminal.
+/// - `was_held`: whether synchronized output was already active before this drain turn.
+/// - `deadline`: current hold deadline after this drain turn, if still held.
+/// - `now`: current monotonic time.
+// TEST:view::tests[hold_notify_skips_redundant_paints_until_hold_ends_or_expires]
+fn should_defer_hold_notify(
+    parked: bool,
+    was_held: bool,
+    deadline: Option<Instant>,
+    now: Instant,
+) -> bool {
+    !parked && was_held && deadline.is_some_and(|limit| now < limit)
+}
+
 #[cfg(test)]
 mod tests {
     // Explicit imports: `use super::*` would also bring the toolkit's own `test` attribute, which shadows `#[test]`.
     use super::{
         COMPRESS_IDLE, COMPRESS_STEP, HELD_LOOK, KEY_CONTEXT, RESIZE_REST, Rest, SizeToProgram,
-        compress_tick, device_cell, terminal_bindings,
+        compress_tick, device_cell, should_defer_hold_notify, terminal_bindings,
     };
     use crate::vt::Vt;
     use gpui_kit::{KeyBinding, KeyContext, Keymap, Keystroke, actions, px, size};
@@ -3661,5 +3727,23 @@ mod tests {
         assert_eq!(device_cell(size(px(9.75), px(20.5)), 2.0), (20, 41));
         assert_eq!(device_cell(size(px(9.75), px(20.5)), 1.0), (10, 21));
         assert_eq!(device_cell(size(px(0.1), px(0.1)), 1.0), (1, 1));
+    }
+
+    #[test]
+    fn hold_notify_skips_redundant_paints_until_hold_ends_or_expires() {
+        let now = Instant::now();
+        let future = Some(now + Duration::from_millis(500));
+        // Entering a hold or finishing one paints normally; mid-hold turns skip redundant repaints until deadline.
+        assert!(!should_defer_hold_notify(false, false, future, now));
+        assert!(should_defer_hold_notify(false, true, future, now));
+        assert!(!should_defer_hold_notify(false, true, None, now));
+        assert!(!should_defer_hold_notify(
+            false,
+            true,
+            Some(now - Duration::from_millis(1)),
+            now
+        ));
+        // While scrollback history is parked, output updates cannot suppress repaints via the live hold check.
+        assert!(!should_defer_hold_notify(true, true, future, now));
     }
 }

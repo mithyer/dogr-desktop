@@ -824,13 +824,12 @@ const SYNC_OUTPUT: GhosttyMode = 2026;
 /// On from the start, as in Ghostty: VS16 makes ✍️ two cells wide and in color.
 const GRAPHEME_CLUSTER: GhosttyMode = 2027;
 const BRACKETED_PASTE: GhosttyMode = 2004;
-/// How long a hold may stay quiet before it is released (Ghostty's one second). DOGR: counted from the last write
-/// inside the hold, not from its start, so a program that is still drawing (Pi redraws its whole transcript with its
-/// pictures in one hold, ten megabytes and more) is not cut off half way on a slow screen.
-const MAX_HOLD: Duration = Duration::from_millis(1000);
+/// How long a hold may stay quiet before it is released. DOGR: longer than Ghostty's 1 s and counted from the
+/// last write inside the hold, so slow SSH bursts or multi-megabyte Pi redraws are not torn mid-clear.
+const MAX_HOLD: Duration = Duration::from_millis(2500);
 /// DOGR: the longest a hold lasts however much is written inside it, so that a program that never ends it (or writes
-/// forever) cannot freeze the screen.
-const HOLD_LIMIT: Duration = Duration::from_millis(5000);
+/// forever) cannot freeze the screen while letting large `Backlog` transcript redraws finish inside one hold.
+const HOLD_LIMIT: Duration = Duration::from_millis(15_000);
 const SCROLLBACK_MAX_LINES: usize = 10_000;
 // Bound memory per terminal; wide or heavily styled rows may hit this first.
 const SCROLLBACK_MAX_BYTES: usize = 10_000_000;
@@ -2382,6 +2381,12 @@ impl Vt {
         }
     }
 
+    /// Whether synchronized output (`CSI ? 2026 h`) is currently holding screen updates.
+    // TEST:vt[synchronized_output_releases_at_its_deadline]
+    pub fn is_held(&self) -> bool {
+        self.shared.held_since.is_some()
+    }
+
     /// When the hold on the screen runs out: `MAX_HOLD` after the program's last write, and never later than
     /// `HOLD_LIMIT` after the hold began.
     ///
@@ -3037,6 +3042,7 @@ mod tests {
         let mut vt = Vt::new(20, 3);
         vt.write(b"before");
         vt.write(b"\x1b[?2026h\r\x1b[Kafter");
+        assert!(vt.is_held());
         let text = |frame: Frame| frame.rows[0].iter().map(|c| c.text.as_str()).collect::<String>();
         assert!(text(vt.frame()).starts_with("before"));
         let since = Instant::now() - MAX_HOLD - Duration::from_millis(1);
@@ -3044,6 +3050,7 @@ mod tests {
         vt.shared.held_last = since;
         assert_eq!(vt.render_hold_deadline(), Some(since + MAX_HOLD));
         assert!(text(vt.frame()).starts_with("after"));
+        assert!(!vt.is_held());
         assert_eq!(vt.render_hold_deadline(), None);
     }
 
