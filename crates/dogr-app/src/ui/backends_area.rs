@@ -4,12 +4,16 @@
 //! dogr-backend and Rex (when the settings open and after each install), and **installing** the one whose button the
 //! person pressed. Nothing is installed without that press.
 //!
+//! A third job, **updating Rex**: Rex has no update call, so Dogr downloads the newest stable program again and puts it over the
+//! plain file it installed itself ([`rex_install::update`]); herdr-core and dogr-backend update through their own calls
+//! (`core_update_area.rs`).
+//!
 //! The installs are the same steps the other pages use: the official script for herdr-core
 //! (`dogr_hc::install::Installer::official`, as the setup page does) and for dogr-backend (`official_dgrn`, as the add page
 //! does), and Dogr's own download for Rex ([`crate::rex_install`], which places the program and does not start a server).
 // TEST:backends::tests (the rules); install::tests, rex_install::tests (the installs); the buttons are checked in a real window.
 use super::*;
-use crate::backends::{self, Presence, Probe, Work, bare_version};
+use crate::backends::{self, Presence, Probe, Step, Work, bare_version};
 use crate::rex_install::{self, Problem};
 use crate::setup::{self, Failure};
 use dogr_hc::install::{InstallError, Installer};
@@ -46,15 +50,22 @@ fn look_here(configured: Option<&str>) -> Probe {
         .and_then(|bin| core_bin::version(&bin));
     let dogr_backend = dgrn_bin::ensure().and_then(|bin| dgrn_bin::version(&bin));
     // `version_of` already gives the number alone.
-    let rex = match crate::rex_probe::locate_program().and_then(|bin| rex_install::version_of(&bin))
-    {
+    let rex_program = crate::rex_probe::locate_program();
+    let rex = match rex_program.as_deref().and_then(rex_install::version_of) {
         Some(version) => Presence::Found(version),
         None => Presence::Missing,
     };
+    // Only the plain file at `~/.local/bin/rex` is Dogr's to replace: a copy that sits somewhere else on the path, a link
+    // or the program inside Rex's own app is updated the way it was installed.
+    let ours = super::setup_area::home_dir().join(".local/bin/rex");
+    let rex_ours = matches!(rex, Presence::Found(_))
+        && rex_program.as_deref() == Some(ours.as_path())
+        && rex_install::is_replaceable(&ours);
     Probe {
         herdr: presence(herdr),
         dogr_backend: presence(dogr_backend),
         rex,
+        rex_ours,
     }
 }
 
@@ -116,7 +127,7 @@ impl DogrApp {
     /// - `cx`: the view context.
     // TEST:backends::tests (what the answer becomes); the look itself is checked in a real window
     pub(super) fn look_for_backends(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.backends.looking || matches!(self.backends.work, Work::Installing(_)) {
+        if self.backends.looking || self.backends.work.running() {
             return;
         }
         self.backends.looking = true;
@@ -150,7 +161,7 @@ impl DogrApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(self.backends.work, Work::Installing(_)) {
+        if self.backends.work.running() {
             return;
         }
         self.backends.work = Work::Installing(kind);
@@ -208,7 +219,74 @@ impl DogrApp {
                 self.look_for_backends(window, cx);
             }
             // The look before the install stands: nothing counts as installed.
-            Err(failure) => self.backends.work = Work::Failed(kind, failure),
+            Err(failure) => self.backends.work = Work::Failed(kind, Step::Install, failure),
+        }
+        self.refresh_settings(window, cx);
+        cx.notify();
+    }
+
+    /// Updates the Rex program that Dogr installed, because its button was pressed, off the window's thread. Only one install
+    /// or update runs at a time. A Rex server that runs keeps the old program until it is restarted: nothing is stopped
+    /// here, so the person's sessions stay as they are.
+    ///
+    /// # Parameters
+    /// - `window`: the window (the answer arrives in it and the panel is redrawn).
+    /// - `cx`: the view context.
+    // TEST:rex_install::tests[a_plain_file_is_updated_and_a_link_is_not]; backends::tests[a_rex_update_is_offered_for_dogrs_own_program_only]
+    pub(super) fn update_rex_program(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.backends.work.running() {
+            return;
+        }
+        self.backends.work = Work::Updating(BackendKind::Rex);
+        self.refresh_settings(window, cx);
+        cx.notify();
+        let home = super::setup_area::home_dir();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    rex_install::Source::official()
+                        .ok_or(Problem::Download)
+                        .and_then(|source| rex_install::update(&home, &source))
+                })
+                .await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                app.finish_rex_update(result, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Takes the end of the Rex update: the table looks again so that the new version shows, or the failure is kept for the
+    /// panel to show under the table (the old program is still in place and runs).
+    ///
+    /// # Parameters
+    /// - `result`: the updated program, or why it did not work.
+    /// - `window`: the window.
+    /// - `cx`: the view context.
+    fn finish_rex_update(
+        &mut self,
+        result: Result<PathBuf, Problem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(_) => {
+                self.backends.work = Work::Idle;
+                // The look before the update is stale now: show the wait until the new one answers.
+                self.backends.probe = None;
+                self.look_for_backends(window, cx);
+            }
+            Err(problem) => {
+                self.backends.work = Work::Failed(
+                    BackendKind::Rex,
+                    Step::Update,
+                    Failure {
+                        key: problem.key(),
+                        detail: None,
+                    },
+                );
+            }
         }
         self.refresh_settings(window, cx);
         cx.notify();
@@ -217,9 +295,11 @@ impl DogrApp {
     /// What the backends table shows now.
     ///
     /// # Returns
-    /// The lines of the table and, when the last install failed, its words with the backend it was for.
+    /// The lines of the table and, when the last install or update failed, its words with the backend it was for.
     // TEST:backends::tests (the rules of the lines)
-    pub(super) fn backends_view(&self) -> (Vec<backends::Row>, Option<(BackendKind, Failure)>) {
+    pub(super) fn backends_view(
+        &self,
+    ) -> (Vec<backends::Row>, Option<(BackendKind, Step, Failure)>) {
         let core = self.core_versions();
         let offer = |busy: bool| {
             if busy {
@@ -241,9 +321,22 @@ impl DogrApp {
             // The button stands beside a version that is older than recommended (the table decides which), and `dgrn
             // update` is always the person's own program.
             dogr_backend_update: offer(self.backend_update == session::CoreUpdate::Busy),
+            // Rex has no update call: the button is Dogr's own download over its own program, so it stands only where the
+            // look found that program (`Probe::rex_ours`).
+            rex_update: if self
+                .backends
+                .probe
+                .as_ref()
+                .is_some_and(|probe| probe.rex_ours)
+            {
+                offer(self.backends.work == Work::Updating(BackendKind::Rex))
+            } else {
+                backends::Offer::No
+            },
         };
         let rows = backends::rows(&self.backends, backends::Can::here(), &live);
-        let failure = backends::failure(&self.backends).map(|(kind, why)| (kind, why.clone()));
+        let failure =
+            backends::failure(&self.backends).map(|(kind, step, why)| (kind, step, why.clone()));
         (rows, failure)
     }
 }

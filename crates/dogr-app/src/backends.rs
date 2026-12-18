@@ -1,7 +1,8 @@
 //! The backends table of the settings page: for each program that can run terminals (herdr-core, dogr-backend, Rex) the
 //! version the app recommends, the version found on this computer, and what the person can do about it: install it when
 //! there is none, get it from its site, or update it when it is older than the recommended one (herdr-core and
-//! dogr-backend have an update call of their own; a Rex server is updated where it runs).
+//! dogr-backend have an update call of their own; Rex has none, so Dogr downloads the newest stable program again, but only
+//! over the plain file it put into `~/.local/bin` itself).
 //!
 //! The recommended version is the one the library was tested with (`dogr_shell::tested::TESTED`); the comparison is the
 //! library's own (`dogr_shell::tested::relation`), the same as the reminder of [`crate::version_note`]. This module has
@@ -38,6 +39,10 @@ pub struct Probe {
     pub dogr_backend: Presence,
     /// Rex (`rex`).
     pub rex: Presence,
+    /// Whether the Rex that was found is the plain file in `~/.local/bin`, the one place Dogr may replace
+    /// ([`crate::rex_install::update`]). A link, a package manager's copy or the program inside Rex's own app is not,
+    /// and has no update button.
+    pub rex_ours: bool,
 }
 
 impl Probe {
@@ -112,8 +117,31 @@ pub enum Work {
     Idle,
     /// The install of this backend is running (its button waits, the others are held).
     Installing(BackendKind),
-    /// The last install of this backend did not work.
-    Failed(BackendKind, Failure),
+    /// The update of this backend is running with Dogr's own download (only Rex: the other two have their own update
+    /// calls, which the window follows elsewhere). Its button waits, the others are held.
+    Updating(BackendKind),
+    /// The last install or update of this backend did not work.
+    Failed(BackendKind, Step, Failure),
+}
+
+impl Work {
+    /// Whether an install or an update runs now, which holds every other button of the table.
+    ///
+    /// # Returns
+    /// `true` while [`Work::Installing`] or [`Work::Updating`].
+    // TEST:backends::tests[only_one_install_runs_at_a_time, a_rex_update_is_offered_for_dogrs_own_program_only]
+    pub fn running(&self) -> bool {
+        matches!(self, Work::Installing(_) | Work::Updating(_))
+    }
+}
+
+/// What the person asked for when something went wrong, so that the words say "install" or "update".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// The program was being installed.
+    Install,
+    /// The program was being updated.
+    Update,
 }
 
 /// All the window keeps for the table.
@@ -180,6 +208,8 @@ pub struct Live {
     pub herdr_update: Offer,
     /// Whether the window offers to update dogr-backend.
     pub dogr_backend_update: Offer,
+    /// Whether the window offers to update Rex (the program that Dogr put into `~/.local/bin`; see [`Probe::rex_ours`]).
+    pub rex_update: Offer,
 }
 
 impl Live {
@@ -199,6 +229,7 @@ impl Live {
         match kind {
             BackendKind::Herdr => self.herdr_update,
             BackendKind::DogrBackend => self.dogr_backend_update,
+            BackendKind::Rex => self.rex_update,
             _ => Offer::No,
         }
     }
@@ -262,7 +293,8 @@ pub fn oldest_of<'a>(versions: impl IntoIterator<Item = &'a str>) -> String {
 // TEST:backends::tests[a_missing_backend_offers_what_the_system_can_do, an_older_version_is_marked, a_running_core_counts_as_found, only_one_install_runs_at_a_time, no_look_yet_says_checking, an_older_version_offers_its_update, a_core_older_than_its_program_is_the_version_shown]
 pub fn rows(state: &BackendsState, can: Can, live: &Live) -> Vec<Row> {
     // An update that runs holds every other button, as an install does.
-    let updating = [live.herdr_update, live.dogr_backend_update].contains(&Offer::Busy);
+    let updating =
+        [live.herdr_update, live.dogr_backend_update, live.rex_update].contains(&Offer::Busy);
     KINDS
         .iter()
         .map(|&kind| {
@@ -305,7 +337,7 @@ pub fn rows(state: &BackendsState, can: Can, live: &Live) -> Vec<Row> {
             let update = match (&current, live.offer_of(kind)) {
                 (Current::Version { older: true, .. }, Offer::Ready) => Some(Update {
                     busy: false,
-                    held: updating || matches!(state.work, Work::Installing(_)),
+                    held: updating || state.work.running(),
                 }),
                 (Current::Version { older: true, .. }, Offer::Busy) => Some(Update {
                     busy: true,
@@ -333,7 +365,7 @@ pub fn rows(state: &BackendsState, can: Can, live: &Live) -> Vec<Row> {
 /// # Returns
 /// The install button, the link to the site, or the note that this system has none.
 fn missing(kind: BackendKind, can: Can, work: &Work) -> Current {
-    let held = matches!(work, Work::Installing(_));
+    let held = work.running();
     match kind {
         BackendKind::Rex if can.rex_download => Current::Install { busy: false, held },
         BackendKind::Rex if can.rex_program => Current::Get,
@@ -346,17 +378,17 @@ fn missing(kind: BackendKind, can: Can, work: &Work) -> Current {
     }
 }
 
-/// The failure of the last install, with the backend it was for.
+/// The failure of the last install or update, with the backend it was for.
 ///
 /// # Parameters
 /// - `state`: what the window keeps.
 ///
 /// # Returns
-/// The backend and what went wrong, or `None` when the last install worked or none was tried.
-// TEST:backends::tests[a_failed_install_is_told_with_its_backend]
-pub fn failure(state: &BackendsState) -> Option<(BackendKind, &Failure)> {
+/// The backend, whether it was an install or an update, and what went wrong; `None` when the last try worked or none was made.
+// TEST:backends::tests[a_failed_install_is_told_with_its_backend, a_failed_update_is_told_as_an_update]
+pub fn failure(state: &BackendsState) -> Option<(BackendKind, Step, &Failure)> {
     match &state.work {
-        Work::Failed(kind, failure) => Some((*kind, failure)),
+        Work::Failed(kind, step, failure) => Some((*kind, *step, failure)),
         _ => None,
     }
 }
@@ -380,6 +412,7 @@ mod tests {
                 herdr,
                 dogr_backend,
                 rex,
+                rex_ours: true,
             }),
             ..BackendsState::default()
         }
@@ -396,6 +429,7 @@ mod tests {
             herdr: Presence::Found("1".into()),
             dogr_backend: Presence::Missing,
             rex: Presence::Found("3".into()),
+            rex_ours: false,
         };
         assert_eq!(probe.of(BackendKind::Herdr), &Presence::Found("1".into()));
         assert_eq!(probe.of(BackendKind::DogrBackend), &Presence::Missing);
@@ -570,8 +604,11 @@ mod tests {
             key: "desktop.setup.error.download",
             detail: None,
         };
-        state.work = Work::Failed(BackendKind::Rex, why.clone());
-        assert_eq!(failure(&state), Some((BackendKind::Rex, &why)));
+        state.work = Work::Failed(BackendKind::Rex, Step::Install, why.clone());
+        assert_eq!(
+            failure(&state),
+            Some((BackendKind::Rex, Step::Install, &why))
+        );
         // Nothing is held after a failure: the button is there to try again.
         let rows = rows(&state, ALL, &Live::default());
         assert_eq!(
@@ -602,7 +639,7 @@ mod tests {
         });
         assert_eq!(of(&rows, BackendKind::Herdr).update, idle);
         assert_eq!(of(&rows, BackendKind::DogrBackend).update, idle);
-        // A Rex server is updated where it runs: no button, even for an older version.
+        // Rex has its button only when the window offers it (the program is Dogr's own, see `Probe::rex_ours`).
         assert_eq!(of(&rows, BackendKind::Rex).update, None);
         // The window offers nothing: no button.
         let rows_none = super::rows(&state, ALL, &Live::default());
@@ -701,6 +738,109 @@ mod tests {
             of(&rows_missing, BackendKind::DogrBackend).current,
             Current::Version { .. }
         ));
+    }
+
+    #[test]
+    fn a_failed_update_is_told_as_an_update() {
+        let mut state = looked(
+            Presence::Missing,
+            Presence::Missing,
+            Presence::Found("0.9.0".into()),
+        );
+        let why = Failure {
+            key: "desktop.add.rex.install.error.damaged",
+            detail: None,
+        };
+        state.work = Work::Failed(BackendKind::Rex, Step::Update, why.clone());
+        assert_eq!(
+            failure(&state),
+            Some((BackendKind::Rex, Step::Update, &why))
+        );
+        // The old version is still there, with its button to try again.
+        let ready = Live {
+            rex_update: Offer::Ready,
+            ..Live::default()
+        };
+        let rows = rows(&state, ALL, &ready);
+        assert_eq!(
+            of(&rows, BackendKind::Rex).update,
+            Some(Update {
+                busy: false,
+                held: false
+            })
+        );
+    }
+
+    #[test]
+    fn a_rex_update_is_offered_for_dogrs_own_program_only() {
+        let state = looked(
+            Presence::Found("0.1.23".into()),
+            Presence::Found("0.1.23-d3".into()),
+            Presence::Found("0.9.0".into()),
+        );
+        // The window offers it: the button is there, and an older version is what makes it appear.
+        let ready = Live {
+            rex_update: Offer::Ready,
+            ..Live::default()
+        };
+        let rows_ready = rows(&state, ALL, &ready);
+        assert_eq!(
+            of(&rows_ready, BackendKind::Rex).update,
+            Some(Update {
+                busy: false,
+                held: false
+            })
+        );
+        // A Rex that is not older than the recommended one has none, offered or not.
+        let current = looked(
+            Presence::Missing,
+            Presence::Missing,
+            Presence::Found("1.0.1".into()),
+        );
+        assert_eq!(
+            of(&super::rows(&current, ALL, &ready), BackendKind::Rex).update,
+            None
+        );
+        // While it runs its button waits, and the other buttons wait for it.
+        let busy = Live {
+            rex_update: Offer::Busy,
+            herdr_update: Offer::Ready,
+            ..Live::default()
+        };
+        let mut updating = state.clone();
+        updating.work = Work::Updating(BackendKind::Rex);
+        let held = Live {
+            herdr: "0.1.20".into(),
+            ..busy
+        };
+        let rows_busy = super::rows(&updating, ALL, &held);
+        assert_eq!(
+            of(&rows_busy, BackendKind::Rex).update,
+            Some(Update {
+                busy: true,
+                held: false
+            })
+        );
+        assert_eq!(
+            of(&rows_busy, BackendKind::Herdr).update,
+            Some(Update {
+                busy: false,
+                held: true
+            })
+        );
+        // An update that runs holds the install buttons too.
+        let mut missing = looked(Presence::Missing, Presence::Missing, Presence::Missing);
+        missing.work = Work::Updating(BackendKind::Rex);
+        let rows_missing = super::rows(&missing, ALL, &Live::default());
+        assert_eq!(
+            of(&rows_missing, BackendKind::Herdr).current,
+            Current::Install {
+                busy: false,
+                held: true
+            }
+        );
+        assert!(Work::Updating(BackendKind::Rex).running());
+        assert!(!Work::Idle.running());
     }
 
     #[test]

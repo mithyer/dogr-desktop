@@ -11,6 +11,10 @@
 //! it next to the target, run `rex version` once, and put the program into `~/.local/bin/rex` without ever replacing a
 //! file that is already there. `~/.local/bin` is where the library looks for `rex` too ([`crate::rex_probe`]).
 //!
+//! [`update`] is the same download for a program that is there already: it replaces `~/.local/bin/rex` when that is a
+//! plain file (never a link, which is how a program inside Rex's own app or a package manager's copy shows up), by
+//! renaming the checked program over it, so a running server keeps its old file until it is restarted.
+//!
 //! The checksum comes from the same server as the zip, so it guards against a cut or damaged download, not against a
 //! hostile server; the trust is the same as for downloading Rex's own disk image.
 // TEST:rex_install::tests (this file)
@@ -53,8 +57,11 @@ pub enum Problem {
     Unrunnable,
     /// `~/.local/bin` cannot be made or written to.
     Folder,
-    /// A file named `rex` is already in `~/.local/bin`; it is never replaced.
+    /// A file named `rex` is already in `~/.local/bin`; an install never replaces it.
     Exists,
+    /// The `rex` in `~/.local/bin` is not a plain file (a link into Rex's own app, or a package manager's), so it is not
+    /// Dogr's to replace: an update leaves it alone.
+    Linked,
 }
 
 impl Problem {
@@ -71,6 +78,7 @@ impl Problem {
             Problem::Unrunnable => "desktop.add.rex.install.error.unrunnable",
             Problem::Folder => "desktop.add.rex.install.error.folder",
             Problem::Exists => "desktop.add.rex.install.error.exists",
+            Problem::Linked => "desktop.add.rex.install.error.linked",
         }
     }
 }
@@ -351,31 +359,24 @@ impl Drop for Staging {
     }
 }
 
-/// Installs the `rex` program into `<home>/.local/bin/rex`. Runs `curl`, `unzip` and the new program, so it blocks:
-/// call it off the window's thread.
+/// Downloads the program named by the list, checks it and leaves it in a staging folder inside `bin`. Runs `curl`,
+/// `unzip` and the new program, so it blocks: call it off the window's thread.
 ///
 /// # Parameters
-/// - `home`: the person's home folder.
-/// - `source`: where the program comes from ([`Source::official`] in the app).
+/// - `bin`: the folder the program is going to (`~/.local/bin`); made when it is missing. The staging folder lies inside
+///   it, so the last step (a link or a rename) stays on one volume.
+/// - `source`: where the program comes from.
 ///
 /// # Returns
-/// The path of the installed program.
+/// The staging folder (it is removed when dropped, so keep it until the program is placed) and the checked program in it.
 ///
 /// # Errors
-/// A [`Problem`]; in every case nothing is left installed (a file already named `rex` is never touched).
-// TEST:rex_install::tests[a_program_is_installed_into_local_bin, a_damaged_zip_installs_nothing, an_existing_rex_is_never_replaced, a_zip_with_other_files_is_refused, a_program_that_does_not_run_is_not_installed, an_unreachable_list_is_a_download_problem]
+/// A [`Problem`]; nothing is left behind.
 #[cfg(unix)]
-pub fn install(home: &Path, source: &Source) -> Result<PathBuf, Problem> {
+fn stage(bin: &Path, source: &Source) -> Result<(Staging, PathBuf), Problem> {
     use std::os::unix::fs::PermissionsExt;
-    let bin = home.join(".local/bin");
-    let target = bin.join("rex");
-    // A program that is there already is the person's: never replaced, and nothing is downloaded for it.
-    if std::fs::symlink_metadata(&target).is_ok() {
-        return Err(Problem::Exists);
-    }
     let artifact = pick_artifact(&fetch_feed(source)?, source)?;
-    std::fs::create_dir_all(&bin).map_err(|_| Problem::Folder)?;
-    // The staging folder lies inside `bin`, so the last step stays on one volume.
+    std::fs::create_dir_all(bin).map_err(|_| Problem::Folder)?;
     let staging = bin.join(format!(".dogr-rex-install-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir(&staging).map_err(|_| Problem::Folder)?;
@@ -418,13 +419,103 @@ pub fn install(home: &Path, source: &Source) -> Result<PathBuf, Problem> {
     if !runs(&program) {
         return Err(Problem::Unrunnable);
     }
+    Ok((staging, program))
+}
 
+/// Installs the `rex` program into `<home>/.local/bin/rex`. Runs `curl`, `unzip` and the new program, so it blocks:
+/// call it off the window's thread.
+///
+/// # Parameters
+/// - `home`: the person's home folder.
+/// - `source`: where the program comes from ([`Source::official`] in the app).
+///
+/// # Returns
+/// The path of the installed program.
+///
+/// # Errors
+/// A [`Problem`]; in every case nothing is left installed (a file already named `rex` is never touched).
+// TEST:rex_install::tests[a_program_is_installed_into_local_bin, a_damaged_zip_installs_nothing, an_existing_rex_is_never_replaced, a_zip_with_other_files_is_refused, a_program_that_does_not_run_is_not_installed, an_unreachable_list_is_a_download_problem]
+#[cfg(unix)]
+pub fn install(home: &Path, source: &Source) -> Result<PathBuf, Problem> {
+    let bin = home.join(".local/bin");
+    let target = bin.join("rex");
+    // A program that is there already is the person's: never replaced, and nothing is downloaded for it.
+    if std::fs::symlink_metadata(&target).is_ok() {
+        return Err(Problem::Exists);
+    }
+    let (_staging, program) = stage(&bin, source)?;
     // A hard link never replaces: it fails when a file appeared at the target since the first look.
     match std::fs::hard_link(&program, &target) {
         Ok(()) => Ok(target),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(Problem::Exists),
         Err(_) => Err(Problem::Folder),
     }
+}
+
+/// Whether the program in `<home>/.local/bin` is one this module may replace: a plain file, not a link (a link points
+/// into Rex's own app or a package manager's folder, and what it points to is that program's own to update).
+///
+/// # Parameters
+/// - `program`: the path to look at.
+///
+/// # Returns
+/// `true` for a plain file.
+// TEST:rex_install::tests::unix[a_plain_file_is_updated_and_a_link_is_not]
+pub fn is_replaceable(program: &Path) -> bool {
+    std::fs::symlink_metadata(program).is_ok_and(|meta| meta.file_type().is_file())
+}
+
+/// Replaces the `rex` in `<home>/.local/bin` with the newest stable release of Rex. Runs `curl`, `unzip` and the programs,
+/// so it blocks: call it off the window's thread.
+///
+/// The checked program is renamed over the old one, so the old file is never half written, and a Rex server that runs from
+/// the old file keeps running it until it is restarted (nothing is stopped here). When the list's newest release is not
+/// newer than the program that is there, nothing is replaced.
+///
+/// # Parameters
+/// - `home`: the person's home folder.
+/// - `source`: where the program comes from ([`Source::official`] in the app).
+///
+/// # Returns
+/// The path of the program (replaced or, when the list had nothing newer, left as it was).
+///
+/// # Errors
+/// A [`Problem`]; [`Problem::Linked`] when the program there is not a plain file. In every case the old program is still
+/// in place and runs.
+// TEST:rex_install::tests::unix[a_plain_file_is_updated_and_a_link_is_not, an_update_that_is_not_newer_changes_nothing, a_damaged_update_keeps_the_old_program]
+#[cfg(unix)]
+pub fn update(home: &Path, source: &Source) -> Result<PathBuf, Problem> {
+    use dogr_shell::tested::{Relation, relation};
+    let bin = home.join(".local/bin");
+    let target = bin.join("rex");
+    if !is_replaceable(&target) {
+        return Err(Problem::Linked);
+    }
+    let (_staging, program) = stage(&bin, source)?;
+    // A list that has nothing newer (or a version that cannot be compared with the old one's) leaves the program alone,
+    // unless the old one does not run any more: then the checked one is the better file.
+    if let (Some(old), Some(new)) = (version_of(&target), version_of(&program))
+        && relation(&new, &old) != Relation::Newer
+        && !old.is_empty()
+        && !new.is_empty()
+    {
+        return Ok(target);
+    }
+    // Looked at again right before the swap: a link that appeared meanwhile is not replaced.
+    if !is_replaceable(&target) {
+        return Err(Problem::Linked);
+    }
+    std::fs::rename(&program, &target).map_err(|_| Problem::Folder)?;
+    Ok(target)
+}
+
+/// This system has no update (see [`SUPPORTED`]); the page never calls this.
+///
+/// # Returns
+/// Always [`Problem::Download`].
+#[cfg(not(unix))]
+pub fn update(_home: &Path, _source: &Source) -> Result<PathBuf, Problem> {
+    Err(Problem::Download)
 }
 
 /// This system has no install (see [`SUPPORTED`]); the page never calls this.
@@ -563,6 +654,7 @@ mod tests {
             Problem::Unrunnable,
             Problem::Folder,
             Problem::Exists,
+            Problem::Linked,
         ] {
             let key = problem.key();
             assert!(csv.contains(&format!("Localizable,{key},")), "{key}");
@@ -571,7 +663,7 @@ mod tests {
 
     #[cfg(unix)]
     mod unix {
-        use super::super::{Problem, Source, install};
+        use super::super::{Problem, Source, install, update};
         use std::os::unix::fs::PermissionsExt;
         use std::path::{Path, PathBuf};
         use std::process::Command;
@@ -654,6 +746,21 @@ mod tests {
         /// A stand-in program that answers `version` like the real one.
         const WORKING: &str =
             "#!/bin/sh\n[ \"$1\" = version ] && echo 'rex 1.0.1' && exit 0\nexit 9\n";
+
+        /// A stand-in program that answers `version` with the given number.
+        fn program_saying(version: &str) -> String {
+            format!("#!/bin/sh\n[ \"$1\" = version ] && echo 'rex {version}' && exit 0\nexit 9\n")
+        }
+
+        /// Puts a program of the given number at `<home>/.local/bin/rex` and returns its path.
+        fn put_old_program(home: &Path, version: &str) -> PathBuf {
+            let bin = home.join(".local/bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let target = bin.join("rex");
+            std::fs::write(&target, program_saying(version)).unwrap();
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+            target
+        }
 
         /// What is in `<home>/.local/bin` (names only), sorted.
         fn bin_names(home: &Path) -> Vec<String> {
@@ -782,6 +889,81 @@ mod tests {
             };
             let home = scratch.0.join("home");
             assert_eq!(install(&home, &source), Err(Problem::Download));
+        }
+
+        #[test]
+        fn a_plain_file_is_updated_and_a_link_is_not() {
+            if !tools_available() {
+                return;
+            }
+            let scratch = Scratch::new("update");
+            let zip = make_zip(&scratch, &[("rex", WORKING)]);
+            let sum = crate::sha256::file_hex(&zip).unwrap();
+            let source = source_for(&scratch, &zip, &sum);
+            // An older plain file is replaced by the newer program, and nothing else is left in the folder.
+            let home = scratch.0.join("home");
+            let target = put_old_program(&home, "0.9.0");
+            assert_eq!(update(&home, &source).unwrap(), target);
+            let out = Command::new(&target).arg("version").output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "rex 1.0.1");
+            assert_eq!(bin_names(&home), vec!["rex".to_owned()]);
+            // A link (into Rex's own app, say) is not ours to replace, and what it points to stays as it is.
+            let other = scratch.0.join("other");
+            let real = scratch.0.join("app-rex");
+            std::fs::write(&real, program_saying("0.9.0")).unwrap();
+            std::fs::create_dir_all(other.join(".local/bin")).unwrap();
+            std::os::unix::fs::symlink(&real, other.join(".local/bin/rex")).unwrap();
+            assert_eq!(update(&other, &source), Err(Problem::Linked));
+            assert_eq!(
+                std::fs::read_to_string(&real).unwrap(),
+                program_saying("0.9.0")
+            );
+            // No program there at all is not an update either.
+            assert_eq!(
+                update(&scratch.0.join("empty"), &source),
+                Err(Problem::Linked)
+            );
+        }
+
+        #[test]
+        fn an_update_that_is_not_newer_changes_nothing() {
+            if !tools_available() {
+                return;
+            }
+            let scratch = Scratch::new("same");
+            let zip = make_zip(&scratch, &[("rex", WORKING)]);
+            let sum = crate::sha256::file_hex(&zip).unwrap();
+            let source = source_for(&scratch, &zip, &sum);
+            // The list's program says 1.0.1; the one that is there says 2.0.0, so it stays.
+            let home = scratch.0.join("home");
+            let target = put_old_program(&home, "2.0.0");
+            assert_eq!(update(&home, &source).unwrap(), target);
+            assert_eq!(
+                std::fs::read_to_string(&target).unwrap(),
+                program_saying("2.0.0")
+            );
+            assert_eq!(bin_names(&home), vec!["rex".to_owned()]);
+        }
+
+        #[test]
+        fn a_damaged_update_keeps_the_old_program() {
+            if !tools_available() {
+                return;
+            }
+            let scratch = Scratch::new("update-damaged");
+            let zip = make_zip(&scratch, &[("rex", WORKING)]);
+            let home = scratch.0.join("home");
+            let target = put_old_program(&home, "0.9.0");
+            let wrong = "0".repeat(64);
+            assert_eq!(
+                update(&home, &source_for(&scratch, &zip, &wrong)),
+                Err(Problem::Damaged)
+            );
+            assert_eq!(
+                std::fs::read_to_string(&target).unwrap(),
+                program_saying("0.9.0")
+            );
+            assert_eq!(bin_names(&home), vec!["rex".to_owned()]);
         }
     }
 }

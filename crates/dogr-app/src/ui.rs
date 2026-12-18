@@ -1715,6 +1715,7 @@ impl DogrApp {
             SettingsEvent::InstallBackend(kind) => self.install_backend(*kind, window, cx),
             SettingsEvent::UpdateBackend(kind) => match kind {
                 BackendKind::DogrBackend => self.update_dgrn_now(window, cx),
+                BackendKind::Rex => self.update_rex_program(window, cx),
                 _ => self.update_core_now(window, cx),
             },
             SettingsEvent::CheckUpdate => self.check_for_update(true, cx),

@@ -97,8 +97,8 @@ pub struct PanelState {
     pub backend_update: CoreUpdate,
     /// The lines of the backends table (recommended version, current version or the install button of each backend).
     pub backends: Vec<Row>,
-    /// Why the last install from the table did not work, with the backend it was for.
-    pub backends_failure: Option<(BackendKind, Failure)>,
+    /// Why the last install or update from the table did not work, with the backend it was for.
+    pub backends_failure: Option<(BackendKind, crate::backends::Step, Failure)>,
     /// The Rex servers that run an older version than the one the library was tested with (`version_note`); empty when
     /// none is. The page only tells; a Rex server is updated where it runs.
     pub servers: Vec<ServerNote>,
@@ -1249,8 +1249,8 @@ impl Render for SettingsPanel {
                                     // A version is data, shown as the program wrote it.
                                     .child(SharedString::from(shown_version(shown))),
                             )
-                            // The button of an older version (the row decides who may update: a scratch core and a Rex
-                            // server have none).
+                            // The button of an older version (the row decides who may update: a scratch core, and a Rex
+                            // that Dogr did not install itself, have none).
                             .children(row.update.map(|update| {
                                 Button::new(SharedString::from(format!("{id}-update")))
                                     .primary()
@@ -1310,23 +1310,33 @@ impl Render for SettingsPanel {
                         .child(div().flex_1().min_w_0().child(current))
                 })
                 .collect();
-            // The reason the last install failed: the sentence, and under it what the computer said.
-            let failed = state.backends_failure.as_ref().map(|(kind, failure)| {
-                v_flex()
-                    .gap_1()
-                    .text_color(p.blocked)
-                    .child(self.hint(tf(
-                        "desktop.settings.backends.failed",
-                        &[&version_note::program_name(*kind)],
-                    )))
-                    .child(self.hint(t(failure.key)))
-                    .children(
-                        failure
-                            .detail
-                            .as_ref()
-                            .map(|detail| self.hint(SharedString::from(detail.clone()))),
-                    )
-            });
+            // The reason the last install or update failed: the sentence, and under it what the computer said.
+            let failed = state
+                .backends_failure
+                .as_ref()
+                .map(|(kind, step, failure)| {
+                    v_flex()
+                        .gap_1()
+                        .text_color(p.blocked)
+                        .child(self.hint(tf(
+                            match step {
+                                crate::backends::Step::Install => {
+                                    "desktop.settings.backends.failed"
+                                }
+                                crate::backends::Step::Update => {
+                                    "desktop.settings.backends.updateFailed"
+                                }
+                            },
+                            &[&version_note::program_name(*kind)],
+                        )))
+                        .child(self.hint(t(failure.key)))
+                        .children(
+                            failure
+                                .detail
+                                .as_ref()
+                                .map(|detail| self.hint(SharedString::from(detail.clone()))),
+                        )
+                });
             // What the updates said, under the table: for each backend, the failure in red, a quiet line while its update
             // runs, and the command for doing it by hand once an automatic try has failed. herdr-core's own start-time
             // update is silent when it works (the version column shows the result) and says so only when it failed.
