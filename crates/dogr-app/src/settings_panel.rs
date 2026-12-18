@@ -1,5 +1,5 @@
 //! The settings panel: theme, language, interface text scale, terminal text size, the backends installed on this
-//! computer (and whether macOS gives their app Full Disk Access), and the look for a newer Dogr. (Which core session a machine card belongs to is no setting any more: each
+//! computer (and the steps to give each of them Full Disk Access), and the look for a newer Dogr. (Which core session a machine card belongs to is no setting any more: each
 //! card names its session in its details, and the add page makes one card per session.)
 //!
 //! The panel only shows and asks. It never changes the app itself: each choice is sent to the window as a
@@ -10,7 +10,7 @@
 //! twelve language names are the languages' own names (data, not UI text), the same as the iOS app shows.
 // TEST:settings_panel::tests (this file)
 use crate::access_buttons::access_buttons;
-use crate::access_toast::{self, Standing};
+use crate::access_toast::{self, DiskRow};
 use crate::app_install::{Install, Problem as InstallProblem, Step as InstallStep};
 use crate::app_update::{Problem as AppProblem, Status as AppUpdate};
 use crate::backends::{Current, Row};
@@ -104,9 +104,11 @@ pub struct PanelState {
     /// The Rex servers that run an older version than the one the library was tested with (`version_note`); empty when
     /// none is. The page only tells; a Rex server is updated where it runs.
     pub servers: Vec<ServerNote>,
-    /// Where Full Disk Access stands for the dogr-backend app of this computer (`crate::access_toast::standing`); `None`
-    /// while no core has said, which leaves the row out.
-    pub disk: Option<Standing>,
+    /// The backends of the Full Disk Access section (`crate::access_toast::disk_rows`); empty off macOS, which leaves
+    /// the section out.
+    pub disk: Vec<DiskRow>,
+    /// The backend the section's drop-down starts on: the one of the machine chosen in the window.
+    pub disk_default: BackendKind,
     /// What the app knows about a newer Dogr (`crate::app_update`); `None` on a system that has no update file, where
     /// the section is left out.
     pub app_update: Option<AppUpdate>,
@@ -146,7 +148,7 @@ pub enum SettingsTab {
     /// What a finished agent says in a system notification.
     Notifications,
     /// Which herdr-core to use, the table of backends (recommended and current version, install), updates of herdr-core,
-    /// whether macOS gives the dogr-backend app Full Disk Access, and the `dgrs` command.
+    /// whether macOS gives each backend Full Disk Access (a drop-down picks the backend), and the `dgrs` command.
     Backends,
     /// Updates of Dogr itself and where the settings file is.
     About,
@@ -350,6 +352,21 @@ fn language_choices() -> Vec<Choice> {
     rows
 }
 
+/// The rows of the Full Disk Access drop-down: the backends, named as the backends table names them.
+///
+/// # Returns
+/// Three rows, in the order of [`access_toast::DISK_KINDS`]; a row's value is [`access_toast::kind_value`].
+// TEST:access_toast::tests[every_backend_has_a_label_a_name_and_a_distinct_choice_value]
+fn disk_choices() -> Vec<Choice> {
+    access_toast::DISK_KINDS
+        .iter()
+        .map(|kind| Choice {
+            value: access_toast::kind_value(*kind).into(),
+            title: access_toast::kind_label(*kind).into(),
+        })
+        .collect()
+}
+
 /// The position of a value among rows.
 ///
 /// # Parameters
@@ -480,6 +497,11 @@ pub struct SettingsPanel {
     themes: Entity<ThemePicker>,
     /// The language drop-down.
     languages: Entity<SelectState<gpui_kit::component::select::SearchableVec<Choice>>>,
+    /// The drop-down of the Full Disk Access section: which backend the section speaks about.
+    disk_kinds: Entity<SelectState<gpui_kit::component::select::SearchableVec<Choice>>>,
+    /// The backend the Full Disk Access section shows now. It is the panel's own choice: it starts on
+    /// [`PanelState::disk_default`] and is neither saved nor sent to the window.
+    disk_pick: BackendKind,
     /// The field for the default parent folder of new worktrees (empty means the built-in place).
     worktree_parent: Entity<InputState>,
     /// What is at the person's link to the `dgrs` command ([`dgrs_tool`]), looked at when the panel opens, whenever it is
@@ -546,6 +568,36 @@ impl SettingsPanel {
             },
         )
         .detach();
+        let disk_pick = state.disk_default;
+        let disk_rows = disk_choices();
+        let disk_at = position(&disk_rows, access_toast::kind_value(disk_pick));
+        let disk_kinds = cx.new(|cx| {
+            SelectState::new(
+                gpui_kit::component::select::SearchableVec::new(disk_rows),
+                disk_at,
+                window,
+                cx,
+            )
+        });
+        cx.subscribe_in(
+            &disk_kinds,
+            window,
+            |this,
+             _,
+             event: &SelectEvent<gpui_kit::component::select::SearchableVec<Choice>>,
+             _,
+             cx| {
+                if let SelectEvent::Confirm(Some(value)) = event
+                    && let Some(kind) = access_toast::DISK_KINDS
+                        .into_iter()
+                        .find(|kind| access_toast::kind_value(*kind) == value.as_ref())
+                {
+                    this.disk_pick = kind;
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
         let worktree_parent = cx.new(|cx| {
             let mut input = InputState::new(window, cx)
                 .placeholder(SharedString::from(dogr_hc::worktree::DEFAULT_PARENTS));
@@ -571,6 +623,8 @@ impl SettingsPanel {
             state,
             themes,
             languages,
+            disk_kinds,
+            disk_pick,
             worktree_parent,
             dgrs: look_at_dgrs(),
             dgrs_failure: None,
@@ -687,12 +741,12 @@ impl SettingsPanel {
     }
 
     /// Shows where Full Disk Access stands, without a new state of everything else: the reports of the cores change on a
-    /// timer that has no window to hand over.
+    /// timer that has no window to hand over. The backend the person picked stays picked.
     ///
     /// # Parameters
-    /// - `disk`: the new state (`None` leaves the section out).
+    /// - `disk`: the new rows (empty leaves the section out).
     /// - `cx`: the panel's context.
-    pub fn set_disk_access(&mut self, disk: Option<Standing>, cx: &mut Context<Self>) {
+    pub fn set_disk_access(&mut self, disk: Vec<DiskRow>, cx: &mut Context<Self>) {
         if self.state.disk != disk {
             self.state.disk = disk;
             cx.notify();
@@ -1253,32 +1307,50 @@ impl Render for SettingsPanel {
                     )))),
             )
             .children(self.dgrs_rows(cx));
-        // Full Disk Access of the dogr-backend app: the state in a line, and while it is off the steps and the buttons that
-        // lead to the switch (the same row as the card of the corner, which a person may have closed for good). Left out
-        // while no core of this computer has said, so a computer without a dogr-backend app shows nothing here.
-        let disk = state.disk.as_ref().map(|standing| {
-            let off = matches!(standing, Standing::Off { .. });
-            let status = self.hint(t(access_toast::standing_key(standing)));
-            let mut section = v_flex()
-                .gap_1()
-                .child(self.heading(t("desktop.settings.disk.title")))
-                .child(if off {
-                    status.text_color(p.blocked)
-                } else {
-                    status
-                });
-            if let Standing::Off { app } = standing {
-                section =
-                    section
-                        .child(self.hint(t("desktop.access.steps")))
+        // Full Disk Access of the backends: each one is a program of its own for macOS and needs the switch for itself, so
+        // a drop-down at the heading picks the backend the text below speaks about (it starts on the backend of the chosen
+        // machine). The state is one line, and while a backend is off or cannot be read the steps and the buttons that lead
+        // to the switch (the same buttons as the card of the corner, which a person may have closed for good). Left out
+        // where there is nothing to show (off macOS).
+        let disk = state
+            .disk
+            .iter()
+            .find(|row| row.kind == self.disk_pick)
+            .or_else(|| state.disk.first())
+            .map(|row| {
+                let name = access_toast::app_name(row.kind);
+                let off = matches!(row.standing, Some(access_toast::Standing::Off { .. }));
+                let status = self.hint(tf(access_toast::disk_state_key(row), &[&name]));
+                let mut section = v_flex()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .gap_2()
+                            .child(self.heading(t("desktop.settings.disk.title")))
+                            .child(
+                                Select::new(&self.disk_kinds)
+                                    .small()
+                                    .w(px(150.0 * state.settings.ui_factor())),
+                            ),
+                    )
+                    .child(if off {
+                        status.text_color(p.blocked)
+                    } else {
+                        status
+                    });
+                if access_toast::disk_guides(row) {
+                    section = section
+                        .child(self.hint(tf("desktop.access.steps", &[&name])))
                         .child(div().pt_1().child(access_buttons(
                             ["disk-settings", "disk-app", "disk-copy"],
-                            app,
+                            &row.app,
                             cx,
                         )));
-            }
-            section
-        });
+                }
+                section
+            });
         // The table of the backends: for each program that can run terminals, the version the app recommends, the one that
         // is on this computer and, when there is none, the button that installs it (docs/design.md, "The backends table").
         let backends_table = {

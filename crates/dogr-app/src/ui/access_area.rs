@@ -12,7 +12,7 @@
 use super::*;
 use crate::access_buttons::access_buttons;
 use crate::access_toast::{self, CALL_TIMEOUT, POLL_EVERY};
-use dogr_shell::{Capability, ConnectionId, FolderAccess};
+use dogr_shell::{BackendKind, Capability, ConnectionId, FolderAccess};
 
 impl DogrApp {
     /// Starts the clock of the look at the folder questions. It runs for as long as the window lives; a connection that
@@ -137,8 +137,33 @@ impl DogrApp {
         let Some(panel) = self.settings_panel.clone() else {
             return;
         };
-        let standing = self.disk_standing();
-        panel.update(cx, |panel, cx| panel.set_disk_access(standing, cx));
+        let rows = self.disk_rows();
+        panel.update(cx, |panel, cx| panel.set_disk_access(rows, cx));
+    }
+
+    /// The backends of the Full Disk Access section of the settings, each with what is known of it.
+    ///
+    /// # Returns
+    /// One row for each backend ([`access_toast::disk_rows`]); none off macOS, where no program is held up by such a
+    /// question and the section is left out.
+    // TEST:access_toast::tests[a_row_has_the_state_only_a_dogr_backend_can_report]; the section is checked in a real window
+    pub(super) fn disk_rows(&self) -> Vec<access_toast::DiskRow> {
+        // Only macOS has these questions; one `cfg!` here keeps the other systems from showing a section that does nothing.
+        if !cfg!(target_os = "macos") {
+            return Vec::new();
+        }
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let installed = |kind: BackendKind| -> Option<String> {
+            let found = match kind {
+                // Rex's program is found by the Rex probe (the same search the Rex page makes), as a bare program.
+                BackendKind::Rex => crate::rex_probe::locate_program(),
+                _ => access_toast::app_candidates(kind, home.as_deref()?)
+                    .into_iter()
+                    .find(|path| path.exists()),
+            };
+            found.map(|path| path.to_string_lossy().into_owned())
+        };
+        access_toast::disk_rows(self.disk_standing(), &installed)
     }
 
     /// The one-time card that suggests Full Disk Access before any question comes: what it ends (the one-by-one questions),
@@ -176,14 +201,22 @@ impl DogrApp {
             &app,
             cx,
         );
-        Some(self.toast_card(
-            "advice-toast",
-            t("desktop.access.advice"),
-            false,
-            Some(t("desktop.access.steps").to_string()),
-            close,
-            buttons,
-        ))
+        Some(
+            self.toast_card(
+                "advice-toast",
+                t("desktop.access.advice"),
+                false,
+                Some(
+                    tf(
+                        "desktop.access.steps",
+                        &[&access_toast::app_name(BackendKind::DogrBackend)],
+                    )
+                    .to_string(),
+                ),
+                close,
+                buttons,
+            ),
+        )
     }
 
     /// The reminder about the questions macOS asks for a dogr-backend: the folders it asks about, a short text on how to

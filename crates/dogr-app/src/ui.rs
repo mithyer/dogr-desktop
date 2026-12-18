@@ -14,6 +14,7 @@
 //! Every text is a key of the shared table (`i18n`), every colour a token of the theme (`palette`). Words that come
 //! from the core or from a program (names, folders, titles, why a machine is unreachable) are shown as they are.
 // TEST:model::tests, session::tests, add_panel::tests (the logic here is thin; the behaviour was checked live)
+use crate::access_toast;
 use crate::add_panel::{AddEvent, AddPanel};
 use crate::agent_dots::{self, DotPlan, Level, MAX_ROWS};
 use crate::attached_io::{self, AttachedIo, Opened};
@@ -1592,6 +1593,8 @@ impl DogrApp {
             notices.push(t("desktop.settings.workspaceBroken").to_string());
         }
         let notice = (!notices.is_empty()).then(|| notices.join("\n"));
+        // The backends of the Full Disk Access section, and the one its drop-down starts on.
+        let disk = self.disk_rows();
         PanelState {
             settings: self.settings.clone(),
             scratch: self.scratch,
@@ -1603,7 +1606,13 @@ impl DogrApp {
             // Only the Rex servers: an older dogr-backend core of this computer has its red version and its update button in
             // the backends table, and the reminder in the corner of the window.
             servers: self.older_servers(),
-            disk: self.disk_standing(),
+            disk: disk.clone(),
+            disk_default: access_toast::disk_default(
+                self.model
+                    .selected_machine()
+                    .map(|machine| backend::kind_of(&machine.id)),
+                &disk,
+            ),
             app_update: self.app_update.clone(),
             app_install: self.app_install.clone(),
             can_install: self.can_install,

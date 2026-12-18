@@ -15,10 +15,15 @@
 //! The same report also says whether Full Disk Access is on ([`standing`]). That gives the guidance that does not wait for
 //! a question: a permanent row on the settings page and a card that shows once while it is off ([`advice`]), so a person
 //! meets the one switch that ends every question before the first terminal hangs on one.
+//!
+//! Every backend that runs terminals on a Mac is a separate program for macOS and needs the switch for itself (herdr-core,
+//! dogr-backend, Rex). Only a dogr-backend reports its state, so the settings page has a drop-down of the three
+//! ([`DiskRow`]): the dogr-backend row says on or off, the others say what Dogr does not know and still lead to the switch.
 // TEST:access_toast::tests (this file)
 
-use dogr_shell::{ConnectionId, FolderAccess, ProtectedFolder};
+use dogr_shell::{BackendKind, ConnectionId, FolderAccess, ProtectedFolder};
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// How often each connection is asked for its report. The core looks at macOS about as often (every few seconds), so a
@@ -184,18 +189,168 @@ pub fn advice(standing: Option<&Standing>, closed: bool, question_shown: bool) -
     }
 }
 
-/// The text key of the sentence that says where Full Disk Access stands (the settings row).
+/// The backends of the Full Disk Access section, in the order of its drop-down (the order of the backends table).
+pub const DISK_KINDS: [BackendKind; 3] = [
+    BackendKind::Herdr,
+    BackendKind::DogrBackend,
+    BackendKind::Rex,
+];
+
+/// A backend as the drop-down of the Full Disk Access section names it: the same words as the backends table.
 ///
 /// # Parameters
-/// - `standing`: where it stands.
+/// - `kind`: the backend.
 ///
 /// # Returns
-/// The key in `resources/strings.csv`.
-// TEST:access_toast::tests[every_folder_and_text_of_the_reminder_has_twelve_languages]
-pub fn standing_key(standing: &Standing) -> &'static str {
-    match standing {
-        Standing::On => "desktop.settings.disk.on",
-        Standing::Off { .. } => "desktop.settings.disk.off",
+/// The name, which is data (a program's name) and so is not translated.
+// TEST:access_toast::tests[every_backend_has_a_label_a_name_and_a_distinct_choice_value]
+pub fn kind_label(kind: BackendKind) -> &'static str {
+    match kind {
+        BackendKind::Herdr => "herdr-core",
+        BackendKind::Rex => "Rex",
+        _ => "dogr-backend",
+    }
+}
+
+/// The name of the program in System Settings and in the file chooser of its "+" button, which is what the person must pick:
+/// the name of the app bundle, or the file name of a bare program.
+///
+/// # Parameters
+/// - `kind`: the backend.
+///
+/// # Returns
+/// The name, which is data and so is not translated.
+// TEST:access_toast::tests[every_backend_has_a_label_a_name_and_a_distinct_choice_value]
+pub fn app_name(kind: BackendKind) -> &'static str {
+    match kind {
+        BackendKind::Herdr => "Herdr Core",
+        BackendKind::Rex => "rex",
+        _ => "Dogr Backend",
+    }
+}
+
+/// The value a drop-down row keeps for a backend (the library's own name for it).
+///
+/// # Parameters
+/// - `kind`: the backend.
+// TEST:access_toast::tests[every_backend_has_a_label_a_name_and_a_distinct_choice_value]
+pub fn kind_value(kind: BackendKind) -> &'static str {
+    kind.as_str()
+}
+
+/// The places to look for the app (or program) of a backend that is installed on this computer, before the first of them is
+/// taken. Rex is not here: its program is found by the Rex probe (`rex_probe::locate_program`).
+///
+/// # Parameters
+/// - `kind`: the backend.
+/// - `home`: the person's home folder.
+///
+/// # Returns
+/// The paths, the one to add in System Settings first. They are the stable links the installers keep (`<name>.app` next to
+/// `current`), the same one a dogr-backend reports for itself.
+// TEST:access_toast::tests[the_installed_apps_are_looked_for_in_the_stable_links]
+pub fn app_candidates(kind: BackendKind, home: &Path) -> Vec<PathBuf> {
+    match kind {
+        BackendKind::Herdr => vec![home.join(".local/share/herdr-core/Herdr Core.app")],
+        BackendKind::DogrBackend => vec![home.join(".local/share/dogr-backend/Dogr Backend.app")],
+        _ => Vec::new(),
+    }
+}
+
+/// One backend as the Full Disk Access section of the settings shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiskRow {
+    /// The backend.
+    pub kind: BackendKind,
+    /// Where Full Disk Access stands, or `None` when Dogr cannot tell (only a dogr-backend reports it).
+    pub standing: Option<Standing>,
+    /// The path to add in System Settings, empty when the backend was not found on this computer.
+    pub app: String,
+}
+
+/// Makes the rows of the section.
+///
+/// # Parameters
+/// - `dogr`: where Full Disk Access stands for dogr-backend ([`standing`]); the other two backends do not report.
+/// - `installed`: the app or program of a backend on this computer (a path), or `None` when there is none. A path the
+///   dogr-backend reports for itself while it is off wins over this one.
+///
+/// # Returns
+/// One row for each of [`DISK_KINDS`], in that order.
+// TEST:access_toast::tests[a_row_has_the_state_only_a_dogr_backend_can_report, a_reported_path_wins_over_the_installed_one]
+pub fn disk_rows(
+    dogr: Option<Standing>,
+    installed: &dyn Fn(BackendKind) -> Option<String>,
+) -> Vec<DiskRow> {
+    DISK_KINDS
+        .iter()
+        .map(|&kind| {
+            let standing = (kind == BackendKind::DogrBackend)
+                .then(|| dogr.clone())
+                .flatten();
+            let app = match &standing {
+                Some(Standing::Off { app }) if !app.is_empty() => app.clone(),
+                _ => installed(kind).unwrap_or_default(),
+            };
+            DiskRow {
+                kind,
+                standing,
+                app,
+            }
+        })
+        .collect()
+}
+
+/// The backend the drop-down starts on: the one of the machine that is chosen in the window.
+///
+/// # Parameters
+/// - `selected`: the backend of the chosen machine, if a machine is chosen.
+/// - `rows`: the rows ([`disk_rows`]).
+///
+/// # Returns
+/// `selected` when it has a row; else the first backend whose Full Disk Access is off (the one that needs attention);
+/// else the first row; else herdr-core.
+// TEST:access_toast::tests[the_drop_down_starts_on_the_backend_of_the_chosen_machine]
+pub fn disk_default(selected: Option<BackendKind>, rows: &[DiskRow]) -> BackendKind {
+    selected
+        .filter(|kind| rows.iter().any(|row| row.kind == *kind))
+        .or_else(|| {
+            rows.iter()
+                .find(|row| matches!(row.standing, Some(Standing::Off { .. })))
+                .map(|row| row.kind)
+        })
+        .or_else(|| rows.first().map(|row| row.kind))
+        .unwrap_or(BackendKind::Herdr)
+}
+
+/// The text key of the sentence that says where Full Disk Access stands for a row. It takes the program's name
+/// ([`app_name`]) as its one argument.
+///
+/// # Parameters
+/// - `row`: the row.
+///
+/// # Returns
+/// The key in `resources/strings.csv`: on, off, "cannot tell" (the program is here but does not report), or "not found".
+// TEST:access_toast::tests[every_folder_and_text_of_the_reminder_has_twelve_languages, a_row_has_the_state_only_a_dogr_backend_can_report]
+pub fn disk_state_key(row: &DiskRow) -> &'static str {
+    match (&row.standing, row.app.is_empty()) {
+        (Some(Standing::On), _) => "desktop.settings.disk.on",
+        (Some(Standing::Off { .. }), _) => "desktop.settings.disk.off",
+        (None, false) => "desktop.settings.disk.unknown",
+        (None, true) => "desktop.settings.disk.missing",
+    }
+}
+
+/// Whether the row shows the steps and the three buttons: not while it is on, and not for a program that is not here.
+///
+/// # Parameters
+/// - `row`: the row.
+// TEST:access_toast::tests[a_row_has_the_state_only_a_dogr_backend_can_report]
+pub fn disk_guides(row: &DiskRow) -> bool {
+    match &row.standing {
+        Some(Standing::On) => false,
+        Some(Standing::Off { .. }) => true,
+        None => !row.app.is_empty(),
     }
 }
 
@@ -487,6 +642,108 @@ mod tests {
         assert_eq!(advice(None, false, false), None);
     }
 
+    /// A row of the section for a test.
+    fn row(kind: BackendKind, standing: Option<Standing>, app: &str) -> DiskRow {
+        DiskRow {
+            kind,
+            standing,
+            app: app.to_owned(),
+        }
+    }
+    #[test]
+    fn every_backend_has_a_label_a_name_and_a_distinct_choice_value() {
+        let values: HashSet<&str> = DISK_KINDS.iter().map(|k| kind_value(*k)).collect();
+        assert_eq!(values.len(), DISK_KINDS.len(), "two backends share a value");
+        // The words the person sees: the table's names in the drop-down, macOS's names in the steps.
+        assert_eq!(kind_label(BackendKind::Herdr), "herdr-core");
+        assert_eq!(kind_label(BackendKind::DogrBackend), "dogr-backend");
+        assert_eq!(kind_label(BackendKind::Rex), "Rex");
+        assert_eq!(app_name(BackendKind::Herdr), "Herdr Core");
+        assert_eq!(app_name(BackendKind::DogrBackend), "Dogr Backend");
+        assert_eq!(app_name(BackendKind::Rex), "rex");
+    }
+    #[test]
+    fn the_installed_apps_are_looked_for_in_the_stable_links() {
+        let home = Path::new("/h");
+        assert_eq!(
+            app_candidates(BackendKind::Herdr, home),
+            vec![PathBuf::from("/h/.local/share/herdr-core/Herdr Core.app")]
+        );
+        assert_eq!(
+            app_candidates(BackendKind::DogrBackend, home),
+            vec![PathBuf::from(APP)]
+        );
+        // Rex's program is found by the Rex probe, not here.
+        assert!(app_candidates(BackendKind::Rex, home).is_empty());
+    }
+    #[test]
+    fn a_row_has_the_state_only_a_dogr_backend_can_report() {
+        let off = Standing::Off {
+            app: APP.to_owned(),
+        };
+        let found =
+            |kind: BackendKind| (kind != BackendKind::Rex).then(|| format!("/found/{kind:?}"));
+        let rows = disk_rows(Some(off.clone()), &found);
+        assert_eq!(
+            rows.iter().map(|r| r.kind).collect::<Vec<_>>(),
+            DISK_KINDS.to_vec()
+        );
+        // herdr-core and Rex never have a state: Dogr cannot read it.
+        assert_eq!(rows[0].standing, None);
+        assert_eq!(rows[2].standing, None);
+        assert_eq!(rows[1].standing, Some(off));
+        // A program that is here but does not report says "cannot tell" and still guides; one that is not here says so.
+        assert_eq!(disk_state_key(&rows[0]), "desktop.settings.disk.unknown");
+        assert!(disk_guides(&rows[0]));
+        assert_eq!(disk_state_key(&rows[2]), "desktop.settings.disk.missing");
+        assert!(!disk_guides(&rows[2]));
+        // Off guides, on does not.
+        assert_eq!(disk_state_key(&rows[1]), "desktop.settings.disk.off");
+        assert!(disk_guides(&rows[1]));
+        let on = disk_rows(Some(Standing::On), &found);
+        assert_eq!(disk_state_key(&on[1]), "desktop.settings.disk.on");
+        assert!(!disk_guides(&on[1]));
+        // Without any report the dogr-backend row is "cannot tell" too.
+        let quiet = disk_rows(None, &found);
+        assert_eq!(quiet[1].standing, None);
+    }
+    #[test]
+    fn a_reported_path_wins_over_the_installed_one() {
+        let off = Standing::Off {
+            app: APP.to_owned(),
+        };
+        let found = |_: BackendKind| Some("/found".to_owned());
+        assert_eq!(disk_rows(Some(off), &found)[1].app, APP);
+        // A report that names no path leaves the installed one.
+        let silent = Standing::Off { app: String::new() };
+        assert_eq!(disk_rows(Some(silent), &found)[1].app, "/found");
+    }
+    #[test]
+    fn the_drop_down_starts_on_the_backend_of_the_chosen_machine() {
+        let off = Standing::Off {
+            app: APP.to_owned(),
+        };
+        let found = |_: BackendKind| Some("/found".to_owned());
+        let rows = disk_rows(Some(off), &found);
+        assert_eq!(
+            disk_default(Some(BackendKind::Rex), &rows),
+            BackendKind::Rex
+        );
+        assert_eq!(
+            disk_default(Some(BackendKind::Herdr), &rows),
+            BackendKind::Herdr
+        );
+        // No machine chosen: the one that needs attention, else the first.
+        assert_eq!(disk_default(None, &rows), BackendKind::DogrBackend);
+        let calm = disk_rows(Some(Standing::On), &found);
+        assert_eq!(disk_default(None, &calm), BackendKind::Herdr);
+        assert_eq!(disk_default(None, &[]), BackendKind::Herdr);
+        // A backend with no row (the list is empty) cannot be the start.
+        assert_eq!(
+            disk_default(Some(BackendKind::Rex), &[]),
+            BackendKind::Herdr
+        );
+    }
     #[test]
     fn the_settings_address_names_the_full_disk_access_page() {
         assert!(FULL_DISK_ACCESS_URL.starts_with("x-apple.systempreferences:"));
@@ -507,10 +764,19 @@ mod tests {
         ];
         let keys: HashSet<&str> = folders.iter().map(|f| folder_key(*f)).collect();
         assert_eq!(keys.len(), folders.len(), "two folders share a key");
-        let on = standing_key(&Standing::On);
-        let off = standing_key(&Standing::Off { app: String::new() });
-        assert_ne!(on, off, "the two states share a text");
-        for key in keys.into_iter().chain([
+        let states = [
+            disk_state_key(&row(BackendKind::DogrBackend, Some(Standing::On), "")),
+            disk_state_key(&row(
+                BackendKind::DogrBackend,
+                Some(Standing::Off { app: String::new() }),
+                "",
+            )),
+            disk_state_key(&row(BackendKind::Herdr, None, APP)),
+            disk_state_key(&row(BackendKind::Herdr, None, "")),
+        ];
+        let distinct: HashSet<&str> = states.iter().copied().collect();
+        assert_eq!(distinct.len(), states.len(), "two states share a text");
+        for key in keys.into_iter().chain(states).chain([
             "desktop.access.asking",
             "desktop.access.hint",
             "desktop.access.openSettings",
@@ -520,8 +786,6 @@ mod tests {
             "desktop.access.steps",
             "desktop.access.separator",
             "desktop.settings.disk.title",
-            on,
-            off,
         ]) {
             if let Err(why) = crate::i18n::twelve_texts(key) {
                 panic!("{why}");
