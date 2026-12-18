@@ -62,8 +62,9 @@ pub enum SettingsEvent {
     /// The person asked to install a backend that is not on this computer (a button of the backends table). The window
     /// downloads and checks it, then looks again ([`crate::backends`]).
     InstallBackend(BackendKind),
-    /// The person asked to update herdr-core now (`hc update`; the window starts again when it worked).
-    UpdateCore,
+    /// The person asked to update a backend now (the update button of the backends table or of the reminder: `hc update` for
+    /// herdr-core, `dgrn update` for dogr-backend; the window starts again when it worked).
+    UpdateBackend(BackendKind),
     /// The person asked to look for a newer Dogr now (works while the automatic look is off).
     CheckUpdate,
     /// The person switched the automatic look for a newer Dogr on or off.
@@ -90,8 +91,10 @@ pub struct PanelState {
     pub scratch: bool,
     /// The version of herdr-core the window is connected to, the recommended one, and what the start did about it.
     pub core: CoreVersions,
-    /// What the "Update now" button is doing.
+    /// What the "Update now" button of herdr-core is doing.
     pub core_update: CoreUpdate,
+    /// What the "Update now" button of dogr-backend is doing.
+    pub backend_update: CoreUpdate,
     /// The lines of the backends table (recommended version, current version or the install button of each backend).
     pub backends: Vec<Row>,
     /// Why the last install from the table did not work, with the backend it was for.
@@ -123,6 +126,9 @@ pub struct PanelState {
 
 /// The command that updates herdr-core by hand (shown as it is typed, never translated).
 const MANUAL_UPDATE: &str = "hc update";
+
+/// The command that updates dogr-backend by hand (shown as it is typed, never translated).
+const MANUAL_UPDATE_DGRN: &str = "dgrn update";
 
 /// The pages of the settings, in the order of the tab bar under the title.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -189,18 +195,19 @@ fn shown_version(version: &str) -> String {
     }
 }
 
-/// The sentence under the core versions: the key of its text and the value it holds, or `None` when the start had
-/// nothing to say.
+/// The words of the failure of the start to update herdr-core, or `None` when the start did not fail. The other outcomes
+/// of the start (updated, not needed, skipped) need no sentence: the table shows the version that runs.
 ///
 /// # Parameters
 /// - `upgrade`: what the start did about a core older than the recommended version.
+///
+/// # Returns
+/// What the computer said when the update failed.
 // TEST:settings_panel::tests[the_core_section_names_what_the_start_did]
-fn core_note(upgrade: &Upgrade) -> Option<(&'static str, Option<&str>)> {
+fn start_failure(upgrade: &Upgrade) -> Option<&str> {
     match upgrade {
-        Upgrade::NotNeeded => None,
-        Upgrade::Upgraded { from } => Some(("desktop.settings.core.upgraded", Some(from))),
-        Upgrade::Failed { message } => Some(("desktop.settings.core.failed", Some(message))),
-        Upgrade::Skipped => Some(("desktop.settings.core.skipped", None)),
+        Upgrade::Failed { message } => Some(message),
+        Upgrade::NotNeeded | Upgrade::Upgraded { .. } | Upgrade::Skipped => None,
     }
 }
 
@@ -756,6 +763,58 @@ impl SettingsPanel {
             .child(text)
     }
 
+    /// The way to update a backend by hand: a sentence, the command as it is typed, and a copy button.
+    ///
+    /// # Parameters
+    /// - `id`: the element id of the copy button.
+    /// - `command`: the command line (data, never translated).
+    /// - `cx`: the view context (the copy handler).
+    ///
+    /// # Returns
+    /// The block; not placed.
+    fn manual_update_row(
+        &self,
+        id: &'static str,
+        command: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = &self.palette;
+        v_flex()
+            .gap_1()
+            .child(self.hint(t("desktop.settings.core.manual")))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(p.border)
+                            .bg(p.chrome)
+                            .text_xs()
+                            // A command, shown as it is typed.
+                            .child(command),
+                    )
+                    .child(
+                        Button::new(id)
+                            .outline()
+                            .small()
+                            .icon(IconName::Copy)
+                            .label(t("common.copy"))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    command.to_owned(),
+                                ));
+                            })),
+                    ),
+            )
+    }
+
     /// A small quiet line under a control.
     ///
     /// # Parameters
@@ -1124,148 +1183,26 @@ impl Render for SettingsPanel {
                 }))
                 .child(self.hint(t("desktop.notify.system")));
         }
-        // herdr-core: the version this app recommends, the one that runs, and what the start did about an older core
-        // (it is updated before the window opens, see `session::connect`). The library that talks to the core (dogr-shell) has its
-        // own small section above it: its version is what a report names beside the core's.
-        let (shell, core) = {
-            let line = |label: SharedString, value: String| {
+        // The library that talks to the cores (dogr-shell) has its own small section: its version is what a report names
+        // beside the core's.
+        let shell = v_flex()
+            .gap_1()
+            .child(self.heading(t("desktop.settings.shell.title")))
+            .child(
                 h_flex()
                     .justify_between()
                     .gap_2()
                     .text_sm()
-                    .child(div().text_color(p.muted).child(label))
-                    .child(div().child(SharedString::from(value)))
-            };
-            let note = core_note(&state.core.upgrade).map(|(key, value)| {
-                let text = match value {
-                    Some(value) => tf(key, &[&value]),
-                    None => t(key),
-                };
-                // A failure is red: the core is older than the app expects; the other notes are quiet.
-                let line = self.hint(text);
-                if matches!(state.core.upgrade, Upgrade::Failed { .. }) {
-                    line.text_color(p.blocked)
-                } else {
-                    line
-                }
-            });
-            // The person can ask for the update again, here, when the start could not do it (or the core was older and the
-            // session is a scratch one: then there is no button, the sentence above says why).
-            let offer = can_update(&state.core, state.scratch);
-            let busy = state.core_update == CoreUpdate::Busy;
-            let update_failed = match &state.core_update {
-                CoreUpdate::Failed(why) => Some(why.clone()),
-                _ => None,
-            };
-            // The manual way is shown once an automatic try has failed, at start or from the button.
-            let manual = offer
-                && (matches!(state.core.upgrade, Upgrade::Failed { .. })
-                    || update_failed.is_some());
-            let update_row = offer.then(|| {
-                h_flex()
-                    .gap_2()
-                    .items_center()
                     .child(
-                        Button::new("core-update")
-                            .primary()
-                            .disabled(busy)
-                            .label(t("desktop.settings.core.update"))
-                            .on_click(
-                                cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::UpdateCore)),
-                            ),
-                    )
-                    .children(busy.then(|| {
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_xs()
-                            .text_color(p.accent)
-                            .child(t("desktop.settings.core.updating"))
-                    }))
-            });
-            let failure = update_failed.map(|why| {
-                self.hint(tf("desktop.settings.core.updateFailed", &[&why]))
-                    .text_color(p.blocked)
-            });
-            let manual_row = manual.then(|| {
-                let command = MANUAL_UPDATE;
-                v_flex()
-                    .gap_1()
-                    .child(self.hint(t("desktop.settings.core.manual")))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(p.border)
-                                    .bg(p.chrome)
-                                    .text_xs()
-                                    // A command, shown as it is typed.
-                                    .child(command),
-                            )
-                            .child(
-                                Button::new("core-update-copy")
-                                    .outline()
-                                    .small()
-                                    .icon(IconName::Copy)
-                                    .label(t("common.copy"))
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            command.to_owned(),
-                                        ));
-                                    })),
-                            ),
+                            .text_color(p.muted)
+                            .child(t("desktop.settings.core.current")),
                     )
-            });
-            let shell = v_flex()
-                .gap_1()
-                .child(self.heading(t("desktop.settings.shell.title")))
-                .child(line(
-                    t("desktop.settings.core.current"),
-                    shown_version(&crate::about::current_library_line()),
-                ))
-                .children(self.dgrs_rows(cx));
-            // The recommended and the current version of herdr-core are in the backends table above; what is left here is
-            // what the start did about an older core, the button and the older servers. The section is left out when there
-            // is nothing of that to say.
-            let core_has_words = note.is_some()
-                || update_row.is_some()
-                || failure.is_some()
-                || manual_row.is_some()
-                || !state.servers.is_empty();
-            let core = core_has_words.then(|| {
-                v_flex()
-                    .gap_1()
-                    .child(self.heading(t("desktop.settings.core.title")))
-                    .children(note)
-                    .children(update_row)
-                    .children(failure)
-                    .children(manual_row)
-                    // One quiet line for each Rex or dogr-backend server that is older than tested; there is no button, the
-                    // update is made on the computer where the server runs (`version_note`). The text names the program twice
-                    // (the first and the last place), so it is passed twice.
-                    .children(state.servers.iter().map(|server| {
-                        self.hint(tf(
-                            "desktop.settings.server.older",
-                            &[
-                                &server.name,
-                                &server.program,
-                                &server.running,
-                                &server.tested,
-                                &server.program,
-                            ],
-                        ))
-                    }))
-            });
-            (shell, core)
-        };
+                    .child(div().child(SharedString::from(shown_version(
+                        &crate::about::current_library_line(),
+                    )))),
+            )
+            .children(self.dgrs_rows(cx));
         // The table of the backends: for each program that can run terminals, the version the app recommends, the one that
         // is on this computer and, when there is none, the button that installs it (docs/design.md, "The backends table").
         let backends_table = {
@@ -1290,63 +1227,89 @@ impl Render for SettingsPanel {
                         .min_w_0()
                         .child(t("desktop.settings.core.current")),
                 );
-            let rows = state.backends.iter().map(|row| {
-                let kind = row.kind;
-                let id = format!("backend-{}", version_note::program_name(kind));
-                // The cell that says what is here: a version, a wait, a button or a link.
-                let current: AnyElement = match &row.current {
-                    Current::Checking => div()
-                        .text_color(p.muted)
-                        .child(t("desktop.settings.backends.checking"))
-                        .into_any_element(),
-                    Current::Version { shown, older } => div()
-                        .text_color(if *older { p.blocked } else { p.foreground })
-                        // A version is data, shown as the program wrote it.
-                        .child(SharedString::from(shown_version(shown)))
-                        .into_any_element(),
-                    Current::Install { busy, held } => Button::new(SharedString::from(id))
-                        .primary()
-                        .small()
-                        .disabled(*busy || *held)
-                        .label(if *busy {
-                            t("desktop.settings.backends.installing")
-                        } else {
-                            t("desktop.settings.backends.install")
-                        })
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(SettingsEvent::InstallBackend(kind))
-                        }))
-                        .into_any_element(),
-                    Current::Get => Button::new(SharedString::from(id))
-                        .outline()
-                        .small()
-                        .label(t("desktop.add.rex.probe.install"))
-                        .on_click(cx.listener(|_, _, _, _| {
-                            dogr_term::links::open(&dogr_term::links::Target::Url(
-                                crate::rex_probe::INSTALL_URL.to_owned(),
-                            ));
-                        }))
-                        .into_any_element(),
-                    Current::Unavailable => div()
-                        .text_xs()
-                        .text_color(p.muted)
-                        .child(t("desktop.settings.backends.unavailable"))
-                        .into_any_element(),
-                };
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .text_sm()
-                    // The name of a program is not translated.
-                    .child(div().w(px(112.0)).child(version_note::program_name(kind)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(SharedString::from(shown_version(&row.recommended))),
-                    )
-                    .child(div().flex_1().min_w_0().child(current))
-            });
+            let rows: Vec<_> = state
+                .backends
+                .iter()
+                .map(|row| {
+                    let kind = row.kind;
+                    let id = format!("backend-{}", version_note::program_name(kind));
+                    // The cell that says what is here: a version, a wait, a button or a link.
+                    let current: AnyElement = match &row.current {
+                        Current::Checking => div()
+                            .text_color(p.muted)
+                            .child(t("desktop.settings.backends.checking"))
+                            .into_any_element(),
+                        Current::Version { shown, older } => h_flex()
+                            .gap_2()
+                            .items_center()
+                            .flex_wrap()
+                            .child(
+                                div()
+                                    .text_color(if *older { p.blocked } else { p.foreground })
+                                    // A version is data, shown as the program wrote it.
+                                    .child(SharedString::from(shown_version(shown))),
+                            )
+                            // The button of an older version (the row decides who may update: a scratch core and a Rex
+                            // server have none).
+                            .children(row.update.map(|update| {
+                                Button::new(SharedString::from(format!("{id}-update")))
+                                    .primary()
+                                    .small()
+                                    .disabled(update.busy || update.held)
+                                    .label(if update.busy {
+                                        t("desktop.settings.backends.updating")
+                                    } else {
+                                        t("desktop.settings.core.update")
+                                    })
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.emit(SettingsEvent::UpdateBackend(kind))
+                                    }))
+                            }))
+                            .into_any_element(),
+                        Current::Install { busy, held } => Button::new(SharedString::from(id))
+                            .primary()
+                            .small()
+                            .disabled(*busy || *held)
+                            .label(if *busy {
+                                t("desktop.settings.backends.installing")
+                            } else {
+                                t("desktop.settings.backends.install")
+                            })
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(SettingsEvent::InstallBackend(kind))
+                            }))
+                            .into_any_element(),
+                        Current::Get => Button::new(SharedString::from(id))
+                            .outline()
+                            .small()
+                            .label(t("desktop.add.rex.probe.install"))
+                            .on_click(cx.listener(|_, _, _, _| {
+                                dogr_term::links::open(&dogr_term::links::Target::Url(
+                                    crate::rex_probe::INSTALL_URL.to_owned(),
+                                ));
+                            }))
+                            .into_any_element(),
+                        Current::Unavailable => div()
+                            .text_xs()
+                            .text_color(p.muted)
+                            .child(t("desktop.settings.backends.unavailable"))
+                            .into_any_element(),
+                    };
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .text_sm()
+                        // The name of a program is not translated.
+                        .child(div().w(px(112.0)).child(version_note::program_name(kind)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(SharedString::from(shown_version(&row.recommended))),
+                        )
+                        .child(div().flex_1().min_w_0().child(current))
+                })
+                .collect();
             // The reason the last install failed: the sentence, and under it what the computer said.
             let failed = state.backends_failure.as_ref().map(|(kind, failure)| {
                 v_flex()
@@ -1364,12 +1327,87 @@ impl Render for SettingsPanel {
                             .map(|detail| self.hint(SharedString::from(detail.clone()))),
                     )
             });
+            // What the updates said, under the table: for each backend, the failure in red, a quiet line while its update
+            // runs, and the command for doing it by hand once an automatic try has failed. herdr-core's own start-time
+            // update is silent when it works (the version column shows the result) and says so only when it failed.
+            let mut update_notes: Vec<Div> = Vec::new();
+            let herdr_failed = match &state.core_update {
+                CoreUpdate::Failed(why) => Some(why.as_str()),
+                _ => None,
+            };
+            // A scratch core runs from the installed `hc`: the app never updates it, so it has no button and no notes.
+            if can_update(&state.core, state.scratch) {
+                let start_failed = start_failure(&state.core.upgrade);
+                if let Some(why) = herdr_failed {
+                    update_notes.push(
+                        self.hint(tf("desktop.settings.core.updateFailed", &[&why]))
+                            .text_color(p.blocked),
+                    );
+                } else if let Some(why) = start_failed {
+                    update_notes.push(
+                        self.hint(tf("desktop.settings.core.failed", &[&why]))
+                            .text_color(p.blocked),
+                    );
+                }
+                if herdr_failed.is_some() || start_failed.is_some() {
+                    update_notes.push(self.manual_update_row(
+                        "core-update-copy",
+                        MANUAL_UPDATE,
+                        cx,
+                    ));
+                }
+            }
+            if let CoreUpdate::Failed(why) = &state.backend_update {
+                update_notes.push(
+                    self.hint(tf("desktop.settings.core.updateFailed", &[&why]))
+                        .text_color(p.blocked),
+                );
+                update_notes.push(self.manual_update_row(
+                    "dgrn-update-copy",
+                    MANUAL_UPDATE_DGRN,
+                    cx,
+                ));
+            }
+            // A running update is said once for the table, with the program's name.
+            for (kind, running) in [
+                (BackendKind::Herdr, state.core_update == CoreUpdate::Busy),
+                (
+                    BackendKind::DogrBackend,
+                    state.backend_update == CoreUpdate::Busy,
+                ),
+            ] {
+                if running {
+                    update_notes.push(
+                        self.hint(tf(
+                            "desktop.settings.backends.updateNote",
+                            &[&version_note::program_name(kind)],
+                        ))
+                        .text_color(p.accent),
+                    );
+                }
+            }
+            // One quiet line for each Rex server that is older than tested; there is no button, the update is made on the
+            // computer where the server runs (`version_note`). The text names the program twice (the first and the last
+            // place), so it is passed twice.
+            update_notes.extend(state.servers.iter().map(|server| {
+                self.hint(tf(
+                    "desktop.settings.server.older",
+                    &[
+                        &server.name,
+                        &server.program,
+                        &server.running,
+                        &server.tested,
+                        &server.program,
+                    ],
+                ))
+            }));
             v_flex()
                 .gap_2()
                 .child(self.heading(t("desktop.settings.tab.backends")))
                 .child(head)
                 .children(rows)
                 .children(failed)
+                .children(update_notes)
         };
         // Updates of Dogr itself: what the look at the small update file found, and what the install does. The buttons: look
         // now, install (download, check, keep ready), restart to finish, and the release page for doing it by hand.
@@ -1516,7 +1554,7 @@ impl Render for SettingsPanel {
             .map(IntoElement::into_any_element)
             .collect(),
             SettingsTab::Notifications => vec![notifications.into_any_element()],
-            SettingsTab::Backends => [Some(backends_table), core, Some(shell)]
+            SettingsTab::Backends => [Some(backends_table), Some(shell)]
                 .into_iter()
                 .flatten()
                 .map(IntoElement::into_any_element)
@@ -1595,8 +1633,8 @@ impl Render for SettingsPanel {
 mod tests {
     use super::{
         AppProblem, AppUpdate, DgrFailure, ENDONYMS, Install, InstallProblem, InstallStep,
-        SettingsTab, core_note, dgrs_failure_of, dgrs_plan, install_note, language_choices,
-        position, shown_version, update_note,
+        SettingsTab, dgrs_failure_of, dgrs_plan, install_note, language_choices, position,
+        shown_version, start_failure, update_note,
     };
     use crate::app_update::{Asset, Offer};
     use crate::dgrs_tool::{LinkError, LinkState};
@@ -1717,22 +1755,20 @@ mod tests {
 
     #[test]
     fn the_core_section_names_what_the_start_did() {
-        assert_eq!(core_note(&Upgrade::NotNeeded), None);
+        // Only a failure has words; the table shows the version of the other outcomes.
+        assert_eq!(start_failure(&Upgrade::NotNeeded), None);
         assert_eq!(
-            core_note(&Upgrade::Upgraded {
+            start_failure(&Upgrade::Upgraded {
                 from: "0.1.13".into()
             }),
-            Some(("desktop.settings.core.upgraded", Some("0.1.13")))
+            None
         );
+        assert_eq!(start_failure(&Upgrade::Skipped), None);
         assert_eq!(
-            core_note(&Upgrade::Failed {
+            start_failure(&Upgrade::Failed {
                 message: "no network".into()
             }),
-            Some(("desktop.settings.core.failed", Some("no network")))
-        );
-        assert_eq!(
-            core_note(&Upgrade::Skipped),
-            Some(("desktop.settings.core.skipped", None))
+            Some("no network")
         );
         // A core that did not say its version shows a dash, never an empty cell.
         assert_eq!(shown_version(""), "\u{2013}");

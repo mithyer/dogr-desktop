@@ -298,8 +298,11 @@ pub struct DogrApp {
     /// What the backends table of the settings knows: the last look at this computer and the install in progress
     /// (`ui/backends_area.rs`, rules in [`crate::backends`]).
     backends: crate::backends::BackendsState,
-    /// What the settings' "Update now" button is doing (`ui/core_update_area.rs`).
+    /// What the "Update now" button of herdr-core (the backends table) is doing (`ui/core_update_area.rs`).
     core_update: session::CoreUpdate,
+    /// What the update of dogr-backend is doing, from the button of the backends table or of the reminder in the corner
+    /// of the window (`ui/core_update_area.rs`).
+    backend_update: session::CoreUpdate,
     /// The Rex servers of the person's list: their connections and what is known about each (`ui/rex_area.rs`).
     rex: rex_area::RexState,
     /// What the window expects while it edits the layout of Rex tabs (`ui/rex_edit_area.rs`).
@@ -446,6 +449,9 @@ pub struct DogrApp {
     /// settings from it). In memory only: it comes back at the next start while the core is still older
     /// (`ui/core_update_area.rs`, `core_toast`).
     core_toast_dismissed: bool,
+    /// Whether the person closed the reminder about a dogr-backend core that is older than tested. In memory only: it comes
+    /// back at the next start while the core is still older (`ui/core_update_area.rs`, `backend_toast`).
+    backend_toast_dismissed: bool,
     /// The latest report of each open connection that announces the questions macOS asks for its program (a dogr-backend
     /// run from its Mac app; `ui/access_area.rs`). A connection that closes loses its report.
     access_reports: HashMap<ConnectionId, FolderAccess>,
@@ -727,6 +733,7 @@ impl DogrApp {
             fixed: startup.fixed,
             backends: crate::backends::BackendsState::default(),
             core_update: session::CoreUpdate::default(),
+            backend_update: session::CoreUpdate::default(),
             rex: rex_area::RexState::new(),
             rex_edit: rex_edit_area::RexEdit::default(),
             dgrn: dgrn_area::DgrnState::new(),
@@ -794,6 +801,7 @@ impl DogrApp {
             can_install: Self::running_install().is_some(),
             update_dismissed: None,
             core_toast_dismissed: false,
+            backend_toast_dismissed: false,
             access_reports: HashMap::new(),
             access_dismissed: HashSet::new(),
             access_asking: HashSet::new(),
@@ -1589,13 +1597,12 @@ impl DogrApp {
             scratch: self.scratch,
             core: self.core_versions(),
             core_update: self.core_update.clone(),
+            backend_update: self.backend_update.clone(),
             backends,
             backends_failure,
-            servers: self
-                .older_servers()
-                .into_iter()
-                .chain(self.older_cores())
-                .collect(),
+            // Only the Rex servers: an older dogr-backend core of this computer has its red version and its update button in
+            // the backends table, and the reminder in the corner of the window.
+            servers: self.older_servers(),
             app_update: self.app_update.clone(),
             app_install: self.app_install.clone(),
             can_install: self.can_install,
@@ -1706,7 +1713,10 @@ impl DogrApp {
                 self.apply_theme(&name, cx);
             }
             SettingsEvent::InstallBackend(kind) => self.install_backend(*kind, window, cx),
-            SettingsEvent::UpdateCore => self.update_core_now(window, cx),
+            SettingsEvent::UpdateBackend(kind) => match kind {
+                BackendKind::DogrBackend => self.update_dgrn_now(window, cx),
+                _ => self.update_core_now(window, cx),
+            },
             SettingsEvent::CheckUpdate => self.check_for_update(true, cx),
             SettingsEvent::UpdateCheck(on) => {
                 self.settings.update_check = *on;

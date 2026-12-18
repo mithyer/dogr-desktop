@@ -220,11 +220,29 @@ impl DogrApp {
     /// The lines of the table and, when the last install failed, its words with the backend it was for.
     // TEST:backends::tests (the rules of the lines)
     pub(super) fn backends_view(&self) -> (Vec<backends::Row>, Option<(BackendKind, Failure)>) {
-        let rows = backends::rows(
-            &self.backends,
-            backends::Can::here(),
-            &self.core_versions().current,
-        );
+        let core = self.core_versions();
+        let offer = |busy: bool| {
+            if busy {
+                backends::Offer::Busy
+            } else {
+                backends::Offer::Ready
+            }
+        };
+        let live = backends::Live {
+            herdr: core.current.clone(),
+            dogr_backend: self.dgrn_running(),
+            // A scratch core runs from the installed `hc`: updating that program would change the person's own
+            // installation, so the app never offers it (`session::can_update`).
+            herdr_update: if session::can_update(&core, self.scratch) {
+                offer(self.core_update == session::CoreUpdate::Busy)
+            } else {
+                backends::Offer::No
+            },
+            // The button stands beside a version that is older than recommended (the table decides which), and `dgrn
+            // update` is always the person's own program.
+            dogr_backend_update: offer(self.backend_update == session::CoreUpdate::Busy),
+        };
+        let rows = backends::rows(&self.backends, backends::Can::here(), &live);
         let failure = backends::failure(&self.backends).map(|(kind, why)| (kind, why.clone()));
         (rows, failure)
     }

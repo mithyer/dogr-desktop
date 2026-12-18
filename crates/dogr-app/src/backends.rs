@@ -1,6 +1,7 @@
 //! The backends table of the settings page: for each program that can run terminals (herdr-core, dogr-backend, Rex) the
-//! version the app recommends, the version found on this computer, and, when there is none, what the person can do about
-//! it (install it, or get it from its site).
+//! version the app recommends, the version found on this computer, and what the person can do about it: install it when
+//! there is none, get it from its site, or update it when it is older than the recommended one (herdr-core and
+//! dogr-backend have an update call of their own; a Rex server is updated where it runs).
 //!
 //! The recommended version is the one the library was tested with (`dogr_shell::tested::TESTED`); the comparison is the
 //! library's own (`dogr_shell::tested::relation`), the same as the reminder of [`crate::version_note`]. This module has
@@ -151,6 +152,67 @@ pub enum Current {
     Unavailable,
 }
 
+/// Whether the window offers the update of one backend now (the window decides: a scratch core is never updated, and a
+/// backend the window is not connected to has no running version to compare).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Offer {
+    /// No update button for this backend.
+    #[default]
+    No,
+    /// The button is there and can be pressed.
+    Ready,
+    /// The update of this backend is running (the button waits).
+    Busy,
+}
+
+/// What the window knows of the cores it is connected to, for the table: the versions that really run, which are a surer
+/// answer than a look at the programs on `PATH`, and which updates it offers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Live {
+    /// The version of the herdr-core the window is connected to (empty when it did not say or there is none). A core that
+    /// runs counts as installed, even where the look did not find its program.
+    pub herdr: String,
+    /// The oldest version among the dogr-backend cores the window is connected to (empty when there is none). A core
+    /// started before the program was replaced runs an older build than the program on disk, and that is the one worth
+    /// a warning, so it replaces the program's own version when it is older.
+    pub dogr_backend: String,
+    /// Whether the window offers to update herdr-core.
+    pub herdr_update: Offer,
+    /// Whether the window offers to update dogr-backend.
+    pub dogr_backend_update: Offer,
+}
+
+impl Live {
+    /// The versions of a herdr-core that runs, with nothing else known (what the first version of the table passed).
+    ///
+    /// # Parameters
+    /// - `version`: what the core says it runs.
+    pub fn herdr_running(version: &str) -> Live {
+        Live {
+            herdr: version.to_owned(),
+            ..Live::default()
+        }
+    }
+
+    /// The offer for one backend.
+    fn offer_of(&self, kind: BackendKind) -> Offer {
+        match kind {
+            BackendKind::Herdr => self.herdr_update,
+            BackendKind::DogrBackend => self.dogr_backend_update,
+            _ => Offer::No,
+        }
+    }
+}
+
+/// The update button next to an older version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Update {
+    /// This backend's update is running now.
+    pub busy: bool,
+    /// Another install or update is running, so this button waits.
+    pub held: bool,
+}
+
 /// One line of the table.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -160,6 +222,32 @@ pub struct Row {
     pub recommended: String,
     /// What the "current version" cell shows.
     pub current: Current,
+    /// The update button beside an older version; `None` when the version is not older or the window offers no update for
+    /// this backend.
+    pub update: Option<Update>,
+}
+
+/// The older of the running versions of several cores.
+///
+/// # Parameters
+/// - `versions`: the versions the connected cores say they run (an empty text, a version with no number, is skipped:
+///   it cannot be compared).
+///
+/// # Returns
+/// The oldest one, or an empty text when there is none to compare.
+// TEST:backends::tests[the_oldest_running_version_is_the_one_shown]
+pub fn oldest_of<'a>(versions: impl IntoIterator<Item = &'a str>) -> String {
+    let mut oldest: Option<&str> = None;
+    for version in versions {
+        if relation(version, "0") == Relation::Unknown {
+            continue;
+        }
+        oldest = match oldest {
+            Some(kept) if relation(version, kept) != Relation::Older => Some(kept),
+            _ => Some(version),
+        };
+    }
+    oldest.unwrap_or_default().to_owned()
 }
 
 /// The lines of the table.
@@ -167,26 +255,39 @@ pub struct Row {
 /// # Parameters
 /// - `state`: what the window keeps (the last look and the install in progress).
 /// - `can`: what this system can do about a missing backend.
-/// - `herdr_running`: the version of the herdr-core the window is connected to (empty when it did not say or there is
-///   none). A core that runs counts as installed, even where the look did not find its program on `PATH`.
+/// - `live`: the versions of the cores the window is connected to and the updates it offers.
 ///
 /// # Returns
 /// One row for each of [`KINDS`].
-// TEST:backends::tests[a_missing_backend_offers_what_the_system_can_do, an_older_version_is_marked, a_running_core_counts_as_found, only_one_install_runs_at_a_time, no_look_yet_says_checking]
-pub fn rows(state: &BackendsState, can: Can, herdr_running: &str) -> Vec<Row> {
+// TEST:backends::tests[a_missing_backend_offers_what_the_system_can_do, an_older_version_is_marked, a_running_core_counts_as_found, only_one_install_runs_at_a_time, no_look_yet_says_checking, an_older_version_offers_its_update, a_core_older_than_its_program_is_the_version_shown]
+pub fn rows(state: &BackendsState, can: Can, live: &Live) -> Vec<Row> {
+    // An update that runs holds every other button, as an install does.
+    let updating = [live.herdr_update, live.dogr_backend_update].contains(&Offer::Busy);
     KINDS
         .iter()
         .map(|&kind| {
             let recommended = tested_for(kind)
                 .map(|entry| entry.version.to_owned())
                 .unwrap_or_default();
-            let found = match (kind, state.probe.as_ref()) {
+            let probed = state.probe.as_ref().map(|probe| probe.of(kind).clone());
+            let found = match (kind, probed) {
                 // The connected core is the most certain answer there is.
-                (BackendKind::Herdr, _) if !herdr_running.is_empty() => {
-                    Some(Presence::Found(herdr_running.to_owned()))
+                (BackendKind::Herdr, _) if !live.herdr.is_empty() => {
+                    Some(Presence::Found(live.herdr.clone()))
                 }
-                (_, Some(probe)) => Some(probe.of(kind).clone()),
-                (_, None) => None,
+                // The oldest of the dogr-backend cores, unless the program on disk is older still.
+                (BackendKind::DogrBackend, probed) if !live.dogr_backend.is_empty() => {
+                    Some(match probed {
+                        Some(Presence::Found(have))
+                            if !have.is_empty()
+                                && relation(&live.dogr_backend, &have) != Relation::Older =>
+                        {
+                            Presence::Found(have)
+                        }
+                        _ => Presence::Found(live.dogr_backend.clone()),
+                    })
+                }
+                (_, probed) => probed,
             };
             let current = match (&state.work, found) {
                 (Work::Installing(now), _) if *now == kind => Current::Install {
@@ -200,10 +301,23 @@ pub fn rows(state: &BackendsState, can: Can, herdr_running: &str) -> Vec<Row> {
                 (_, None) => Current::Checking,
                 (work, Some(Presence::Missing)) => missing(kind, can, work),
             };
+            // The update button stands beside a version that is older than the recommended one.
+            let update = match (&current, live.offer_of(kind)) {
+                (Current::Version { older: true, .. }, Offer::Ready) => Some(Update {
+                    busy: false,
+                    held: updating || matches!(state.work, Work::Installing(_)),
+                }),
+                (Current::Version { older: true, .. }, Offer::Busy) => Some(Update {
+                    busy: true,
+                    held: false,
+                }),
+                _ => None,
+            };
             Row {
                 kind,
                 recommended,
                 current,
+                update,
             }
         })
         .collect()
@@ -298,7 +412,7 @@ mod tests {
 
     #[test]
     fn no_look_yet_says_checking() {
-        let rows = rows(&BackendsState::default(), ALL, "");
+        let rows = rows(&BackendsState::default(), ALL, &Live::default());
         assert_eq!(rows.len(), KINDS.len());
         assert!(rows.iter().all(|row| row.current == Current::Checking));
         // The recommended versions are the library's own, whatever the look says.
@@ -312,7 +426,7 @@ mod tests {
     fn a_running_core_counts_as_found() {
         // The look did not find `hc` (not on the short `PATH` of an app started from the Dock), but a core runs.
         let state = looked(Presence::Missing, Presence::Missing, Presence::Missing);
-        let rows = rows(&state, ALL, "0.1.23");
+        let rows = rows(&state, ALL, &Live::herdr_running("0.1.23"));
         assert_eq!(
             of(&rows, BackendKind::Herdr).current,
             Current::Version {
@@ -321,7 +435,11 @@ mod tests {
             }
         );
         // And before the first look ended, too.
-        let rows = super::rows(&BackendsState::default(), ALL, "0.1.23");
+        let rows = super::rows(
+            &BackendsState::default(),
+            ALL,
+            &Live::herdr_running("0.1.23"),
+        );
         assert!(matches!(
             of(&rows, BackendKind::Herdr).current,
             Current::Version { .. }
@@ -335,7 +453,7 @@ mod tests {
             Presence::Found("0.1.23-d3".into()),
             Presence::Found("0.9.0".into()),
         );
-        let rows = rows(&state, ALL, "");
+        let rows = rows(&state, ALL, &Live::default());
         let older = |kind| match &of(&rows, kind).current {
             Current::Version { older, .. } => *older,
             other => panic!("{other:?}"),
@@ -349,7 +467,7 @@ mod tests {
             Presence::Missing,
             Presence::Missing,
         );
-        let rows = super::rows(&state, ALL, "");
+        let rows = super::rows(&state, ALL, &Live::default());
         assert_eq!(
             of(&rows, BackendKind::Herdr).current,
             Current::Version {
@@ -366,7 +484,7 @@ mod tests {
             busy: false,
             held: false,
         };
-        let rows_all = rows(&state, ALL, "");
+        let rows_all = rows(&state, ALL, &Live::default());
         for kind in KINDS {
             assert_eq!(of(&rows_all, kind).current, idle);
         }
@@ -375,7 +493,7 @@ mod tests {
             rex_download: false,
             ..ALL
         };
-        let rows_linked = rows(&state, linked, "");
+        let rows_linked = rows(&state, linked, &Live::default());
         assert_eq!(of(&rows_linked, BackendKind::Rex).current, Current::Get);
         assert_eq!(of(&rows_linked, BackendKind::Herdr).current, idle);
         // A system with none of it has nothing to offer.
@@ -387,7 +505,7 @@ mod tests {
         };
         for kind in KINDS {
             assert_eq!(
-                of(&rows(&state, none, ""), kind).current,
+                of(&rows(&state, none, &Live::default()), kind).current,
                 Current::Unavailable
             );
         }
@@ -404,7 +522,7 @@ mod tests {
             rex_program: false,
             ..ALL
         };
-        let rows = rows(&state, windows, "");
+        let rows = rows(&state, windows, &Live::default());
         assert_eq!(
             of(&rows, BackendKind::DogrBackend).current,
             Current::Install {
@@ -419,7 +537,7 @@ mod tests {
     fn only_one_install_runs_at_a_time() {
         let mut state = looked(Presence::Missing, Presence::Missing, Presence::Missing);
         state.work = Work::Installing(BackendKind::DogrBackend);
-        let rows = rows(&state, ALL, "");
+        let rows = rows(&state, ALL, &Live::default());
         assert_eq!(
             of(&rows, BackendKind::DogrBackend).current,
             Current::Install {
@@ -455,7 +573,7 @@ mod tests {
         state.work = Work::Failed(BackendKind::Rex, why.clone());
         assert_eq!(failure(&state), Some((BackendKind::Rex, &why)));
         // Nothing is held after a failure: the button is there to try again.
-        let rows = rows(&state, ALL, "");
+        let rows = rows(&state, ALL, &Live::default());
         assert_eq!(
             of(&rows, BackendKind::Rex).current,
             Current::Install {
@@ -463,5 +581,138 @@ mod tests {
                 held: false
             }
         );
+    }
+
+    #[test]
+    fn an_older_version_offers_its_update() {
+        let state = looked(
+            Presence::Found("0.1.20".into()),
+            Presence::Found("0.1.23-d2".into()),
+            Presence::Found("0.9.0".into()),
+        );
+        let ready = Live {
+            herdr_update: Offer::Ready,
+            dogr_backend_update: Offer::Ready,
+            ..Live::default()
+        };
+        let rows = rows(&state, ALL, &ready);
+        let idle = Some(Update {
+            busy: false,
+            held: false,
+        });
+        assert_eq!(of(&rows, BackendKind::Herdr).update, idle);
+        assert_eq!(of(&rows, BackendKind::DogrBackend).update, idle);
+        // A Rex server is updated where it runs: no button, even for an older version.
+        assert_eq!(of(&rows, BackendKind::Rex).update, None);
+        // The window offers nothing: no button.
+        let rows_none = super::rows(&state, ALL, &Live::default());
+        assert!(rows_none.iter().all(|row| row.update.is_none()));
+        // A version that is not older has no button, offered or not.
+        let current = looked(
+            Presence::Found("0.1.23".into()),
+            Presence::Found("0.1.23-d3".into()),
+            Presence::Missing,
+        );
+        let rows_current = super::rows(&current, ALL, &ready);
+        assert!(rows_current.iter().all(|row| row.update.is_none()));
+        // One update that runs waits its own button and holds the other.
+        let busy = Live {
+            herdr_update: Offer::Ready,
+            dogr_backend_update: Offer::Busy,
+            ..Live::default()
+        };
+        let rows_busy = super::rows(&state, ALL, &busy);
+        assert_eq!(
+            of(&rows_busy, BackendKind::DogrBackend).update,
+            Some(Update {
+                busy: true,
+                held: false
+            })
+        );
+        assert_eq!(
+            of(&rows_busy, BackendKind::Herdr).update,
+            Some(Update {
+                busy: false,
+                held: true
+            })
+        );
+        // An install that runs holds the update buttons too.
+        let mut installing = looked(
+            Presence::Found("0.1.20".into()),
+            Presence::Missing,
+            Presence::Missing,
+        );
+        installing.work = Work::Installing(BackendKind::DogrBackend);
+        let rows_installing = super::rows(&installing, ALL, &ready);
+        assert_eq!(
+            of(&rows_installing, BackendKind::Herdr).update,
+            Some(Update {
+                busy: false,
+                held: true
+            })
+        );
+    }
+
+    #[test]
+    fn a_core_older_than_its_program_is_the_version_shown() {
+        // The program on disk was replaced (d3) but the core that runs was started before it (d2): the core is the one that
+        // is behind, so the table shows it and offers the update.
+        let state = looked(
+            Presence::Missing,
+            Presence::Found("0.1.23-d3".into()),
+            Presence::Missing,
+        );
+        let live = Live {
+            dogr_backend: "0.1.23-d2".into(),
+            dogr_backend_update: Offer::Ready,
+            ..Live::default()
+        };
+        let rows = rows(&state, ALL, &live);
+        let row = of(&rows, BackendKind::DogrBackend);
+        assert_eq!(
+            row.current,
+            Current::Version {
+                shown: "0.1.23-d2".into(),
+                older: true
+            }
+        );
+        assert!(row.update.is_some());
+        // A program that is older than the core (a copy found first on the path) is shown as it is.
+        let program_older = looked(
+            Presence::Missing,
+            Presence::Found("0.1.23-d1".into()),
+            Presence::Missing,
+        );
+        let rows_older = super::rows(&program_older, ALL, &live);
+        assert_eq!(
+            of(&rows_older, BackendKind::DogrBackend).current,
+            Current::Version {
+                shown: "0.1.23-d1".into(),
+                older: true
+            }
+        );
+        // A running core counts as installed where the look found no program, as for herdr-core.
+        let rows_missing = super::rows(
+            &looked(Presence::Missing, Presence::Missing, Presence::Missing),
+            ALL,
+            &live,
+        );
+        assert!(matches!(
+            of(&rows_missing, BackendKind::DogrBackend).current,
+            Current::Version { .. }
+        ));
+    }
+
+    #[test]
+    fn the_oldest_running_version_is_the_one_shown() {
+        assert_eq!(
+            oldest_of(["0.1.23-d3", "0.1.23-d2", "0.1.23-d4"]),
+            "0.1.23-d2"
+        );
+        assert_eq!(oldest_of(["0.1.23-d3"]), "0.1.23-d3");
+        // A version that says nothing cannot be compared and is skipped.
+        assert_eq!(oldest_of(["", "0.1.23-d3"]), "0.1.23-d3");
+        assert_eq!(oldest_of([]), "");
+        assert_eq!(oldest_of([""]), "");
     }
 }

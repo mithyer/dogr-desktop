@@ -21,6 +21,7 @@
 //! and the "seen" marks read every core the same way.
 use super::*;
 use crate::add_panel::ThroughCore;
+use crate::backends;
 use crate::dgrn_hosts::{self, CoreKind, DgrnHost};
 use crate::dgrn_link::{self, Attempt, LinkEvent, Linked};
 use crate::dgrn_world;
@@ -575,22 +576,69 @@ impl DogrApp {
         self.attaching.retain(|key| !of_host(key));
     }
 
-    /// The cores whose open connection says they are older than the version the library was tested with, for the settings
-    /// page. A core that is not connected has no version to compare and is not listed.
+    /// The dogr-backend cores of the person's list that are connected, each with what its connection says about itself. A
+    /// core that is not connected has no version to compare and is left out. The herdr-core sessions are not here: the
+    /// window manages their version itself (`session::connect`).
+    ///
+    /// # Returns
+    /// The records and their connections' own words, in the order of the person's list.
+    fn dgrn_connections(&self) -> Vec<(DgrnHost, dogr_shell::BackendInfo)> {
+        self.core_hosts()
+            .into_iter()
+            .filter(|host| host.kind() == CoreKind::DogrBackend)
+            .filter_map(|host| {
+                let info = self.handles.get(&host.connection_id())?.info();
+                Some((host, info))
+            })
+            .collect()
+    }
+
+    /// The cores whose open connection says they are older than the version the library was tested with. The reminder in
+    /// the corner of the window is made from it (`backend_toast`).
     ///
     /// # Returns
     /// One note for each older core, in the order of the person's list.
     pub(super) fn older_cores(&self) -> Vec<ServerNote> {
-        // The herdr-core sessions have their own line on the settings page (their version is managed by the window).
         let open: Vec<(String, dogr_shell::BackendInfo)> = self
+            .dgrn_connections()
+            .into_iter()
+            .map(|(host, info)| (host.name, info))
+            .collect();
+        version_note::notes_for(&open)
+    }
+
+    /// The oldest version that a connected dogr-backend core runs, for the backends table (it shows the core that is
+    /// behind, not the program on disk, when the core is older).
+    ///
+    /// # Returns
+    /// The version text; empty when no dogr-backend core is connected.
+    pub(super) fn dgrn_running(&self) -> String {
+        let connections = self.dgrn_connections();
+        backends::oldest_of(connections.iter().map(|(_, info)| info.version.as_str()))
+    }
+
+    /// The sessions the update of dogr-backend goes through, older cores first (see [`version_note::sessions_to_update`]).
+    ///
+    /// # Returns
+    /// The session names; `default` alone when no dogr-backend core is in the list.
+    pub(super) fn dgrn_sessions_to_update(&self) -> Vec<String> {
+        let cores: Vec<(String, bool)> = self
             .core_hosts()
             .into_iter()
             .filter(|host| host.kind() == CoreKind::DogrBackend)
-            .filter_map(|host| {
-                let handle = self.handles.get(&host.connection_id())?;
-                Some((host.name, handle.info()))
+            .map(|host| {
+                let older = self
+                    .handles
+                    .get(&host.connection_id())
+                    .is_some_and(|handle| {
+                        matches!(
+                            version_note::reminder_for(&handle.info()),
+                            version_note::Reminder::Older { .. }
+                        )
+                    });
+                (host.session, older)
             })
             .collect();
-        version_note::notes_for(&open)
+        version_note::sessions_to_update(&cores)
     }
 }

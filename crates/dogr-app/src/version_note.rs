@@ -119,6 +119,36 @@ pub fn notes_for(servers: &[(String, BackendInfo)]) -> Vec<ServerNote> {
         .collect()
 }
 
+/// The sessions to run `dgrn update` for, in the order to run them.
+///
+/// The program on disk is one for every session, but each session has its own core. The first call swaps the program in and
+/// restarts that session's core; a later call finds the program current and only restarts a core that still runs an older
+/// build. So every session with a core goes through the call once, the older ones first (a failure then stops the run
+/// where it matters most).
+///
+/// # Parameters
+/// - `cores`: each dogr-backend core of the person's list: its session, and whether its open connection says it is older
+///   than tested (a core that is not connected counts as not older).
+///
+/// # Returns
+/// The sessions without repeats, older ones first; `default` alone when there is no core (the update of the program
+/// itself, for the session a `dgrn` started by hand uses).
+// TEST:version_note::tests[the_sessions_to_update_start_with_the_older_ones]
+pub fn sessions_to_update(cores: &[(String, bool)]) -> Vec<String> {
+    let mut sessions: Vec<String> = Vec::new();
+    for want_older in [true, false] {
+        for (session, older) in cores {
+            if *older == want_older && !sessions.contains(session) {
+                sessions.push(session.clone());
+            }
+        }
+    }
+    if sessions.is_empty() {
+        sessions.push(crate::dgrn_hosts::DEFAULT_SESSION.to_owned());
+    }
+    sessions
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,5 +239,18 @@ mod tests {
         assert_eq!(program_tag(BackendKind::Herdr), "hc");
         assert_eq!(program_tag(BackendKind::DogrBackend), "dgrn");
         assert_eq!(program_tag(BackendKind::Rex), "Rex");
+    }
+
+    #[test]
+    fn the_sessions_to_update_start_with_the_older_ones() {
+        let cores = [
+            ("home".to_owned(), false),
+            ("work".to_owned(), true),
+            ("home".to_owned(), true),
+            ("lab".to_owned(), false),
+        ];
+        // `home` is older in one record, so it counts as older; every session once.
+        assert_eq!(sessions_to_update(&cores), ["work", "home", "lab"]);
+        assert_eq!(sessions_to_update(&[]), ["default"]);
     }
 }

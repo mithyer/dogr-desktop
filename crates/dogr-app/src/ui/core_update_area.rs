@@ -7,15 +7,21 @@
 //! that restart, so after a good update the window starts itself again, like the "Restart now" of the session choice:
 //! it is the same step as at the start and needs no second way to follow a core that was restarted under it.
 //!
+//! Updating dogr-backend is the same button, but nothing does it unasked: `dgrn` has no start-time check, and its update
+//! restarts the core, so the window only says when a connected core is older than tested ([`DogrApp::backend_toast`], rules
+//! in `crate::backend_toast`) and runs `dgrn update` for the sessions of the person's list when "Update now" is pressed
+//! ([`DogrApp::update_dgrn_now`]).
+//!
 //! The corner of the window where the reminders stand ([`DogrApp::toasts`]) is wired here too: the reminder about the
 //! questions macOS asks for a dogr-backend (`ui/access_area.rs`) on top, then the one about a core that the start could
-//! not update ([`DogrApp::core_toast`], rules in `crate::core_toast`), then the one about a newer Dogr
-//! (`ui/app_update_area.rs`).
+//! not update ([`DogrApp::core_toast`], rules in `crate::core_toast`), then the one about an older dogr-backend core, then
+//! the one about a newer Dogr (`ui/app_update_area.rs`).
 use super::*;
+use crate::backend_toast;
 use crate::core_toast;
 use crate::session::CoreUpdate;
-use dogr_hc::Launch;
-use dogr_hc::update;
+use dogr_hc::{Launch, dgrn_bin, update};
+use gpui_kit::component::Disableable as _;
 
 impl DogrApp {
     /// Runs `hc update` for the core of this window's session, off the window's thread, and starts the window again when
@@ -61,20 +67,78 @@ impl DogrApp {
         .detach();
     }
 
+    /// Runs `dgrn update` for every session of the person's dogr-backend cores (older ones first), off the window's thread,
+    /// and starts the window again when it worked. A failure is kept as [`CoreUpdate::Failed`] in
+    /// [`DogrApp::backend_update`] and shown by the backends table and by the reminder.
+    ///
+    /// The program on disk is one for all sessions; the first call swaps it and restarts that session's core, the later
+    /// calls only restart a core that still runs an older build (`dgrn update` finds the program current). The terminals
+    /// keep running through the restart, as with `hc update`.
+    ///
+    /// # Parameters
+    /// - `window`: the window (the answer arrives in it and the panel is redrawn).
+    /// - `cx`: the view context.
+    // TEST:version_note::tests[the_sessions_to_update_start_with_the_older_ones]; update::tests[the_answer_of_dgrn_update_is_read]
+    pub(super) fn update_dgrn_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.backend_update == CoreUpdate::Busy {
+            return;
+        }
+        let sessions = self.dgrn_sessions_to_update();
+        self.backend_update = CoreUpdate::Busy;
+        self.refresh_settings(window, cx);
+        cx.notify();
+        let recommended = update::dgrn_recommended();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    // The finder looks at the disk, so it runs here and not on the window's thread.
+                    if dgrn_bin::ensure().is_none() {
+                        return Err(
+                            "the dogr-backend program (dgrn) was not found on this computer: install it, then try again"
+                                .to_owned(),
+                        );
+                    }
+                    // The first failure ends the run: a later session would fail for the same reason, and the words
+                    // of the first one are the useful ones.
+                    for session in &sessions {
+                        update::update_dgrn(&Launch::dogr_backend_session(session), recommended)?;
+                    }
+                    Ok(())
+                })
+                .await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                match result {
+                    // The cores that run now are the ones to follow: the start connects to them again.
+                    Ok(()) => {
+                        app.backend_update = CoreUpdate::Idle;
+                        app.restart(cx);
+                    }
+                    Err(message) => app.backend_update = CoreUpdate::Failed(message),
+                }
+                app.refresh_settings(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// The bottom right corner of the window: the reminders that are showing, stacked with the most urgent on top (a
     /// question macOS is asking for a terminal's program, which holds that terminal up; then the core that could not be
-    /// updated; then a newer Dogr). The corner takes no clicks itself; each card does.
+    /// updated; then a dogr-backend core that is older than tested; then a newer Dogr). The corner takes no clicks
+    /// itself; each card does.
     ///
     /// # Parameters
     /// - `cx`: the view context (the click handlers).
     ///
     /// # Returns
     /// The corner; `None` when no reminder shows.
-    // TEST:access_toast::tests, core_toast::tests, update_toast::tests (what shows); the stacking is checked in a real window
+    // TEST:access_toast::tests, core_toast::tests, backend_toast::tests, update_toast::tests (what shows); the stacking is checked in a real window
     pub(super) fn toasts(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let cards: Vec<AnyElement> = [
             self.access_toast(cx),
             self.core_toast(cx),
+            self.backend_toast(cx),
             self.update_toast(cx),
         ]
         .into_iter()
@@ -136,6 +200,52 @@ impl DogrApp {
             text,
             true,
             Some(toast.reason).filter(|reason| !reason.is_empty()),
+            close,
+            buttons,
+        ))
+    }
+
+    /// The reminder about a dogr-backend core that is older than the version Dogr was tested with. It says which version
+    /// runs, has "Update now" (the same update as the backends table) and a close cross that silences it until the next
+    /// start. While the update runs the button waits; a failure turns the card red and shows the words of `dgrn update`.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context (the click handlers).
+    ///
+    /// # Returns
+    /// The card; `None` when no connected dogr-backend core is older, or the person closed it.
+    // TEST:backend_toast::tests[an_older_core_shows_the_reminder, a_closed_reminder_stays_closed]; the drawing is checked in a real window
+    fn backend_toast(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let toast = backend_toast::plan(
+            &self.older_cores(),
+            &self.backend_update,
+            self.backend_toast_dismissed,
+        )?;
+        let text = tf(
+            "desktop.backend.olderStatus",
+            &[&toast.running, &toast.tested],
+        );
+        // Closing silences the reminder until the next start.
+        let close = self.toast_close("toast-backend-close", cx, |this| {
+            this.backend_toast_dismissed = true;
+        });
+        let buttons = h_flex().gap_2().items_center().child(
+            Button::new("toast-backend-update")
+                .primary()
+                .small()
+                .disabled(toast.busy)
+                .label(if toast.busy {
+                    t("desktop.settings.backends.updating")
+                } else {
+                    t("desktop.settings.core.update")
+                })
+                .on_click(cx.listener(|this, _, window, cx| this.update_dgrn_now(window, cx))),
+        );
+        Some(self.toast_card(
+            "backend-toast",
+            text,
+            toast.failure.is_some(),
+            toast.failure,
             close,
             buttons,
         ))
