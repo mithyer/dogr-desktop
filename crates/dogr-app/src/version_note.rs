@@ -196,7 +196,7 @@ mod tests {
 
     #[test]
     fn a_note_names_the_program_it_is_about() {
-        // A dogr-backend build with no `-d` number counts as build 0, older than the tested `0.1.23-d1`; the note must say
+        // A dogr-backend build with no `-d` number counts as build 0, older than the tested `0.1.23-d3`; the note must say
         // dogr-backend, not Rex (seen on the settings page of a window on 2026-12-16).
         let notes = notes_for(&[
             ("core".to_owned(), info(BackendKind::DogrBackend, "0.1.23")),

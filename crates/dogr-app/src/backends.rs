@@ -304,6 +304,8 @@ mod tests {
         // The recommended versions are the library's own, whatever the look says.
         assert_eq!(of(&rows, BackendKind::Herdr).recommended, "0.1.23");
         assert_eq!(of(&rows, BackendKind::Rex).recommended, "1.0.1");
+        // The first dogr-backend build with the regular expression search of the find page.
+        assert_eq!(of(&rows, BackendKind::DogrBackend).recommended, "0.1.23-d3");
     }
 
     #[test]
@@ -330,7 +332,7 @@ mod tests {
     fn an_older_version_is_marked() {
         let state = looked(
             Presence::Found("0.1.20".into()),
-            Presence::Found("0.1.23-d1".into()),
+            Presence::Found("0.1.23-d3".into()),
             Presence::Found("0.9.0".into()),
         );
         let rows = rows(&state, ALL, "");
