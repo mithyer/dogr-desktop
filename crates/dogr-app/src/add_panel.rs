@@ -261,7 +261,10 @@ impl AddPanel {
             .map(PathBuf::from)
             .map(|home| ssh_hosts_of_file(&home.join(".ssh/config"), &home))
             .unwrap_or_default();
-        let focus = target.read(cx).focus_handle(cx);
+        // The panel starts on herdr-core / "This computer", whose first field is the session name (`dgrn_session`), so that
+        // is the field that takes the keys at once; focusing the ssh target here would send the first typing to a field
+        // that is not on the screen (found in a window check, 2026-12-18).
+        let focus = dgrn_session.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
         AddPanel {
             cores,
