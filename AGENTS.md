@@ -239,6 +239,25 @@ directly. Keep personal or unreviewed fixtures out of the public repository (see
       `origin/<branch>` does not point at it. Pushing is the owner's decision (rule 2): when it is not pushed, ask before
       pushing that one branch, and never force-push. (3) The workflow must exist on the default branch (`main`). (4) The
       released version is the one in `crates/dogr-app/Cargo.toml`; the owner decides when it changes (rule 12).
+      (5) **Every publication needs a new version, previews and single-target runs included.** The publish job refuses a
+      version that is not higher than the one the feed file of each selected target on `release-feeds` already offers
+      (`download/<target>.json` for Windows and Linux, `update/<target>.json` for macOS), and it does so only at the end,
+      after the builds (on 2026-12-19 a Windows preview of 0.4.3 failed this way after a 30-minute build). So before
+      dispatching, read the offered versions:
+
+      ```text
+      for f in download/windows-x86_64.json download/linux-x86_64.json download/linux-arm64.json update/macos-arm64.json update/macos-x86_64.json; do
+        echo "$f: $(gh api "repos/mithyer/dogr-desktop/contents/$f?ref=release-feeds" --jq .content | base64 -d | python3 -c 'import json,sys;print(json.load(sys.stdin)["version"])')"
+      done
+      ```
+
+      When the version in `crates/dogr-app/Cargo.toml` is not higher than every offered version of the selected
+      targets, ask the owner for the new number (normally +0.0.1) before running anything, then bump it in one commit
+      `chore(repo): bump version to <version>`: the version line in `crates/dogr-app/Cargo.toml`,
+      `cargo update -p dogr-app --offline` for `Cargo.lock`, and the two fingerprints that the bump changes in
+      `resources/third-party-notices.json` (`cargo_lock_sha256` and `workspace_manifests_sha256`, computed with
+      `file_sha256` and `workspace_manifests_sha256` of `tools/third_party_credits.py`; nothing else may change), checked
+      with `python3 tools/macos-preview.py check-credits`. Then push and dispatch.
     - **Preview or stable** is decided by `publish.prerelease` in `.dogr-local.json` when present (or `true` when omitted
       in pure `--open` mode without a config; pass `--config` to select stable `prerelease: false` for one run without
       changing shared defaults). A stable macOS release updates `update/<target>.json` on `release-feeds` (which the
