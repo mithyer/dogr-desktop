@@ -2678,18 +2678,8 @@ impl DogrApp {
                 h_flex()
                     .gap_2()
                     .items_center()
-                    // The way in, as a picture (this computer or another one), in a slot as wide as the machine's round mark
-                    // so that the texts of this line and of the next one start at the same place.
-                    .child(
-                        div()
-                            .w(self.ui(MACHINE_BADGE))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_color(p.muted)
-                            .child(Icon::new(route_icon).size_4().flex_none()),
-                    )
+                    // The round mark of the machine (its emoji, or a coloured circle with its first letter).
+                    .child(self.machine_badge(machine, MACHINE_BADGE))
                     // The name takes two lines at most, then is cut with an ellipsis. A click on it opens the machine's
                     // details (the card's own click, which chooses the machine, does not run).
                     .child(
@@ -2716,13 +2706,13 @@ impl DogrApp {
                         .child(self.track(format!("machine-info:{key}"))),
                     ),
             )
-            // The machine's own mark (its emoji, or a coloured circle with its first letter) and where the way in leads.
+            // The way in: a picture of it and where it leads.
             .child(
                 h_flex()
-                    .gap_2()
+                    .gap_1()
                     .items_center()
                     .text_color(p.muted)
-                    .child(self.machine_badge(machine, MACHINE_BADGE))
+                    .child(Icon::new(route_icon).size_3().flex_none())
                     .child(
                         self.clipped(
                             cx,
