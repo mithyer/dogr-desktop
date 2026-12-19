@@ -1047,9 +1047,8 @@ pub struct UrgentRow {
     pub row: PaneRow,
     /// The id of its space.
     pub space: String,
-    /// The title of its space (the row says where the pane lives, since no card is drawn).
-    pub space_title: String,
-    /// The letter of the space's colour square.
+    /// The letter of the space's colour square (the row's mark tells where the pane lives, since no card is drawn; the
+    /// space's name is no longer written on the row, owner 2026-12-19).
     pub initial: String,
     /// The colour slot of the space.
     pub slot: usize,
@@ -1106,7 +1105,6 @@ pub fn tree_rows(cards: &[Card]) -> Vec<UrgentRow> {
                     out.push(UrgentRow {
                         row: row.clone(),
                         space: card.id.clone(),
-                        space_title: card.title.clone(),
                         initial: card.initial.clone(),
                         slot: card.slot,
                     });

@@ -42,9 +42,9 @@ pub(super) const COUNT_LINE: f32 = 12.0;
 /// the top of the card does not look squeezed (the tag is about 18 px high, the card's own padding is 8 px).
 const TAG_SPACER: f32 = 16.0;
 
-/// The side of the two marks at the left of a pane row of a merged urgency list (the machine's round one over the space's
-/// square one).
-const ROW_MARKS: f32 = 16.0;
+/// The side of the space's square mark at the start of the first line of a pane row of the urgency list (at a scale of
+/// 100 %), in logical pixels.
+const ROW_MARK: f32 = 14.0;
 
 /// How strong the card or row of a machine that cannot be reached is drawn (its last facts, faded).
 const AWAY_OPACITY: f32 = 0.5;
@@ -111,7 +111,8 @@ pub(super) struct CardContext {
     pub(super) away: bool,
 }
 
-/// The machine a pane row of a merged list belongs to, drawn as a small chip on its second line.
+/// The machine a pane row of a merged list belongs to, drawn as the tag in the top-left corner of the row's card (the same
+/// tag a first-level card of the merged tree carries, [`DogrApp::corner_tag`]).
 pub(super) struct RowTag<'a> {
     /// The machine.
     pub(super) machine: &'a Machine,
@@ -631,11 +632,12 @@ impl DogrApp {
                 let items: Vec<AnyElement> = rows
                     .iter()
                     .map(|r| {
-                        let second = format!("{} \u{b7} {}", r.space_title, r.row.branch);
+                        // The second line is the branch alone, as in a row of a tree card (owner, 2026-12-19): the space
+                        // is told by its mark at the start of the first line.
                         self.pane_row(
                             &r.row,
                             Some((r.slot, r.initial.as_str())),
-                            second,
+                            r.row.branch.clone(),
                             None,
                             true,
                             cx,
@@ -1402,20 +1404,22 @@ impl DogrApp {
         }
     }
 
-    /// One pane's row, in two lines: the program's picture, the title and the status dot (at the right end); then the
-    /// second line (from under the picture) and how long ago the status changed (at the right end, under the dot).
+    /// One pane's row, in two lines: the space's mark (urgency list only), the program's picture, the title and the status
+    /// dot (at the right end); then the second line (from the row's left edge: the branch picture and the text) and how
+    /// long ago the status changed (at the right end, under the dot).
     ///
     /// A row inside a card (`mark` is `None`) has its second line (branch icon, branch, age) only while the fold switch
     /// is off (`full`); with the switch on the row stays one line high and the pointer on it shows the branch and the age
     /// in a bubble at its right instead (`DogrApp::branch_bar`, owner 2026-12-08). A row of the urgency list always has
-    /// both lines.
+    /// both lines, and its second line looks the same as a card row's (owner, 2026-12-19).
     ///
     /// # Parameters
     /// - `row`: the pane.
-    /// - `mark`: the workspace's colour slot and letter, shown at the left in the urgency list; `None` in a card.
-    /// - `second`: the text of the second line.
-    /// - `tag`: the machine of the row in the merged list of a group; `None` otherwise. The machine's round mark then sits
-    ///   at the left above the workspace's square mark, and the rest of the row is to their right.
+    /// - `mark`: the workspace's colour slot and letter, shown at the start of the first line in the urgency list; `None`
+    ///   in a card.
+    /// - `second`: the text of the second line (the branch; `NO_BRANCH` and a blank text get no branch picture).
+    /// - `tag`: the machine of the row in the merged list of a group; `None` otherwise. The row's card then carries the
+    ///   machine's tag in its top-left corner and its content starts under the tag.
     /// - `full`: whether a row inside a card shows its second line (the header's fold switch is off: every card is open
     ///   and nothing is hidden); the rows of the urgency list always do. With `false` the line is left out and the
     ///   hovered row offers the bubble instead.
@@ -1443,37 +1447,30 @@ impl DogrApp {
         };
         // Only an agent that is working blinks and only an idle one is dimmed; a failed one shows its red solid.
         let look = DotLook::of_status(row.status, row.failed);
-        // The two marks at the left (urgency list only) and the two lines of text; `None` marks mean a row inside a card.
-        let marks: Option<AnyElement> = mark.map(|(slot, initial)| {
-            match &tag {
-                // A merged list: two marks in a column at the left, the machine's (round) on top and the workspace's
-                // (square) under it; everything else of the row is on their right.
-                Some(tag) => v_flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_1()
-                    .child(self.machine_badge(tag.machine, self.scaled(ROW_MARKS)))
-                    .child(self.avatar(slot, initial, self.scaled(ROW_MARKS)))
-                    .into_any_element(),
-                None => self
-                    .avatar(slot, initial, self.scaled(14.0))
-                    .into_any_element(),
-            }
+        // The space's square mark (urgency list only) leads the first line (owner, 2026-12-19; it sat at the left of both
+        // lines before, and a merged list stacked the machine's round mark over it: the machine is now the card's corner
+        // tag). `None` means a row inside a card.
+        let space_mark: Option<AnyElement> = mark.map(|(slot, initial)| {
+            div()
+                .flex_none()
+                .child(self.avatar(slot, initial, self.scaled(ROW_MARK)))
+                .into_any_element()
         });
         // A row inside a card has its second line only while the fold switch is off (`full`); with the switch on it is one
         // line high and the pointer on it shows a bubble at its right (owner, 2026-12-08). A row of the urgency list (it has
-        // marks) always has both lines.
+        // a mark) always has both lines.
         // TEST:workspaces[hover_names_tell_cards_and_rows_apart, the_most_exact_bar_wins]
-        let in_card = marks.is_none();
+        let in_card = space_mark.is_none();
         let hover_state = in_card && !full;
         let hot = !hover_state;
-        // Two lines. The first: the program's picture, the title, and the status dot at the right end (only an agent
-        // has a status; a plain shell row has no dot). The second: the text starts under the picture and the time
-        // sits at the right end, under the dot.
+        // Two lines. The first: the space's mark (urgency list only), the program's picture, the title, and the status dot
+        // at the right end (only an agent has a status; a plain shell row has no dot). The second: the text starts at the
+        // row's left edge (under the first picture) and the time sits at the right end, under the dot.
         let mut text = v_flex().flex_1().min_w_0().child(
             h_flex()
                 .gap_2()
                 .items_center()
+                .children(space_mark)
                 .child(div().flex_none().child(program_icon(
                     row.program,
                     self.ui(f32::from(ROW_SIDE)),
@@ -1498,10 +1495,9 @@ impl DogrApp {
                 })),
         );
         if hot {
-            // The branch of a row inside a card has its picture in front (owner, 2026-12-08); the "~" of a folder that is
-            // not a repository and a blank text have none. The urgency list keeps its plain text.
-            let picture =
-                in_card && !second.trim().is_empty() && second.trim() != workspaces::NO_BRANCH;
+            // The branch has its picture in front (a card row: owner, 2026-12-08; the urgency list: owner, 2026-12-19); the
+            // "~" of a folder that is not a repository and a blank text have none.
+            let picture = !second.trim().is_empty() && second.trim() != workspaces::NO_BRANCH;
             let line =
                 h_flex()
                     .gap_2()
@@ -1578,36 +1574,42 @@ impl DogrApp {
         } else {
             row_box
         };
-        let row_box = if marks.is_some() {
+        let row_box = if !in_card {
             // The urgency list: each row is a card of its own, drawn as a first-level card of the tree holding a pane row
             // (owner, 2026-11-30): the card has the `popover` ground and a 1 px border, in the accent when the pane is
             // chosen; the row inside has the chosen pane's fill and its 2 px outline, with a little room to the card.
+            let inner = h_flex()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .bg(if chosen {
+                    p.selected
+                } else {
+                    transparent_black()
+                })
+                .child(text)
+                // The chosen pane's row is outlined (2 px, over the row's edge, so no row moves when it is chosen).
+                .children(chosen.then(|| Self::selection_ring(p)));
+            // In a merged list the machine's tag sits in the card's top-left corner, as on a first-level card of the merged
+            // tree (owner, 2026-12-19); the row starts the same spacer lower, so the tag covers nothing. The card's 4 px
+            // padding plus the row's 4 px make the 8 px of a tree card, so the spacer of the tree fits here too.
+            let column = v_flex()
+                .flex_1()
+                .min_w_0()
+                .children(tag.is_some().then(|| div().h(self.ui(TAG_SPACER))))
+                .child(inner);
             row_box
                 .p_1()
                 .rounded_md()
                 .border_1()
                 .border_color(if chosen { p.accent } else { p.border })
                 .bg(p.popover)
-                .child(
-                    h_flex()
-                        .relative()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_2()
-                        .items_center()
-                        .px_2()
-                        .py_1()
-                        .rounded_sm()
-                        .bg(if chosen {
-                            p.selected
-                        } else {
-                            transparent_black()
-                        })
-                        .children(marks)
-                        .child(text)
-                        // The chosen pane's row is outlined (2 px, over the row's edge, so no row moves when it is chosen).
-                        .children(chosen.then(|| Self::selection_ring(p))),
-                )
+                .child(column)
+                .children(tag.as_ref().map(|t| self.corner_tag(t.machine, cx)))
         } else {
             // A row inside a card stays clear unless chosen, so the card's ground shows.
             row_box

@@ -1038,12 +1038,13 @@ impl DogrApp {
                     .iter()
                     .filter_map(|r| {
                         let machine = self.model.machine(&r.machine)?;
-                        let second = format!("{} \u{b7} {}", r.row.space_title, r.row.row.branch);
+                        // The second line is the branch alone and the machine is the card's corner tag (owner,
+                        // 2026-12-19), the same row as in the urgency list of one machine.
                         Some(
                             self.pane_row(
                                 &r.row.row,
                                 Some((r.row.slot, r.row.initial.as_str())),
-                                second,
+                                r.row.row.branch.clone(),
                                 Some(RowTag {
                                     machine,
                                     away: r.away,
