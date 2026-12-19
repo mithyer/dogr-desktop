@@ -1482,6 +1482,21 @@ impl TerminalView {
         if !replies.is_empty() {
             self.io.automatic_input(&replies);
         }
+        // Forward OSC 52 clipboard writes from the program (e.g. pi, tmux, neovim) to the OS clipboard.
+        let plan =
+            osc52_clipboard_plan(self.live_mut().take_clipboard(), cfg!(target_os = "linux"));
+        #[cfg(target_os = "linux")]
+        if let Some(text) = plan.primary {
+            cx.write_to_primary(ClipboardItem::new_string(text));
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = plan.primary;
+        if let Some(text) = plan.standard {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+        if plan.announce {
+            cx.emit(Copied);
+        }
         let now = Instant::now();
         let deadline = self.vt.render_hold_deadline();
         if self.parked.is_none() && deadline.is_some() {
@@ -3572,12 +3587,45 @@ fn should_defer_hold_notify(
     !parked && was_held && deadline.is_some_and(|limit| now < limit)
 }
 
+/// Planned writes for an OSC 52 clipboard batch from [`Vt::take_clipboard`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ClipboardWritePlan {
+    /// Text to write to the system clipboard (`None` leaves it unchanged; `Some("")` clears it).
+    standard: Option<String>,
+    /// Text to write to the Linux primary selection (`None` off Linux or when untouched).
+    primary: Option<String>,
+    /// Whether to emit [`Copied`]: true only when a non-empty clipboard write occurred.
+    announce: bool,
+}
+
+/// Turns the raw `[standard, primary]` slots from [`Vt::take_clipboard`] into clipboard writes.
+///
+/// # Parameters
+/// - `slots`: `[standard, primary]` drained from `Vt::take_clipboard`.
+/// - `linux`: whether the Linux primary selection applies (a parameter so both branches are tested on any OS).
+///
+/// # Returns
+/// The writes to perform and whether to show the "Copied" note.
+// TEST:view::tests[osc52_clipboard_plan_announces_only_non_empty_writes]
+fn osc52_clipboard_plan(slots: [Option<String>; 2], linux: bool) -> ClipboardWritePlan {
+    let [standard, raw_primary] = slots;
+    let primary = raw_primary.filter(|_| linux);
+    let announce = standard.as_deref().is_some_and(|s| !s.is_empty())
+        || primary.as_deref().is_some_and(|s| !s.is_empty());
+    ClipboardWritePlan {
+        standard,
+        primary,
+        announce,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // Explicit imports: `use super::*` would also bring the toolkit's own `test` attribute, which shadows `#[test]`.
     use super::{
-        COMPRESS_IDLE, COMPRESS_STEP, HELD_LOOK, KEY_CONTEXT, RESIZE_REST, Rest, SizeToProgram,
-        compress_tick, device_cell, should_defer_hold_notify, terminal_bindings,
+        COMPRESS_IDLE, COMPRESS_STEP, ClipboardWritePlan, HELD_LOOK, KEY_CONTEXT, RESIZE_REST,
+        Rest, SizeToProgram, compress_tick, device_cell, osc52_clipboard_plan,
+        should_defer_hold_notify, terminal_bindings,
     };
     use crate::vt::Vt;
     use gpui_kit::{KeyBinding, KeyContext, Keymap, Keystroke, actions, px, size};
@@ -3745,5 +3793,51 @@ mod tests {
         ));
         // While scrollback history is parked, output updates cannot suppress repaints via the live hold check.
         assert!(!should_defer_hold_notify(true, true, future, now));
+    }
+
+    #[test]
+    fn osc52_clipboard_plan_announces_only_non_empty_writes() {
+        assert_eq!(
+            osc52_clipboard_plan([None, None], false),
+            ClipboardWritePlan {
+                standard: None,
+                primary: None,
+                announce: false,
+            }
+        );
+        // Empty OSC 52 clears the clipboard without showing "Copied".
+        assert_eq!(
+            osc52_clipboard_plan([Some(String::new()), None], false),
+            ClipboardWritePlan {
+                standard: Some(String::new()),
+                primary: None,
+                announce: false,
+            }
+        );
+        assert_eq!(
+            osc52_clipboard_plan([Some("hello".into()), None], false),
+            ClipboardWritePlan {
+                standard: Some("hello".into()),
+                primary: None,
+                announce: true,
+            }
+        );
+        // Primary selection is ignored off Linux and announced on Linux when non-empty.
+        assert_eq!(
+            osc52_clipboard_plan([None, Some("sel".into())], false),
+            ClipboardWritePlan {
+                standard: None,
+                primary: None,
+                announce: false,
+            }
+        );
+        assert_eq!(
+            osc52_clipboard_plan([None, Some("sel".into())], true),
+            ClipboardWritePlan {
+                standard: None,
+                primary: Some("sel".into()),
+                announce: true,
+            }
+        );
     }
 }

@@ -932,7 +932,7 @@ The owner asked for three changes in the Machines and Spaces columns, then refin
 | Copy on select | `TerminalView::copy_on_select` is now on by default (it existed but was off and nothing set it; herdr-app defaults it to on). A release of the mouse with a selection copies it and keeps the highlight. |
 | "Copied" note | `view::Copied` is emitted when text was put on the clipboard (copy on select and Cmd+C). The app (`PaneTerminal._copied`) calls `DogrApp::show_copied`, which draws a small bubble at the bottom centre of that pane's screen for 1.6 s (`COPIED_SHOW`; `COPIED_GAP` 14 px above the bottom edge, scaled with the interface). Colours are the hover hints' (`hover_tip::bubble_colours`), text is the existing key `common.copied`. The bubble has no handlers, so clicks go through it. A second copy restarts the time. |
 | Pane details | The button is `Button::new("pane-close")`, danger style, label `common.close`; it closes the pop window and calls `close_pane` (the same call as the "..." menu's Close). The confirm page is gone for panes, so a pane details window is a small arrow window now (`ui::info_pop_is_centered`). The CSV key `pane.details.remove` stays because the iOS app uses it. |
-| Not built | No setting to turn copy on select off (herdr-app has one); copies that a program asks for with OSC 52 show no note; keys that the toolkit root binds elsewhere (none found) are not listed. |
+| Not built | No setting to turn copy on select off (herdr-app has one); keys that the toolkit root binds elsewhere (none found) are not listed. |
 | Tests | `view::tests::the_terminal_keeps_tab_and_shift_tab_for_the_program` (a keymap with the root's bindings plus ours; Tab and Shift+Tab resolve to `NoAction` in the terminal context and to the focus actions outside it); `ui::tests::pop_windows_are_centred_by_what_they_ask` (a pane details window keeps its arrow). |
 | Checked in a real window | Scratch session, a pane running a raw-key program: a, Shift+Tab, Tab, Ctrl+C and Ctrl+R all arrived in the kitty or plain form. Dragging over two lines left the highlight, put the text on the clipboard and showed the dark "Copied" bubble at the pane's bottom centre, gone after about 2 s. Pane details, "Close": the pane left the tree at once and the counts went from 9 to 8 panes. |
 
@@ -2470,6 +2470,14 @@ The owner asked for three changes: the "Terminal session" section leaves the set
   - Isolated live checks against a locally built `dogr-backend`: `cargo test -p dogr-hc --test dgrn_live --test dgrn_parity -- --ignored --test-threads=1` (`4 passed` in `dgrn_live`, `4 passed` in `dgrn_parity`) and `dogr-app --test dgrn_live -- --ignored --test-threads=1` (`1 passed`, run from a `/tmp` scratch working directory).
 - **Not verified in a live GUI window:** interactive visual inspection on a Windows host running `pi` under `dgrn` / `hc`.
 - **Rollback:** revert the edits in `dogr-backend/`, `dogr-shell/`, `crates/dogr-app/src/attached_io.rs`, and `crates/dogr-term/src/{vt.rs, view.rs}`.
+
+### Forwarding OSC 52 clipboard writes (2026-12-19)
+
+- **Problem:** When a program with mouse reporting and OSC 52 copying ran inside a terminal (for example `pi` in alt-screen mode), `pi` flashed its own `Copied!` badge at the top right while `TerminalView` left mouse selection to `pi`. On the desktop side, `vt.rs` (`on_clipboard_write`) stored the decoded OSC 52 text and replied `GHOSTTY_CLIPBOARD_WRITE_RESULT_SUCCESS`, but `Vt::take_clipboard()` was never called anywhere, so the OS clipboard was never updated on macOS, Windows, or Linux.
+- **Fix:** `TerminalView::drain` (`crates/dogr-term/src/view.rs`) now drains `self.live_mut().take_clipboard()` via `osc52_clipboard_plan`, writes `standard` to `cx.write_to_clipboard` (and `primary` to `cx.write_to_primary` on Linux), and emits `Copied` whenever a non-empty write occurs (empty OSC 52 clears the clipboard silently without showing "Copied"). Note that `pi`'s own top-right `Copied!` flash stays drawn by `pi-tui`, so both hints may appear together when using `pi` (owner's choice).
+- **Tests:** `view::tests[osc52_clipboard_plan_announces_only_non_empty_writes]` (and existing `vt::tests[osc52_writes_are_decoded_and_bounded]`).
+- **Not verified in a live GUI window:** interactive copy/paste with `pi` on Windows, Linux, and macOS.
+- **Rollback:** revert the OSC 52 drain block and `osc52_clipboard_plan` in `crates/dogr-term/src/view.rs`.
 
 ## Next steps
 
