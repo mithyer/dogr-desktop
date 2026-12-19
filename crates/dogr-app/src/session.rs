@@ -311,13 +311,23 @@ pub fn label_of<'a>(labels: &'a [(String, String)], key: &str) -> Option<&'a str
 }
 
 /// The environment every terminal of the app starts with: the same words herdr-app gives, so programs draw their
-/// colours and pictures the same way in both.
+/// colours and pictures the same way in both, plus `PI_CLIPBOARD_OSC52=1`.
+///
+/// `PI_CLIPBOARD_OSC52=1` makes the pi agent send every copy to the terminal as OSC 52 as well as to the clipboard of
+/// the computer it runs on. pi sends OSC 52 only in what it takes for a remote session (an `SSH_*` variable or this one),
+/// and a core removes the SSH login variables from its programs, so without it a copy in pi on a Mac that is viewed from
+/// another computer lands on the Mac's clipboard only. The variable is set for every terminal, not only for those on
+/// another machine, because a terminal started here may be viewed from another computer later. The window writes what
+/// OSC 52 brings to its own clipboard (`TerminalView::drain`); for a terminal viewed on the computer it runs on, the
+/// same text is written twice.
 // TEST:session::tests[a_new_terminal_is_started_kept_and_sized_like_before]
 pub fn terminal_env() -> BTreeMap<String, String> {
     [
         ("TERM", "xterm-256color"),
         ("COLORTERM", "truecolor"),
         ("TERM_PROGRAM", "herdr"),
+        // pi's own switch for OSC 52 copies (see above).
+        ("PI_CLIPBOARD_OSC52", "1"),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_owned(), v.to_owned()))
@@ -491,7 +501,9 @@ mod tests {
         assert_eq!(options.env["TERM"], "xterm-256color");
         assert_eq!(options.env["COLORTERM"], "truecolor");
         assert_eq!(options.env["TERM_PROGRAM"], "herdr");
-        assert_eq!(options.env.len(), 3);
+        // pi copies through OSC 52 too, so a viewer on another computer gets the copy.
+        assert_eq!(options.env["PI_CLIPBOARD_OSC52"], "1");
+        assert_eq!(options.env.len(), 4);
         assert_eq!(label_of(&options.labels, SPACE_LABEL), Some("sp-1"));
     }
 
@@ -529,10 +541,10 @@ mod tests {
         let with = |support, path: Option<String>| {
             start_options(support, target.clone(), Vec::new(), None, Vec::new(), path)
         };
-        // The core applies it: the whole `PATH` is part of the environment, beside the three terminal words.
+        // The core applies it: the whole `PATH` is part of the environment, beside the four terminal variables.
         let options = with(StartSupport::ALL, path.clone());
         assert_eq!(options.env["PATH"], "/c/bin:/usr/bin");
-        assert_eq!(options.env.len(), 4);
+        assert_eq!(options.env.len(), 5);
         // No path asked for (another machine): the environment is what it was.
         assert!(!with(StartSupport::ALL, None).env.contains_key("PATH"));
         // A backend that applies no environment is not given one for the sake of `PATH`.
