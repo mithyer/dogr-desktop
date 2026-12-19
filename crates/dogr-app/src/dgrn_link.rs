@@ -291,6 +291,21 @@ fn spawn_link(
     }
 }
 
+/// Stops the local background daemon (`hc` or `dgrn`) backing a saved core record.
+///
+/// # Parameters
+/// - `host`: the core record whose session daemon should be stopped.
+///
+/// # Returns
+/// `Ok(())` when `<program> server stop` succeeds, or an error string if the binary is missing or the stop fails.
+pub fn stop_core(host: &DgrnHost) -> Result<(), String> {
+    let launch = match host.kind() {
+        CoreKind::HerdrCore => Launch::session(&host.session),
+        CoreKind::DogrBackend => launch_after(dogr_hc::dgrn_bin::ensure(), &host.session)?,
+    };
+    link::stop_server(&launch)
+}
+
 /// Opens the connection: starts `hc connect` or `dgrn connect`, checks what the core reports, and starts the feed under
 /// the record's connection id.
 ///
@@ -413,6 +428,7 @@ mod tests {
             name: "core a1".to_owned(),
             session: "default".to_owned(),
             host_id: None,
+            hide_host: false,
         }
     }
 

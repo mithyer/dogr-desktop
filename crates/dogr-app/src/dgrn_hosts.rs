@@ -107,6 +107,11 @@ pub struct DgrnHost {
     /// different: there a changed id means another computer).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_id: Option<String>,
+    /// When `true`, this core was started silently in the background to reach remote SSH machines: its own
+    /// `Origin::Host` card is hidden from the machines column while the connection and remote machines stay visible.
+    /// Adding the same `(kind, session)` explicitly under "This computer" clears this flag.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_host: bool,
 }
 
 impl DgrnHost {
@@ -373,6 +378,7 @@ pub fn new_host(
         name,
         session,
         host_id: None,
+        hide_host: false,
     })
 }
 
@@ -405,7 +411,77 @@ pub fn new_herdr_host(
         name: clean_name(name_text).unwrap_or_default(),
         session,
         host_id: None,
+        hide_host: false,
     })
+}
+
+/// Finds a hidden core record matching the given kind and typed session name, so explicitly adding it under
+/// "This computer" can reveal it instead of failing with [`NewHostError::AlreadyAdded`].
+///
+/// # Parameters
+/// - `kind`: the core program kind.
+/// - `session_text`: what was typed for the session; empty means [`DEFAULT_SESSION`].
+/// - `existing`: the records currently known.
+///
+/// # Returns
+/// The record's id when a matching hidden record exists, else `None` (including when `session_text` is invalid).
+// TEST:dgrn_hosts::tests[a_silent_host_is_hidden_and_can_be_found_for_unhiding]
+pub fn hidden_host(kind: CoreKind, session_text: &str, existing: &[DgrnHost]) -> Option<String> {
+    let session = parse_session(session_text).ok()?;
+    existing
+        .iter()
+        .find(|host| host.kind() == kind && host.session == session && host.hide_host)
+        .map(|host| host.id.clone())
+}
+
+/// Makes a hidden [`DEFAULT_SESSION`] record for silently starting a local core when the user adds a remote SSH
+/// machine before explicitly adding this computer.
+///
+/// # Parameters
+/// - `kind`: the core program kind (`herdr-core` or `dogr-backend`).
+/// - `existing`: the records already saved (refuses to duplicate an existing `(kind, DEFAULT_SESSION)` record).
+/// - `now_nanos`: the time now in nanoseconds since 1970, for the id.
+///
+/// # Returns
+/// The new hidden record, or [`NewHostError::AlreadyAdded`] if that session already exists.
+// TEST:dgrn_hosts::tests[a_silent_host_is_hidden_and_can_be_found_for_unhiding]
+pub fn silent_host(
+    kind: CoreKind,
+    existing: &[DgrnHost],
+    now_nanos: u128,
+) -> Result<DgrnHost, NewHostError> {
+    let mut host = match kind {
+        CoreKind::HerdrCore => new_herdr_host(DEFAULT_SESSION, "", existing, now_nanos)?,
+        CoreKind::DogrBackend => new_host(DEFAULT_SESSION, "", existing, now_nanos)?,
+    };
+    host.hide_host = true;
+    Ok(host)
+}
+
+/// Whether removing `machine` removes the last remote machine managed by a hidden core.
+///
+/// # Parameters
+/// - `host`: the owning core record.
+/// - `machine`: the machine about to be removed.
+/// - `world`: the owning core's live world.
+///
+/// # Returns
+/// `true` when `host.hide_host` is set, `machine` belongs to `host`, is not its `Origin::Host` machine, and no other
+/// non-`Host` machine exists in `world`.
+// TEST:dgrn_hosts::tests[is_last_remote_matches_only_the_sole_remote_of_a_hidden_core]
+pub fn is_last_remote(
+    host: &DgrnHost,
+    machine: &dogr_shell::ScopedMachineId,
+    world: &dogr_shell::World,
+) -> bool {
+    if !host.hide_host || host_of(machine) != Some(host.id.as_str()) {
+        return false;
+    }
+    let mut remotes = world
+        .machines
+        .iter()
+        .filter(|m| m.origin != dogr_shell::Origin::Host);
+    matches!((remotes.next(), remotes.next()), (Some(only), None) if &only.id == machine)
 }
 
 /// The cores a window shows, in the order of their cards.
@@ -445,6 +521,7 @@ pub fn legacy_host(session: &str) -> DgrnHost {
         name: String::new(),
         session: session.to_owned(),
         host_id: None,
+        hide_host: false,
     }
 }
 
@@ -460,6 +537,7 @@ mod tests {
             name: format!("name {id}"),
             session: session.to_owned(),
             host_id: None,
+            hide_host: false,
         }
     }
 
@@ -657,5 +735,83 @@ mod tests {
             new_host("a b", "", &kept, 1),
             Err(NewHostError::Session(SessionError::BadCharacter))
         );
+    }
+
+    /// Silent hosts start hidden on the default session, refuse duplicates, match `hidden_host`, and stay
+    /// backward-compatible with older JSON that omits `hide_host`.
+    #[test]
+    fn a_silent_host_is_hidden_and_can_be_found_for_unhiding() {
+        let dgrn = silent_host(CoreKind::DogrBackend, &[], 10).expect("new silent dgrn");
+        assert!(dgrn.hide_host);
+        assert_eq!(dgrn.session, DEFAULT_SESSION);
+        assert_eq!(dgrn.kind(), CoreKind::DogrBackend);
+        assert_eq!(dgrn.name, "dogr-backend");
+
+        let hc = silent_host(CoreKind::HerdrCore, std::slice::from_ref(&dgrn), 11)
+            .expect("new silent hc");
+        assert!(hc.hide_host);
+        assert_eq!(hc.session, DEFAULT_SESSION);
+        assert_eq!(hc.kind(), CoreKind::HerdrCore);
+        assert!(hc.name.is_empty());
+
+        let both = [dgrn.clone(), hc.clone()];
+        assert_eq!(
+            silent_host(CoreKind::DogrBackend, &both, 12),
+            Err(NewHostError::AlreadyAdded)
+        );
+        assert_eq!(
+            hidden_host(CoreKind::DogrBackend, "", &both),
+            Some(dgrn.id.clone())
+        );
+        assert_eq!(
+            hidden_host(CoreKind::HerdrCore, "default", &both),
+            Some(hc.id.clone())
+        );
+        assert_eq!(hidden_host(CoreKind::DogrBackend, "work", &both), None);
+        assert_eq!(hidden_host(CoreKind::DogrBackend, "bad name", &both), None);
+        assert_eq!(
+            hidden_host(CoreKind::DogrBackend, "", &[host("1", "default")]),
+            None
+        );
+
+        // Old JSON without `hide_host` parses as visible, and visible hosts omit the field when written.
+        let legacy: DgrnHost =
+            serde_json::from_str(r#"{"id":"1","name":"core","session":"default"}"#).unwrap();
+        assert!(!legacy.hide_host);
+        let written_visible = serde_json::to_string(&legacy).unwrap();
+        assert!(!written_visible.contains("hide_host"));
+        let written_hidden = serde_json::to_string(&dgrn).unwrap();
+        assert!(written_hidden.contains(r#""hide_host":true"#));
+        let roundtrip: DgrnHost = serde_json::from_str(&written_hidden).unwrap();
+        assert!(roundtrip.hide_host);
+    }
+
+    /// Only the sole non-host machine of a hidden core triggers the last-remote removal prompt.
+    #[test]
+    fn is_last_remote_matches_only_the_sole_remote_of_a_hidden_core() {
+        let mut hidden = host("a1", "default");
+        hidden.hide_host = true;
+        let visible = host("a1", "default");
+        let mut own = crate::testing::machine("host", vec![]);
+        own.id.connection = hidden.connection_id();
+        own.origin = dogr_shell::Origin::Host;
+        let mut r1 = crate::testing::machine("r1", vec![]);
+        r1.id.connection = hidden.connection_id();
+        r1.origin = dogr_shell::Origin::Proxied;
+        let mut r2 = crate::testing::machine("r2", vec![]);
+        r2.id.connection = hidden.connection_id();
+        r2.origin = dogr_shell::Origin::Proxied;
+
+        let one = crate::testing::world(vec![own.clone(), r1.clone()]);
+        assert!(is_last_remote(&hidden, &r1.id, &one));
+        assert!(!is_last_remote(&visible, &r1.id, &one));
+        assert!(!is_last_remote(&hidden, &own.id, &one));
+
+        let two = crate::testing::world(vec![own, r1.clone(), r2]);
+        assert!(!is_last_remote(&hidden, &r1.id, &two));
+
+        let mut other = r1.clone();
+        other.id.connection = connection_of("other");
+        assert!(!is_last_remote(&hidden, &other.id, &one));
     }
 }

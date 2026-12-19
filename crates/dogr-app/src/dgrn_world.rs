@@ -40,23 +40,33 @@ pub fn placeholder(host: &DgrnHost, link: LinkState, why: Option<String>) -> Mac
 ///
 /// # Returns
 /// The core's own machines when it is connected (the machine the core runs on is named after the record; a connected core
-/// that listed none still gets its card), else the one card of [`placeholder`].
-// TEST:dgrn_world::tests[a_connected_core_shows_its_machines_and_names_its_own_after_the_record]
+/// that listed none still gets its card unless `host.hide_host` is set), else the one card of [`placeholder`] (or empty
+/// when `host.hide_host` is set).
+// TEST:dgrn_world::tests[a_connected_core_shows_its_machines_and_names_its_own_after_the_record, a_hidden_core_omits_its_host_card_and_placeholders]
 pub fn machines_of(host: &DgrnHost, slot: &Slot) -> Vec<Machine> {
+    let conn = host.connection_id();
+    let is_host_card = |m: &Machine| m.origin == Origin::Host && m.id.connection == conn;
     match slot {
+        Slot::Live(world) if host.hide_host => world
+            .machines
+            .iter()
+            .filter(|m| !is_host_card(m))
+            .cloned()
+            .collect(),
         Slot::Live(world) if !world.machines.is_empty() => world
             .machines
             .iter()
             .cloned()
             .map(|mut machine| {
                 // The machine the core runs on; the machines added into the core keep the names they have.
-                if machine.origin == Origin::Host && machine.id.connection == host.connection_id() {
+                if is_host_card(&machine) {
                     machine.name = host.title(Some(&machine.name));
                 }
                 machine
             })
             .collect(),
         Slot::Live(_) => vec![placeholder(host, LinkState::Connected, None)],
+        Slot::Connecting | Slot::Failed(_) | Slot::Other(_) if host.hide_host => Vec::new(),
         Slot::Connecting => vec![placeholder(host, LinkState::Connecting, None)],
         Slot::Failed(why) | Slot::Other(why) => {
             vec![placeholder(host, LinkState::Unreachable, Some(why.clone()))]
@@ -98,6 +108,7 @@ mod tests {
             name: format!("core {id}"),
             session: "default".to_owned(),
             host_id: host_id.map(str::to_owned),
+            hide_host: false,
         }
     }
 
@@ -167,5 +178,24 @@ mod tests {
         assert_eq!((all.epoch, all.seq), (world.epoch, world.seq));
         // The machines that were there are never touched.
         assert_eq!(all.machines[0], world.machines[0]);
+    }
+
+    #[test]
+    fn a_hidden_core_omits_its_host_card_and_placeholders() {
+        let mut h = host("a1", Some("h-1"));
+        h.hide_host = true;
+        let mut own = t::machine("computer", vec![]);
+        own.id.connection = h.connection_id();
+        own.origin = Origin::Host;
+        let mut added = t::machine("added", vec![]);
+        added.id.connection = h.connection_id();
+        added.origin = Origin::Proxied;
+
+        let shown = machines_of(&h, &Slot::Live(t::world(vec![own, added.clone()])));
+        assert_eq!(shown, vec![added]);
+        assert!(machines_of(&h, &Slot::Live(t::world(vec![]))).is_empty());
+        assert!(machines_of(&h, &Slot::Connecting).is_empty());
+        assert!(machines_of(&h, &Slot::Failed("lost".to_owned())).is_empty());
+        assert!(machines_of(&h, &Slot::Other("err".to_owned())).is_empty());
     }
 }

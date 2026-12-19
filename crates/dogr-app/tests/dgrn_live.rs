@@ -159,6 +159,7 @@ fn a_core_is_found_connected_and_used_like_the_window_does() {
         name: "Scratch core".to_owned(),
         session: session.clone(),
         host_id: None,
+        hide_host: false,
     };
     let (out, events) = async_channel::unbounded();
     let _attempt = dgrn_link::start(host.clone(), 1, out, None);

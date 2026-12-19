@@ -258,6 +258,9 @@ impl DogrApp {
         }
         // A scratch core starts empty: its first connection gets a first shell, so the window never opens blank.
         let mut first_shell = false;
+        let mut core_ready_id: Option<String> = None;
+        let mut core_failed_info: Option<(CoreKind, String)> = None;
+        let mut drop_failed_hidden: Option<String> = None;
         match event {
             LinkEvent::Linked {
                 linked,
@@ -296,6 +299,14 @@ impl DogrApp {
                         .insert(dgrn_hosts::connection_of(&host), linked.live.clone());
                     link.linked = Some(linked);
                 }
+                if self
+                    .pending_core_add
+                    .as_ref()
+                    .is_some_and(|(id, _)| id == &host)
+                {
+                    self.pending_core_add = None;
+                    core_ready_id = Some(host.clone());
+                }
             }
             LinkEvent::World { world, .. } => {
                 if let Some(link) = self.dgrn.links.get_mut(&host) {
@@ -317,18 +328,49 @@ impl DogrApp {
                 }
                 self.handles.remove(&dgrn_hosts::connection_of(&host));
                 self.forget_dgrn_terminals(&host);
-                // A herdr-core cannot start without herdr-core on this computer: the terminal column offers to install it
-                // (a core that is there but did not answer shows its reason on its card, and is tried again).
-                if dgrn_hosts::kind_of_id(&host) == CoreKind::HerdrCore
-                    && self.setup.is_none()
-                    && dogr_hc::core_bin::found().is_none()
-                {
-                    self.open_setup(&said);
+                let pending_match = self
+                    .pending_core_add
+                    .as_ref()
+                    .is_some_and(|(id, _)| id == &host);
+                let mut skip_setup_and_retry = false;
+                if pending_match && let Some((_, kind)) = self.pending_core_add.take() {
+                    core_failed_info = Some((kind, said.clone()));
+                    if self.temp_hidden_core.as_deref() == Some(host.as_str()) {
+                        self.temp_hidden_core = None;
+                        drop_failed_hidden = Some(host.clone());
+                        skip_setup_and_retry = true;
+                    }
                 }
-                self.retry_dgrn_later(&host, attempt, cx);
+                if !skip_setup_and_retry {
+                    // A herdr-core cannot start without herdr-core on this computer: the terminal column offers to
+                    // install it (a core that is there but did not answer shows its reason on its card, and is tried
+                    // again).
+                    if dgrn_hosts::kind_of_id(&host) == CoreKind::HerdrCore
+                        && self.setup.is_none()
+                        && dogr_hc::core_bin::found().is_none()
+                    {
+                        self.open_setup(&said);
+                    }
+                    self.retry_dgrn_later(&host, attempt, cx);
+                }
             }
         }
-        self.dgrn_changed(cx);
+        if let Some(id) = drop_failed_hidden {
+            self.drop_dgrn_host_record(&id, cx);
+        } else {
+            self.dgrn_changed(cx);
+        }
+        if let Some(id) = core_ready_id
+            && let Some(core) = self.through_cores().into_iter().find(|c| c.id == id)
+            && let Some(panel) = &self.add
+        {
+            panel.update(cx, |panel, cx| panel.core_ready(core, cx));
+        }
+        if let Some((kind, why)) = core_failed_info
+            && let Some(panel) = &self.add
+        {
+            panel.update(cx, |panel, cx| panel.core_failed(kind, why, cx));
+        }
         // The owner's own cores are never given a terminal unasked: only the scratch core of a test run is.
         if first_shell {
             let argv = session::shell_argv(self.scratch, false);
@@ -526,6 +568,167 @@ impl DogrApp {
         self.connect_dgrn_host(&id, cx);
     }
 
+    /// Reveals a hidden core record so its own host card appears in the machines column.
+    ///
+    /// # Parameters
+    /// - `id`: the record's id.
+    /// - `name`: optional replacement name typed by the user.
+    /// - `cx`: the view context.
+    pub(super) fn show_dgrn_host(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
+        if self.is_fixed_core(id) {
+            return;
+        }
+        if !self.store.show_dgrn_host(id, name) {
+            return;
+        }
+        self.flush_store();
+        self.dgrn_changed(cx);
+    }
+
+    /// Ensures a connected local core of `kind` is available for the Add panel's remote SSH flow, creating and
+    /// connecting a hidden `default` record silently when none exists yet.
+    ///
+    /// # Parameters
+    /// - `kind`: the core kind requested by the Add panel.
+    /// - `cx`: the view context.
+    pub(super) fn ensure_core_for_add(&mut self, kind: CoreKind, cx: &mut Context<Self>) {
+        if let Some(core) = self.through_cores().into_iter().find(|c| c.kind == kind) {
+            if let Some(panel) = &self.add {
+                panel.update(cx, |panel, cx| panel.core_ready(core, cx));
+            }
+            return;
+        }
+        let existing: Vec<DgrnHost> = self
+            .core_hosts()
+            .into_iter()
+            .filter(|h| h.kind() == kind)
+            .collect();
+        if let Some(host) = existing
+            .iter()
+            .find(|h| {
+                self.dgrn
+                    .links
+                    .get(&h.id)
+                    .is_some_and(|link| matches!(link.slot, Slot::Connecting))
+            })
+            .or_else(|| existing.first())
+        {
+            let id = host.id.clone();
+            let connecting = self
+                .dgrn
+                .links
+                .get(&id)
+                .is_some_and(|link| matches!(link.slot, Slot::Connecting));
+            self.pending_core_add = Some((id.clone(), kind));
+            if !connecting {
+                self.connect_dgrn_host(&id, cx);
+            }
+            return;
+        }
+        // Never touch the user's real `default` herdr-core during a `DOGR_SESSION`-isolated run.
+        if self.fixed.is_some() && kind == CoreKind::HerdrCore {
+            if let Some(panel) = &self.add {
+                panel.update(cx, |panel, cx| {
+                    panel.core_failed(
+                        kind,
+                        "this run is tied to a fixed session (DOGR_SESSION)".to_owned(),
+                        cx,
+                    );
+                });
+            }
+            return;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let host = match dgrn_hosts::silent_host(kind, self.store.dgrn_hosts(), now) {
+            Ok(host) => host,
+            Err(error) => {
+                if let Some(panel) = &self.add {
+                    panel.update(cx, |panel, cx| {
+                        panel.core_failed(kind, format!("{error:?}"), cx);
+                    });
+                }
+                return;
+            }
+        };
+        let id = host.id.clone();
+        if !self.store.add_dgrn_host(host) {
+            return;
+        }
+        self.flush_store();
+        self.pending_core_add = Some((id.clone(), kind));
+        self.temp_hidden_core = Some(id.clone());
+        self.connect_dgrn_host(&id, cx);
+    }
+
+    /// Cleans up a temporary hidden core created for the Add panel if the panel closed before any remote machine was
+    /// added. Does not stop the underlying daemon (it may have already been running before Dogr opened).
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    pub(super) fn cancel_pending_core_add(&mut self, cx: &mut Context<Self>) {
+        self.pending_core_add = None;
+        let Some(id) = self.temp_hidden_core.take() else {
+            return;
+        };
+        if self.is_fixed_core(&id) {
+            return;
+        }
+        let is_hidden = self
+            .store
+            .dgrn_hosts()
+            .iter()
+            .any(|h| h.id == id && h.hide_host);
+        if !is_hidden {
+            return;
+        }
+        let has_remote = self.dgrn.links.get(&id).is_some_and(|link| {
+            matches!(&link.slot, Slot::Live(world) if world.machines.iter().any(|m| m.origin != Origin::Host))
+        });
+        if !has_remote {
+            self.drop_dgrn_host_record(&id, cx);
+        }
+    }
+
+    /// Returns `(host_id, kind)` when `machine` is the sole remote machine managed by a non-fixed hidden core.
+    ///
+    /// # Parameters
+    /// - `machine`: the remote machine being removed.
+    ///
+    /// # Returns
+    /// The owning hidden core's id and kind when the removal dialog should offer to stop the background daemon.
+    pub(super) fn last_remote_hidden_core(
+        &self,
+        machine: &ScopedMachineId,
+    ) -> Option<(String, CoreKind)> {
+        let host_id = dgrn_hosts::host_of(machine)?;
+        if self.is_fixed_core(host_id) {
+            return None;
+        }
+        let host = self.store.dgrn_hosts().iter().find(|h| h.id == host_id)?;
+        let Slot::Live(world) = &self.dgrn.links.get(host_id)?.slot else {
+            return None;
+        };
+        dgrn_hosts::is_last_remote(host, machine, world).then(|| (host.id.clone(), host.kind()))
+    }
+
+    /// Drops a saved core record, its handle, its attached terminals, and its link without touching the daemon.
+    ///
+    /// # Parameters
+    /// - `host`: the core record's id.
+    /// - `cx`: the view context.
+    pub(super) fn drop_dgrn_host_record(&mut self, host: &str, cx: &mut Context<Self>) {
+        self.handles.remove(&dgrn_hosts::connection_of(host));
+        self.forget_dgrn_terminals(host);
+        // Dropping the link ends the attempt: the connection closes (and the `<program> connect` under it) and its
+        // events go stale.
+        self.dgrn.links.remove(host);
+        self.store.remove_dgrn_host(host);
+        self.flush_store();
+        self.dgrn_changed(cx);
+    }
+
     /// Removes a core from the list: its record, its connection and everything the window kept for its card. The core's
     /// session and its terminals keep running.
     ///
@@ -548,17 +751,11 @@ impl DogrApp {
         if self.is_fixed_core(&host) {
             return true;
         }
-        self.handles.remove(&dgrn_hosts::connection_of(&host));
-        self.forget_dgrn_terminals(&host);
-        // Dropping the link ends the attempt: the connection closes (and the `dgrn connect` under it) and its events go stale.
-        self.dgrn.links.remove(&host);
-        self.store.remove_dgrn_host(&host);
         let key = identity::machine_key(machine);
         self.store.forget_machine(&key);
         self.git.forget_machine(&key);
         self.gone.forget_machine(&key);
-        self.flush_store();
-        self.dgrn_changed(cx);
+        self.drop_dgrn_host_record(&host, cx);
         true
     }
 

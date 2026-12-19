@@ -741,6 +741,32 @@ impl Store {
         true
     }
 
+    /// Reveals a hidden core record so its own host card appears in the machines column.
+    ///
+    /// # Parameters
+    /// - `id`: the record's id.
+    /// - `name`: the name typed by the user; when non-empty it replaces the record's default name.
+    ///
+    /// # Returns
+    /// `true` when the record exists.
+    // TEST:store::tests[a_hidden_dgrn_host_can_be_shown_again_and_keeps_backward_compat]
+    pub fn show_dgrn_host(&mut self, id: &str, name: &str) -> bool {
+        let Some(host) = self.data.dgrn_hosts.iter_mut().find(|host| host.id == id) else {
+            return false;
+        };
+        if host.hide_host {
+            host.hide_host = false;
+            self.dirty = true;
+        }
+        if let Some(clean) = crate::dgrn_hosts::clean_name(name)
+            && host.name != clean
+        {
+            host.name = clean;
+            self.dirty = true;
+        }
+        true
+    }
+
     /// Removes a dogr-backend core from the list. What the person saved under its machines' keys (names, colours, the order
     /// of their cards) is left to the ordinary ageing of entries, so that adding the same core again within a week finds
     /// it as it was. The core's own session and terminals are not touched.
@@ -2631,7 +2657,31 @@ mod tests {
             name: "core".to_owned(),
             session: format!("s-{id}"),
             host_id: None,
+            hide_host: false,
         }
+    }
+
+    /// Hidden core records persist `hide_host`, reload cleanly, and can be unhidden with an optional new name.
+    #[test]
+    fn a_hidden_dgrn_host_can_be_shown_again_and_keeps_backward_compat() {
+        let dir = Scratch::new("dgrn-hide-host");
+        let mut store = Store::load(Some(&dir.0), 1000).store;
+        let mut hidden = dgrn_host("h1");
+        hidden.hide_host = true;
+        store.add_dgrn_host(hidden);
+        store.flush().unwrap();
+
+        let mut loaded = Store::load(Some(&dir.0), 1000).store;
+        assert!(loaded.dgrn_hosts()[0].hide_host);
+        assert!(!loaded.show_dgrn_host("missing", "x"));
+        assert!(loaded.show_dgrn_host("h1", "  Visible  "));
+        assert!(!loaded.dgrn_hosts()[0].hide_host);
+        assert_eq!(loaded.dgrn_hosts()[0].name, "Visible");
+        loaded.flush().unwrap();
+
+        let reloaded = Store::load(Some(&dir.0), 1000).store;
+        assert!(!reloaded.dgrn_hosts()[0].hide_host);
+        assert_eq!(reloaded.dgrn_hosts()[0].name, "Visible");
     }
 
     /// The id of a core's computer is kept at the first connection and replaced when the core says another one; a record

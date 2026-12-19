@@ -88,6 +88,18 @@ pub enum AddEvent {
     },
     /// The person closed the panel.
     Cancelled,
+    /// Ensure a local core of `kind` is started and connected so a remote SSH machine can be added through it.
+    EnsureCore {
+        /// Which local core program is needed (`herdr-core` or `dogr-backend`).
+        kind: CoreKind,
+    },
+    /// Reveal an existing hidden core record instead of creating a duplicate when explicitly adding "This computer".
+    ShowCoreHost {
+        /// The existing hidden record's id.
+        id: String,
+        /// The optional name typed in the form.
+        name: String,
+    },
     /// Run this program in a terminal on this machine, so the person can answer what ssh asks.
     RunInTerminal {
         /// The record id of the core that failed to add the machine (`DgrnHost::id`).
@@ -165,6 +177,8 @@ pub enum SshMode {
 /// What background work the remote SSH setup flow is currently running.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RemoteWork {
+    /// Waiting for a silently started local core to connect before probing SSH.
+    StartingCore(CoreKind),
     /// Generating `~/.ssh/id_ed25519` on this computer.
     GeneratingKey,
     /// Probing the server's SSH host key without sending credentials.
@@ -267,6 +281,14 @@ impl RemoteTarget {
 struct PendingHostTrust {
     prompt: HostKeyPrompt,
     target: RemoteTarget,
+    mode: SshMode,
+    password: Option<SecretText>,
+}
+
+/// A remote SSH add request held while the window silently starts a background core of the chosen kind.
+struct PendingCoreAdd {
+    request: AddRequest,
+    install: bool,
     mode: SshMode,
     password: Option<SecretText>,
 }
@@ -386,6 +408,10 @@ pub struct AddPanel {
     key_copied: bool,
     /// Pending unknown or changed host key awaiting user confirmation.
     host_trust: Option<PendingHostTrust>,
+    /// Remote core add waiting for [`AddEvent::EnsureCore`] to deliver a connected [`ThroughCore`].
+    pending_core: Option<PendingCoreAdd>,
+    /// Verbatim failure while silently starting a local background core for a remote add.
+    core_start_error: Option<(CoreKind, String)>,
     /// Current background stage for the remote SSH setup flow.
     remote_work: Option<RemoteWork>,
     /// Failure returned by key generation, host-key trust, or password deployment.
@@ -404,8 +430,9 @@ pub struct AddPanel {
 
 impl Drop for AddPanel {
     fn drop(&mut self) {
-        // Explicitly clear any staged transient secret before panel teardown.
+        // Explicitly clear any staged transient secrets before panel teardown.
         self.host_trust = None;
+        self.pending_core = None;
     }
 }
 
@@ -508,6 +535,8 @@ impl AddPanel {
             local_key,
             key_copied: false,
             host_trust: None,
+            pending_core: None,
+            core_start_error: None,
             remote_work: None,
             remote_failure: None,
             remote_task: None,
@@ -589,6 +618,8 @@ impl AddPanel {
         clear_pw: bool,
     ) {
         self.host_trust = None;
+        self.pending_core = None;
+        self.core_start_error = None;
         self.remote_failure = None;
         self.error = None;
         self.rex_error = None;
@@ -597,6 +628,52 @@ impl AddPanel {
             self.password
                 .update(cx, |input, cx| input.set_value("", window, cx));
         }
+    }
+
+    /// Continues a staged remote core add once the window has connected a local core of the requested kind.
+    ///
+    /// # Parameters
+    /// - `core`: the connected core that will run `machine.add`.
+    /// - `cx`: the panel's context.
+    pub fn core_ready(&mut self, core: ThroughCore, cx: &mut Context<Self>) {
+        let index = if let Some(pos) = self.cores.iter().position(|kept| kept.id == core.id) {
+            self.cores[pos] = core.clone();
+            pos
+        } else {
+            self.cores.push(core.clone());
+            self.cores.len() - 1
+        };
+        if self.wanted_kind() == core.kind {
+            self.through = Some(index);
+        }
+        self.core_start_error = None;
+        let Some(pending) = self.pending_core.take() else {
+            cx.notify();
+            return;
+        };
+        let target = RemoteTarget::Core {
+            through: core.id,
+            kind: core.kind,
+            session: core.session,
+            handle: core.handle,
+            request: pending.request,
+            install: pending.install,
+        };
+        self.begin_host_key_check(target, pending.mode, pending.password, cx);
+    }
+
+    /// Ends a staged remote core add when the background core failed to connect.
+    ///
+    /// # Parameters
+    /// - `kind`: the core kind that failed to start.
+    /// - `why`: the verbatim error reported by the connection attempt.
+    /// - `cx`: the panel's context.
+    pub fn core_failed(&mut self, kind: CoreKind, why: String, cx: &mut Context<Self>) {
+        self.pending_core = None;
+        self.busy = false;
+        self.remote_work = None;
+        self.core_start_error = Some((kind, why));
+        cx.notify();
     }
 
     /// Adds the machine; for remote SSH targets probes the host key and runs the selected auth mode first.
@@ -623,7 +700,8 @@ impl AddPanel {
         }
 
         self.clear_remote_state(None, cx, false);
-        let remote_target = match self.base {
+        let mode = self.ssh_mode;
+        let (remote_target, deferred_core) = match self.base {
             Base::Rex => {
                 let endpoint = self.target.read(cx).value().to_string();
                 let name = self.name.read(cx).value().to_string();
@@ -637,7 +715,7 @@ impl AddPanel {
                     &self.rex_hosts,
                     nanos_now(),
                 ) {
-                    Ok(host) => RemoteTarget::Rex { host },
+                    Ok(host) => (Some(RemoteTarget::Rex { host }), None),
                     Err(error) => {
                         self.rex_error = Some(RexError(error));
                         cx.notify();
@@ -647,9 +725,6 @@ impl AddPanel {
             }
             Base::Core | Base::Dgrn => {
                 let request = self.request(cx);
-                let Some(core) = self.chosen_core() else {
-                    return;
-                };
                 if request.target.trim().is_empty() {
                     return;
                 }
@@ -659,18 +734,31 @@ impl AddPanel {
                     cx.notify();
                     return;
                 }
-                RemoteTarget::Core {
-                    through: core.id.clone(),
-                    kind: core.kind,
-                    session: core.session.clone(),
-                    handle: core.handle.clone(),
-                    request,
-                    install: self.install,
+                if let Some(core) = self.chosen_core() {
+                    (
+                        Some(RemoteTarget::Core {
+                            through: core.id.clone(),
+                            kind: core.kind,
+                            session: core.session.clone(),
+                            handle: core.handle.clone(),
+                            request,
+                            install: self.install,
+                        }),
+                        None,
+                    )
+                } else {
+                    let kind = self.wanted_kind();
+                    // Enter in a field must not bypass the disabled button while `dgrn` is missing locally.
+                    if kind == CoreKind::DogrBackend
+                        && !matches!(self.dgrn_probe, Some(DgrnProbe::Found(_)))
+                    {
+                        return;
+                    }
+                    (None, Some((kind, request)))
                 }
             }
         };
 
-        let mode = self.ssh_mode;
         let password = match mode {
             SshMode::PublicKey => None,
             SshMode::PasswordOnce => {
@@ -687,6 +775,38 @@ impl AddPanel {
             }
         };
 
+        if let Some((kind, request)) = deferred_core {
+            self.pending_core = Some(PendingCoreAdd {
+                request,
+                install: self.install,
+                mode,
+                password,
+            });
+            self.busy = true;
+            self.remote_work = Some(RemoteWork::StartingCore(kind));
+            cx.notify();
+            cx.emit(AddEvent::EnsureCore { kind });
+            return;
+        }
+        if let Some(target) = remote_target {
+            self.begin_host_key_check(target, mode, password, cx);
+        }
+    }
+
+    /// Starts the non-authenticated SSH host-key probe for a validated remote target.
+    ///
+    /// # Parameters
+    /// - `remote_target`: destination core or Rex server.
+    /// - `mode`: selected SSH authentication mode.
+    /// - `password`: transient one-time password, if `PasswordOnce` was selected.
+    /// - `cx`: the panel's context.
+    fn begin_host_key_check(
+        &mut self,
+        remote_target: RemoteTarget,
+        mode: SshMode,
+        password: Option<SecretText>,
+        cx: &mut Context<Self>,
+    ) {
         let ssh_target = remote_target.ssh_target().to_owned();
         self.busy = true;
         self.remote_work = Some(RemoteWork::CheckingHostKey);
@@ -1003,6 +1123,10 @@ impl AddPanel {
         }
         let session = self.dgrn_session.read(cx).value().to_string();
         let name = self.name.read(cx).value().to_string();
+        if let Some(id) = dgrn_hosts::hidden_host(kind, &session, &self.dgrn_hosts) {
+            cx.emit(AddEvent::ShowCoreHost { id, name });
+            return;
+        }
         let made = match kind {
             CoreKind::HerdrCore => {
                 dgrn_hosts::new_herdr_host(&session, &name, &self.dgrn_hosts, nanos_now())
@@ -1166,9 +1290,9 @@ impl AddPanel {
         if base == Base::Rex && self.rex_kind == EndpointKind::Local {
             self.check_rex(window, cx);
         }
-        // The program is looked for each time the choice is made, so one installed meanwhile is found. The other
-        // computer does not need it on this one: the cores that are connected are what adds the machine.
-        if base == Base::Dgrn && !self.remote {
+        // The program is looked for each time the choice is made, so one installed meanwhile is found (also when adding
+        // a remote machine with no connected dogr-backend yet, because the window will start it silently).
+        if base == Base::Dgrn && (!self.remote || self.through.is_none()) {
             self.check_dgrn(window, cx);
         }
         cx.notify();
@@ -1193,6 +1317,9 @@ impl AddPanel {
         if remote {
             // Only a connected core of the kind can add the machine: the first one is the default.
             self.pick_through();
+            if self.base == Base::Dgrn && self.through.is_none() {
+                self.check_dgrn(window, cx);
+            }
         } else if self.base == Base::Dgrn {
             // The program of a dogr-backend is looked for again, so one installed meanwhile is found.
             self.check_dgrn(window, cx);
@@ -1547,8 +1674,9 @@ impl AddPanel {
     ///
     /// # Parameters
     /// - `p`: the colours.
+    /// - `show_local_hint`: whether to show the "This computer" session explanation above the probe state.
     /// - `cx`: the panel's context (the buttons listen through it).
-    fn dgrn_notice(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+    fn dgrn_notice(&self, p: &Palette, show_local_hint: bool, cx: &mut Context<Self>) -> Div {
         // While the install runs the veil covers the panel and the state is not asked again.
         let missing = !self.dgrn_installing && self.dgrn_probe == Some(DgrnProbe::Missing);
         // The install is offered only where an installer script of dogr-backend can run (macOS, Linux and Windows).
@@ -1575,10 +1703,12 @@ impl AddPanel {
         });
         v_flex()
             .gap_1()
-            .child(div().text_xs().text_color(p.muted).child(tf(
-                "desktop.add.core.local.hint",
-                &[&version_note::program_name(BackendKind::DogrBackend)],
-            )))
+            .children(show_local_hint.then(|| {
+                div().text_xs().text_color(p.muted).child(tf(
+                    "desktop.add.core.local.hint",
+                    &[&version_note::program_name(BackendKind::DogrBackend)],
+                ))
+            }))
             .child(
                 div()
                     .text_xs()
@@ -1984,8 +2114,14 @@ impl Render for AddPanel {
             .map_or_else(|| self.wanted_kind(), |chosen| chosen.kind);
         let core_name = version_note::program_name(core_kind.backend_kind());
         let core_tag = version_note::program_tag(core_kind.backend_kind());
-        // What is said under the inputs: remote SSH helper failures, else backend/rex errors.
-        let (words, verbatim) = if let Some(failure) = &self.remote_failure {
+        // What is said under the inputs: core start failures, remote SSH helper failures, else backend/rex errors.
+        let (words, verbatim) = if let Some((kind, why)) = &self.core_start_error {
+            let tag = version_note::program_tag(kind.backend_kind());
+            (
+                Some(tf("desktop.add.core.remote.startFailed", &[&tag])),
+                Some(why.clone()),
+            )
+        } else if let Some(failure) = &self.remote_failure {
             (Some(failure.text()), failure.detail())
         } else if rex {
             (self.rex_error.map(|error| t(rex_error_key(error))), None)
@@ -2006,7 +2142,9 @@ impl Render for AddPanel {
             });
             (text, verbatim)
         };
-        let needs_person = core && self.error.as_ref().is_some_and(AddError::needs_person);
+        let needs_person = core
+            && self.through.is_some()
+            && self.error.as_ref().is_some_and(AddError::needs_person);
         // The ssh config helps wherever an ssh target is typed: a core, and a Rex server on another computer.
         let wants_target = core || (rex && self.rex_kind == EndpointKind::Ssh);
         let first_input = if wants_target {
@@ -2047,12 +2185,13 @@ impl Render for AddPanel {
         // While an install or a start runs, every control is dead: the inputs are disabled, the buttons too, and a veil
         // over the whole panel takes the clicks. Closing is held back by the window (`DogrApp::close_pop`).
         let working = self.is_working();
+        // A dogr-backend program check is required for "This computer", and also for a remote SSH add when no
+        // dogr-backend core is connected yet (the window will start one silently).
+        let dgrn_needs_bin = dgrn || (self.base == Base::Dgrn && remote && self.through.is_none());
+        let dgrn_missing = dgrn_needs_bin && !matches!(self.dgrn_probe, Some(DgrnProbe::Found(_)));
+        let show_dgrn_notice = dgrn || dgrn_missing;
         // The choice "This computer" on a system that cannot keep it: the fields and the add button stay dead.
-        let blocked = (rex && !usable(self.rex_kind, rex_probe::SUPPORTED))
-            // A dogr-backend core is kept only when its program was found: a record without one could not connect.
-            || (dgrn && !matches!(self.dgrn_probe, Some(DgrnProbe::Found(_))))
-            // The other computer is added by a connected core of the kind: with none, there is nothing to add it.
-            || (remote && self.through.is_none());
+        let blocked = (rex && !usable(self.rex_kind, rex_probe::SUPPORTED)) || dgrn_missing;
         let field_disabled = working || self.busy || blocked;
         let show_install_in_pw = wants_target && core && self.ssh_mode == SshMode::PasswordOnce;
         // The words of what is running: Rex install/start, dogr-backend install, or state-changing SSH steps.
@@ -2074,6 +2213,10 @@ impl Render for AddPanel {
             _ => None,
         };
         let submit_label = match self.remote_work {
+            Some(RemoteWork::StartingCore(kind)) if self.busy && wants_target => tf(
+                "desktop.add.core.remote.starting",
+                &[&version_note::program_tag(kind.backend_kind())],
+            ),
             Some(RemoteWork::CheckingHostKey) if self.busy && wants_target => {
                 t("desktop.add.ssh.busy.checkingHost")
             }
@@ -2153,14 +2296,10 @@ impl Render for AddPanel {
                     .children(remote.then(|| {
                         div()
                             .text_xs()
-                            // With no connected core the sentence says what to do first, in the error colour.
-                            .text_color(if self.through.is_none() {
-                                p.blocked
-                            } else {
-                                p.muted
-                            })
+                            // With no connected core, explain that Dogr will start it silently on submit.
+                            .text_color(p.muted)
                             .child(if self.through.is_none() {
-                                tf("desktop.add.core.remote.none", &[&core_name])
+                                tf("desktop.add.core.remote.autoStart", &[&core_name])
                             } else {
                                 tf("desktop.add.core.remote.hint", &[&core_name])
                             })
@@ -2174,7 +2313,7 @@ impl Render for AddPanel {
                     }))
             }))
             .children(self.through_row(&p, cx))
-            .children(dgrn.then(|| self.dgrn_notice(&p, cx)))
+            .children(show_dgrn_notice.then(|| self.dgrn_notice(&p, !remote, cx)))
             .children(rex.then(|| {
                 let ssh = self.rex_kind == EndpointKind::Ssh;
                 v_flex()
@@ -2657,6 +2796,7 @@ mod tests {
         // The shared parameterized sentences of the page work in all twelve languages for every backend.
         for key in [
             "desktop.add.core.remote.hint",
+            "desktop.add.core.remote.autoStart",
             "desktop.add.core.remote.none",
             "desktop.add.core.local.hint",
         ] {
@@ -2669,6 +2809,34 @@ mod tests {
                 }
             }
         }
+        for key in [
+            "desktop.add.core.remote.starting",
+            "desktop.add.core.remote.startFailed",
+            "desktop.machines.forget.stopCore",
+        ] {
+            for kind in [CoreKind::HerdrCore, CoreKind::DogrBackend] {
+                let tag = version_note::program_tag(kind.backend_kind());
+                let rows = crate::i18n::twelve_texts_with(key, &[&tag])
+                    .unwrap_or_else(|why| panic!("{key}: {why}"));
+                for (lang, text) in rows {
+                    assert!(text.contains(tag), "{lang} ({key}): {text:?}");
+                }
+            }
+        }
+        for kind in [CoreKind::HerdrCore, CoreKind::DogrBackend] {
+            let tag = version_note::program_tag(kind.backend_kind());
+            let rows =
+                crate::i18n::twelve_texts_with("desktop.machines.forget.lastRemote", &[&tag, &tag])
+                    .unwrap_or_else(|why| panic!("lastRemote: {why}"));
+            for (lang, text) in rows {
+                assert!(
+                    text.matches(tag).count() >= 2,
+                    "{lang} (lastRemote): {text:?}"
+                );
+            }
+        }
+        crate::i18n::twelve_texts("desktop.machines.forget.keepCore")
+            .unwrap_or_else(|why| panic!("keepCore: {why}"));
         for kind in [BackendKind::DogrBackend, BackendKind::Rex] {
             let name = version_note::program_name(kind);
             let rows = crate::i18n::twelve_texts_with("desktop.add.probe.checking", &[&name])

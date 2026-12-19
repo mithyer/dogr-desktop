@@ -12,7 +12,7 @@ use dogr_shell::transport::{ChildTransport, CommandSpec, Spawner};
 use dogr_shell::{ActionRequired, BackendKind, ConnectionId, Error, ErrorKind};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 /// The connection id of the window's one herdr-core connection. It is part of every machine key the window saves, so it
@@ -92,6 +92,51 @@ impl Launch {
             env: self.env.clone(),
         }
     }
+
+    /// The program and arguments that stop the background core daemon for this launch.
+    ///
+    /// # Returns
+    /// `<program> server stop` with the environment of this launch added.
+    // TEST:link::tests[stop_command_spec_runs_server_stop_with_launch_env]
+    pub fn stop_command_spec(&self) -> CommandSpec {
+        CommandSpec {
+            program: self.program.clone(),
+            args: vec![OsString::from("server"), OsString::from("stop")],
+            env: self.env.clone(),
+        }
+    }
+}
+
+/// Stops the local core daemon described by `launch` by running `<program> server stop` with `launch.env`.
+///
+/// # Parameters
+/// - `launch`: the program and environment (`HC_SESSION` or `DGRN_SESSION`) of the core to stop.
+///
+/// # Returns
+/// `Ok(())` when the command exited successfully, or a short error description on failure.
+pub fn stop_server(launch: &Launch) -> Result<(), String> {
+    let spec = launch.stop_command_spec();
+    let mut cmd = dogr_platform::spawn::command(&spec.program);
+    cmd.args(&spec.args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (key, value) in &spec.env {
+        cmd.env(key, value);
+    }
+    let output = cmd.output().map_err(|e| e.to_string())?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    if !stderr.is_empty() {
+        return Err(stderr);
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if !stdout.is_empty() {
+        return Err(stdout);
+    }
+    Err(format!("exit status {}", output.status))
 }
 
 /// Starts child processes the way a window application has to on each OS (no console window, a search path that
@@ -211,6 +256,28 @@ mod tests {
         assert_eq!(
             spec.env,
             vec![(OsString::from("HC_SESSION"), OsString::from("work"))]
+        );
+    }
+
+    #[test]
+    fn stop_command_spec_runs_server_stop_with_launch_env() {
+        let spec = Launch::session("work").stop_command_spec();
+        assert_eq!(
+            spec.args,
+            vec![OsString::from("server"), OsString::from("stop")]
+        );
+        assert_eq!(
+            spec.env,
+            vec![(OsString::from("HC_SESSION"), OsString::from("work"))]
+        );
+        let dgrn = Launch::dogr_backend_session("default").stop_command_spec();
+        assert_eq!(
+            dgrn.args,
+            vec![OsString::from("server"), OsString::from("stop")]
+        );
+        assert_eq!(
+            dgrn.env,
+            vec![(OsString::from("DGRN_SESSION"), OsString::from("default"))]
         );
     }
 

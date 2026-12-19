@@ -312,6 +312,10 @@ pub struct DogrApp {
     /// The cores of the person's list (herdr-core and dogr-backend sessions): their connections and what is known about each
     /// (`ui/dgrn_area.rs`).
     dgrn: dgrn_area::DgrnState,
+    /// Core record id and kind awaited by the open Add panel's silent background start.
+    pending_core_add: Option<(String, dgrn_hosts::CoreKind)>,
+    /// Hidden core record created solely for the open Add panel; dropped on cancel/failure if still unused.
+    temp_hidden_core: Option<String>,
     /// The terminals that are attached, by pane key.
     panes: HashMap<String, PaneTerminal>,
     /// Pane keys whose attach is running.
@@ -609,6 +613,15 @@ struct Launch {
     labels: Vec<(String, String)>,
 }
 
+/// What to do with a hidden background core after removing its last remote machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HiddenCoreAfter {
+    /// Drop Dogr's hidden record so it stops auto-reconnecting, while leaving the daemon running.
+    KeepDaemon,
+    /// Drop Dogr's hidden record and run `<program> server stop` for that core's session.
+    StopDaemon,
+}
+
 /// The small pop windows that belong to a machine card.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum InfoPop {
@@ -773,6 +786,8 @@ impl DogrApp {
             rex: rex_area::RexState::new(),
             rex_edit: rex_edit_area::RexEdit::default(),
             dgrn: dgrn_area::DgrnState::new(),
+            pending_core_add: None,
+            temp_hidden_core: None,
             panes: HashMap::new(),
             attaching: HashSet::new(),
             pending_select: None,
@@ -1571,8 +1586,15 @@ impl DogrApp {
     ///
     /// # Parameters
     /// - `key`: the machine's key.
+    /// - `after_hidden_core`: when removing the last remote machine of a hidden core, whether to keep or stop the
+    ///   background daemon after removing the hidden record.
     /// - `cx`: the view context.
-    fn remove_machine(&mut self, key: String, cx: &mut Context<Self>) {
+    fn remove_machine(
+        &mut self,
+        key: String,
+        after_hidden_core: Option<HiddenCoreAfter>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(machine) = identity::parse_machine_key(&key) else {
             return;
         };
@@ -1603,7 +1625,36 @@ impl DogrApp {
                         app.git.forget_machine(&forgotten);
                         app.gone.forget_machine(&forgotten);
                         app.flush_store();
-                        app.refresh_feed_of(&owner);
+                        if let Some(after) = after_hidden_core
+                            && let Some(host_id) = dgrn_hosts::host_of(&owner)
+                            && !app.is_fixed_core(host_id)
+                            && let Some(host) = app
+                                .store
+                                .dgrn_hosts()
+                                .iter()
+                                .find(|h| h.id == host_id && h.hide_host)
+                                .cloned()
+                        {
+                            app.drop_dgrn_host_record(&host.id, cx);
+                            if after == HiddenCoreAfter::StopDaemon {
+                                let tag = version_note::program_tag(host.kind().backend_kind());
+                                cx.spawn(async move |this, cx| {
+                                    let stopped = cx
+                                        .background_executor()
+                                        .spawn(async move { crate::dgrn_link::stop_core(&host) })
+                                        .await;
+                                    if let Err(why) = stopped {
+                                        let _ = this.update(cx, |app, cx| {
+                                            app.status = format!("stop {tag}: {why}");
+                                            cx.notify();
+                                        });
+                                    }
+                                })
+                                .detach();
+                            }
+                        } else {
+                            app.refresh_feed_of(&owner);
+                        }
                     }
                     Err(why) => app.status = format!("remove machine: {why}"),
                 }
@@ -1965,6 +2016,8 @@ impl DogrApp {
         let panel = cx.new(|cx| AddPanel::new(cores, rex_hosts, dgrn_hosts, palette, window, cx));
         cx.subscribe(&panel, |this, _, event: &AddEvent, cx| match event {
             AddEvent::Added { through } => {
+                this.pending_core_add = None;
+                this.temp_hidden_core = None;
                 this.close_add(cx);
                 // The core that added the machine is the one that reads its world again.
                 this.refresh_core_feed(through);
@@ -1974,14 +2027,32 @@ impl DogrApp {
                 this.add_rex_host(host.clone(), cx);
             }
             AddEvent::AddedCore { host } => {
+                this.pending_core_add = None;
+                this.temp_hidden_core = None;
                 this.close_add(cx);
                 this.add_dgrn_host(host.clone(), cx);
             }
+            AddEvent::EnsureCore { kind } => {
+                this.ensure_core_for_add(*kind, cx);
+            }
+            AddEvent::ShowCoreHost { id, name } => {
+                this.pending_core_add = None;
+                this.temp_hidden_core = None;
+                this.close_add(cx);
+                this.show_dgrn_host(id, name, cx);
+            }
             AddEvent::Cancelled => this.close_add(cx),
             AddEvent::RunInTerminal { through, argv } => {
+                this.pending_core_add = None;
+                this.temp_hidden_core = None;
                 this.close_add(cx);
-                // Prefer opening the terminal on the core that asked for it, falling back to any local core.
-                let machine = core_host_key(&this.model.world, through);
+                // Prefer opening the terminal on the core that asked for it, falling back to any visible local core.
+                // Only if no local core card is visible at all, reveal `through` so the terminal pane is usable.
+                let mut machine = core_host_key(&this.model.world, through);
+                if machine.is_empty() && launch_target(&this.model.world, "").is_none() {
+                    this.show_dgrn_host(through, "", cx);
+                    machine = core_host_key(&this.model.world, through);
+                }
                 this.start_terminal(machine, argv.clone(), cx);
             }
         })
@@ -1996,6 +2067,7 @@ impl DogrApp {
     /// - `cx`: the view context.
     fn close_add(&mut self, cx: &mut Context<Self>) {
         self.add = None;
+        self.cancel_pending_core_add(cx);
         self.focus_pending = true;
         cx.notify();
     }
@@ -2014,6 +2086,7 @@ impl DogrApp {
             return;
         }
         self.add = None;
+        self.cancel_pending_core_add(cx);
         self.settings_panel = None;
         self.quick_panel = None;
         self.info_pop = None;
@@ -2928,6 +3001,88 @@ impl DogrApp {
                 // The machine is forgotten by its key.
                 let forget_key = key.clone();
                 let back = key.clone();
+                let last_hidden = self.last_remote_hidden_core(&machine.id);
+                let message = if let Some((_, kind)) = last_hidden {
+                    let tag = version_note::program_tag(kind.backend_kind());
+                    tf("desktop.machines.forget.lastRemote", &[&tag, &tag])
+                } else if backend::kind_of(&machine.id) == BackendKind::Rex {
+                    t("desktop.rex.forget.message")
+                } else if let Some(host) = self.dgrn_core_card(&machine.id) {
+                    let name =
+                        version_note::program_name(dgrn_hosts::kind_of_id(&host).backend_kind());
+                    tf("desktop.core.forget.message", &[&name])
+                } else {
+                    let name = version_note::program_name(backend::kind_of(&machine.id));
+                    tf("desktop.machines.forget.message", &[&name])
+                };
+                let buttons = if let Some((_, kind)) = last_hidden {
+                    let tag = version_note::program_tag(kind.backend_kind());
+                    let keep_key = forget_key.clone();
+                    h_flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .justify_end()
+                        .child(
+                            Button::new("machine-forget-cancel")
+                                .label(t("common.cancel"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.info_pop = Some(InfoPop::Details {
+                                        key: back.clone(),
+                                        removing: false,
+                                    });
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("machine-forget-keep-core")
+                                .label(t("desktop.machines.forget.keepCore"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.close_pop(cx);
+                                    this.remove_machine(
+                                        keep_key.clone(),
+                                        Some(HiddenCoreAfter::KeepDaemon),
+                                        cx,
+                                    );
+                                })),
+                        )
+                        .child(
+                            Button::new("machine-forget-stop-core")
+                                .danger()
+                                .label(tf("desktop.machines.forget.stopCore", &[&tag]))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.close_pop(cx);
+                                    this.remove_machine(
+                                        forget_key.clone(),
+                                        Some(HiddenCoreAfter::StopDaemon),
+                                        cx,
+                                    );
+                                })),
+                        )
+                } else {
+                    h_flex()
+                        .gap_2()
+                        .justify_end()
+                        .child(
+                            Button::new("machine-forget-cancel")
+                                .label(t("common.cancel"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.info_pop = Some(InfoPop::Details {
+                                        key: back.clone(),
+                                        removing: false,
+                                    });
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("machine-forget-confirm")
+                                .danger()
+                                .label(t("common.remove"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.close_pop(cx);
+                                    this.remove_machine(forget_key.clone(), None, cx);
+                                })),
+                        )
+                };
                 panel
                     .child(
                         div()
@@ -2937,44 +3092,8 @@ impl DogrApp {
                     // The sentence says who keeps the record: Dogr for a Rex server, Dogr for the card of a dogr-backend core,
                     // and the core that holds the machine for any other (herdr-core, or dogr-backend for a machine added
                     // into one; it used to say herdr-core for the latter, seen in the window on 2026-12-16).
-                    .child(div().text_color(p.muted).child(
-                        if backend::kind_of(&machine.id) == BackendKind::Rex {
-                            t("desktop.rex.forget.message")
-                        } else if let Some(host) = self.dgrn_core_card(&machine.id) {
-                            let name = version_note::program_name(
-                                dgrn_hosts::kind_of_id(&host).backend_kind(),
-                            );
-                            tf("desktop.core.forget.message", &[&name])
-                        } else {
-                            let name = version_note::program_name(backend::kind_of(&machine.id));
-                            tf("desktop.machines.forget.message", &[&name])
-                        },
-                    ))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .justify_end()
-                            .child(
-                                Button::new("machine-forget-cancel")
-                                    .label(t("common.cancel"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.info_pop = Some(InfoPop::Details {
-                                            key: back.clone(),
-                                            removing: false,
-                                        });
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Button::new("machine-forget-confirm")
-                                    .danger()
-                                    .label(t("common.remove"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.close_pop(cx);
-                                        this.remove_machine(forget_key.clone(), cx);
-                                    })),
-                            ),
-                    )
+                    .child(div().text_color(p.muted).child(message))
+                    .child(buttons)
                     .into_any_element()
             }
             InfoPop::Details { .. } => {
