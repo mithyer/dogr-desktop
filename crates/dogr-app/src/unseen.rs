@@ -163,8 +163,9 @@ impl Unseen {
     /// the pane is gone. Plain shells are never marked. A `base` record never ends a mark: it only says that a window
     /// found the pane in that status, not that anybody looked at the finish.
     ///
-    /// A pane seen for the first time is marked when its records are older than its status (it finished after the last
-    /// look of any window), and gets a `base` record when it has none, so that a window that starts later can tell.
+    /// A pane seen for the first time is marked when it is done and its records are older than its status (it finished
+    /// after the last look of any window), and gets a `base` record when it has none, so that a window that starts later
+    /// can tell. An `idle` pane is not marked then: only a finish this window watched counts for it.
     ///
     /// # Parameters
     /// - `machines`: every machine of the world.
@@ -172,7 +173,7 @@ impl Unseen {
     ///
     /// # Returns
     /// `true` when the set of marks changed (the window must be drawn again).
-    // TEST:unseen[a_finished_turn_out_of_sight_is_marked, the_chosen_pane_is_never_marked, a_new_turn_clears_the_mark, a_pane_that_is_gone_is_forgotten, a_record_of_another_window_clears_the_mark, a_window_that_starts_later_marks_what_finished_since_the_record, a_first_look_leaves_a_record, a_pane_on_the_screen_leaves_a_record, a_missed_turn_does_not_hide_the_news_from_other_windows, a_machine_without_a_document_keeps_its_marks_to_itself, a_pane_that_blinks_out_keeps_its_pending_record, a_look_while_the_document_cannot_be_read_waits_for_it, the_first_look_waits_for_a_document_that_can_be_read]
+    // TEST:unseen[a_finished_turn_out_of_sight_is_marked, the_chosen_pane_is_never_marked, a_new_turn_clears_the_mark, a_pane_that_is_gone_is_forgotten, a_record_of_another_window_clears_the_mark, a_window_that_starts_later_marks_what_finished_since_the_record, a_first_look_leaves_a_record, a_pane_on_the_screen_leaves_a_record, a_missed_turn_does_not_hide_the_news_from_other_windows, a_machine_without_a_document_keeps_its_marks_to_itself, a_pane_that_blinks_out_keeps_its_pending_record, a_look_while_the_document_cannot_be_read_waits_for_it, the_first_look_waits_for_a_document_that_can_be_read, a_window_that_starts_later_does_not_mark_an_idle_agent]
     pub fn update(&mut self, machines: &[Machine], selected: Option<&str>) -> bool {
         let was = self.marked.clone();
         let mut present: HashSet<String> = HashSet::new();
@@ -237,8 +238,15 @@ impl Unseen {
                                 None => self.record_base(&key, target, since),
                                 // First compared with the document by this window, and it finished after the last look
                                 // of any window. A change this window watched without a finish after work (a turn it
-                                // did not see) is not marked: the windows that saw the work mark it themselves.
-                                Some(r) if r < since && !judged => {
+                                // did not see) is not marked: the windows that saw the work mark it themselves. Only a
+                                // `done` counts here: a program also reports `idle` without having worked (pi does
+                                // when a session is switched or reset), and without having watched the work this window
+                                // cannot tell the two apart.
+                                Some(r)
+                                    if r < since
+                                        && !judged
+                                        && facts.status == AgentStatus::Done =>
+                                {
                                     self.marked.insert(key.clone(), since);
                                 }
                                 _ => {}
@@ -718,6 +726,28 @@ mod tests {
         chosen.set_shared(shared(&[("t1", 100)]));
         chosen.update(&done, Some(&k("t1")));
         assert!(!chosen.is_unseen(&k("t1")));
+    }
+
+    #[test]
+    fn a_window_that_starts_later_does_not_mark_an_idle_agent() {
+        // The agent went idle after the last look, which is also what a switched or reset session reports.
+        let idle = world_at(&[("t1", "pi", AgentStatus::Idle, 200)]);
+        let mut unseen = Unseen::new();
+        unseen.set_shared(shared(&[("t1", 100)]));
+        assert!(!unseen.update(&idle, None));
+        assert!(!unseen.is_unseen(&k("t1")));
+        // Nor later, when it was compared once already.
+        assert!(!unseen.update(&idle, None));
+        // A `done` after the last look is news, as before.
+        let mut done = Unseen::new();
+        done.set_shared(shared(&[("t1", 100)]));
+        assert!(done.update(&world_at(&[("t1", "pi", AgentStatus::Done, 200)]), None));
+        // A window that watched the work end in `idle` still marks it.
+        let mut live = Unseen::new();
+        live.set_shared(shared(&[("t1", 100)]));
+        live.update(&world_at(&[("t1", "pi", AgentStatus::Working, 150)]), None);
+        assert!(live.update(&idle, None));
+        assert!(live.is_unseen(&k("t1")));
     }
 
     #[test]
