@@ -16,6 +16,12 @@
 //!
 //! Machines without documents (Rex servers), a core that cannot be read, and terminals that report no time keep the plain
 //! per-window behaviour.
+//!
+//! A look is never lost: what this window showed while a machine's document could not be read waits until it can, a
+//! record that waits is kept while its pane is missing from the world for a moment, and the window writes what still
+//! waits when it quits (`ui/seen_area.rs`). A lost look would come back after a restart as a finish nobody looked at.
+//! For the same reason the comparison of a pane with the records ("did it finish after the last look?") is made the
+//! first time its machine's document can be read, not the first time the pane is seen.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -34,9 +40,12 @@ struct Last {
     status: AgentStatus,
     /// The core's time of that status (0 when the core gave none).
     since: u64,
-    /// The machine and the terminal address its record goes under; `None` when the pane takes no part in the sharing (no
-    /// document on the machine, or no time).
+    /// The machine and the terminal address its record goes under; `None` when the core gave no time to compare. A pane
+    /// whose machine's document cannot be read now still has one: what this window shows of it waits to be written.
     target: Option<(ScopedMachineId, String)>,
+    /// Whether the pane was compared once with a document that could be read (the first-look rule of
+    /// [`Unseen::update`] ran for it). It starts again when the pane leaves the world and comes back.
+    judged: bool,
 }
 
 /// The records of one pane that the document does not hold yet.
@@ -163,7 +172,7 @@ impl Unseen {
     ///
     /// # Returns
     /// `true` when the set of marks changed (the window must be drawn again).
-    // TEST:unseen[a_finished_turn_out_of_sight_is_marked, the_chosen_pane_is_never_marked, a_new_turn_clears_the_mark, a_pane_that_is_gone_is_forgotten, a_record_of_another_window_clears_the_mark, a_window_that_starts_later_marks_what_finished_since_the_record, a_first_look_leaves_a_record, a_pane_on_the_screen_leaves_a_record, a_missed_turn_does_not_hide_the_news_from_other_windows, a_machine_without_a_document_keeps_its_marks_to_itself]
+    // TEST:unseen[a_finished_turn_out_of_sight_is_marked, the_chosen_pane_is_never_marked, a_new_turn_clears_the_mark, a_pane_that_is_gone_is_forgotten, a_record_of_another_window_clears_the_mark, a_window_that_starts_later_marks_what_finished_since_the_record, a_first_look_leaves_a_record, a_pane_on_the_screen_leaves_a_record, a_missed_turn_does_not_hide_the_news_from_other_windows, a_machine_without_a_document_keeps_its_marks_to_itself, a_pane_that_blinks_out_keeps_its_pending_record, a_look_while_the_document_cannot_be_read_waits_for_it, the_first_look_waits_for_a_document_that_can_be_read]
     pub fn update(&mut self, machines: &[Machine], selected: Option<&str>) -> bool {
         let was = self.marked.clone();
         let mut present: HashSet<String> = HashSet::new();
@@ -178,13 +187,16 @@ impl Unseen {
             }
             let since = facts.since_ms;
             let owner = &pane.id.0.machine;
-            // A pane takes part in the sharing when its machine keeps the document and the core gave a time to compare.
-            let target = (since > 0 && self.owners.contains(owner))
-                .then(|| (owner.clone(), pane.id.0.native.clone()));
-            // What a window showed of this pane, and the floor of what is old news (the newer of both kinds of record).
+            // A pane with a time to compare has a place for its records; whether its machine's document can be read now
+            // decides only what may be concluded from the records (a look is noted either way and waits to be written).
+            let target = (since > 0).then(|| (owner.clone(), pane.id.0.native.clone()));
+            let readable = target.is_some() && self.owners.contains(owner);
+            // What a window showed of this pane (this window's own looks count while the document cannot be read), and
+            // the floor of what is old news (the newer of both kinds of record), which needs the document.
             let shown = target.as_ref().and_then(|_| self.seen.get(&key).copied());
-            let floor = target.as_ref().and_then(|_| self.floor(&key));
+            let floor = if readable { self.floor(&key) } else { None };
             let previous = self.last.get(&key).map(|l| l.status);
+            let judged = self.last.get(&key).is_some_and(|l| l.judged);
             if selected == Some(key.as_str()) {
                 // The pane on the screen is being looked at: whatever it says is seen.
                 self.marked.remove(&key);
@@ -199,7 +211,9 @@ impl Unseen {
                     // pane is the time its work started, so the finish that follows is newer than it.
                     AgentStatus::Working | AgentStatus::Blocked => {
                         self.marked.remove(&key);
+                        // A baseline says "nobody had said anything": only a document that could be read can tell.
                         if let Some(target) = &target
+                            && readable
                             && floor.is_none()
                         {
                             self.record_base(&key, target, since);
@@ -213,6 +227,7 @@ impl Unseen {
                                 self.marked.insert(key.clone(), since);
                             }
                         } else if let Some(target) = &target
+                            && readable
                             && !self.marked.contains_key(&key)
                         {
                             match floor {
@@ -220,10 +235,10 @@ impl Unseen {
                                 // `base` record because this window showed nothing: a mark that another window holds
                                 // for this very finish must stay.
                                 None => self.record_base(&key, target, since),
-                                // First seen by this window, and it finished after the last look of any window. A change
-                                // this window watched without a finish after work (a turn it did not see) is not marked:
-                                // the windows that saw the work mark it themselves.
-                                Some(r) if r < since && previous.is_none() => {
+                                // First compared with the document by this window, and it finished after the last look
+                                // of any window. A change this window watched without a finish after work (a turn it
+                                // did not see) is not marked: the windows that saw the work mark it themselves.
+                                Some(r) if r < since && !judged => {
                                     self.marked.insert(key.clone(), since);
                                 }
                                 _ => {}
@@ -239,15 +254,21 @@ impl Unseen {
                     status: facts.status,
                     since,
                     target,
+                    judged: judged || readable,
                 },
             );
             present.insert(key);
         }
-        // Panes that are gone take their record with them.
+        // Panes that are gone take their memory with them, except a record that still waits to be written: a pane is also
+        // missing while its machine's link is rebuilt, and a look that was dropped then would come back as a finish
+        // nobody looked at. The record goes when it is written (the writer drops the records of terminals that are gone).
+        // This window's own times stay with it, so that the pane is not judged against the document alone when it returns.
+        let pending = &self.pending;
         self.last.retain(|a, _| present.contains(a));
-        self.seen.retain(|a, _| present.contains(a));
-        self.base.retain(|a, _| present.contains(a));
-        self.pending.retain(|a, _| present.contains(a));
+        self.seen
+            .retain(|a, _| present.contains(a) || pending.contains_key(a));
+        self.base
+            .retain(|a, _| present.contains(a) || pending.contains_key(a));
         // A mark of a finish that a `seen` record covers is over: another window looked at it. A mark with no time (0)
         // cannot be compared and stays until the pane is chosen.
         let seen = &self.seen;
@@ -330,10 +351,13 @@ impl Unseen {
             })
     }
 
-    /// Whether there is a record that the shared documents do not hold yet.
-    // TEST:unseen[a_pane_on_the_screen_leaves_a_record, a_record_in_the_document_ends_the_wait_to_write_it]
+    /// Whether there is a record that the shared documents do not hold yet and that can be written now (its machine's
+    /// document can be read). Records of a machine whose document cannot be read wait without asking for a write.
+    // TEST:unseen[a_pane_on_the_screen_leaves_a_record, a_record_in_the_document_ends_the_wait_to_write_it, a_look_while_the_document_cannot_be_read_waits_for_it]
     pub fn has_pending(&self) -> bool {
-        !self.pending.is_empty()
+        self.pending
+            .values()
+            .any(|pending| self.owners.contains(&pending.owner))
     }
 
     /// The writes to make, one per machine whose document can be written now.
@@ -810,17 +834,70 @@ mod tests {
     }
 
     #[test]
-    fn a_gone_pane_takes_its_pending_record_with_it() {
+    fn a_pane_that_blinks_out_keeps_its_pending_record() {
         let done = world_at(&[("t1", "claude", AgentStatus::Done, 200)]);
         let mut unseen = Unseen::new();
         unseen.set_shared(shared(&[("t1", 100)]));
         unseen.update(&done, Some(&k("t1")));
         assert!(unseen.has_pending());
-        unseen.update(&world_at(&[("t2", "pi", AgentStatus::Idle, 5)]), None);
-        // Only the new pane's first record is waiting.
-        let only = world_at(&[("t2", "pi", AgentStatus::Idle, 5)]);
-        assert!(pending(&unseen, &only).is_empty());
-        assert_eq!(pending_base(&unseen, &only), vec![("t2".to_string(), 5)]);
+        // The pane is missing for a moment (its machine's link is rebuilt): the look still waits to be written.
+        let other = world_at(&[("t2", "pi", AgentStatus::Working, 5)]);
+        unseen.update(&other, None);
+        assert_eq!(pending(&unseen, &other), vec![("t1".to_string(), 200)]);
+        // It comes back before the write was made: the document still says 100, but this window showed the finish.
+        unseen.set_shared(shared(&[("t1", 100)]));
+        assert!(!unseen.update(&done, None));
+        assert!(!unseen.is_unseen(&k("t1")));
+        // Once the write is made, a pane that is gone for good leaves nothing behind.
+        for job in unseen.jobs(&other, 0) {
+            unseen.acknowledge(&job);
+        }
+        unseen.update(&other, None);
+        assert!(!unseen.has_pending());
+        assert!(!unseen.seen.contains_key(&k("t1")));
+    }
+
+    #[test]
+    fn a_look_while_the_document_cannot_be_read_waits_for_it() {
+        // The document of the machine cannot be read (a slow link): the person looks at a finished agent.
+        let done = world_at(&[("t1", "claude", AgentStatus::Done, 200)]);
+        let mut unseen = Unseen::new();
+        unseen.set_shared(Shared::default());
+        unseen.update(&done, Some(&k("t1")));
+        // Nothing can be written yet, so nothing asks for a write; the look is kept.
+        assert!(!unseen.has_pending());
+        // The document can be read again and only knows an older look: the look of this window is written.
+        unseen.set_shared(shared(&[("t1", 100)]));
+        assert!(unseen.has_pending());
+        assert_eq!(pending(&unseen, &done), vec![("t1".to_string(), 200)]);
+        assert!(!unseen.update(&done, None));
+        assert!(!unseen.is_unseen(&k("t1")));
+        // Nothing is concluded without the document: no baseline is written for a pane found while it cannot be read.
+        let mut blind = Unseen::new();
+        blind.set_shared(Shared::default());
+        blind.update(&done, None);
+        blind.set_shared(shared(&[]));
+        assert!(pending_base(&blind, &done).is_empty());
+        blind.update(&done, None);
+        assert_eq!(pending_base(&blind, &done), vec![("t1".to_string(), 200)]);
+    }
+
+    #[test]
+    fn the_first_look_waits_for_a_document_that_can_be_read() {
+        // The window starts while the document cannot be read: a finished agent is not judged yet.
+        let done = world_at(&[("t1", "claude", AgentStatus::Done, 200)]);
+        let mut unseen = Unseen::new();
+        unseen.set_shared(Shared::default());
+        assert!(!unseen.update(&done, None));
+        // The document arrives and says the last look was before the finish: it is news, as at a start with the document.
+        unseen.set_shared(shared(&[("t1", 100)]));
+        assert!(unseen.update(&done, None));
+        assert!(unseen.is_unseen(&k("t1")));
+        // The comparison is made once: a later status this window watched without the work is not judged again.
+        unseen.see(&k("t1"));
+        let later = world_at(&[("t1", "claude", AgentStatus::Done, 300)]);
+        unseen.set_shared(shared(&[("t1", 200)]));
+        assert!(!unseen.update(&later, None));
     }
 
     #[test]

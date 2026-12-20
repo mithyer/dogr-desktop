@@ -882,6 +882,8 @@ impl DogrApp {
         };
         // A quick terminal is ended when the app quits (nothing could show it any more).
         Self::end_float_on_quit(cx);
+        // Before `start_dgrn`, whose quit hook closes the connections the last write needs.
+        Self::flush_seen_on_quit(cx);
         // A click on a system notification brings the app to the front on its pane.
         Self::listen_to_notifications(cx);
         // Every core is a link of its own (`ui/dgrn_area.rs`): the first frame already has its cards, as connecting, and the
