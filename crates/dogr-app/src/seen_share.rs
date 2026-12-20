@@ -11,6 +11,10 @@
 //!   for a window that starts later ("what finished after this is news") and never clears a mark: the window that
 //!   wrote it did not show anything.
 //!
+//! A terminal is written under the address it has on its own machine's core (`t2`), never under the longer one a core
+//! that reaches the machine gives it (`box/t2`): every window that follows the machine, directly or through another core,
+//! must find the same record ([`local_address`]). Dogr 0.4.5 and older wrote the longer form; it is still read.
+//!
 //! This file is plain data and the compare-and-set write; the rules of what counts as seen are in `unseen.rs`, the wiring
 //! (when to write, on which thread) in `ui/seen_area.rs`.
 
@@ -86,6 +90,37 @@ impl Records {
     }
 }
 
+/// The address a terminal has on its own machine's core.
+///
+/// A core names the terminals of a machine it reaches `<machine>/<address>` and its own terminals by the bare address,
+/// which never holds a `/`. The document of a machine is kept by that machine's own core, so the bare address is the one
+/// every window agrees on, whatever core it reaches the machine through.
+///
+/// # Parameters
+/// - `address`: a terminal address as some core gives it (`t2`, `box/t2`).
+///
+/// # Returns
+/// What follows the first `/`, or the whole address when it has none.
+// TEST:seen_share::tests[an_address_is_written_as_its_own_core_names_it]
+pub fn local_address(address: &str) -> &str {
+    address.split_once('/').map_or(address, |(_, rest)| rest)
+}
+
+/// The key under which a window keeps the records of a terminal: its machine and the terminal's address on that machine's
+/// own core. For a terminal of the core's own machine this is the pane's key; for one reached through another core it is
+/// not (the pane's key holds the longer address).
+///
+/// # Parameters
+/// - `owner`: the machine whose document holds the records.
+/// - `address`: the terminal's address, in either form.
+///
+/// # Returns
+/// The key, as [`read`] gives it.
+// TEST:seen_share::tests[an_address_is_written_as_its_own_core_names_it]
+pub fn record_key(owner: &ScopedMachineId, address: &str) -> String {
+    pane_key_in(&machine_key(owner), local_address(address))
+}
+
 /// Reads the records out of a document.
 ///
 /// # Parameters
@@ -109,7 +144,7 @@ fn decode(doc: &Document) -> Option<Records> {
 /// What the documents of all machines say, in the keys the window uses.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shared {
-    /// The `seen` record of each terminal by the terminal's key ([`pane_key_in`]).
+    /// The `seen` record of each terminal by its record key ([`record_key`]).
     pub seen: HashMap<String, u64>,
     /// The `base` record of each terminal by the terminal's key.
     pub base: HashMap<String, u64>,
@@ -124,8 +159,9 @@ pub struct Shared {
 /// - `documents`: the documents of the last watch step.
 ///
 /// # Returns
-/// The records and the machines that can take part.
-// TEST:seen_share::tests[records_are_read_by_the_key_of_the_terminal, a_document_of_another_format_is_not_read]
+/// The records and the machines that can take part. A terminal written in both address forms (by an older Dogr through
+/// another core, and by a newer one) gets the newer time of the two.
+// TEST:seen_share::tests[records_are_read_by_the_key_of_the_terminal, a_document_of_another_format_is_not_read, an_address_is_written_as_its_own_core_names_it]
 pub fn read(documents: &DocumentSnapshot) -> Shared {
     let mut shared = Shared::default();
     for entry in documents
@@ -139,10 +175,18 @@ pub fn read(documents: &DocumentSnapshot) -> Shared {
         };
         let machine = machine_key(&entry.machine);
         for (address, at) in records.seen {
-            shared.seen.insert(pane_key_in(&machine, &address), at);
+            let known = shared
+                .seen
+                .entry(pane_key_in(&machine, local_address(&address)))
+                .or_default();
+            *known = (*known).max(at);
         }
         for (address, at) in records.base {
-            shared.base.insert(pane_key_in(&machine, &address), at);
+            let known = shared
+                .base
+                .entry(pane_key_in(&machine, local_address(&address)))
+                .or_default();
+            *known = (*known).max(at);
         }
         shared.owners.insert(entry.machine.clone());
     }
@@ -154,11 +198,12 @@ pub fn read(documents: &DocumentSnapshot) -> Shared {
 pub struct Job {
     /// The machine whose core holds the document.
     pub owner: ScopedMachineId,
-    /// The statuses this window showed: terminal address to the `status_ms` that was shown.
+    /// The statuses this window showed: terminal address ([`local_address`]) to the `status_ms` that was shown.
     pub seen: BTreeMap<String, u64>,
-    /// The statuses this window found first: terminal address to the `status_ms` that was found.
+    /// The statuses this window found first: terminal address ([`local_address`]) to the `status_ms` that was found.
     pub base: BTreeMap<String, u64>,
-    /// The addresses of the terminals the machine has now. Empty means "unknown": nothing is dropped.
+    /// The addresses ([`local_address`]) of the terminals the machine has now. Empty means "unknown": nothing is dropped.
+    /// A record in the older, longer form is never among them, so it goes once it has been quiet for a day.
     pub alive: BTreeSet<String>,
     /// A record of an address that is not in `alive` is dropped when it is older than this (a `status_ms`; 0 drops none).
     pub prune_before: u64,
@@ -397,7 +442,8 @@ mod tests {
         };
         let shared = read(&snapshot);
         assert_eq!(shared.seen.get(&t::pane_key("this", "t1")), Some(&100));
-        assert_eq!(shared.seen.get(&t::pane_key("this", "box/t2")), Some(&7));
+        // A longer address (written by an older Dogr through another core) is read under the machine's own address.
+        assert_eq!(shared.seen.get(&t::pane_key("this", "t2")), Some(&7));
         assert_eq!(shared.seen.len(), 2);
         assert_eq!(shared.base.get(&t::pane_key("this", "t3")), Some(&40));
         assert_eq!(shared.base.len(), 1);
@@ -413,6 +459,35 @@ mod tests {
             }],
         };
         assert_eq!(read(&unread), Shared::default());
+    }
+
+    #[test]
+    fn an_address_is_written_as_its_own_core_names_it() {
+        assert_eq!(local_address("t2"), "t2");
+        assert_eq!(local_address("box/t2"), "t2");
+        // A terminal of the core's own machine and the same terminal reached through another core share one key.
+        let machine = t::machine_id("box");
+        assert_eq!(record_key(&machine, "box/t2"), record_key(&machine, "t2"));
+        assert_eq!(record_key(&machine, "t2"), t::pane_key("box", "t2"));
+        // A document that holds both forms (an older Dogr through another core, a newer one) gives the newer time.
+        let snapshot = DocumentSnapshot {
+            epoch: 1,
+            seq: 1,
+            entries: vec![WatchedDocument {
+                machine: machine.clone(),
+                name: SEEN_DOCUMENT.to_owned(),
+                document: Some(doc2(
+                    3,
+                    json!({"t2": 300, "mac/t2": 500, "mac/t3": 40}),
+                    json!({"mac/t2": 100, "t2": 90}),
+                )),
+            }],
+        };
+        let shared = read(&snapshot);
+        assert_eq!(shared.seen.get(&record_key(&machine, "t2")), Some(&500));
+        assert_eq!(shared.seen.get(&record_key(&machine, "t3")), Some(&40));
+        assert_eq!(shared.seen.len(), 2);
+        assert_eq!(shared.base.get(&record_key(&machine, "t2")), Some(&100));
     }
 
     #[test]
