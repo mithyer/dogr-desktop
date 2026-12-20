@@ -1,18 +1,18 @@
 {
   "schema": 1,
   "target": "windows-x86_64",
-  "version": "0.4.4",
-  "tag": "v0.4.4-9c702a4e9c98-50482617891-1",
-  "commit": "9c702a4e9c98cc860802cb6a22eeabb199d363e4",
-  "published": "2026-12-19T12:09:38Z",
+  "version": "0.4.5",
+  "tag": "v0.4.5-a41f451c752f-50627754581-1",
+  "commit": "a41f451c752f64f77d5baa8e002056d08b5d7bcd",
+  "published": "2026-12-20T13:22:20Z",
   "installer": {
-    "name": "Dogr-0.4.4-9c702a4e9c98-windows-x86_64-setup.exe",
-    "size": 12979260,
-    "sha256": "426d2e4a3bfd39abc561e6ddddf4b75b823a0d19e344da1e285bf5e9b4a78772"
+    "name": "Dogr-0.4.5-a41f451c752f-windows-x86_64-setup.exe",
+    "size": 12979441,
+    "sha256": "343ac6a88fdac375d94deec9abd0d3b16dba6f4955359db394369e18cf3e1f27"
   },
   "zip": {
-    "name": "Dogr-0.4.4-9c702a4e9c98-windows-x86_64.zip",
-    "size": 16506531,
-    "sha256": "1fba53215fdd12ca03e836b15d4797734933b3b87e597bb597ff1f885c919264"
+    "name": "Dogr-0.4.5-a41f451c752f-windows-x86_64.zip",
+    "size": 16506447,
+    "sha256": "1dc182897c708ba54335b6963adba629a93074468b6eff873bdfe837cd688195"
   }
 }
