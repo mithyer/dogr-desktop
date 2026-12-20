@@ -14,6 +14,10 @@
 //!   floor for a window that starts later, which marks the agents that finished after it. It never clears a mark: the
 //!   window that wrote it showed nothing, and the window that saw the finish live still owes the person that news.
 //!
+//! The core's count of ended turns goes with each record (`turns` in the document): a terminal whose status time moved
+//! after the last look while its count stayed the same only changed its word, and is not news to a window that starts
+//! later.
+//!
 //! Machines without documents (Rex servers), a core that cannot be read, and terminals that report no time keep the plain
 //! per-window behaviour.
 //!
@@ -30,7 +34,7 @@ use dogr_shell::{Machine, Pane, ScopedMachineId};
 
 use crate::agent_dots::Level;
 use crate::identity::{machine_key, pane_key_in};
-use crate::seen_share::{Job, PRUNE_AFTER_MS, Shared, local_address, record_key};
+use crate::seen_share::{Job, PRUNE_AFTER_MS, Shared, TurnAt, local_address, record_key};
 use crate::world_view::{MachineView, PaneView};
 
 /// What the last update saw of a pane.
@@ -40,12 +44,15 @@ struct Last {
     status: AgentStatus,
     /// The core's time of that status (0 when the core gave none).
     since: u64,
+    /// The core's count of ended turns then, when it gives one.
+    turn: Option<u64>,
     /// The machine and the terminal address its record goes under (the address on the machine's own core,
     /// [`local_address`]); `None` when the core gave no time to compare. A pane whose machine's document cannot be read now
     /// still has one: what this window shows of it waits to be written.
     target: Option<(ScopedMachineId, String)>,
     /// Whether the pane was compared once with a document that could be read (the first-look rule of
-    /// [`Unseen::update`] ran for it). It starts again when the pane leaves the world and comes back.
+    /// [`Unseen::update`] ran for it). A comparison that the count of ended turns held open (the same count as the newest
+    /// record) does not count. It starts again when the pane leaves the world and comes back.
     judged: bool,
 }
 
@@ -60,6 +67,8 @@ struct Pending {
     seen: Option<u64>,
     /// The `status_ms` of the status that was found first, when that is waiting to be written.
     base: Option<u64>,
+    /// The count of ended turns at one of those times, when that is waiting to be written.
+    turn: Option<TurnAt>,
 }
 
 impl Pending {
@@ -68,7 +77,8 @@ impl Pending {
     /// # Parameters
     /// - `seen`: the document's `seen` time for the terminal, if it has one.
     /// - `base`: the document's `base` time for the terminal, if it has one.
-    fn settle(&mut self, seen: Option<u64>, base: Option<u64>) {
+    /// - `turn`: the document's count of ended turns for the terminal, if it has one.
+    fn settle(&mut self, seen: Option<u64>, base: Option<u64>, turn: Option<TurnAt>) {
         if let (Some(waiting), Some(held)) = (self.seen, seen)
             && waiting <= held
         {
@@ -79,16 +89,26 @@ impl Pending {
         {
             self.base = None;
         }
+        if let (Some(waiting), Some(held)) = (self.turn, turn)
+            && waiting <= held
+        {
+            self.turn = None;
+        }
     }
 
     /// Whether nothing is waiting any more.
     fn is_empty(&self) -> bool {
-        self.seen.is_none() && self.base.is_none()
+        self.seen.is_none() && self.base.is_none() && self.turn.is_none()
     }
 }
 
-/// The records of one machine that a write holds: the `seen` records and the `base` records, each by terminal address.
-type Written = (BTreeMap<String, u64>, BTreeMap<String, u64>);
+/// The records of one machine that a write holds: the `seen` records, the `base` records and the counts of ended turns,
+/// each by terminal address.
+type Written = (
+    BTreeMap<String, u64>,
+    BTreeMap<String, u64>,
+    BTreeMap<String, TurnAt>,
+);
 
 /// The key of the records of a pane's target ([`record_key`]).
 ///
@@ -113,6 +133,8 @@ pub struct Unseen {
     seen: HashMap<String, u64>,
     /// The newest `base` record of each terminal, likewise.
     base: HashMap<String, u64>,
+    /// The count of ended turns of each terminal at the newest time known with one, likewise.
+    turns: HashMap<String, TurnAt>,
     /// The machines whose document takes part (see [`Shared::owners`]).
     owners: HashSet<ScopedMachineId>,
     /// The records waiting to be written, by record key.
@@ -137,14 +159,21 @@ impl Unseen {
             *known = (*known).max(at);
             // The document holds what was to be written: nothing more to send for that pane.
             if let Some(pending) = self.pending.get_mut(&key) {
-                pending.settle(Some(at), None);
+                pending.settle(Some(at), None, None);
             }
         }
         for (key, at) in shared.base {
             let known = self.base.entry(key.clone()).or_default();
             *known = (*known).max(at);
             if let Some(pending) = self.pending.get_mut(&key) {
-                pending.settle(None, Some(at));
+                pending.settle(None, Some(at), None);
+            }
+        }
+        for (key, at) in shared.turns {
+            let known = self.turns.entry(key.clone()).or_default();
+            *known = (*known).max(at);
+            if let Some(pending) = self.pending.get_mut(&key) {
+                pending.settle(None, None, Some(at));
             }
         }
         self.pending.retain(|_, pending| !pending.is_empty());
@@ -168,6 +197,28 @@ impl Unseen {
             .max()
     }
 
+    /// Whether the newest record of a terminal was made while the terminal had ended as many turns as it has now: then a
+    /// newer status time is only a new word of the program (`done` again after a helper's question, for example), not a
+    /// finished turn.
+    ///
+    /// # Parameters
+    /// - `key`: the record key of the pane's terminal.
+    /// - `floor`: the time of the newest record ([`Unseen::floor`]).
+    /// - `turn`: the terminal's count of ended turns now, when the core gives one.
+    ///
+    /// # Returns
+    /// `false` when it cannot be told: no count now, no count with the records, or a count of an older time (written
+    /// before an older Dogr wrote the newest record). A count that went down (a terminal address the core gave out again)
+    /// is not the same either.
+    fn same_turn(&self, key: &str, floor: u64, turn: Option<u64>) -> bool {
+        let Some(now) = turn else {
+            return false;
+        };
+        self.turns
+            .get(key)
+            .is_some_and(|(at, then)| *at == floor && *then == now)
+    }
+
     /// Takes in a new picture of the world.
     ///
     /// A pane is marked when its program goes from working to done or idle and the pane is not the one on the screen
@@ -178,7 +229,8 @@ impl Unseen {
     ///
     /// A pane seen for the first time is marked when it is done and its records are older than its status (it finished
     /// after the last look of any window), and gets a `base` record when it has none, so that a window that starts later
-    /// can tell. An `idle` pane is not marked then: only a finish this window watched counts for it.
+    /// can tell. An `idle` pane is not marked then: only a finish this window watched counts for it. Nor is a pane whose
+    /// count of ended turns is the one the newest record was made with ([`Unseen::same_turn`]).
     ///
     /// # Parameters
     /// - `machines`: every machine of the world.
@@ -186,7 +238,7 @@ impl Unseen {
     ///
     /// # Returns
     /// `true` when the set of marks changed (the window must be drawn again).
-    // TEST:unseen[a_finished_turn_out_of_sight_is_marked, the_chosen_pane_is_never_marked, a_new_turn_clears_the_mark, a_pane_that_is_gone_is_forgotten, a_record_of_another_window_clears_the_mark, a_window_that_starts_later_marks_what_finished_since_the_record, a_first_look_leaves_a_record, a_pane_on_the_screen_leaves_a_record, a_missed_turn_does_not_hide_the_news_from_other_windows, a_machine_without_a_document_keeps_its_marks_to_itself, a_pane_that_blinks_out_keeps_its_pending_record, a_look_while_the_document_cannot_be_read_waits_for_it, the_first_look_waits_for_a_document_that_can_be_read, a_window_that_starts_later_does_not_mark_an_idle_agent]
+    // TEST:unseen[a_finished_turn_out_of_sight_is_marked, the_chosen_pane_is_never_marked, a_new_turn_clears_the_mark, a_pane_that_is_gone_is_forgotten, a_record_of_another_window_clears_the_mark, a_window_that_starts_later_marks_what_finished_since_the_record, a_first_look_leaves_a_record, a_pane_on_the_screen_leaves_a_record, a_missed_turn_does_not_hide_the_news_from_other_windows, a_machine_without_a_document_keeps_its_marks_to_itself, a_pane_that_blinks_out_keeps_its_pending_record, a_look_while_the_document_cannot_be_read_waits_for_it, the_first_look_waits_for_a_document_that_can_be_read, a_window_that_starts_later_does_not_mark_an_idle_agent, a_new_word_without_a_new_turn_is_not_news, a_look_writes_the_count_of_turns]
     pub fn update(&mut self, machines: &[Machine], selected: Option<&str>) -> bool {
         let was = self.marked.clone();
         let mut present: HashSet<String> = HashSet::new();
@@ -219,18 +271,28 @@ impl Unseen {
                 Some(r) if readable => self.floor(r),
                 _ => None,
             };
-            if let Some(record) = record {
-                present_records.insert(record);
+            if let Some(record) = &record {
+                present_records.insert(record.clone());
             }
             let previous = self.last.get(&key).map(|l| l.status);
             let judged = self.last.get(&key).is_some_and(|l| l.judged);
+            // A `done` pane whose status time is newer than the newest record while its count of ended turns is the one
+            // that record was made with: the program only changed its word since, or the core has sent the new time and
+            // not yet the new count (it sends the two one after the other). Such a pane is not marked and stays open to
+            // comparison, so that a count that follows a moment later still makes the finish news.
+            let same_turn = facts.status == AgentStatus::Done
+                && match (&record, floor) {
+                    (Some(key), Some(r)) => r < since && self.same_turn(key, r, facts.turn),
+                    _ => false,
+                };
             if selected == Some(key.as_str()) {
                 // The pane on the screen is being looked at: whatever it says is seen.
                 self.marked.remove(&key);
+                // The same time again is noted as well: its count of ended turns may have come after it.
                 if let Some(target) = &target
-                    && shown.is_none_or(|r| r < since)
+                    && shown.is_none_or(|r| r <= since)
                 {
-                    self.record_seen(target, since);
+                    self.record_seen(target, since, facts.turn);
                 }
             } else {
                 match facts.status {
@@ -243,7 +305,7 @@ impl Unseen {
                             && readable
                             && floor.is_none()
                         {
-                            self.record_base(target, since);
+                            self.record_base(target, since, facts.turn);
                         }
                     }
                     AgentStatus::Done | AgentStatus::Idle => {
@@ -261,17 +323,19 @@ impl Unseen {
                                 // Nobody has said anything about this pane yet: from now on it has a baseline. It is a
                                 // `base` record because this window showed nothing: a mark that another window holds
                                 // for this very finish must stay.
-                                None => self.record_base(target, since),
+                                None => self.record_base(target, since, facts.turn),
                                 // First compared with the document by this window, and it finished after the last look
                                 // of any window. A change this window watched without a finish after work (a turn it
                                 // did not see) is not marked: the windows that saw the work mark it themselves. Only a
                                 // `done` counts here: a program also reports `idle` without having worked (pi does
                                 // when a session is switched or reset), and without having watched the work this window
-                                // cannot tell the two apart.
+                                // cannot tell the two apart. Nor does a newer time at the count of ended turns the
+                                // newest record was made with (`same_turn` above).
                                 Some(r)
                                     if r < since
                                         && !judged
-                                        && facts.status == AgentStatus::Done =>
+                                        && facts.status == AgentStatus::Done
+                                        && !same_turn =>
                                 {
                                     self.marked.insert(key.clone(), since);
                                 }
@@ -287,8 +351,10 @@ impl Unseen {
                 Last {
                     status: facts.status,
                     since,
+                    turn: facts.turn,
                     target,
-                    judged: judged || readable,
+                    // A comparison held open by the count of turns has not been made yet.
+                    judged: judged || (readable && !same_turn),
                 },
             );
             present.insert(key);
@@ -302,6 +368,8 @@ impl Unseen {
         self.seen
             .retain(|r, _| present_records.contains(r) || pending.contains_key(r));
         self.base
+            .retain(|r, _| present_records.contains(r) || pending.contains_key(r));
+        self.turns
             .retain(|r, _| present_records.contains(r) || pending.contains_key(r));
         // A mark of a finish that a `seen` record covers is over: another window looked at it. A mark with no time (0)
         // cannot be compared and stays until the pane is chosen.
@@ -332,11 +400,11 @@ impl Unseen {
             let target = last.target.as_ref()?;
             self.seen
                 .get(&record_of(target))
-                .is_none_or(|record| *record < last.since)
-                .then(|| (target.clone(), last.since))
+                .is_none_or(|record| *record <= last.since)
+                .then(|| (target.clone(), last.since, last.turn))
         });
-        if let Some((target, since)) = due {
-            self.record_seen(&target, since);
+        if let Some((target, since, turn)) = due {
+            self.record_seen(&target, since, turn);
         }
         was
     }
@@ -346,14 +414,21 @@ impl Unseen {
     /// # Parameters
     /// - `target`: the machine and the terminal address the record goes under.
     /// - `since`: the core's time of the status that was shown.
-    // TEST:unseen[a_pane_on_the_screen_leaves_a_record]
-    fn record_seen(&mut self, target: &(ScopedMachineId, String), since: u64) {
+    /// - `turn`: the core's count of ended turns then, when it gives one; it is written with the time.
+    // TEST:unseen[a_pane_on_the_screen_leaves_a_record, a_look_writes_the_count_of_turns]
+    fn record_seen(&mut self, target: &(ScopedMachineId, String), since: u64, turn: Option<u64>) {
         let known = self.seen.entry(record_of(target)).or_default();
         if *known >= since {
+            // The time is recorded already; the count may have come after it (the core sends the new time first), and
+            // then it still has to be written with that time.
+            if *known == since {
+                self.record_turn(target, since, turn);
+            }
             return;
         }
         *known = since;
         self.pending_of(target).seen = Some(since);
+        self.record_turn(target, since, turn);
     }
 
     /// Notes that this window found a pane in this status when nobody had said anything about it, to be written to the
@@ -362,14 +437,35 @@ impl Unseen {
     /// # Parameters
     /// - `target`: the machine and the terminal address the record goes under.
     /// - `since`: the core's time of the status that was found.
-    // TEST:unseen[a_first_look_leaves_a_record, a_baseline_of_another_window_does_not_clear_a_mark]
-    fn record_base(&mut self, target: &(ScopedMachineId, String), since: u64) {
+    /// - `turn`: the core's count of ended turns then, when it gives one; it is written with the time.
+    // TEST:unseen[a_first_look_leaves_a_record, a_baseline_of_another_window_does_not_clear_a_mark, a_look_writes_the_count_of_turns]
+    fn record_base(&mut self, target: &(ScopedMachineId, String), since: u64, turn: Option<u64>) {
         let known = self.base.entry(record_of(target)).or_default();
         if *known >= since {
             return;
         }
         *known = since;
         self.pending_of(target).base = Some(since);
+        self.record_turn(target, since, turn);
+    }
+
+    /// Notes the count of ended turns a terminal had at a status time this window records, to be written with it.
+    ///
+    /// # Parameters
+    /// - `target`: the machine and the terminal address the count goes under.
+    /// - `since`: the time of the record it belongs to.
+    /// - `turn`: the count, when the core gives one; nothing is noted without it.
+    // TEST:unseen[a_look_writes_the_count_of_turns]
+    fn record_turn(&mut self, target: &(ScopedMachineId, String), since: u64, turn: Option<u64>) {
+        let Some(turn) = turn else {
+            return;
+        };
+        let known = self.turns.entry(record_of(target)).or_default();
+        if *known >= (since, turn) {
+            return;
+        }
+        *known = (since, turn);
+        self.pending_of(target).turn = Some((since, turn));
     }
 
     /// The waiting records of a terminal, made empty when there are none yet.
@@ -384,6 +480,7 @@ impl Unseen {
                 address: target.1.clone(),
                 seen: None,
                 base: None,
+                turn: None,
             })
     }
 
@@ -410,18 +507,21 @@ impl Unseen {
         let mut by_owner: BTreeMap<ScopedMachineId, Written> = BTreeMap::new();
         for pending in self.pending.values() {
             if self.owners.contains(&pending.owner) {
-                let (seen, base) = by_owner.entry(pending.owner.clone()).or_default();
+                let (seen, base, turns) = by_owner.entry(pending.owner.clone()).or_default();
                 if let Some(at) = pending.seen {
                     seen.insert(pending.address.clone(), at);
                 }
                 if let Some(at) = pending.base {
                     base.insert(pending.address.clone(), at);
                 }
+                if let Some(at) = pending.turn {
+                    turns.insert(pending.address.clone(), at);
+                }
             }
         }
         by_owner
             .into_iter()
-            .map(|(owner, (seen, base))| {
+            .map(|(owner, (seen, base, turns))| {
                 let alive = machines
                     .iter()
                     .filter(|machine| machine.id == owner)
@@ -432,6 +532,7 @@ impl Unseen {
                     owner,
                     seen,
                     base,
+                    turns,
                     alive,
                     prune_before: now_ms.saturating_sub(PRUNE_AFTER_MS),
                 }
@@ -446,12 +547,18 @@ impl Unseen {
     // TEST:unseen[a_record_in_the_document_ends_the_wait_to_write_it]
     pub fn acknowledge(&mut self, job: &Job) {
         let machine = machine_key(&job.owner);
-        for address in job.seen.keys().chain(job.base.keys()) {
+        for address in job
+            .seen
+            .keys()
+            .chain(job.base.keys())
+            .chain(job.turns.keys())
+        {
             let key = pane_key_in(&machine, address);
             if let Some(pending) = self.pending.get_mut(&key) {
                 pending.settle(
                     job.seen.get(address).copied(),
                     job.base.get(address).copied(),
+                    job.turns.get(address).copied(),
                 );
             }
         }
@@ -672,6 +779,7 @@ mod tests {
         Shared {
             seen: keyed(seen),
             base: keyed(base),
+            turns: Default::default(),
             owners: HashSet::from([t::machine_id("this")]),
         }
     }
@@ -776,6 +884,121 @@ mod tests {
         live.update(&world_at(&[("t1", "pi", AgentStatus::Working, 150)]), None);
         assert!(live.update(&idle, None));
         assert!(live.is_unseen(&k("t1")));
+    }
+
+    /// Like [`world_at`], with the core's count of ended turns of each pane (address, agent, status, time, count).
+    fn world_turn(panes: &[(&str, &'static str, AgentStatus, u64, u64)]) -> Vec<Machine> {
+        let panes = panes
+            .iter()
+            .map(|(address, agent, status, since, turn)| {
+                let mut pane = t::pane("this", address, agent, *status, "");
+                pane.activity.since = Some(*since);
+                pane.activity.turn = Some(*turn);
+                pane
+            })
+            .collect();
+        vec![t::machine(
+            "this",
+            vec![t::space("s", "", vec![t::tab("t", panes)])],
+        )]
+    }
+
+    /// Like [`shared`], with the count of ended turns that goes with each `seen` record (address, time, count).
+    fn shared_turns(records: &[(&str, u64, u64)]) -> Shared {
+        let times: Vec<(&str, u64)> = records.iter().map(|(a, at, _)| (*a, *at)).collect();
+        let mut shared = shared(&times);
+        shared.turns = records
+            .iter()
+            .map(|(address, at, turn)| (k(address), (*at, *turn)))
+            .collect();
+        shared
+    }
+
+    #[test]
+    fn a_new_word_without_a_new_turn_is_not_news() {
+        // Somebody looked at the finish of the third turn; since then the agent's word changed (a helper asked and was
+        // answered) without a new turn.
+        let mut unseen = Unseen::new();
+        unseen.set_shared(shared_turns(&[("t1", 100, 3)]));
+        let same = world_turn(&[("t1", "claude", AgentStatus::Done, 200, 3)]);
+        assert!(!unseen.update(&same, None));
+        assert!(!unseen.is_unseen(&k("t1")));
+        // A fourth turn that ended after the look is news.
+        let mut later = Unseen::new();
+        later.set_shared(shared_turns(&[("t1", 100, 3)]));
+        assert!(later.update(
+            &world_turn(&[("t1", "claude", AgentStatus::Done, 200, 4)]),
+            None
+        ));
+        // A count of an older time (an older Dogr wrote the newest record, without a count) is not used.
+        let mut older = Unseen::new();
+        let mut records = shared_turns(&[("t1", 100, 3)]);
+        records.seen.insert(k("t1"), 150);
+        older.set_shared(records);
+        assert!(older.update(&same, None));
+        // Nor a count that went down: the core gave the address out again.
+        let mut reused = Unseen::new();
+        reused.set_shared(shared_turns(&[("t1", 100, 3)]));
+        assert!(reused.update(
+            &world_turn(&[("t1", "claude", AgentStatus::Done, 200, 1)]),
+            None
+        ));
+        // The core sends the new count a moment after the new time: the finish is news once it arrives.
+        assert!(unseen.update(
+            &world_turn(&[("t1", "claude", AgentStatus::Done, 200, 4)]),
+            None
+        ));
+        assert!(unseen.is_unseen(&k("t1")));
+        // A core that gives no count keeps the rule of the times.
+        let mut bare = Unseen::new();
+        bare.set_shared(shared_turns(&[("t1", 100, 3)]));
+        assert!(bare.update(&world_at(&[("t1", "claude", AgentStatus::Done, 200)]), None));
+    }
+
+    #[test]
+    fn a_look_writes_the_count_of_turns() {
+        let done = world_turn(&[("t1", "claude", AgentStatus::Done, 200, 4)]);
+        let mut unseen = Unseen::new();
+        unseen.set_shared(shared_turns(&[("t1", 100, 3)]));
+        unseen.update(&done, Some(&k("t1")));
+        let job = unseen.jobs(&done, 0).pop().unwrap();
+        assert_eq!(job.seen.get("t1"), Some(&200));
+        assert_eq!(job.turns.get("t1"), Some(&(200, 4)));
+        // The write ends the wait for both.
+        unseen.acknowledge(&job);
+        assert!(!unseen.has_pending());
+        // A first look writes its count with the baseline.
+        let mut first = Unseen::new();
+        first.set_shared(shared(&[]));
+        first.update(&done, None);
+        let job = first.jobs(&done, 0).pop().unwrap();
+        assert_eq!(
+            (job.base.get("t1"), job.turns.get("t1")),
+            (Some(&200), Some(&(200, 4)))
+        );
+        // A document that already holds the count ends its wait as well.
+        first.set_shared(shared_turns(&[("t1", 200, 4)]));
+        let job = first.jobs(&done, 0).pop().unwrap();
+        assert!(job.turns.is_empty());
+        // A count that comes after its time is still written with it.
+        let mut late = Unseen::new();
+        late.set_shared(shared_turns(&[("t1", 100, 3)]));
+        late.update(
+            &world_turn(&[("t1", "claude", AgentStatus::Done, 200, 3)]),
+            Some(&k("t1")),
+        );
+        late.acknowledge(&late.jobs(&done, 0).pop().unwrap());
+        late.update(&done, Some(&k("t1")));
+        assert_eq!(
+            late.jobs(&done, 0).pop().unwrap().turns.get("t1"),
+            Some(&(200, 4))
+        );
+        // Without a count nothing more is written.
+        let mut bare = Unseen::new();
+        bare.set_shared(shared(&[]));
+        let plain = world_at(&[("t1", "claude", AgentStatus::Done, 200)]);
+        bare.update(&plain, Some(&k("t1")));
+        assert!(bare.jobs(&plain, 0).pop().unwrap().turns.is_empty());
     }
 
     #[test]
@@ -1035,6 +1258,7 @@ mod tests {
                 .map(|(address, since)| (record_key(&machine, address), *since))
                 .collect(),
             base: Default::default(),
+            turns: Default::default(),
             owners: HashSet::from([machine.clone()]),
         };
         // A look of a window on the machine itself covers the finish: no mark after a start.

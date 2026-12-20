@@ -130,6 +130,9 @@ pub struct PaneFacts<'a> {
     /// When the program last said what it does, else when the terminal started: milliseconds since the epoch, 0 when
     /// the core gave neither.
     pub since_ms: u64,
+    /// How many turns the program has ended in this terminal, when the core counts them (`None` for Rex and older
+    /// cores). A new `since_ms` with the same count is a change of the program's word, not a finished turn.
+    pub turn: Option<u64>,
     /// The columns of the terminal's grid as the core has it now, or 0 when the core did not say.
     pub cols: u16,
     /// The rows of the terminal's grid as the core has it now, or 0 when the core did not say.
@@ -180,6 +183,7 @@ impl<'a> PaneFacts<'a> {
             title: pane.title.as_deref().unwrap_or_default(),
             command,
             since_ms: pane.activity.since.unwrap_or(0),
+            turn: pane.activity.turn,
             cols: pane.size.map_or(0, |s| s.cols),
             rows: pane.size.map_or(0, |s| s.rows),
         }
@@ -213,6 +217,7 @@ mod tests {
                 state: ActivityState::Unknown,
                 failed: false,
                 since: None,
+                turn: None,
             },
             size: None,
             size_owner: SizeOwner::Unknown,
@@ -300,6 +305,7 @@ mod tests {
         t.name = Some("build".into());
         t.title = Some("make".into());
         t.activity.since = Some(5000);
+        t.activity.turn = Some(2);
         t.size = Some(Size {
             cols: 132,
             rows: 43,
@@ -307,7 +313,7 @@ mod tests {
         let facts = PaneFacts::of(&t);
         assert_eq!(facts.address, "box/t4");
         assert_eq!((facts.name, facts.title), ("build", "make"));
-        assert_eq!(facts.since_ms, 5000);
+        assert_eq!((facts.since_ms, facts.turn), (5000, Some(2)));
         assert_eq!((facts.cols, facts.rows), (132, 43));
         // Nothing reported: empty texts, zero time, an unknown grid.
         let bare = pane("t1");
@@ -317,6 +323,7 @@ mod tests {
             ("", "", "", "")
         );
         assert_eq!((facts.since_ms, facts.cols, facts.rows), (0, 0, 0));
+        assert_eq!(facts.turn, None);
     }
 
     #[test]

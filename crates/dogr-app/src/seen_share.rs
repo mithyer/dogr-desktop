@@ -11,6 +11,11 @@
 //!   for a window that starts later ("what finished after this is news") and never clears a mark: the window that
 //!   wrote it did not show anything.
 //!
+//! A third map, `turns` (written since 2026-12-20), holds the core's count of ended turns at the newest of those times, as
+//! `[status_ms, turn]`. A status time also moves when a program only changes its word (`done` again after a helper's
+//! question), so a window that starts later uses the count to tell a finished turn from such a change. An older Dogr does
+//! not write it; its count is then for an older time than the newest record and is not used (see [`TurnAt`]).
+//!
 //! A terminal is written under the address it has on its own machine's core (`t2`), never under the longer one a core
 //! that reaches the machine gives it (`box/t2`): every window that follows the machine, directly or through another core,
 //! must find the same record ([`local_address`]). Dogr 0.4.5 and older wrote the longer form; it is still read.
@@ -26,6 +31,10 @@ use dogr_shell::{CallOptions, Document, ErrorKind, ScopedMachineId};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Duration;
+
+/// A terminal's count of ended turns at one of its status times: `(status_ms, turn)`. The count belongs to that time
+/// only: it says something about a record only when the record has the same time.
+pub type TurnAt = (u64, u64);
 
 /// The version of the Dogr format of the document, independent of the core's own compare-and-set version.
 const SCHEMA: u32 = 1;
@@ -53,40 +62,53 @@ struct Wire {
     /// For each terminal address, the `status_ms` of the status a window found when nobody had said anything yet.
     #[serde(default)]
     base: BTreeMap<String, u64>,
+    /// For each terminal address, the count of ended turns at the newest time a window wrote for it, as
+    /// `[status_ms, turn]`. Left out when empty, so a document of a window that has no counts looks as before.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    turns: BTreeMap<String, TurnAt>,
 }
 
-/// The two maps of one document, by terminal address.
+/// The maps of one document, by terminal address.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Records {
     /// The status that was shown (see the module's text).
     pub seen: BTreeMap<String, u64>,
     /// The status that was found first (see the module's text).
     pub base: BTreeMap<String, u64>,
+    /// The count of ended turns at the newest time written with one (see the module's text).
+    pub turns: BTreeMap<String, TurnAt>,
 }
 
 impl Records {
-    /// The newest time that either map holds for an address, 0 for none.
+    /// The newest time that any map holds for an address, 0 for none.
     ///
     /// # Parameters
     /// - `address`: the terminal's address.
     fn newest(&self, address: &str) -> u64 {
         let seen = self.seen.get(address).copied().unwrap_or(0);
         let base = self.base.get(address).copied().unwrap_or(0);
-        seen.max(base)
+        let turn = self.turns.get(address).map_or(0, |(at, _)| *at);
+        seen.max(base).max(turn)
     }
 
-    /// Every address either map knows, once.
+    /// Every address any map knows, once.
     fn addresses(&self) -> BTreeSet<String> {
-        self.seen.keys().chain(self.base.keys()).cloned().collect()
+        self.seen
+            .keys()
+            .chain(self.base.keys())
+            .chain(self.turns.keys())
+            .cloned()
+            .collect()
     }
 
-    /// Drops an address from both maps.
+    /// Drops an address from every map.
     ///
     /// # Parameters
     /// - `address`: the terminal's address.
     fn remove(&mut self, address: &str) {
         self.seen.remove(address);
         self.base.remove(address);
+        self.turns.remove(address);
     }
 }
 
@@ -129,7 +151,7 @@ pub fn record_key(owner: &ScopedMachineId, address: &str) -> String {
 /// # Returns
 /// The records (empty for a document nobody wrote yet), or `None` when the format is not one this Dogr can read: such a
 /// document is neither used nor overwritten.
-// TEST:seen_share::tests[a_document_of_another_format_is_not_read, a_document_nobody_wrote_is_empty]
+// TEST:seen_share::tests[a_document_of_another_format_is_not_read, a_document_nobody_wrote_is_empty, counts_of_turns_go_with_their_times]
 fn decode(doc: &Document) -> Option<Records> {
     if doc.version == 0 && doc.value.is_null() {
         return Some(Records::default());
@@ -138,6 +160,7 @@ fn decode(doc: &Document) -> Option<Records> {
     (doc.version != 0 && wire.schema == SCHEMA).then_some(Records {
         seen: wire.seen,
         base: wire.base,
+        turns: wire.turns,
     })
 }
 
@@ -148,6 +171,8 @@ pub struct Shared {
     pub seen: HashMap<String, u64>,
     /// The `base` record of each terminal by the terminal's key.
     pub base: HashMap<String, u64>,
+    /// The count of ended turns of each terminal at the newest time written with one, by the terminal's key.
+    pub turns: HashMap<String, TurnAt>,
     /// The machines whose document can be read and written now. A machine that is not here (a Rex server, a machine that
     /// does not answer, a document of another format) keeps its marks to this window.
     pub owners: HashSet<ScopedMachineId>,
@@ -161,7 +186,7 @@ pub struct Shared {
 /// # Returns
 /// The records and the machines that can take part. A terminal written in both address forms (by an older Dogr through
 /// another core, and by a newer one) gets the newer time of the two.
-// TEST:seen_share::tests[records_are_read_by_the_key_of_the_terminal, a_document_of_another_format_is_not_read, an_address_is_written_as_its_own_core_names_it]
+// TEST:seen_share::tests[records_are_read_by_the_key_of_the_terminal, a_document_of_another_format_is_not_read, an_address_is_written_as_its_own_core_names_it, counts_of_turns_go_with_their_times]
 pub fn read(documents: &DocumentSnapshot) -> Shared {
     let mut shared = Shared::default();
     for entry in documents
@@ -188,6 +213,14 @@ pub fn read(documents: &DocumentSnapshot) -> Shared {
                 .or_default();
             *known = (*known).max(at);
         }
+        for (address, at) in records.turns {
+            // The newer time wins, as for the records it belongs to.
+            let known = shared
+                .turns
+                .entry(pane_key_in(&machine, local_address(&address)))
+                .or_default();
+            *known = (*known).max(at);
+        }
         shared.owners.insert(entry.machine.clone());
     }
     shared
@@ -202,6 +235,9 @@ pub struct Job {
     pub seen: BTreeMap<String, u64>,
     /// The statuses this window found first: terminal address ([`local_address`]) to the `status_ms` that was found.
     pub base: BTreeMap<String, u64>,
+    /// The counts of ended turns this window knew at those times: terminal address ([`local_address`]) to
+    /// `(status_ms, turn)`.
+    pub turns: BTreeMap<String, TurnAt>,
     /// The addresses ([`local_address`]) of the terminals the machine has now. Empty means "unknown": nothing is dropped.
     /// A record in the older, longer form is never among them, so it goes once it has been quiet for a day.
     pub alive: BTreeSet<String>,
@@ -284,6 +320,7 @@ impl Job {
                 schema: SCHEMA,
                 seen: next.seen,
                 base: next.base,
+                turns: next.turns,
             })
             .ok()?;
             match write(doc.version, value) {
@@ -307,7 +344,7 @@ impl Job {
     ///
     /// # Returns
     /// The records to write.
-    // TEST:seen_share::tests[the_newer_time_wins, records_of_gone_terminals_are_dropped, a_terminal_the_writer_has_not_seen_yet_keeps_its_record, the_document_stays_small]
+    // TEST:seen_share::tests[the_newer_time_wins, records_of_gone_terminals_are_dropped, a_terminal_the_writer_has_not_seen_yet_keeps_its_record, the_document_stays_small, counts_of_turns_go_with_their_times]
     fn merged(&self, current: &Records) -> Records {
         let mut next = current.clone();
         for (address, at) in &self.seen {
@@ -316,6 +353,11 @@ impl Job {
         }
         for (address, at) in &self.base {
             let known = next.base.entry(address.clone()).or_default();
+            *known = (*known).max(*at);
+        }
+        // A count goes with its time: the one of the newer time wins.
+        for (address, at) in &self.turns {
+            let known = next.turns.entry(address.clone()).or_default();
             *known = (*known).max(*at);
         }
         if !self.alive.is_empty() {
@@ -368,11 +410,12 @@ mod tests {
         pairs.iter().map(|(a, s)| (a.to_string(), *s)).collect()
     }
 
-    /// Records with these two maps.
+    /// Records with these two maps and no counts of turns.
     fn records_of(seen: &[(&str, u64)], base: &[(&str, u64)]) -> Records {
         Records {
             seen: map(seen),
             base: map(base),
+            turns: BTreeMap::new(),
         }
     }
 
@@ -382,6 +425,7 @@ mod tests {
             owner: t::machine_id("this"),
             seen: map(entries),
             base: BTreeMap::new(),
+            turns: BTreeMap::new(),
             alive: alive.iter().map(|a| a.to_string()).collect(),
             prune_before: 0,
         }
@@ -418,6 +462,76 @@ mod tests {
         assert_eq!(records(&extra), vec![("t1".to_string(), 5)]);
         // A document written before `base` existed reads as having none.
         assert_eq!(decode(&extra).unwrap().base, BTreeMap::new());
+    }
+
+    #[test]
+    fn counts_of_turns_go_with_their_times() {
+        // A document of an older Dogr has none.
+        assert!(decode(&doc(2, json!({"t1": 5}))).unwrap().turns.is_empty());
+        let written = Document {
+            version: 4,
+            value: json!({"schema": 1, "seen": {"t1": 500}, "turns": {"t1": [500, 3]}}),
+        };
+        assert_eq!(decode(&written).unwrap().turns.get("t1"), Some(&(500, 3)));
+        // Read under the machine's own address; of two forms the one of the newer time wins.
+        let machine = t::machine_id("box");
+        let snapshot = DocumentSnapshot {
+            epoch: 1,
+            seq: 1,
+            entries: vec![WatchedDocument {
+                machine: machine.clone(),
+                name: SEEN_DOCUMENT.to_owned(),
+                document: Some(Document {
+                    version: 5,
+                    value: json!({"schema": 1, "seen": {"t2": 500}, "turns": {"t2": [500, 3], "mac/t2": [400, 2]}}),
+                }),
+            }],
+        };
+        let shared = read(&snapshot);
+        assert_eq!(
+            shared.turns.get(&record_key(&machine, "t2")),
+            Some(&(500, 3))
+        );
+        // A write keeps the count of the newer time, and the count goes with its terminal's records.
+        let mut current = records_of(&[("t1", 500), ("t8", 6)], &[]);
+        current.turns = [("t1".to_string(), (500, 3)), ("t8".to_string(), (6, 1))].into();
+        let mut job = job(&[("t1", 700)], &["t1"]);
+        job.turns = [("t1".to_string(), (700, 4))].into();
+        job.prune_before = 100;
+        let next = job.merged(&current);
+        assert_eq!(next.turns.get("t1"), Some(&(700, 4)));
+        assert!(
+            !next.turns.contains_key("t8"),
+            "a gone terminal takes its count with it"
+        );
+        job.turns = [("t1".to_string(), (300, 2))].into();
+        assert_eq!(job.merged(&current).turns.get("t1"), Some(&(500, 3)));
+        // The written document holds the counts; one without counts leaves the field out.
+        let saved = job
+            .merge_save(
+                || Some(doc(1, json!({}))),
+                |version, value| {
+                    Ok(Document {
+                        version: version + 1,
+                        value,
+                    })
+                },
+            )
+            .unwrap();
+        assert_eq!(saved.value["turns"]["t1"], json!([300, 2]));
+        job.turns.clear();
+        let bare = job
+            .merge_save(
+                || Some(doc(1, json!({}))),
+                |version, value| {
+                    Ok(Document {
+                        version: version + 1,
+                        value,
+                    })
+                },
+            )
+            .unwrap();
+        assert!(bare.value.get("turns").is_none());
     }
 
     #[test]
@@ -553,6 +667,7 @@ mod tests {
                 .map(|n| (format!("t{n}"), n + 10))
                 .collect(),
             base: BTreeMap::new(),
+            turns: BTreeMap::new(),
         };
         let next = job(&[("new", 1_000_000)], &[]).merged(&current);
         assert_eq!(next.addresses().len(), MAX_ENTRIES);

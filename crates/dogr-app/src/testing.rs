@@ -68,6 +68,7 @@ pub fn pane(machine: &str, native: &str, agent: &str, status: AgentStatus, cwd: 
             state: if shell { ActivityState::Unknown } else { state },
             failed: false,
             since: None,
+            turn: None,
         },
         size: Some(Size { cols: 80, rows: 24 }),
         size_owner: SizeOwner::Unknown,
