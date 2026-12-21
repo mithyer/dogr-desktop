@@ -259,16 +259,48 @@ impl DogrApp {
         }
     }
 
-    /// The search of a pane reported news: when the find page shows that pane, its list and count are read again.
+    /// The search of a pane reported news: when the find page shows that pane, its mode is reconciled (for example
+    /// after entering or leaving the alternate screen) and its list and count are read again.
     ///
     /// # Parameters
     /// - `address`: the pane whose search changed.
     /// - `cx`: the view context.
+    // TEST:find::tests[mode_sync_reconciles_regex_availability_changes]
     pub(super) fn find_news(&mut self, address: &str, cx: &mut Context<Self>) {
         let showing = self.search.as_ref().is_some_and(|panel| {
             panel.page == search_area::Page::Find && panel.find_pane.as_deref() == Some(address)
         });
         if showing {
+            let sync = self.search.as_ref().map(|panel| {
+                let words = panel.input.read(cx).value();
+                let regex = self.find_reads_patterns(address, cx);
+                find::mode_sync(
+                    panel.find_sent.as_ref(),
+                    &words,
+                    regex,
+                    panel.find_rest.is_some(),
+                )
+            });
+            match sync {
+                Some(find::ModeSync::Downgraded { wait }) => {
+                    if let Some(sent) = self
+                        .search
+                        .as_mut()
+                        .and_then(|panel| panel.find_sent.as_mut())
+                    {
+                        sent.regex = false;
+                    }
+                    if wait {
+                        self.find_wait(cx);
+                    }
+                }
+                Some(find::ModeSync::WaitPlain) => self.find_wait(cx),
+                Some(find::ModeSync::ClearForPattern) => {
+                    self.find_clear(cx);
+                    return;
+                }
+                Some(find::ModeSync::Keep) | None => {}
+            }
             self.find_refresh(cx);
         }
         cx.notify();

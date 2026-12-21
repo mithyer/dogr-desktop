@@ -3009,6 +3009,48 @@ mod tests {
     }
 
     #[test]
+    fn terminal_search_works_on_alternate_screen() {
+        let mut vt = Vt::new(60, 6);
+        vt.write(b"primary-only line\r\n");
+        vt.write(b"\x1b[?1049h");
+        vt.write(b"write ~/docs/crb-v3-crop-open-questions.md\r\n");
+        vt.write(b"other line\r\n");
+        vt.write(b"edit ~/docs/crb-v3-crop-open-questions.md");
+        assert!(vt.alt_screen());
+
+        vt.start_search("questions.md");
+        finish_search(&mut vt);
+        assert_eq!(vt.search_progress().total, 2);
+        assert_eq!(vt.search_spans.len(), 2);
+
+        let lines = vt.search_lines(0, 10);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].text, "edit ~/docs/crb-v3-crop-open-questions.md");
+        assert_eq!(lines[1].text, "write ~/docs/crb-v3-crop-open-questions.md");
+
+        assert!(vt.search_navigate(false));
+        assert_eq!(vt.search_progress().selected, Some(0));
+        assert!(vt.search_spans.iter().any(|span| span.selected));
+        assert!(vt.search_select(1));
+        assert_eq!(vt.search_progress().selected, Some(1));
+        assert!(vt.search_spans.iter().any(|span| span.selected));
+
+        // Leaving the alternate screen returns the live search to the primary buffer.
+        vt.write(b"\x1b[?1049l");
+        assert!(!vt.alt_screen());
+        finish_search(&mut vt);
+        assert_eq!(vt.search_progress().total, 0);
+        assert!(vt.search_lines(0, 10).is_empty());
+
+        // Switching back into the alternate screen while the search stays open picks up alternate-screen output.
+        vt.write(b"\x1b[?1049hnew questions.md match");
+        assert!(vt.alt_screen());
+        finish_search(&mut vt);
+        assert_eq!(vt.search_progress().total, 1);
+        assert_eq!(vt.search_lines(0, 10)[0].text, "new questions.md match");
+    }
+
+    #[test]
     fn scrollback_retains_five_thousand_styled_lines() {
         for cols in [80, 200] {
             let mut vt = Vt::new(cols, 25);

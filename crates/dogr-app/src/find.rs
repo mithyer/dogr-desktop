@@ -94,6 +94,52 @@ pub fn hold(sent: Option<&Sent>, words: &str, regex: bool) -> Hold {
     }
 }
 
+/// What the find page must adjust when the pane's ability to search by regular expression changes while the page is
+/// open (for example, when a full-screen program enters or leaves the alternate screen).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModeSync {
+    /// Nothing to adjust: the sent search and the current reading mode agree.
+    Keep,
+    /// The pane lost regular-expression search while a pattern was active: the terminal view fell back to searching as
+    /// plain text, so the panel marks its sent state as plain text and starts a typing-rest wait if the field holds
+    /// different words.
+    Downgraded {
+        /// Whether the field holds unsent edits that now need a plain-text typing-rest timer.
+        wait: bool,
+    },
+    /// The pane lost regular-expression search while typed words were waiting for Enter (nothing searched yet): start
+    /// the plain-text typing-rest wait so the label never stays stuck on "Searching...".
+    WaitPlain,
+    /// The pane regained regular-expression search while plain text was active: clear the plain matches and wait for
+    /// Enter, matching what switching the pattern toggle on does.
+    ClearForPattern,
+}
+
+/// Works out how to reconcile the find panel's sent state when the pane's regular-expression availability changes.
+///
+/// # Parameters
+/// - `sent`: what the terminal was last asked to search, or `None` when no search is on.
+/// - `words`: the words in the field now.
+/// - `regex`: whether the words are read as a regular expression now.
+/// - `waiting`: whether a plain-text typing-rest timer is already running.
+///
+/// # Returns
+/// The adjustment to perform on the panel.
+// TEST:find::tests[mode_sync_reconciles_regex_availability_changes]
+pub fn mode_sync(sent: Option<&Sent>, words: &str, regex: bool, waiting: bool) -> ModeSync {
+    if words.is_empty() {
+        return ModeSync::Keep;
+    }
+    match (sent, regex) {
+        (Some(sent), false) if sent.regex => ModeSync::Downgraded {
+            wait: sent.words != words && !waiting,
+        },
+        (Some(sent), true) if !sent.regex => ModeSync::ClearForPattern,
+        (None, false) if !waiting => ModeSync::WaitPlain,
+        _ => ModeSync::Keep,
+    }
+}
+
 /// The line for the state of a search.
 ///
 /// # Parameters
@@ -765,5 +811,46 @@ mod tests {
         let cut = snippet(&line, &Matcher::pattern(r"id=\d+").unwrap());
         assert!(cut.text.starts_with('\u{2026}'));
         assert_eq!(&cut.text[cut.marks[0].clone()], "id=17");
+    }
+
+    /// Reconciling the sent mode keeps the panel from getting stuck when a pane enters or leaves the alternate screen.
+    #[test]
+    fn mode_sync_reconciles_regex_availability_changes() {
+        let plain = Sent {
+            words: "foo".into(),
+            regex: false,
+        };
+        let pattern = Sent {
+            words: "foo.*".into(),
+            regex: true,
+        };
+        // Empty field or matching modes need no adjustment.
+        assert_eq!(mode_sync(Some(&pattern), "", false, false), ModeSync::Keep);
+        assert_eq!(mode_sync(Some(&plain), "foo", false, false), ModeSync::Keep);
+        assert_eq!(
+            mode_sync(Some(&pattern), "foo.*", true, false),
+            ModeSync::Keep
+        );
+        // Entering the alternate screen while a pattern is active downgrades the sent mode to plain text.
+        assert_eq!(
+            mode_sync(Some(&pattern), "foo.*", false, false),
+            ModeSync::Downgraded { wait: false }
+        );
+        assert_eq!(
+            mode_sync(Some(&pattern), "bar", false, false),
+            ModeSync::Downgraded { wait: true }
+        );
+        assert_eq!(
+            mode_sync(Some(&pattern), "bar", false, true),
+            ModeSync::Downgraded { wait: false }
+        );
+        // Entering the alternate screen while a pattern waited for Enter starts the plain-text wait.
+        assert_eq!(mode_sync(None, "foo.*", false, false), ModeSync::WaitPlain);
+        assert_eq!(mode_sync(None, "foo.*", false, true), ModeSync::Keep);
+        // Leaving the alternate screen with pattern mode remembered clears plain matches and waits for Enter.
+        assert_eq!(
+            mode_sync(Some(&plain), "foo", true, false),
+            ModeSync::ClearForPattern
+        );
     }
 }

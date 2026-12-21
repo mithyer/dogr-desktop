@@ -239,16 +239,22 @@ fn page_of(page: &HistorySearchPage) -> SearchPage {
 /// # Returns
 /// The number of rows when they are counted; otherwise why not (`Building`: ask again soon; `Unavailable`: no stored history
 /// for this terminal; `Failed`: a full-screen program is up and the rows come back when it ends).
-// TEST:history_io::tests[the_rows_are_counted_when_the_backend_has_counted_them, a_count_in_progress_is_asked_again, a_terminal_without_stored_history_is_unavailable]
+// TEST:history_io::tests[the_rows_are_counted_when_the_backend_has_counted_them, a_count_in_progress_is_asked_again, a_terminal_without_stored_history_is_unavailable, alt_screen_counts_fail_even_when_primary_rows_are_reported]
 fn count_of(metrics: &HistoryMetrics) -> Result<u64, Failure> {
+    if metrics.state == HistoryState::Disabled {
+        return Err(Failure::Unavailable);
+    }
+    // A full-screen program is up: nothing of the alternate screen is stored, although the backend still reports
+    // the hidden primary screen's counted rows. Checking this before `counted()` stops callers from searching or
+    // paging the hidden primary history while the alternate screen is on show.
+    if metrics.alt_screen {
+        return Err(Failure::Failed("a full-screen program is up".to_owned()));
+    }
     if metrics.counted() {
         return Ok(metrics.total_visual_rows.unwrap_or(0));
     }
     match metrics.state {
         HistoryState::Building => Err(Failure::Building),
-        HistoryState::Disabled => Err(Failure::Unavailable),
-        // A full-screen program is up: nothing of it is stored, but the shell's history is there again when it ends.
-        _ if metrics.alt_screen => Err(Failure::Failed("a full-screen program is up".to_owned())),
         _ => Err(Failure::Unavailable),
     }
 }
@@ -312,12 +318,16 @@ fn range_of(selection: &HistorySelection) -> HistoryRange {
 /// - `page`: the newest row.
 ///
 /// # Returns
-/// The first row of the first readable line, and the newest row's anchor; `Unavailable` when the history is empty.
-// TEST:history_io::tests[the_ends_of_the_history_are_its_oldest_and_its_newest_rows]
+/// The first row of the first readable line, and the newest row's anchor; `Unavailable` when the history is empty,
+/// or `Failed` when the alternate screen is up (nothing of it is in the stored history).
+// TEST:history_io::tests[the_ends_of_the_history_are_its_oldest_and_its_newest_rows, alt_screen_counts_fail_even_when_primary_rows_are_reported]
 fn ends_of(
     metrics: &HistoryMetrics,
     page: &HistoryPage,
 ) -> Result<(RowAnchor, RowAnchor), Failure> {
+    if metrics.alt_screen {
+        return Err(Failure::Failed("a full-screen program is up".to_owned()));
+    }
     let newest = page
         .tail_anchor
         .or_else(|| page.rows.last().map(|row| row.anchor()))
@@ -811,6 +821,33 @@ mod tests {
             count_of(&metrics(HistoryState::Ok, None, true)),
             Err(Failure::Failed(_))
         ));
+    }
+
+    #[test]
+    fn alt_screen_counts_fail_even_when_primary_rows_are_reported() {
+        // dogr-backend still reports the hidden primary screen's counted rows while a full-screen program is up.
+        assert!(matches!(
+            count_of(&metrics(HistoryState::Ok, Some(500), true)),
+            Err(Failure::Failed(_))
+        ));
+        assert!(matches!(
+            count_of(&metrics(HistoryState::Gap, Some(7), true)),
+            Err(Failure::Failed(_))
+        ));
+        assert!(matches!(
+            count_of(&metrics(HistoryState::Building, None, true)),
+            Err(Failure::Failed(_))
+        ));
+        // A permanently disabled history stays unavailable even on the alternate screen.
+        assert_eq!(
+            count_of(&metrics(HistoryState::Disabled, None, true)),
+            Err(Failure::Unavailable)
+        );
+        // Select-all ends must refuse the hidden primary history while the alternate screen is up.
+        let mut alt = metrics(HistoryState::Ok, Some(500), true);
+        alt.base_seq = 1;
+        let newest = page(vec![row(10, vec![run("primary", 0)])]);
+        assert!(matches!(ends_of(&alt, &newest), Err(Failure::Failed(_))));
     }
 
     #[test]

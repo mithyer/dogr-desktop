@@ -735,6 +735,13 @@ impl TerminalView {
         self.parked.is_some()
     }
 
+    /// Whether the backend's stored history applies to what is on the screen right now: there is a usable source and
+    /// no full-screen program owns the alternate screen (nothing of the alternate screen is stored by the backend).
+    // TEST:view::tests[alternate_screen_disables_backend_history_features]
+    fn history_available(&self) -> bool {
+        history_available_on_screen(self.history.usable(), self.live().alt_screen())
+    }
+
     /// Goes back to the live screen: the reader is dropped, a read on its way is forgotten. Nothing happens when the
     /// live screen is already on show.
     ///
@@ -783,7 +790,7 @@ impl TerminalView {
     // TEST:history::tests (the rules); checked in a real window
     fn history_wheel(&mut self, up: bool, lines: usize, cx: &mut Context<Self>) -> bool {
         // A search of the live screen's text only (no search of the whole history) keeps that screen on show.
-        if !self.history.usable() || (self.find_open && self.find_remote.is_none()) {
+        if !self.history_available() || (self.find_open && self.find_remote.is_none()) {
             return false;
         }
         if self.history.shown.is_some() {
@@ -1134,7 +1141,7 @@ impl TerminalView {
             return Some((total, cover.first + sb.offset, sb.len));
         }
         // The live screen's own scroll-back is not the history: no bar until the history is opened.
-        if self.history.usable() && !self.vt.alt_screen() {
+        if self.history_available() {
             return None;
         }
         Some((sb.total, sb.offset, sb.len))
@@ -1451,6 +1458,7 @@ impl TerminalView {
     fn drain(&mut self, cx: &mut Context<Self>) {
         let started = Instant::now();
         let was_held = self.parked.is_none() && self.vt.is_held();
+        let was_alt = self.live().alt_screen();
         // The program's output goes to the live screen state, also while the history reader is on show.
         let live = match self.parked.as_mut() {
             Some(live) => live,
@@ -1470,9 +1478,14 @@ impl TerminalView {
         if fed == 0 {
             return;
         }
+        let now_alt = self.live().alt_screen();
         // A program that takes the mouse or the whole screen has no history to read: its screen comes back.
-        if self.parked.is_some() && (self.live().mouse_tracking() || self.live().alt_screen()) {
+        if self.parked.is_some() && (self.live().mouse_tracking() || now_alt) {
             self.leave_history();
+        }
+        // Switching between the primary and alternate screens changes whether backend history search applies.
+        if self.find_open && now_alt != was_alt {
+            self.find_screen_changed(now_alt, cx);
         }
         // The matches of an open search follow the output; the app is told at the next step of the search task.
         self.find_dirty |= self.find_open;
@@ -1813,7 +1826,7 @@ impl TerminalView {
     /// state's own text is the selection's text.
     // TEST:history::tests[a_selection_inside_a_window_needs_no_backend]
     fn far_copy(&self) -> Option<(Arc<dyn HistorySource>, Option<HistorySelection>)> {
-        if !self.history.usable() {
+        if !self.history_available() {
             return None;
         }
         let source = self.history.source.clone().filter(|s| s.can_copy())?;
@@ -1881,7 +1894,7 @@ impl TerminalView {
 
     /// Whether the backend can read the text of a selection of this terminal's stored history.
     fn far_copy_possible(&self) -> bool {
-        self.history.usable()
+        self.history_available()
             && self
                 .history
                 .source
@@ -2018,9 +2031,10 @@ impl TerminalView {
     }
 
     /// Whether this terminal's backend can search the whole history for a regular expression, so the find page may
-    /// offer the switch to one.
+    /// offer the switch to one. Returns `false` while a full-screen program owns the alternate screen, because nothing
+    /// of the alternate screen is stored by the backend.
     pub fn find_can_regex(&self) -> bool {
-        self.history.usable()
+        self.history_available()
             && self
                 .history
                 .source
@@ -2184,7 +2198,7 @@ impl TerminalView {
     // TEST:history::tests[a_search_counts_the_rows_before_its_first_page, pages_make_one_list_newest_first]; checked in a real window against a scratch dogr-backend
     fn start_remote_find(&mut self, cx: &mut Context<Self>) {
         let Some(source) = self.history.source.clone().filter(|source| {
-            self.history.usable()
+            self.history_available()
                     && source.can_search()
                     // An expression is only sent to a backend that reads it as one: any other would look for its
                     // characters and answer with matches that are not matches.
@@ -2243,11 +2257,39 @@ impl TerminalView {
         });
     }
 
-    /// Ends the search of the whole history: the call on its way is told to stop and the list is dropped.
+    /// Ends the search of the whole history: the call on its way is told to stop, the list is dropped, and the
+    /// selection highlight is given back to libghostty's own search.
     fn stop_remote_find(&mut self) {
         if let Some(remote) = self.find_remote.take() {
             remote.cancel.cancel();
+            self.vt.set_search_focus(None);
         }
+    }
+
+    /// Reconciles an open search when the program enters or leaves the alternate screen. Entering stops any backend
+    /// history search (nothing of the alternate screen is stored) and falls back to libghostty's live search; leaving
+    /// resumes backend history search for plain text.
+    ///
+    /// # Parameters
+    /// - `alt_screen`: whether the terminal is now on the alternate screen.
+    /// - `cx`: the view context.
+    fn find_screen_changed(&mut self, alt_screen: bool, cx: &mut Context<Self>) {
+        if alt_screen {
+            self.stop_remote_find();
+            if self.find_regex {
+                // Regular expressions require backend search; fall back to searching the live screen as plain text.
+                self.find_regex = false;
+                self.find_pattern = None;
+                self.find_problem = None;
+                if !self.find_needle.is_empty() {
+                    self.vt.start_search(&self.find_needle);
+                }
+            }
+        } else if !self.find_regex && !self.find_needle.is_empty() && self.find_remote.is_none() {
+            self.start_remote_find(cx);
+        }
+        self.vt.progress_search();
+        cx.emit(FindChanged);
     }
 
     /// A page of the search of the whole history has come (or the call ended).
@@ -3629,13 +3671,28 @@ fn osc52_clipboard_plan(slots: [Option<String>; 2], linux: bool) -> ClipboardWri
     }
 }
 
+/// Whether the backend's stored history applies to the active screen: nothing of the alternate screen is stored on
+/// disk, so scrolling, history search, regex search, and far copy stay on the live screen while a full-screen program
+/// is up.
+///
+/// # Parameters
+/// - `source_usable`: whether the terminal has a backend history source that has not given up.
+/// - `alt_screen`: whether the terminal's live screen is on the alternate buffer.
+///
+/// # Returns
+/// `true` when backend history calls apply to the visible screen.
+// TEST:view::tests[alternate_screen_disables_backend_history_features]
+fn history_available_on_screen(source_usable: bool, alt_screen: bool) -> bool {
+    source_usable && !alt_screen
+}
+
 #[cfg(test)]
 mod tests {
     // Explicit imports: `use super::*` would also bring the toolkit's own `test` attribute, which shadows `#[test]`.
     use super::{
         COMPRESS_IDLE, COMPRESS_STEP, ClipboardWritePlan, HELD_LOOK, KEY_CONTEXT, RESIZE_REST,
-        Rest, SizeToProgram, compress_tick, device_cell, osc52_clipboard_plan,
-        should_defer_hold_notify, terminal_bindings,
+        Rest, SizeToProgram, compress_tick, device_cell, history_available_on_screen,
+        osc52_clipboard_plan, should_defer_hold_notify, terminal_bindings,
     };
     use crate::vt::Vt;
     use gpui_kit::{KeyBinding, KeyContext, Keymap, Keystroke, actions, px, size};
@@ -3849,5 +3906,13 @@ mod tests {
                 announce: true,
             }
         );
+    }
+
+    #[test]
+    fn alternate_screen_disables_backend_history_features() {
+        assert!(history_available_on_screen(true, false));
+        assert!(!history_available_on_screen(true, true));
+        assert!(!history_available_on_screen(false, false));
+        assert!(!history_available_on_screen(false, true));
     }
 }
