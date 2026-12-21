@@ -2,8 +2,8 @@
   "schema": 1,
   "target": "aarch64-apple-darwin",
   "inputs": {
-    "cargo_lock_sha256": "5f8e1db3f3a74d8728ce08491f6c05d8af0c1a2902b38e6ea593ed94aeedc2de",
-    "workspace_manifests_sha256": "c58b9bb86a7b3bdf0299a5b0885e66d2d4fd146ac5672c4c45d86e9bcee05fd2",
+    "cargo_lock_sha256": "df9b9fdd1b3b4530e1bc99a161a9e8cffcceb72d5c73a9adde2795d13d244f0b",
+    "workspace_manifests_sha256": "47fa0ae19b099003389cdebc05ece91be1ffe3d9d6d0b545d4a101f2adbb4898",
     "bundled_assets_sha256": "3bf100ed192038033d2d644216b2198d74b7946137410e9f25324d77f7f1b15a",
     "cargo_config_sha256": "751317d4751f0fa8399cad1afc6543b0d25b2ac93e818d7be7042f8b9b121546",
     "rust_toolchain_sha256": "f6b3ecf8066489799f79e1dc65d1557711f12d744d61a90191d7cf56577f21c5",
