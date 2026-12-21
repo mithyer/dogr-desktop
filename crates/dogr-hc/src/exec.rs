@@ -82,9 +82,64 @@ pub fn exec(
     )?)
 }
 
+/// Runs one program on a machine without a terminal, with bytes on its standard input, and waits for it.
+///
+/// The same as [`exec`] otherwise: a nonzero exit or a time-out is a result, an error means the call itself failed.
+///
+/// # Parameters
+/// - `terminals`: the handle of the machine's connection.
+/// - `machine`: the machine to run it on.
+/// - `argv`: the program and its arguments, run as given.
+/// - `input`: what the program reads (at most 8 MiB, the backend's limit); empty gives it no input.
+/// - `timeout`: how long the program may run before the backend ends it.
+///
+/// # Returns
+/// What the program wrote and how it ended.
+// TEST:exec::tests[a_job_with_input_carries_the_bytes]
+pub fn exec_with_input(
+    terminals: &dyn Terminals,
+    machine: &ScopedMachineId,
+    argv: &[String],
+    input: &[u8],
+    timeout: Duration,
+) -> Result<ExecResult> {
+    Ok(terminals.exec(
+        Some(machine.machine.as_str()),
+        &job_with_input(argv, input, timeout),
+        CallOptions::default(),
+    )?)
+}
+
+/// The job that runs one program with bytes on its standard input.
+///
+/// # Parameters
+/// - `argv`: the program and its arguments.
+/// - `input`: what the program reads.
+/// - `timeout`: how long the program may run.
+// TEST:exec::tests[a_job_with_input_carries_the_bytes]
+fn job_with_input(argv: &[String], input: &[u8], timeout: Duration) -> ExecJob {
+    let mut job = job_of(argv, None, timeout);
+    job.set_input(input);
+    job
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_job_with_input_carries_the_bytes() {
+        let argv = vec!["cat".to_owned()];
+        let job = job_with_input(&argv, b"abc", Duration::from_secs(3));
+        assert_eq!(job.argv, argv);
+        assert_eq!(job.input_base64.as_deref(), Some("YWJj"));
+        assert_eq!(job.timeout_ms, Some(3000));
+        // No bytes is no input at all.
+        assert_eq!(
+            job_with_input(&argv, b"", Duration::from_secs(1)).input_base64,
+            None
+        );
+    }
 
     #[test]
     fn a_job_keeps_the_program_the_folder_and_the_limit() {

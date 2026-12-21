@@ -5,6 +5,8 @@
 //! (`dogr-shell`); [`link`] opens it on `hc connect` and [`feed`] carries what its watch learns to the screens.
 
 pub mod agents;
+/// The clipboard of another machine, kept in `~/.dogr/clipboard` there and reached through `machine.exec`.
+pub mod clipboard;
 /// Whether a running core can serve this app (generation, oldest version, methods).
 pub mod compat;
 pub mod core_bin;
