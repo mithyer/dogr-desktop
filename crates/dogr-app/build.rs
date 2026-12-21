@@ -13,6 +13,9 @@
 //! checkout in `dogr-shell/`: the library's version number in `Cargo.toml` is raised rarely, so the commit is what tells
 //! two builds of the library apart. No checkout of its own (a source archive) means no variable, and the settings page
 //! shows only the library's version; `DOGR_SHELL_GIT_COMMIT` in the environment of the build wins here too.
+//!
+//! Preview releases set `DOGR_PREVIEW_BUILD` to a positive integer (`1`, `2`, ...) so `src/about.rs` shows
+//! `<version>-preview.<N>` in the settings header and `src/app_update.rs` knows the running build is a preview.
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -172,13 +175,42 @@ END
     );
 }
 
+/// Validates an optional `DOGR_PREVIEW_BUILD` environment value.
+///
+/// # Parameters
+/// - `raw`: the value of `DOGR_PREVIEW_BUILD` from the build environment.
+///
+/// # Returns
+/// `None` when blank (a stable or local build), or the canonical positive integer string; panics on malformed values
+/// so a preview release cannot silently ship without its preview label.
+fn validate_preview_build(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let valid = !trimmed.starts_with('0')
+        && trimmed.bytes().all(|b| b.is_ascii_digit())
+        && trimmed.parse::<u32>().is_ok_and(|n| n >= 1);
+    assert!(
+        valid,
+        "DOGR_PREVIEW_BUILD must be a positive integer (1, 2, ...), got {raw:?}"
+    );
+    Some(trimmed.to_owned())
+}
+
 /// Embed the selected text table and record the source commit for the app.
 /// TEST:i18n::tests[switching_the_language_changes_the_texts]
 fn main() {
     println!("cargo:rerun-if-env-changed=DOGR_GIT_COMMIT");
     println!("cargo:rerun-if-env-changed=DOGR_GIT_COMMIT_FULL");
+    println!("cargo:rerun-if-env-changed=DOGR_PREVIEW_BUILD");
     println!("cargo:rerun-if-env-changed=DOGR_SHELL_GIT_COMMIT");
     println!("cargo:rerun-if-env-changed=DOGR_STRINGS_CSV");
+    if let Ok(raw) = std::env::var("DOGR_PREVIEW_BUILD")
+        && let Some(build) = validate_preview_build(&raw)
+    {
+        println!("cargo:rustc-env=DOGR_PREVIEW_BUILD={build}");
+    }
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     // Only a native Windows build needs an executable icon; other platforms bundle their icons separately.
     #[cfg(windows)]

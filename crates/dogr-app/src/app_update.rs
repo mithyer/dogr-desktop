@@ -584,6 +584,8 @@ pub fn parse_preview_feed(text: &str, target: &str) -> Result<Offer, Problem> {
 pub struct RunningBuild<'a> {
     /// Cargo package version (`crate::about::VERSION`).
     pub version: &'a str,
+    /// Preview build number (`crate::about::current_preview_build()`), or `None` for stable and local builds.
+    pub preview_build: Option<u32>,
     /// Full 40-character clean source commit (`crate::about::COMMIT_FULL`), when compiled from a clean checkout.
     pub commit_full: Option<&'a str>,
     /// Short 6-character commit label (`crate::about::COMMIT`), fallback when clean.
@@ -595,6 +597,7 @@ impl RunningBuild<'static> {
     pub fn current() -> Self {
         Self {
             version: crate::about::VERSION,
+            preview_build: crate::about::current_preview_build(),
             commit_full: crate::about::COMMIT_FULL,
             commit_short: crate::about::COMMIT,
         }
@@ -645,13 +648,33 @@ fn prefer_offer(stable: Offer, preview: Offer) -> (Offer, bool) {
     }
 }
 
+/// Tells whether a stable feed offer supersedes `running`, including graduating a running preview of `X.Y.Z`
+/// (`X.Y.Z-preview.N`) to the final stable `X.Y.Z` release.
+///
+/// # Parameters
+/// - `offer`: the parsed stable offer.
+/// - `running`: the running build's version, preview build number, and commit.
+fn stable_supersedes_running(offer: &Offer, running: RunningBuild<'_>) -> bool {
+    match (
+        parse_version(&offer.version),
+        parse_version(running.version),
+    ) {
+        (Some(offered), Some(current)) if offered > current => true,
+        (Some(offered), Some(current)) if offered == current => {
+            offer.preview_build.is_none() && running.preview_build.is_some()
+        }
+        _ => false,
+    }
+}
+
 /// Tells whether `offer` should be offered to `running` when preview updates are enabled.
 ///
 /// # Parameters
 /// - `offer`: the winning offer from stable/preview comparison.
-/// - `same_version_preview`: whether a preview existed at `offer.version` (lets a preview user upgrade to the final
-///   stable build of the same `X.Y.Z` without downgrading an unrelated local build when no preview exists).
-/// - `running`: the running build's version and commit.
+/// - `same_version_preview`: whether a preview existed at `offer.version` (lets a legacy preview build without
+///   `DOGR_PREVIEW_BUILD` upgrade to the final stable build of the same `X.Y.Z` without downgrading an unrelated
+///   local build when no preview exists).
+/// - `running`: the running build's version, preview build number, and commit.
 fn offer_is_newer(offer: &Offer, same_version_preview: bool, running: RunningBuild<'_>) -> bool {
     match (
         parse_version(&offer.version),
@@ -659,9 +682,20 @@ fn offer_is_newer(offer: &Offer, same_version_preview: bool, running: RunningBui
     ) {
         (Some(offered), Some(current)) if offered > current => true,
         (Some(offered), Some(current)) if offered < current => false,
-        (Some(_), Some(_)) if offer.is_preview() || same_version_preview => {
-            !running.matches_commit(&offer.commit)
-        }
+        (Some(_), Some(_)) => match (offer.preview_build, running.preview_build) {
+            // A higher preview build of the same base version always supersedes an older preview; an equal build
+            // only offers when the source commit differs, preventing update loops.
+            (Some(offered_build), Some(running_build)) => {
+                offered_build > running_build
+                    || (offered_build == running_build && !running.matches_commit(&offer.commit))
+            }
+            // A stable release of the same base version always supersedes a running preview build.
+            (None, Some(_)) => true,
+            // Builds without compiled preview metadata (local builds or older previews before DOGR_PREVIEW_BUILD)
+            // fall back to clean commit comparison when a preview exists at this base version.
+            (Some(_), None) => !running.matches_commit(&offer.commit),
+            (None, None) => same_version_preview && !running.matches_commit(&offer.commit),
+        },
         _ => false,
     }
 }
@@ -671,7 +705,7 @@ fn offer_is_newer(offer: &Offer, same_version_preview: bool, running: RunningBui
 /// # Parameters
 /// - `stable`: parsed stable feed result.
 /// - `preview`: parsed preview feed result (`Ok(None)` when no preview feed exists yet, e.g. HTTP 404).
-/// - `running`: the running build's version and commit.
+/// - `running`: the running build's version, preview build number, and commit.
 ///
 /// # Returns
 /// [`Status::Available`] with the newer of the two feeds, [`Status::UpToDate`], or [`Status::Failed`].
@@ -691,14 +725,14 @@ pub fn decide_with_preview(
             }
         }
         (Ok(stable), Ok(None)) => {
-            if is_newer(&stable.version, running.version) {
+            if stable_supersedes_running(&stable, running) {
                 Status::Available(Box::new(stable))
             } else {
                 Status::UpToDate
             }
         }
         (Ok(stable), Err(preview_problem)) => {
-            if is_newer(&stable.version, running.version) {
+            if stable_supersedes_running(&stable, running) {
                 Status::Available(Box::new(stable))
             } else {
                 Status::Failed(preview_problem)
@@ -717,6 +751,27 @@ pub fn decide_with_preview(
     }
 }
 
+/// Decides what a stable feed's text means for `running`, also allowing a running preview of `X.Y.Z` to graduate to
+/// stable `X.Y.Z` when preview updates are switched off.
+///
+/// # Parameters
+/// - `text`: the stable feed's text.
+/// - `target`: the name from [`target_name`].
+/// - `running`: the running build's version, preview build number, and commit.
+///
+/// # Returns
+/// [`Status::Available`], [`Status::UpToDate`], or [`Status::Failed`].
+// TEST:app_update::tests[preview_and_stable_feeds_pick_the_newer_build_without_loops]
+pub fn decide_for(text: &str, target: &str, running: RunningBuild<'_>) -> Status {
+    match parse_feed(text, target) {
+        Ok(offer) if stable_supersedes_running(&offer, running) => {
+            Status::Available(Box::new(offer))
+        }
+        Ok(_) => Status::UpToDate,
+        Err(problem) => Status::Failed(problem),
+    }
+}
+
 /// Decides what the file's text means for the running version.
 ///
 /// # Parameters
@@ -729,11 +784,16 @@ pub fn decide_with_preview(
 /// one, [`Status::Failed`] when the text is not an update file.
 // TEST:app_update::tests[a_higher_version_is_available_and_the_same_one_is_up_to_date]
 pub fn decide(text: &str, target: &str, running: &str) -> Status {
-    match parse_feed(text, target) {
-        Ok(offer) if is_newer(&offer.version, running) => Status::Available(Box::new(offer)),
-        Ok(_) => Status::UpToDate,
-        Err(problem) => Status::Failed(problem),
-    }
+    decide_for(
+        text,
+        target,
+        RunningBuild {
+            version: running,
+            preview_build: None,
+            commit_full: None,
+            commit_short: None,
+        },
+    )
 }
 
 /// Chooses what to show after a look ended: an automatic look that fails (the laptop is offline) must not wipe out what
@@ -929,7 +989,10 @@ pub fn check_channel(
     running: RunningBuild<'_>,
 ) -> Status {
     let Some(preview_url) = preview_url else {
-        return check(stable_url, target, running.version);
+        return match fetch(stable_url) {
+            Ok(text) => decide_for(&text, target, running),
+            Err(problem) => Status::Failed(problem),
+        };
     };
     let stable = fetch(stable_url).and_then(|text| parse_feed(&text, target));
     let preview = fetch_optional(preview_url).and_then(|opt| {
@@ -1371,6 +1434,16 @@ mod tests {
         fn on<'a>(version: &'a str, commit: &'a str) -> RunningBuild<'a> {
             RunningBuild {
                 version,
+                preview_build: None,
+                commit_full: Some(commit),
+                commit_short: Some(&commit[..6]),
+            }
+        }
+
+        fn on_preview<'a>(version: &'a str, build: u32, commit: &'a str) -> RunningBuild<'a> {
+            RunningBuild {
+                version,
+                preview_build: Some(build),
                 commit_full: Some(commit),
                 commit_short: Some(&commit[..6]),
             }
@@ -1443,8 +1516,80 @@ mod tests {
         );
         // If preview fails and stable is already up to date, surface the preview error.
         assert_eq!(
-            decide_with_preview(Ok(s46), Err(Problem::TooNew), on("0.4.6", &c_stable)),
+            decide_with_preview(
+                Ok(s46.clone()),
+                Err(Problem::TooNew),
+                on("0.4.6", &c_stable)
+            ),
             Status::Failed(Problem::TooNew)
+        );
+        // Running build with compiled preview_build never downgrades to an older preview build...
+        assert_eq!(
+            decide_with_preview(
+                Ok(s46.clone()),
+                Ok(Some(p46_1.clone())),
+                on_preview("0.4.6", 2, &c_p2)
+            ),
+            Status::UpToDate
+        );
+        // ...is UpToDate on the matching preview build + commit...
+        assert_eq!(
+            decide_with_preview(
+                Ok(s46.clone()),
+                Ok(Some(p46_1.clone())),
+                on_preview("0.4.6", 1, &c_p1)
+            ),
+            Status::UpToDate
+        );
+        // ...upgrades from preview.1 to preview.2 even if built from the same commit...
+        let p46_2_same_commit = parse_preview_feed(
+            &preview_feed("0.4.6", 2, &c_p1, "2026-12-21T12:00:00Z"),
+            "macos-arm64",
+        )
+        .unwrap();
+        assert_eq!(
+            decide_with_preview(
+                Ok(s46.clone()),
+                Ok(Some(p46_2_same_commit.clone())),
+                on_preview("0.4.6", 1, &c_p1)
+            ),
+            Status::Available(Box::new(p46_2_same_commit))
+        );
+        // ...and graduates from 0.4.7-preview.1 to stable 0.4.7 even on the same commit or with preview turned off.
+        let s47_same_commit = parse_feed(
+            &stable_feed_at("0.4.7", &c_p1, "2026-12-22T10:00:00Z"),
+            "macos-arm64",
+        )
+        .unwrap();
+        assert_eq!(
+            decide_with_preview(
+                Ok(s47_same_commit.clone()),
+                Ok(Some(p47_1)),
+                on_preview("0.4.7", 1, &c_p1)
+            ),
+            Status::Available(Box::new(s47_same_commit))
+        );
+        assert_eq!(
+            decide_for(
+                &stable_feed_at("0.4.7", &c_p1, "2026-12-22T10:00:00Z"),
+                "macos-arm64",
+                on_preview("0.4.7", 1, &c_p1)
+            ),
+            Status::Available(Box::new(
+                parse_feed(
+                    &stable_feed_at("0.4.7", &c_p1, "2026-12-22T10:00:00Z"),
+                    "macos-arm64"
+                )
+                .unwrap()
+            ))
+        );
+        assert_eq!(
+            decide_for(
+                &stable_feed_at("0.4.6", &c_stable, "2026-12-21T01:00:00Z"),
+                "macos-arm64",
+                on_preview("0.4.7", 1, &c_p1)
+            ),
+            Status::UpToDate
         );
     }
 
@@ -1589,6 +1734,7 @@ mod tests {
         let preview_url = format!("file://{}", preview_file.display());
         let running = RunningBuild {
             version: "0.4.6",
+            preview_build: None,
             commit_full: Some(&c1),
             commit_short: Some(&c1[..6]),
         };

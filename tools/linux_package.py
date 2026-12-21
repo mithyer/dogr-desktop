@@ -93,21 +93,35 @@ def check_target(target: str) -> tuple[str, int, str]:
     return info
 
 
-def asset_name(target: str, version: str, commit: str) -> str:
+def _resolve_display_version(version: str, display_version: str | None) -> str:
+    """Validate an optional preview display version (`<version>-preview.<N>`) against a plain Cargo version."""
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise ValueError("invalid Linux version or full source commit")
+    if display_version is None:
+        return version
+    if (display_version != version
+            and not re.fullmatch(rf"{re.escape(version)}-preview\.[1-9][0-9]*", display_version)):
+        raise ValueError("invalid Linux preview display version")
+    return display_version
+
+
+def asset_name(target: str, version: str, commit: str, *, display_version: str | None = None) -> str:
     """Return the tarball name for the given Linux target, version and full source commit.
 
     Args:
         target: Canonical Linux target (`linux-x86_64` or `linux-arm64`).
         version: Three-part Cargo package version.
         commit: Full 40-character lowercase source commit hash.
+        display_version: Optional preview label (`<version>-preview.<N>`) shown in the archive filename.
 
     Returns:
         Archive file name inside the release directory.
     """
     check_target(target)
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+    shown = _resolve_display_version(version, display_version)
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("invalid Linux version or full source commit")
-    return f"Dogr-{version}-{commit[:12]}-{target}.tar.gz"
+    return f"Dogr-{shown}-{commit[:12]}-{target}.tar.gz"
 
 
 def build_info(target: str, version: str, commit: str) -> bytes:
@@ -172,11 +186,12 @@ def checksum_line(archive: Path) -> bytes:
     return f"{digest}  {archive.name}\n".encode("ascii")
 
 
-def release_notes(target: str, version: str, commit: str) -> bytes:
+def release_notes(target: str, version: str, commit: str, *, display_version: str | None = None) -> bytes:
     """Return the public release notes snippet for one Linux target, version and commit."""
     _, _, label = check_target(target)
-    archive = asset_name(target, version, commit)
-    return (f"# Dogr {version} for Linux {label}\n\n"
+    shown = _resolve_display_version(version, display_version)
+    archive = asset_name(target, version, commit, display_version=display_version)
+    return (f"# Dogr {shown} for Linux {label}\n\n"
             f"Source commit: `{commit}`.\n\n"
             f"Portable unsigned archive. Extract `{archive}` and run `./dogr/dogr-app`, "
             "or run `./dogr/install.sh` to install `dogr-app`, `dgrs` and the desktop entry under `~/.local`.\n"
@@ -208,7 +223,8 @@ def _safe_tar_entry_names(members: list[tarfile.TarInfo]) -> None:
 
 
 # TEST:tools/test-linux-package.py[LinuxPackageTests]
-def verify_assets(root: Path, output: Path, version: str, commit: str, target: str) -> list[Path]:
+def verify_assets(root: Path, output: Path, version: str, commit: str, target: str,
+                  *, display_version: str | None = None) -> list[Path]:
     """Verify the Linux tarball, checksum and notes in output against the exact source and target metadata.
 
     Args:
@@ -217,17 +233,20 @@ def verify_assets(root: Path, output: Path, version: str, commit: str, target: s
         version: Expected package version.
         commit: Expected full source commit.
         target: Canonical Linux target (`linux-x86_64` or `linux-arm64`).
+        display_version: Optional preview label (`<version>-preview.<N>`) for filenames and release notes.
 
     Returns:
         Verified upload paths `[archive, sums, notes]`.
     """
-    archive = output / asset_name(target, version, commit)
+    archive = output / asset_name(target, version, commit, display_version=display_version)
     sums, notes = output / "SHA256SUMS", output / "release-notes.md"
     if any(not file.is_file() or file.is_symlink() for file in (archive, sums, notes)):
         raise ValueError("Linux assets are missing or are symlinks")
     if archive.stat().st_size > MAX_EXE_BYTES + 32 * 1024 * 1024:
         raise ValueError("Linux archive exceeds the package size limit")
-    if sums.read_bytes() != checksum_line(archive) or notes.read_bytes() != release_notes(target, version, commit):
+    if sums.read_bytes() != checksum_line(archive) or notes.read_bytes() != release_notes(
+        target, version, commit, display_version=display_version
+    ):
         raise ValueError("Linux checksums or release notes do not match")
     expected_entries = _static_entries(root, target, version, commit)
     expected_names = {EXECUTABLE, *expected_entries}
@@ -271,7 +290,8 @@ def _add_tar_bytes(contents: tarfile.TarFile, name: str, data: bytes, mode: int)
 
 
 # TEST:tools/test-linux-package.py[LinuxPackageTests.test_round_trip_and_no_overwrite]
-def package(root: Path, exe: Path, output: Path, version: str, commit: str, target: str) -> None:
+def package(root: Path, exe: Path, output: Path, version: str, commit: str, target: str,
+            *, display_version: str | None = None) -> None:
     """Package a built Linux executable with desktop metadata and offline notices into a new directory.
 
     Args:
@@ -281,11 +301,12 @@ def package(root: Path, exe: Path, output: Path, version: str, commit: str, targ
         version: Version from the source manifest.
         commit: Full 40-character commit verified against the executable stamp.
         target: Canonical Linux target (`linux-x86_64` or `linux-arm64`).
+        display_version: Optional preview label (`<version>-preview.<N>`) for filenames and release notes.
 
     Returns:
         None; raises ValueError on verification or packaging failure.
     """
-    name = asset_name(target, version, commit)
+    name = asset_name(target, version, commit, display_version=display_version)
     if not exe.is_file() or exe.is_symlink() or output.exists() or output.is_symlink():
         raise ValueError("expected an existing Linux executable and a new package directory")
     with exe.open("rb") as stream:
@@ -302,8 +323,8 @@ def package(root: Path, exe: Path, output: Path, version: str, commit: str, targ
             for entry_name, (entry_bytes, mode) in sorted(static.items()):
                 _add_tar_bytes(contents, entry_name, entry_bytes, mode)
         (stage / "SHA256SUMS").write_bytes(checksum_line(archive))
-        (stage / "release-notes.md").write_bytes(release_notes(target, version, commit))
-        verify_assets(root, stage, version, commit, target)
+        (stage / "release-notes.md").write_bytes(release_notes(target, version, commit, display_version=display_version))
+        verify_assets(root, stage, version, commit, target, display_version=display_version)
         if output.exists() or output.is_symlink():
             raise ValueError("Linux package output already exists")
         stage.rename(output)

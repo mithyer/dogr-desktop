@@ -180,6 +180,33 @@ class WindowsPackageTests(unittest.TestCase):
         for token in ("1 VERSIONINFO", 'VALUE "ProductName", "Dogr"', 'VALUE "ProductVersion", "{version}"'):
             self.assertIn(token, build_rs)
 
+    @mock.patch.object(package, "checked_credits", return_value=b"Offline notices")
+    def test_preview_display_version_labels_assets_and_notes(self, _credits):
+        """Preview display_version labels filenames and notes while keeping plain Cargo version in metadata."""
+        def fake_compile(_root, _staging, out_dir, base_name, version, **_kw):
+            """Write an inert PE32 Inno Setup fixture with plain X.Y.Z metadata."""
+            built = out_dir / f"{base_name}.exe"
+            built.write_bytes(installer_fixture(version=version))
+            return built
+
+        with tempfile.TemporaryDirectory(prefix="dogr-win-preview-") as temp:
+            exe = Path(temp) / "dogr-app.exe"
+            output = Path(temp) / "output"
+            exe.write_bytes(fixture())
+            preview = f"{VERSION}-preview.2"
+            with mock.patch.object(package, "compile_installer", side_effect=fake_compile):
+                package.package(Path(temp), exe, output, VERSION, COMMIT, display_version=preview)
+            installer, archive, _sums, notes = package.verify_assets(
+                Path(temp), output, VERSION, COMMIT, display_version=preview
+            )
+            self.assertIn(preview, installer.name)
+            self.assertIn(preview, archive.name)
+            self.assertIn(f"# Dogr {preview} for Windows x64".encode("utf-8"), notes.read_bytes())
+            with self.assertRaises(ValueError):
+                package.verify_assets(Path(temp), output, VERSION, COMMIT)
+            with self.assertRaises(ValueError):
+                package.asset_name(VERSION, COMMIT, display_version="0.9.9-preview.1")
+
 
 if __name__ == "__main__":
     unittest.main()

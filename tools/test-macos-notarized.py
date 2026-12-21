@@ -181,6 +181,31 @@ class NotarizedTests(unittest.TestCase):
         self.assertIn("not yet been tested on an Intel Mac", notes)
         self.assertNotIn("Apple Silicon", notes)
 
+    # TEST:tools/macos-notarized.py[package]
+    def test_preview_display_version_labels_assets_and_notes(self):
+        """A preview display_version labels the DMG, ZIP and release notes while Info.plist keeps the plain version."""
+        import shutil
+
+        def fake_run(*args):
+            """Simulate Apple tools while recording packaged files."""
+            if args[0] == "ditto" and args[1] == str(self.app):
+                shutil.copytree(self.app, Path(args[2]))
+            if args[:2] == ("hdiutil", "create") or args[:3] == ("ditto", "-c", "-k"):
+                Path(args[-1]).touch()
+            return ""
+
+        out = self.root / "preview-out"
+        with patch.object(module.preview, "verify_app"), \
+             patch.object(module.preview, "checked_credits_page", return_value="notices"), \
+             patch.object(module, "verify_signed_app"), patch.object(module, "notarize"), \
+             patch.object(module, "run", side_effect=fake_run):
+            module.package(self.app, out, "0.1.0", "a" * 40, "identity", self.keychain,
+                           self.key, "KEY", "ISSUER", display_version="0.1.0-preview.2")
+        self.assertTrue((out / ("Dogr-0.1.0-preview.2-" + "a" * 12 + "-macos-arm64.dmg")).is_file())
+        self.assertTrue((out / ("Dogr-0.1.0-preview.2-" + "a" * 12 + "-macos-arm64.zip")).is_file())
+        notes = (out / "release-notes.md").read_text()
+        self.assertIn("Version: `0.1.0-preview.2`", notes)
+
     # Signing credentials are exposed only after build and never to a public-release step.
     def test_workflow_stays_private(self):
         """Check the separate workflow is gated, read-only, pinned, and never publishes."""

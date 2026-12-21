@@ -86,13 +86,15 @@ def check_metadata(version: str, commit: str) -> None:
 
 # Keep filenames stable and explicitly identify both architecture and source.
 # TEST:tools/test-macos-preview.py[PreviewTests]
-def asset_names(version: str, commit: str, architecture: str = "arm64") -> tuple[str, str]:
+def asset_names(version: str, commit: str, architecture: str = "arm64",
+                *, display_version: str | None = None) -> tuple[str, str]:
     """Choose the disk-image and archive names for one preview.
 
     Args:
         version: The Cargo package version.
         commit: The full source commit hash.
         architecture: Either `arm64` or `x86_64`.
+        display_version: Optional preview label (`<version>-preview.<N>`) shown in filenames.
 
     Returns:
         The DMG and ZIP filenames, in that order.
@@ -100,7 +102,13 @@ def asset_names(version: str, commit: str, architecture: str = "arm64") -> tuple
     check_metadata(version, commit)
     if architecture not in ("arm64", "x86_64"):
         raise ValueError("unsupported package architecture")
-    stem = f"Dogr-{version}-{commit[:12]}-macos-{architecture}"
+    shown = version
+    if display_version is not None:
+        if (display_version != version
+                and not re.fullmatch(rf"{re.escape(version)}-preview\.[1-9][0-9]*", display_version)):
+            raise ValueError("invalid preview display version")
+        shown = display_version
+    stem = f"Dogr-{shown}-{commit[:12]}-macos-{architecture}"
     return f"{stem}.dmg", f"{stem}.zip"
 
 

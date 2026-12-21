@@ -416,14 +416,15 @@ def dispatch_github(repository: str, ref: str, config: dict, targets: list[str],
 # Resolve private credentials only from the current environment, never from JSON or CLI options.
 # TEST:tools/test-desktop-publish.py[PublishTests.test_package_reads_credentials_from_environment]
 def package(config: dict, app: Path, output: Path, version: str, commit: str,
-            architecture: str = "arm64") -> None:
+            architecture: str = "arm64", *, display_version: str | None = None) -> None:
     """Sign and notarize an existing release app into a fresh DMG and ZIP."""
     names = ("DOGR_SIGN_IDENTITY", "DOGR_SIGN_KEYCHAIN", "ASC_KEY_PATH", "ASC_KEY_ID", "ASC_ISSUER_ID")
     values = [os.environ.get(name, "") for name in names]
     if not all(values):
         raise ValueError("signing or notarization environment variables are missing")
+    extra = {"display_version": display_version} if display_version is not None else {}
     signed.package(app, output, version, commit, values[0], Path(values[1]), Path(values[2]),
-                   values[3], values[4], config["team_id"], architecture=architecture)
+                   values[3], values[4], config["team_id"], architecture=architecture, **extra)
 
 
 # Archive paths must be safe before ditto reads a package that may have been replaced.
@@ -478,7 +479,7 @@ def _verify_macos_portable(archive: Path, expected_credits: bytes, version: str,
 # TEST:tools/test-desktop-publish.py[PublishTests.test_publication_checks_assets_before_network,PublishTests.test_portable_macos_verification_checks_plist_and_macho]
 def verify_assets(config: dict, output: Path, version: str, commit: str,
                   architecture: str = "arm64", *, portable_macos: bool = False,
-                  windows_signed: bool = False) -> list[Path]:
+                  windows_signed: bool = False, display_version: str | None = None) -> list[Path]:
     """Check a platform package's checksums, metadata, signature and offline notices.
 
     Args:
@@ -490,18 +491,25 @@ def verify_assets(config: dict, output: Path, version: str, commit: str,
         portable_macos: When True, verify macOS ZIP notices, Info.plist and Mach-O headers without macOS tools
             (used on the Linux CI `publish` runner after the `macos-26` job verified codesign/spctl/DMG).
         windows_signed: When True, require Authenticode signatures on Windows binaries and installers.
+        display_version: Optional preview label (`<version>-preview.<N>`) expected in filenames and notes.
 
     Returns:
         Verified platform-specific assets and checksum file.
     """
     if architecture == windows_package.TARGET:
+        extra: dict[str, object] = {}
         if windows_signed:
-            return windows_package.verify_assets(REPO, output, version, commit, signed=True)
-        return windows_package.verify_assets(REPO, output, version, commit)
+            extra["signed"] = True
+        if display_version is not None:
+            extra["display_version"] = display_version
+        return windows_package.verify_assets(REPO, output, version, commit, **extra)
     if is_linux_target(architecture):
+        if display_version is not None:
+            return linux_package.verify_assets(REPO, output, version, commit, architecture,
+                                               display_version=display_version)
         return linux_package.verify_assets(REPO, output, version, commit, architecture)
     signed.preview.check_metadata(version, commit)
-    dmg_name, zip_name = signed.preview.asset_names(version, commit, architecture)
+    dmg_name, zip_name = signed.preview.asset_names(version, commit, architecture, display_version=display_version)
     dmg, archive, sums = output / dmg_name, output / zip_name, output / "SHA256SUMS"
     files = [dmg, archive, sums]
     if any(not path.is_file() or path.is_symlink() for path in files):
@@ -553,13 +561,16 @@ def verify_assets(config: dict, output: Path, version: str, commit: str,
     return files
 
 
-def _target_assets(target: str, version: str, commit: str) -> tuple[str, ...]:
+def _target_assets(target: str, version: str, commit: str, *, display_version: str | None = None) -> tuple[str, ...]:
     """Return the package archive filename(s) expected for one canonical target."""
     if target == windows_package.TARGET:
-        return (windows_package.installer_name(version, commit), windows_package.asset_name(version, commit))
+        return (
+            windows_package.installer_name(version, commit, display_version=display_version),
+            windows_package.asset_name(version, commit, display_version=display_version),
+        )
     if is_linux_target(target):
-        return (linux_package.asset_name(target, version, commit),)
-    return signed.preview.asset_names(version, commit, TARGETS[target][0])
+        return (linux_package.asset_name(target, version, commit, display_version=display_version),)
+    return signed.preview.asset_names(version, commit, TARGETS[target][0], display_version=display_version)
 
 
 def _target_platform_label(target: str) -> str:
@@ -608,8 +619,9 @@ def publish_combined(config: dict, targets: list[str], outputs: dict[str, Path],
 
         for target in targets:
             directory = outputs[target]
+            verify_extra = {"display_version": display_version} if display_version is not None else {}
             verified = verify_assets(config, directory, version, commit, TARGETS[target][0],
-                                     portable_macos=portable_macos, windows_signed=windows_signed)
+                                     portable_macos=portable_macos, windows_signed=windows_signed, **verify_extra)
             notes = directory / "release-notes.md"
             if not notes.is_file() or notes.is_symlink():
                 raise ValueError("release notes are missing or are a symlink")
@@ -715,6 +727,18 @@ def read_update_summary(version: str) -> dict[str, str]:
     return {language: text.strip() for language, text in data.items()}
 
 
+# Format and validate an optional positive preview build number into `<version>-preview.<N>`.
+# TEST:tools/test-desktop-publish.py[PublishTests.test_next_preview_build_and_default_tag]
+def format_preview_version(version: str, preview_build: int | None) -> str | None:
+    """Validate an optional preview build number and return `<version>-preview.<N>`, or None."""
+    if preview_build is None:
+        return None
+    if isinstance(preview_build, bool) or not isinstance(preview_build, int) or preview_build < 1:
+        raise ValueError("preview_build must be a positive integer")
+    parse_version(version)
+    return f"{version}-preview.{preview_build}"
+
+
 # The update/download/preview file of one target lives at a fixed path of the configured feed branch.
 # TEST:tools/test-desktop-publish.py[PublishTests.test_feed_document_describes_the_release_without_addresses,PublishTests.test_preview_releases_write_preview_feed_with_build_number]
 def feed_document(target: str, version: str, commit: str, tag: str, directory: Path,
@@ -724,24 +748,23 @@ def feed_document(target: str, version: str, commit: str, tag: str, directory: P
         path = directory / name
         return {"name": name, "size": path.stat().st_size, "sha256": signed.preview.sha256(path)}
 
+    display_version = format_preview_version(version, preview_build)
     document = {"schema": FEED_SCHEMA, "target": target, "version": version, "tag": tag, "commit": commit,
                 "published": published}
     if preview_build is not None:
-        if isinstance(preview_build, bool) or not isinstance(preview_build, int) or preview_build < 1:
-            raise ValueError("preview_build must be a positive integer")
         document["preview_build"] = preview_build
-        document["display_version"] = f"{version}-preview.{preview_build}"
+        document["display_version"] = display_version
     if target == windows_package.TARGET:
         return {
             **document,
-            "installer": entry(windows_package.installer_name(version, commit)),
-            "zip": entry(windows_package.asset_name(version, commit)),
+            "installer": entry(windows_package.installer_name(version, commit, display_version=display_version)),
+            "zip": entry(windows_package.asset_name(version, commit, display_version=display_version)),
         }
     if is_linux_target(target):
-        return {**document, "tar_gz": entry(linux_package.asset_name(target, version, commit))}
+        return {**document, "tar_gz": entry(linux_package.asset_name(target, version, commit, display_version=display_version))}
     if preview_build is None and (summary := read_update_summary(version)):
         document["summary"] = summary
-    dmg_name, zip_name = signed.preview.asset_names(version, commit, TARGETS[target][0])
+    dmg_name, zip_name = signed.preview.asset_names(version, commit, TARGETS[target][0], display_version=display_version)
     return {**document, "zip": entry(zip_name), "dmg": entry(dmg_name)}
 
 
@@ -830,6 +853,65 @@ def check_feed_order(version: str, target: str, existing: dict | None, *, previe
     return previous + 1
 
 
+# Query existing `v<version>-preview.<N>` tags so an auto-chosen preview tag never collides with a prior tag.
+# TEST:tools/test-desktop-publish.py[PublishTests.test_next_preview_build_and_default_tag]
+def existing_preview_tag_builds(config: dict, version: str) -> list[int]:
+    """Return existing positive preview build numbers from Git tags named `v<version>-preview.<N>`."""
+    parse_version(version)
+    prefix = f"v{version}-preview."
+    endpoint = f"repos/{config['repository']}/git/matching-refs/tags/{quote(prefix, safe='')}"
+    command = ["gh", "api", "--hostname", "github.com", "--method", "GET",
+               "-H", "Accept: application/vnd.github+json", endpoint]
+    result = subprocess.run(command, text=True, capture_output=True, check=False)
+    if result.returncode:
+        if "HTTP 404" in result.stderr:
+            return []
+        raise RuntimeError("GitHub API request failed; check CLI authentication and repository permissions")
+    try:
+        refs = json.loads(result.stdout)
+    except json.JSONDecodeError as error:
+        raise ValueError("GitHub returned unreadable tag metadata") from error
+    if not isinstance(refs, list):
+        raise ValueError("GitHub returned unexpected tag metadata")
+    pattern = re.compile(rf"refs/tags/{re.escape(prefix)}([1-9][0-9]*)\Z")
+    builds: list[int] = []
+    for item in refs:
+        if not isinstance(item, dict):
+            continue
+        match = pattern.fullmatch(str(item.get("ref", "")))
+        if match is not None:
+            builds.append(int(match.group(1)))
+    return builds
+
+
+# Compute the next preview build number before builds start so binaries, tags, notes, assets and feeds match.
+# TEST:tools/test-desktop-publish.py[PublishTests.test_next_preview_build_and_default_tag]
+def next_preview_build(config: dict, targets: list[str], version: str) -> int:
+    """Compute the next unused positive preview build number across preview feeds and existing preview tags."""
+    parse_version(version)
+    feed_next = max(
+        (
+            check_feed_order(
+                version, target, read_feed(config, target, preview_feed=True)[0], preview_feed=True
+            ) or 1
+            for target in targets
+        ),
+        default=1,
+    )
+    tag_next = max(existing_preview_tag_builds(config, version), default=0) + 1
+    return max(feed_next, tag_next)
+
+
+# Use `v<version>-preview.<N>` as the default GitHub tag for previews so the release page clearly identifies it.
+# TEST:tools/test-desktop-publish.py[PublishTests.test_next_preview_build_and_default_tag]
+def default_release_tag(version: str, commit: str, run_id: str, run_attempt: str,
+                        *, preview_build: int | None = None) -> str:
+    """Choose the default GitHub release tag when no explicit `--tag` was supplied."""
+    if preview_build is not None:
+        return f"v{format_preview_version(version, preview_build)}"
+    return f"v{version}-{commit[:12]}-{run_id}-{run_attempt}"
+
+
 # Stable releases write `update/<target>.json` (macOS) or `download/<target>.json` (Windows/Linux).
 # Preview releases write `preview/<target>.json` with `preview_build` and never touch stable feeds.
 # TEST:tools/test-desktop-publish.py[PublishTests.test_feed_is_written_only_for_a_public_stable_release,PublishTests.test_windows_and_linux_always_get_download_files,PublishTests.test_preview_releases_write_preview_feed_with_build_number]
@@ -843,12 +925,11 @@ def publish_feed(config: dict, target: str, version: str, commit: str, tag: str,
         raise ValueError("this target does not write a feed file for this release channel")
     folder = small_file_folder(target, preview_feed=expected_preview)
     label = small_file_name(target, preview_feed=expected_preview)
-    needed = set(_target_assets(target, version, commit))
     view = json.loads(signed.run("gh", "release", "view", tag, "--repo", repository,
                                  "--json", "tagName,isDraft,isPrerelease,assets"))
     names = {item.get("name") for item in view.get("assets", [])}
     if (view.get("tagName") != tag or view.get("isDraft") is not False
-            or view.get("isPrerelease") is not expected_preview or not needed <= names):
+            or view.get("isPrerelease") is not expected_preview):
         raise ValueError(f"the {label} is written only for a public release that has "
                          f"the expected assets and stability")
     existing, revision = read_feed(config, target, preview_feed=expected_preview)
@@ -857,9 +938,17 @@ def publish_feed(config: dict, target: str, version: str, commit: str, tag: str,
     if expected_preview:
         assert next_build is not None
         chosen_build = next_build if preview_build is None else preview_build
+        format_preview_version(version, chosen_build)
         if chosen_build < next_build:
             raise ValueError(f"the {label} of {target} already reached preview build {next_build - 1} for {version}; "
                              f"cannot write older build {chosen_build}")
+    elif preview_build is not None:
+        raise ValueError("preview_build is only valid for preview feeds")
+    display_version = format_preview_version(version, chosen_build)
+    needed = set(_target_assets(target, version, commit, display_version=display_version))
+    if not needed <= names:
+        raise ValueError(f"the {label} is written only for a public release that has "
+                         f"the expected assets and stability")
     when = published or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     document = feed_document(target, version, commit, tag, directory, when, preview_build=chosen_build)
     text = json.dumps(document, indent=2, ensure_ascii=False) + "\n"
@@ -886,37 +975,48 @@ def release_tag(base: str) -> str:
 # TEST:tools/test-desktop-publish.py[PublishTests.test_multi_target_verification_failure_never_publishes]
 def verify_targets(config: dict, output: Path, version: str, commit: str,
                    targets: list[str], grouped: bool, *, portable_macos: bool = False,
-                   windows_signed: bool = False) -> None:
+                   windows_signed: bool = False, preview_build: int | None = None) -> None:
     """Verify every independently packaged target without contacting GitHub."""
+    display_version = format_preview_version(version, preview_build)
+    extra = {"display_version": display_version} if display_version is not None else {}
     for target in targets:
         verify_assets(config, output_directory(output, target, grouped), version, commit,
-                      TARGETS[target][0], portable_macos=portable_macos, windows_signed=windows_signed)
+                      TARGETS[target][0], portable_macos=portable_macos, windows_signed=windows_signed, **extra)
 
 
 # Complete all verification and feed order checks before creating the unified Release.
 # TEST:tools/test-desktop-publish.py[PublishTests.test_multi_target_package_verifies_every_target_before_publication,PublishTests.test_multi_target_verification_failure_never_publishes]
 def publish_targets(config: dict, output: Path, version: str, commit: str, targets: list[str],
                     tag: str, grouped: bool, *, portable_macos: bool = False,
-                    windows_signed: bool = False) -> None:
+                    windows_signed: bool = False, preview_build: int | None = None) -> None:
     """Verify every target, publish one unified GitHub Release and write its feed descriptors."""
     check_publish_selection(config, targets)
     resolved_tag = release_tag(tag)
-    verify_targets(config, output, version, commit, targets, grouped,
-                   portable_macos=portable_macos, windows_signed=windows_signed)
     preview = release_is_preview(config, targets)
+    if preview_build is not None:
+        format_preview_version(version, preview_build)
+        if not preview:
+            raise ValueError("preview_build is only valid for prerelease or preview publications")
+    verify_extra = {"preview_build": preview_build} if preview_build is not None else {}
+    verify_targets(config, output, version, commit, targets, grouped,
+                   portable_macos=portable_macos, windows_signed=windows_signed, **verify_extra)
     writers = [target for target in targets if writes_small_file(config, target, preview=preview)]
     if not preview and any(is_macos_target(target) for target in writers):
         read_update_summary(version)
-    preview_build: int | None = None
+    chosen_preview_build: int | None = None
     display_version: str | None = None
     if preview and writers:
-        preview_build = max(
+        min_build = max(
             check_feed_order(
                 version, target, read_feed(config, target, preview_feed=True)[0], preview_feed=True
             ) or 1
             for target in writers
         )
-        display_version = f"{version}-preview.{preview_build}"
+        chosen_preview_build = min_build if preview_build is None else preview_build
+        if chosen_preview_build < min_build:
+            raise ValueError(f"preview feeds already reached preview build {min_build - 1} for {version}; "
+                             f"cannot publish older build {chosen_preview_build}")
+        display_version = format_preview_version(version, chosen_preview_build)
     else:
         for target in writers:
             check_feed_order(version, target, read_feed(config, target)[0])
@@ -933,7 +1033,7 @@ def publish_targets(config: dict, output: Path, version: str, commit: str, targe
             label = small_file_name(target, preview_feed=preview)
             try:
                 publish_feed(config, target, version, commit, published_tag, outputs[target],
-                             release_preview=preview, preview_build=preview_build)
+                             release_preview=preview, preview_build=chosen_preview_build)
             except (OSError, ValueError, RuntimeError) as error:
                 raise ValueError(f"Release {published_tag} is public but {target} {label} was not written ({error}); "
                                  f"run the feed operation with the same arguments to write it") from error
@@ -944,26 +1044,35 @@ def publish_targets(config: dict, output: Path, version: str, commit: str, targe
 # TEST:tools/test-desktop-publish.py[PublishTests.test_feed_operation_writes_only_for_stable_releases]
 def publish_feeds(config: dict, output: Path, version: str, commit: str, targets: list[str],
                   tag: str, grouped: bool, *, portable_macos: bool = False,
-                  windows_signed: bool = False) -> None:
+                  windows_signed: bool = False, preview_build: int | None = None) -> None:
     """Write the small JSON files of an already public release."""
     preview = release_is_preview(config, targets)
     if any(not writes_small_file(config, target, preview=preview) for target in targets):
         raise ValueError("this target does not write a feed file for this release channel")
+    if preview_build is not None:
+        format_preview_version(version, preview_build)
+        if not preview:
+            raise ValueError("preview_build is only valid for prerelease or preview publications")
     resolved_tag = release_tag(tag)
+    verify_extra = {"preview_build": preview_build} if preview_build is not None else {}
     verify_targets(config, output, version, commit, targets, grouped,
-                   portable_macos=portable_macos, windows_signed=windows_signed)
+                   portable_macos=portable_macos, windows_signed=windows_signed, **verify_extra)
     ensure_feed_branch(config)
-    preview_build: int | None = None
+    chosen_preview_build: int | None = None
     if preview and targets:
-        preview_build = max(
+        min_build = max(
             check_feed_order(
                 version, target, read_feed(config, target, preview_feed=True)[0], preview_feed=True
             ) or 1
             for target in targets
         )
+        chosen_preview_build = min_build if preview_build is None else preview_build
+        if chosen_preview_build < min_build:
+            raise ValueError(f"preview feeds already reached preview build {min_build - 1} for {version}; "
+                             f"cannot write older build {chosen_preview_build}")
     for target in targets:
         publish_feed(config, target, version, commit, resolved_tag, output_directory(output, target, grouped),
-                     release_preview=preview, preview_build=preview_build)
+                     release_preview=preview, preview_build=chosen_preview_build)
         print(f"{small_file_name(target, preview_feed=preview).capitalize()} written: {target}", flush=True)
 
 
@@ -971,30 +1080,43 @@ def publish_feeds(config: dict, output: Path, version: str, commit: str, targets
 # TEST:tools/test-desktop-publish.py[PublishTests.test_multi_target_package_verifies_every_target_before_publication]
 def package_targets(config: dict, apps: dict[str, Path], output: Path, version: str, commit: str,
                     targets: list[str], publish_directly: bool, tag: str, grouped: bool,
-                    *, windows_installer: Path | None = None, windows_signed: bool = False) -> None:
+                    *, windows_installer: Path | None = None, windows_signed: bool = False,
+                    preview_build: int | None = None) -> None:
     """Package independent local apps and optionally publish them as one unified Release."""
     if publish_directly:
         check_publish_selection(config, targets)
         release_tag(tag)
+    display_version = format_preview_version(version, preview_build)
     for target in targets:
         directory = output_directory(output, target, grouped)
         if target == windows_package.TARGET:
-            if windows_installer is not None or windows_signed:
-                windows_package.package(
-                    REPO, apps[target], directory, version, commit,
-                    installer=windows_installer, require_signed=windows_signed,
-                )
-            else:
-                windows_package.package(REPO, apps[target], directory, version, commit)
+            win_extra: dict[str, object] = {}
+            if windows_installer is not None:
+                win_extra["installer"] = windows_installer
+            if windows_signed:
+                win_extra["require_signed"] = True
+            if display_version is not None:
+                win_extra["display_version"] = display_version
+            windows_package.package(REPO, apps[target], directory, version, commit, **win_extra)
         elif is_linux_target(target):
-            linux_package.package(REPO, apps[target], directory, version, commit, target)
+            if display_version is not None:
+                linux_package.package(REPO, apps[target], directory, version, commit, target,
+                                      display_version=display_version)
+            else:
+                linux_package.package(REPO, apps[target], directory, version, commit, target)
         else:
-            package(config, apps[target], directory, version, commit, TARGETS[target][0])
+            if display_version is not None:
+                package(config, apps[target], directory, version, commit, TARGETS[target][0],
+                        display_version=display_version)
+            else:
+                package(config, apps[target], directory, version, commit, TARGETS[target][0])
     if publish_directly:
+        pub_extra: dict[str, object] = {}
         if windows_signed:
-            publish_targets(config, output, version, commit, targets, tag, grouped, windows_signed=True)
-        else:
-            publish_targets(config, output, version, commit, targets, tag, grouped)
+            pub_extra["windows_signed"] = True
+        if preview_build is not None:
+            pub_extra["preview_build"] = preview_build
+        publish_targets(config, output, version, commit, targets, tag, grouped, **pub_extra)
 
 
 # Keep private credentials out of command-line arguments and error output.
@@ -1017,6 +1139,8 @@ def main() -> int:
     parser.add_argument("--version", help="expected version (default for GitHub: source manifest)")
     parser.add_argument("--commit", help="full source commit (default for GitHub: checked-out commit)")
     parser.add_argument("--tag", help="release tag")
+    parser.add_argument("--preview-build", type=int, default=None,
+                        help="positive preview build number (e.g. 1 for <version>-preview.1)")
     args = parser.parse_args()
     try:
         config = load_open_config(args.config) if args.open else load_config(args.config or dogr_config.find_config(REPO))
@@ -1027,7 +1151,8 @@ def main() -> int:
         grouped = len(targets) > 1 or architecture_arg in TARGETS
         use_github = args.github or args.open
         if use_github:
-            if args.operation != "package" or args.app or args.output or args.portable_verify or args.windows_installer or args.windows_signed:
+            if (args.operation != "package" or args.app or args.output or args.portable_verify
+                    or args.windows_installer or args.windows_signed or args.preview_build is not None):
                 raise ValueError("--github/--open packages remotely and does not accept local package inputs or verification flags")
             if args.tag and not args.publish:
                 raise ValueError("--tag requires --publish for a GitHub build")
@@ -1049,6 +1174,8 @@ def main() -> int:
         if args.output is None or not args.version or not args.commit:
             raise ValueError("local operations require --output, --version and --commit")
         signed.preview.check_metadata(args.version, args.commit)
+        if args.preview_build is not None:
+            format_preview_version(args.version, args.preview_build)
         if args.operation == "package":
             if args.tag and not args.publish:
                 raise ValueError("--tag requires --publish when packaging")
@@ -1057,30 +1184,48 @@ def main() -> int:
             if args.windows_installer is not None and windows_package.TARGET not in targets:
                 raise ValueError("--windows-installer requires the windows-x86_64 target")
             apps = app_inputs(args.app, targets)
-            tag = args.tag or f"v{args.version}-{args.commit[:12]}-{uuid.uuid4().hex[:8]}"
+            tag = args.tag or (
+                f"v{format_preview_version(args.version, args.preview_build)}"
+                if args.preview_build is not None
+                else f"v{args.version}-{args.commit[:12]}-{uuid.uuid4().hex[:8]}"
+            )
             extra = {}
             if args.windows_installer is not None:
                 extra["windows_installer"] = args.windows_installer
             if args.windows_signed:
                 extra["windows_signed"] = True
+            if args.preview_build is not None:
+                extra["preview_build"] = args.preview_build
             package_targets(config, apps, args.output, args.version, args.commit, targets, args.publish, tag, grouped, **extra)
         elif args.operation == "verify":
             if args.app or args.publish or args.tag or args.windows_installer is not None:
                 raise ValueError("verify does not accept --app, --publish, --tag or --windows-installer")
-            extra = {"windows_signed": True} if args.windows_signed else {}
+            extra = {}
+            if args.windows_signed:
+                extra["windows_signed"] = True
+            if args.preview_build is not None:
+                extra["preview_build"] = args.preview_build
             verify_targets(config, args.output, args.version, args.commit, targets, grouped,
                            portable_macos=args.portable_verify, **extra)
             print("All requested packages verified")
         elif args.operation == "feed":
             if args.app or args.publish or not args.tag or args.windows_installer is not None:
                 raise ValueError("feed requires --tag and does not accept --app, --publish or --windows-installer")
-            extra = {"windows_signed": True} if args.windows_signed else {}
+            extra = {}
+            if args.windows_signed:
+                extra["windows_signed"] = True
+            if args.preview_build is not None:
+                extra["preview_build"] = args.preview_build
             publish_feeds(config, args.output, args.version, args.commit, targets, args.tag, grouped,
                           portable_macos=args.portable_verify, **extra)
         else:
             if args.app or args.publish or not args.tag or args.windows_installer is not None:
                 raise ValueError("publish requires --tag and does not accept --app, --publish or --windows-installer")
-            extra = {"windows_signed": True} if args.windows_signed else {}
+            extra = {}
+            if args.windows_signed:
+                extra["windows_signed"] = True
+            if args.preview_build is not None:
+                extra["preview_build"] = args.preview_build
             publish_targets(config, args.output, args.version, args.commit, targets, args.tag, grouped,
                             portable_macos=args.portable_verify, **extra)
         return 0

@@ -117,7 +117,7 @@ def notarize(path: Path, key: Path, key_id: str, issuer: str) -> None:
 # TEST:tools/test-macos-notarized.py[NotarizedTests.test_package_order,NotarizedTests.test_intel_package_keeps_a_separate_thin_binary]
 def package(app: Path, output: Path, version: str, commit: str, identity: str, keychain: Path,
             api_key: Path, key_id: str, issuer: str, team_id: str = TEAM_ID,
-            architecture: str = "arm64") -> None:
+            architecture: str = "arm64", *, display_version: str | None = None) -> None:
     """Build a signed and notarized macOS DMG and ZIP without touching the source app.
 
     Args:
@@ -132,6 +132,7 @@ def package(app: Path, output: Path, version: str, commit: str, identity: str, k
         issuer: App Store Connect issuer identifier.
         team_id: Expected public Apple Developer team identifier.
         architecture: Expected `arm64` or `x86_64` architecture of the input and output.
+        display_version: Optional preview label (`<version>-preview.<N>`) for filenames and release notes.
 
     Returns:
         None; failures never publish or install the app.
@@ -145,7 +146,8 @@ def package(app: Path, output: Path, version: str, commit: str, identity: str, k
     output.mkdir(parents=True, exist_ok=True)
     if any(output.iterdir()):
         raise ValueError("output directory must be empty")
-    dmg_name, zip_name = preview.asset_names(version, commit, architecture)
+    dmg_name, zip_name = preview.asset_names(version, commit, architecture, display_version=display_version)
+    shown = display_version or version
     dmg, archive = output / dmg_name, output / zip_name
     with tempfile.TemporaryDirectory(prefix="dogr-notarized-", dir="/tmp") as temp:
         stage = Path(temp) / "image"
@@ -186,7 +188,7 @@ def package(app: Path, output: Path, version: str, commit: str, identity: str, k
            "The Intel binary has not yet been tested on an Intel Mac. " if architecture == "x86_64" else
            "This package is for Apple Silicon Macs with macOS 12 or newer. ")
         + "Automatic updates are not yet supported.\n\n"
-        f"Version: `{version}`  \nSource commit: `{commit}`\n\n"
+        f"Version: `{shown}`  \nSource commit: `{commit}`\n\n"
         "Third-party notices and source information are included beside and inside the application.\n",
         encoding="utf-8",
     )
@@ -207,13 +209,18 @@ def main() -> None:
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--version", required=True)
     parser.add_argument("--commit", required=True)
+    parser.add_argument("--preview-build", type=int, default=None,
+                        help="optional positive preview build number (e.g. 1 for <version>-preview.1)")
     args = parser.parse_args()
+    if args.preview_build is not None and args.preview_build < 1:
+        parser.error("--preview-build must be a positive integer")
     names = ("DOGR_SIGN_IDENTITY", "DOGR_SIGN_KEYCHAIN", "ASC_KEY_PATH", "ASC_KEY_ID", "ASC_ISSUER_ID")
     values = [os.environ.get(name, "") for name in names]
     if not all(values):
         parser.error("signing or notarization credential is missing")
+    display_version = f"{args.version}-preview.{args.preview_build}" if args.preview_build is not None else None
     package(args.app, args.output, args.version, args.commit, values[0], Path(values[1]), Path(values[2]),
-            values[3], values[4], architecture=args.architecture)
+            values[3], values[4], architecture=args.architecture, display_version=display_version)
 
 
 if __name__ == "__main__":

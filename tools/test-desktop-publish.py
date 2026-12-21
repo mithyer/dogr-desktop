@@ -210,11 +210,11 @@ class PublishTests(unittest.TestCase):
                   "prerelease": True, "latest": False}
         with tempfile.TemporaryDirectory(prefix="dogr-preview-feed-") as temp:
             root = Path(temp)
-            names = publish._target_assets("windows-x86_64", "0.4.6", "a" * 40)
+            names = publish._target_assets("windows-x86_64", "0.4.6", "a" * 40, display_version="0.4.6-preview.3")
             for name in names:
                 (root / name).write_bytes(name.encode())
             view = json.dumps({
-                "tagName": "v0.4.6-prev-1",
+                "tagName": "v0.4.6-preview.3",
                 "isDraft": False,
                 "isPrerelease": True,
                 "assets": [{"name": name} for name in names],
@@ -223,7 +223,7 @@ class PublishTests(unittest.TestCase):
                   mock.patch.object(publish, "read_feed",
                                     return_value=({"version": "0.4.6", "preview_build": 2}, "rev2")),
                   mock.patch.object(publish, "github_api") as api):
-                publish.publish_feed(config, "windows-x86_64", "0.4.6", "a" * 40, "v0.4.6-prev-1", root,
+                publish.publish_feed(config, "windows-x86_64", "0.4.6", "a" * 40, "v0.4.6-preview.3", root,
                                      "2026-12-21T01:00:00Z", release_preview=True, preview_build=3)
             method, endpoint, payload = api.call_args.args
             self.assertEqual((method, endpoint), ("PUT", "repos/owner/releases/contents/preview/windows-x86_64.json"))
@@ -232,15 +232,70 @@ class PublishTests(unittest.TestCase):
             self.assertEqual(doc["version"], "0.4.6")
             self.assertEqual(doc["preview_build"], 3)
             self.assertEqual(doc["display_version"], "0.4.6-preview.3")
+            self.assertIn("0.4.6-preview.3", doc["installer"]["name"])
+            self.assertIn("0.4.6-preview.3", doc["zip"]["name"])
             # Reject an older preview build number against a newer feed state.
             with (mock.patch.object(publish.signed, "run", return_value=view),
                   mock.patch.object(publish, "read_feed",
                                     return_value=({"version": "0.4.6", "preview_build": 3}, "rev3")),
                   mock.patch.object(publish, "github_api") as api,
                   self.assertRaisesRegex(ValueError, "already reached preview build 3")):
-                publish.publish_feed(config, "windows-x86_64", "0.4.6", "a" * 40, "v0.4.6-prev-1", root,
+                publish.publish_feed(config, "windows-x86_64", "0.4.6", "a" * 40, "v0.4.6-preview.3", root,
                                      "2026-12-21T01:00:00Z", release_preview=True, preview_build=2)
             api.assert_not_called()
+
+    # TEST:tools/desktop-publish.py[format_preview_version,existing_preview_tag_builds,next_preview_build,default_release_tag]
+    def test_next_preview_build_and_default_tag(self):
+        """Preview build numbering accounts for both preview feeds and existing preview Git tags."""
+        self.assertIsNone(publish.format_preview_version("0.4.7", None))
+        self.assertEqual(publish.format_preview_version("0.4.7", 2), "0.4.7-preview.2")
+        for bad in (0, -1, True, "2"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                publish.format_preview_version("0.4.7", bad)
+
+        self.assertEqual(publish.default_release_tag("0.4.7", "a" * 40, "12", "1", preview_build=2), "v0.4.7-preview.2")
+        self.assertEqual(publish.default_release_tag("0.4.7", "a" * 40, "12", "1"), "v0.4.7-" + "a" * 12 + "-12-1")
+
+        config = {"repository": "owner/releases", "target_branch": "release-feeds", "team_id": "ABCDEFGHIJ",
+                  "prerelease": True, "latest": False}
+        refs = [
+            {"ref": "refs/tags/v0.4.7-preview.1"},
+            {"ref": "refs/tags/v0.4.7-preview.4"},
+            {"ref": "refs/tags/v0.4.7-preview.bad"},
+            {"ref": "refs/tags/v0.4.7-preview.0"},
+        ]
+        found = subprocess.CompletedProcess([], 0, json.dumps(refs), "")
+        missing = subprocess.CompletedProcess([], 1, "", "gh: Not Found (HTTP 404)")
+        refused = subprocess.CompletedProcess([], 1, "", "gh: Forbidden (HTTP 403)")
+        with mock.patch.object(publish.subprocess, "run", return_value=found):
+            self.assertEqual(publish.existing_preview_tag_builds(config, "0.4.7"), [1, 4])
+        with mock.patch.object(publish.subprocess, "run", return_value=missing):
+            self.assertEqual(publish.existing_preview_tag_builds(config, "0.4.7"), [])
+        with mock.patch.object(publish.subprocess, "run", return_value=refused), self.assertRaises(RuntimeError):
+            publish.existing_preview_tag_builds(config, "0.4.7")
+
+        # Next preview build advances past the highest of existing preview feeds and existing preview tags.
+        with (mock.patch.object(publish, "read_feed",
+                                side_effect=[({"version": "0.4.7", "preview_build": 2}, "s1"), (None, None)]),
+              mock.patch.object(publish, "existing_preview_tag_builds", return_value=[1, 4])):
+            self.assertEqual(publish.next_preview_build(config, ["macos-arm64", "linux-x86_64"], "0.4.7"), 5)
+        with (mock.patch.object(publish, "read_feed", return_value=({"version": "0.4.7", "preview_build": 3}, "s1")),
+              mock.patch.object(publish, "existing_preview_tag_builds", return_value=[])):
+            self.assertEqual(publish.next_preview_build(config, ["macos-arm64"], "0.4.7"), 4)
+
+        # Reject an explicit preview_build on a stable release or older than existing preview feeds.
+        stable = {**config, "prerelease": False}
+        with mock.patch.object(publish, "verify_targets") as ver, self.assertRaisesRegex(ValueError, "preview_build"):
+            publish.publish_targets(stable, Path("/tmp/out"), "0.4.7", "a" * 40, ["macos-arm64"], "v0.4.7", True,
+                                    preview_build=1)
+        ver.assert_not_called()
+        with (mock.patch.object(publish, "verify_targets"),
+              mock.patch.object(publish, "read_feed", return_value=({"version": "0.4.7", "preview_build": 3}, "s")),
+              mock.patch.object(publish, "publish_combined") as rel,
+              self.assertRaisesRegex(ValueError, "already reached preview build 3")):
+            publish.publish_targets(config, Path("/tmp/out"), "0.4.7", "a" * 40, ["macos-arm64"], "v0.4.7-preview.2", True,
+                                    preview_build=2)
+        rel.assert_not_called()
 
     # TEST:tools/desktop-publish.py[publish_combined]
     def test_unified_release_stages_all_targets_and_checks_download(self):
@@ -725,6 +780,7 @@ class PublishTests(unittest.TestCase):
             ])
             self.assertEqual(values["targets"], env["DOGR_TARGETS"])
             self.assertEqual(values["tag"], "v0.2.6")
+            self.assertEqual(values["preview_build"], "")
             output.unlink()
             env["DOGR_TARGETS"] = "arm64"
             env["DOGR_TAG"] = ""
@@ -732,6 +788,35 @@ class PublishTests(unittest.TestCase):
                                     cwd=publish.REPO, env=env, check=False)
             self.assertEqual(single.returncode, 0, single.stderr)
             self.assertIn("targets=macos-arm64\n", output.read_text())
+            # Preview runs compute preview_build across feeds + tags and default the tag to v<version>-preview.<N>.
+            output.unlink()
+            bin_dir = Path(temp) / "bin"
+            bin_dir.mkdir()
+            version = manifest["package"]["version"]
+            feed_b64 = base64.b64encode(json.dumps({"version": version, "preview_build": 1}).encode()).decode()
+            fake_gh = bin_dir / "gh"
+            fake_gh.write_text(
+                f"#!{sys.executable}\n"
+                "import json, sys\n"
+                "endpoint = sys.argv[-1]\n"
+                "if '/contents/preview/' in endpoint:\n"
+                f"    print(json.dumps({{'content': {feed_b64!r}, 'sha': 'rev1'}}))\n"
+                "elif '/git/matching-refs/tags/' in endpoint:\n"
+                f"    print(json.dumps([{{'ref': 'refs/tags/v{version}-preview.2'}}]))\n"
+                "else:\n"
+                "    sys.exit(1)\n",
+                encoding="utf-8",
+            )
+            fake_gh.chmod(0o755)
+            preview_env = {**env, "PATH": f"{bin_dir}:{env.get('PATH', '')}",
+                           "DOGR_TARGETS": ",".join(publish.ALL_TARGETS),
+                           "DOGR_PRERELEASE": "true", "DOGR_LATEST": "false", "DOGR_TAG": ""}
+            preview_run = subprocess.run([sys.executable, "-"], input=script, text=True, capture_output=True,
+                                         cwd=publish.REPO, env=preview_env, check=False)
+            self.assertEqual(preview_run.returncode, 0, preview_run.stderr)
+            preview_values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            self.assertEqual(preview_values["preview_build"], "3")
+            self.assertEqual(preview_values["tag"], f"v{version}-preview.3")
             env["GITHUB_SHA"] = "b" * 40
             failed = subprocess.run([sys.executable, "-"], input=script, text=True, capture_output=True,
                                     cwd=publish.REPO, env=env, check=False)
@@ -745,6 +830,9 @@ class PublishTests(unittest.TestCase):
         self.assertIn("needs: [prepare, build]", text)
         self.assertIn("if: ${{ inputs.publish }}", text)
         self.assertLess(text.index("Verify every downloaded package"), text.index("DOGR_PUBLISH_TOKEN"))
+        self.assertIn("preview_build: ${{ steps.plan.outputs.preview_build }}", text)
+        self.assertIn("DOGR_PREVIEW_BUILD: ${{ needs.prepare.outputs.preview_build }}", text)
+        self.assertIn("--preview-build", text)
         # A lone artifact is placed in its target folder after the download and before the checks read it.
         self.assertLess(text.index("Download all selected private package artifacts"),
                         text.index("tools/place-lone-artifact.sh"))
@@ -984,6 +1072,30 @@ class PublishTests(unittest.TestCase):
                    "--output", "/tmp/out", "--version", "1.0.0", "--commit", "a" * 40]
         with mock.patch.object(sys, "argv", bad_cmd), mock.patch.object(publish, "load_config", return_value={}):
             self.assertEqual(publish.main(), 1)
+
+    # TEST:tools/desktop-publish.py[main]
+    def test_preview_build_cli_flag_forwards_and_validates(self):
+        """CLI --preview-build forwards to local operations and rejects invalid or remote use."""
+        for op, func, extra_args in (
+            ("package", "package_targets", ["--app", "/tmp/Dogr.app"]),
+            ("verify", "verify_targets", []),
+            ("publish", "publish_targets", ["--tag", "v1.0.0-preview.2"]),
+            ("feed", "publish_feeds", ["--tag", "v1.0.0-preview.2"]),
+        ):
+            cmd = ["desktop-publish.py", op, "--architecture", "macos-arm64", *extra_args,
+                   "--output", "/tmp/out", "--version", "1.0.0", "--commit", "a" * 40, "--preview-build", "2"]
+            with (mock.patch.object(sys, "argv", cmd), mock.patch.object(publish, "load_config", return_value={}),
+                  mock.patch.object(publish, func) as target_fn):
+                self.assertEqual(publish.main(), 0)
+            self.assertEqual(target_fn.call_args.kwargs.get("preview_build"), 2)
+        for bad in (
+            ["desktop-publish.py", "verify", "--output", "/tmp/out", "--version", "1.0.0", "--commit", "a" * 40,
+             "--preview-build", "0"],
+            ["desktop-publish.py", "package", "--open", "--preview-build", "1"],
+        ):
+            with mock.patch.object(sys, "argv", bad), mock.patch.object(publish, "load_open_config", return_value={}), \
+                 mock.patch.object(publish, "load_config", return_value={}):
+                self.assertEqual(publish.main(), 1)
 
 
 class PlaceLoneArtifactTests(unittest.TestCase):

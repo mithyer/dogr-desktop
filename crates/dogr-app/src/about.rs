@@ -1,13 +1,18 @@
-//! The version of the app and the commit it was built from, for the line at the bottom of the settings page.
+//! The version of the app and the commit it was built from, for the line in the settings header.
 //!
-//! The version comes from `crates/dogr-app/Cargo.toml` (Cargo needs three numbers, `0.2.0` or `0.2.2`; a zero patch number is left out, so people see `0.2` or
-//! `0.2.2`, like the iOS app's `0.2`). The commit is written by `build.rs` as the first six characters of the git commit, with a `+` when
-//! the working tree had uncommitted changes, the same label the iOS app shows (`Dogr 0.2 (6d13a0)`). This module is plain
-//! data and text (no GPUI): it is tested on its own.
+//! The version comes from `crates/dogr-app/Cargo.toml` (Cargo needs three numbers, `0.2.0` or `0.2.2`; a zero patch
+//! number is left out on stable builds, so people see `0.2` or `0.2.2`, like the iOS app's `0.2`). Preview builds also
+//! compile in `DOGR_PREVIEW_BUILD` (`1`, `2`, ...) and show the full base version with `-preview.<N>`, for example
+//! `Dogr 0.4.7-preview.2 (6d13a0)`. The commit is written by `build.rs` as the first six characters of the git commit,
+//! with a `+` when the working tree had uncommitted changes, the same label the iOS app shows (`Dogr 0.2 (6d13a0)`).
+//! This module is plain data and text (no GPUI): it is tested on its own.
 // TEST:about::tests (this file)
 
 /// The version of this build as Cargo knows it, for example `0.2.2`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The preview build number `build.rs` embedded (`DOGR_PREVIEW_BUILD`), when compiled as a preview release.
+pub const PREVIEW_BUILD: Option<&str> = option_env!("DOGR_PREVIEW_BUILD");
 
 /// The commit label `build.rs` found (`DOGR_GIT_COMMIT`), exactly as written; `None` when the build was made without git.
 pub const COMMIT: Option<&str> = option_env!("DOGR_GIT_COMMIT");
@@ -97,7 +102,70 @@ pub fn matches_commit(
     }
 }
 
-/// The line the settings page shows: the app's name, its version and, in brackets, the commit.
+/// Parses a preview build number only when it is a canonical positive decimal integer (`1`, `2`, ...).
+///
+/// # Parameters
+/// - `raw`: the build number text (such as [`PREVIEW_BUILD`]), or `None`.
+///
+/// # Returns
+/// The positive build number, or `None` when missing or malformed.
+// TEST:about::tests[preview_build_number_accepts_only_positive_integers]
+pub fn preview_build_number(raw: Option<&str>) -> Option<u32> {
+    let text = raw?.trim();
+    if text.is_empty() || text.starts_with('0') || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<u32>().ok().filter(|&n| n >= 1)
+}
+
+/// Returns the positive preview build number compiled into this binary, or `None` for stable and local builds.
+///
+/// # Returns
+/// [`preview_build_number`] of [`PREVIEW_BUILD`].
+pub fn current_preview_build() -> Option<u32> {
+    preview_build_number(PREVIEW_BUILD)
+}
+
+/// Formats the app version shown to people, including `-preview.<N>` for preview builds.
+///
+/// # Parameters
+/// - `version`: the Cargo version of the build (for example `0.4.7` or `0.5.0`).
+/// - `preview_build`: the optional preview build number (`1`, `2`, ...) as text.
+///
+/// # Returns
+/// `<version>-preview.<N>` when `preview_build` is a positive integer, otherwise [`short_version`] of `version`.
+// TEST:about::tests[preview_version_line_shows_the_preview_number]
+pub fn display_version(version: &str, preview_build: Option<&str>) -> String {
+    match preview_build_number(preview_build) {
+        Some(build) => format!("{version}-preview.{build}"),
+        None => short_version(version),
+    }
+}
+
+/// The line the settings page shows: the app's name, its version (with `-preview.<N>` on preview builds) and, in
+/// brackets, the commit.
+///
+/// # Parameters
+/// - `version`: the Cargo version of the build.
+/// - `preview_build`: the optional preview build number as [`preview_build_number`] accepts it, or `None`.
+/// - `commit`: the commit label as [`commit_label`] accepts it, or `None`.
+///
+/// # Returns
+/// For example `Dogr 0.4.7-preview.2 (6d13a0)`, `Dogr 0.1 (6d13a0)`, or `Dogr 0.1` without a commit label.
+// TEST:about::tests[the_line_has_the_name_the_version_and_the_commit, preview_version_line_shows_the_preview_number]
+pub fn version_line_for(
+    version: &str,
+    preview_build: Option<&str>,
+    commit: Option<&str>,
+) -> String {
+    let shown = display_version(version, preview_build);
+    match commit_label(commit) {
+        Some(commit) => format!("Dogr {shown} ({commit})"),
+        None => format!("Dogr {shown}"),
+    }
+}
+
+/// The line the settings page shows for a non-preview build: the app's name, its version and, in brackets, the commit.
 ///
 /// # Parameters
 /// - `version`: the Cargo version of the build.
@@ -107,18 +175,15 @@ pub fn matches_commit(
 /// For example `Dogr 0.1 (6d13a0)`, or `Dogr 0.1` when the build has no commit label.
 // TEST:about::tests[the_line_has_the_name_the_version_and_the_commit]
 pub fn version_line(version: &str, commit: Option<&str>) -> String {
-    match commit_label(commit) {
-        Some(commit) => format!("Dogr {} ({commit})", short_version(version)),
-        None => format!("Dogr {}", short_version(version)),
-    }
+    version_line_for(version, None, commit)
 }
 
 /// The line for this build.
 ///
 /// # Returns
-/// [`version_line`] of [`VERSION`] and [`COMMIT`].
+/// [`version_line_for`] of [`VERSION`], [`PREVIEW_BUILD`] and [`COMMIT`].
 pub fn current_line() -> String {
-    version_line(VERSION, COMMIT)
+    version_line_for(VERSION, PREVIEW_BUILD, COMMIT)
 }
 
 /// The library's version as the settings page shows it: the version as written, and in brackets the commit.
@@ -160,7 +225,10 @@ pub fn current_library_line() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{commit_label, library_line, matches_commit, short_version, version_line};
+    use super::{
+        commit_label, display_version, library_line, matches_commit, preview_build_number,
+        short_version, version_line, version_line_for,
+    };
 
     #[test]
     fn running_commit_matches_clean_builds_only() {
@@ -225,5 +293,45 @@ mod tests {
         // Without a usable commit only the version is shown.
         assert_eq!(version_line("0.1.0", None), "Dogr 0.1");
         assert_eq!(version_line("0.1.0", Some("junk")), "Dogr 0.1");
+    }
+
+    #[test]
+    fn preview_build_number_accepts_only_positive_integers() {
+        assert_eq!(preview_build_number(Some("1")), Some(1));
+        assert_eq!(preview_build_number(Some(" 42\n")), Some(42));
+        for bad in [
+            "",
+            " ",
+            "0",
+            "01",
+            "+1",
+            "-1",
+            "1a",
+            "preview.1",
+            "99999999999",
+        ] {
+            assert_eq!(preview_build_number(Some(bad)), None, "{bad:?}");
+        }
+        assert_eq!(preview_build_number(None), None);
+    }
+
+    #[test]
+    fn preview_version_line_shows_the_preview_number() {
+        assert_eq!(display_version("0.4.7", Some("1")), "0.4.7-preview.1");
+        // Preview builds keep a zero patch number to match preview feeds and GitHub release titles.
+        assert_eq!(display_version("0.5.0", Some("2")), "0.5.0-preview.2");
+        assert_eq!(display_version("0.5.0", None), "0.5");
+        assert_eq!(
+            version_line_for("0.4.7", Some("2"), Some("215374")),
+            "Dogr 0.4.7-preview.2 (215374)"
+        );
+        assert_eq!(
+            version_line_for("0.4.7", Some("2"), None),
+            "Dogr 0.4.7-preview.2"
+        );
+        assert_eq!(
+            version_line_for("0.4.7", Some("0"), Some("215374")),
+            "Dogr 0.4.7 (215374)"
+        );
     }
 }

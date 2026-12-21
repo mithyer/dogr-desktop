@@ -34,23 +34,37 @@ INSTALLER_SCRIPT = TOOLS_DIR / "windows-installer.iss"
 SIGN_HOOK = TOOLS_DIR / "windows-sign-hook.ps1"
 
 
-def asset_name(version: str, commit: str) -> str:
+def _resolve_display_version(version: str, display_version: str | None) -> str:
+    """Validate an optional preview display version (`<version>-preview.<N>`) against a plain Cargo version."""
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise ValueError("invalid Windows version or full source commit")
+    if display_version is None:
+        return version
+    if (display_version != version
+            and not re.fullmatch(rf"{re.escape(version)}-preview\.[1-9][0-9]*", display_version)):
+        raise ValueError("invalid Windows preview display version")
+    return display_version
+
+
+def asset_name(version: str, commit: str, *, display_version: str | None = None) -> str:
     """Return the portable ZIP name for the given version and full source commit."""
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+    shown = _resolve_display_version(version, display_version)
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("invalid Windows version or full source commit")
-    return f"Dogr-{version}-{commit[:12]}-{TARGET}.zip"
+    return f"Dogr-{shown}-{commit[:12]}-{TARGET}.zip"
 
 
-def installer_base_name(version: str, commit: str) -> str:
+def installer_base_name(version: str, commit: str, *, display_version: str | None = None) -> str:
     """Return the Inno Setup base filename (without extension) for the given version and full commit."""
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+    shown = _resolve_display_version(version, display_version)
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("invalid Windows version or full source commit")
-    return f"Dogr-{version}-{commit[:12]}-{TARGET}-setup"
+    return f"Dogr-{shown}-{commit[:12]}-{TARGET}-setup"
 
 
-def installer_name(version: str, commit: str) -> str:
+def installer_name(version: str, commit: str, *, display_version: str | None = None) -> str:
     """Return the Inno Setup installer filename for the given version and full source commit."""
-    return f"{installer_base_name(version, commit)}.exe"
+    return f"{installer_base_name(version, commit, display_version=display_version)}.exe"
 
 
 def build_info(version: str, commit: str) -> bytes:
@@ -162,14 +176,16 @@ def checksum_line(archive: Path) -> bytes:
     return f"{digest}  {archive.name}\n".encode("ascii")
 
 
-def release_notes(version: str, commit: str, *, signed: bool = False) -> bytes:
+def release_notes(version: str, commit: str, *, signed: bool = False,
+                  display_version: str | None = None) -> bytes:
     """Return the exact public notes for this version and source commit."""
+    shown = _resolve_display_version(version, display_version)
     signing_line = (
         "Signed with free code signing by SignPath.io (certificate by SignPath Foundation). "
         if signed
         else "Unsigned preview. Windows may warn before opening the installer or app. "
     )
-    return (f"# Dogr {version} for Windows x64\n\n"
+    return (f"# Dogr {shown} for Windows x64\n\n"
             f"Source commit: `{commit}`.\n\n"
             f"{signing_line}"
             "Run the `-setup.exe` installer for a per-user install in `%LOCALAPPDATA%\\Programs\\Dogr` "
@@ -242,10 +258,10 @@ def stage_files(root: Path, exe: Path, staging: Path, version: str, commit: str,
 
 
 def verify_assets(root: Path, output: Path, version: str, commit: str,
-                  *, signed: bool = False) -> list[Path]:
+                  *, signed: bool = False, display_version: str | None = None) -> list[Path]:
     """Return verified upload paths for the installer and ZIP at output, matching source and build metadata."""
-    installer = output / installer_name(version, commit)
-    archive = output / asset_name(version, commit)
+    installer = output / installer_name(version, commit, display_version=display_version)
+    archive = output / asset_name(version, commit, display_version=display_version)
     sums, notes = output / "SHA256SUMS", output / "release-notes.md"
     if any(not file.is_file() or file.is_symlink() for file in (installer, archive, sums, notes)):
         raise ValueError("Windows assets are missing or are symlinks")
@@ -254,7 +270,9 @@ def verify_assets(root: Path, output: Path, version: str, commit: str,
     if archive.stat().st_size > MAX_EXE_BYTES + 16 * 1024 * 1024:
         raise ValueError("Windows ZIP exceeds the package size limit")
     expected_sums = checksum_line(installer) + checksum_line(archive)
-    if sums.read_bytes() != expected_sums or notes.read_bytes() != release_notes(version, commit, signed=signed):
+    if sums.read_bytes() != expected_sums or notes.read_bytes() != release_notes(
+        version, commit, signed=signed, display_version=display_version
+    ):
         raise ValueError("Windows checksums or release notes do not match")
     with installer.open("rb") as stream:
         verify_installer(stream, installer.stat().st_size, version, require_signed=signed)
@@ -280,7 +298,8 @@ def verify_assets(root: Path, output: Path, version: str, commit: str,
 
 
 def package(root: Path, exe: Path, output: Path, version: str, commit: str,
-            *, installer: Path | None = None, require_signed: bool = False) -> None:
+            *, installer: Path | None = None, require_signed: bool = False,
+            display_version: str | None = None) -> None:
     """Package a built executable into an installer and portable ZIP in a new directory.
 
     Args:
@@ -291,12 +310,13 @@ def package(root: Path, exe: Path, output: Path, version: str, commit: str,
         commit: Full commit verified by the workflow before it invokes Cargo.
         installer: Optional pre-built (and signed) Inno Setup installer matching this release.
         require_signed: Whether `exe` and the packaged installer must carry Authenticode signatures.
+        display_version: Optional preview label (`<version>-preview.<N>`) for filenames and release notes.
 
     Returns:
         None; on failure no package directory is installed at output.
     """
-    name = asset_name(version, commit)
-    setup_name = installer_name(version, commit)
+    name = asset_name(version, commit, display_version=display_version)
+    setup_name = installer_name(version, commit, display_version=display_version)
     if not exe.is_file() or exe.is_symlink() or output.exists() or output.is_symlink():
         raise ValueError("expected an existing Windows executable and a new package directory")
     if installer is not None and (not installer.is_file() or installer.is_symlink()):
@@ -323,10 +343,15 @@ def package(root: Path, exe: Path, output: Path, version: str, commit: str,
         if installer is not None:
             shutil.copyfile(installer, setup_path)
         else:
-            compile_installer(root, files_dir, stage, installer_base_name(version, commit), version)
+            compile_installer(
+                root, files_dir, stage,
+                installer_base_name(version, commit, display_version=display_version), version,
+            )
         (stage / "SHA256SUMS").write_bytes(checksum_line(setup_path) + checksum_line(archive))
-        (stage / "release-notes.md").write_bytes(release_notes(version, commit, signed=require_signed))
-        verify_assets(root, stage, version, commit, signed=require_signed)
+        (stage / "release-notes.md").write_bytes(
+            release_notes(version, commit, signed=require_signed, display_version=display_version)
+        )
+        verify_assets(root, stage, version, commit, signed=require_signed, display_version=display_version)
         # Refuse to replace a package that appeared during compression.
         if output.exists() or output.is_symlink():
             raise ValueError("Windows package output already exists")
@@ -353,13 +378,18 @@ def _main() -> int:
     compile_cmd.add_argument("--version", required=True)
     compile_cmd.add_argument("--commit", required=True)
     compile_cmd.add_argument("--uninstaller-dir", type=Path, default=None)
+    compile_cmd.add_argument("--preview-build", type=int, default=None)
 
     args = parser.parse_args()
     if args.command == "stage":
         stage_files(args.root, args.exe, args.out, args.version, args.commit, require_signed=args.signed)
         return 0
+    if args.preview_build is not None and args.preview_build < 1:
+        raise ValueError("--preview-build must be a positive integer")
+    display_version = f"{args.version}-preview.{args.preview_build}" if args.preview_build is not None else None
     built = compile_installer(
-        args.root, args.staging, args.out, installer_base_name(args.version, args.commit),
+        args.root, args.staging, args.out,
+        installer_base_name(args.version, args.commit, display_version=display_version),
         args.version, signed_uninstaller_dir=args.uninstaller_dir,
     )
     print(built)

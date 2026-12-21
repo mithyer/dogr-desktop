@@ -129,6 +129,29 @@ class LinuxPackageTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 package.verify_assets(root, output, VERSION, COMMIT, "linux-x86_64")
 
+    @mock.patch.object(package, "checked_credits", return_value=b"Linux offline notices")
+    def test_preview_display_version_labels_assets_and_notes(self, _credits):
+        """Preview display_version labels the archive and notes while keeping plain Cargo version in build-info."""
+        with tempfile.TemporaryDirectory(prefix="dogr-linux-preview-") as temp:
+            root = Path(temp) / "src"
+            make_source_root(root)
+            exe = Path(temp) / "dogr-app"
+            output = Path(temp) / "output"
+            exe.write_bytes(elf_fixture(machine=0x3E))
+            preview = f"{VERSION}-preview.2"
+            package.package(root, exe, output, VERSION, COMMIT, "linux-x86_64", display_version=preview)
+            archive, _sums, notes = package.verify_assets(
+                root, output, VERSION, COMMIT, "linux-x86_64", display_version=preview
+            )
+            self.assertIn(preview, archive.name)
+            notes_text = notes.read_text(encoding="utf-8")
+            self.assertIn(f"# Dogr {preview} for Linux x64", notes_text)
+            self.assertIn(archive.name, notes_text)
+            with self.assertRaises(ValueError):
+                package.verify_assets(root, output, VERSION, COMMIT, "linux-x86_64")
+            with self.assertRaises(ValueError):
+                package.asset_name("linux-x86_64", VERSION, COMMIT, display_version="9.9.9-preview.1")
+
 
 if __name__ == "__main__":
     unittest.main()
