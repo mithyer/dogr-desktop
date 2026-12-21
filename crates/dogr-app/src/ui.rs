@@ -76,6 +76,7 @@ mod app_update_area;
 mod backends_area;
 mod choice_area;
 mod chrome_area;
+mod clipboard_area;
 mod columns_area;
 mod commands_area;
 mod community_area;
@@ -184,6 +185,7 @@ pub fn bind_keys(cx: &mut App) {
     pop_window::bind_keys(cx);
     preview_area::bind_keys(cx);
     search_area::bind_keys(cx);
+    clipboard_area::bind_keys(cx);
     // Tab, Shift+Tab and Ctrl+C belong to the program in a terminal, not to the toolkit's focus movement.
     dogr_term::view::bind_keys(cx);
 }
@@ -506,6 +508,8 @@ pub struct DogrApp {
     recent_commands: Vec<crate::commands::Command>,
     /// The search panel while it is open (see `ui/search_area.rs`).
     search: Option<search_area::SearchPanel>,
+    /// The clipboard panel while it is open (see `ui/clipboard_area.rs`).
+    clip: Option<clipboard_area::ClipOpen>,
     /// The pane that asked for the find page and has not got it yet (opened at the next frame, which has a window).
     find_pending: Option<String>,
     /// When the next look at `size_notes` is due and the wait that makes it: a difference shows its note only after
@@ -872,6 +876,7 @@ impl DogrApp {
             find_regex: HashSet::new(),
             recent_commands: Vec::new(),
             search: None,
+            clip: None,
             find_pending: None,
             size_wake: None,
             window_seen: None,
@@ -1846,6 +1851,12 @@ impl DogrApp {
         for pane in self.panes.values() {
             let theme = self.terminal_theme.clone();
             pane.view.update(cx, |view, cx| view.set_theme(theme, cx));
+        }
+        // The clipboard panel draws with the window's colours too.
+        if let Some(open) = &self.clip {
+            let palette = self.palette.clone();
+            open.panel
+                .update(cx, |panel, cx| panel.set_palette(palette, cx));
         }
         if self.settings.theme != name {
             self.settings.theme = name.to_owned();
@@ -3270,10 +3281,19 @@ impl Render for DogrApp {
             self.close_search(cx);
         }
         self.prune_finds();
+        // The clipboard panel keeps the keyboard while it is open (a big picture over it gives it back when it closes).
+        if self.focus_pending
+            && self.preview.is_none()
+            && !self.pop_open()
+            && self.refocus_clipboard(window, cx)
+        {
+            self.focus_pending = false;
+        }
         if self.focus_pending
             && self.preview.is_none()
             && !self.pop_open()
             && self.search.is_none()
+            && self.clip.is_none()
             && let Some(view) = self.chosen_view()
         {
             let focus = view.read(cx).focus_handle().clone();
@@ -3390,6 +3410,11 @@ impl Render for DogrApp {
                 let anchor = this.trigger(GEAR_KEY, window);
                 this.open_settings(anchor, window, cx);
             }))
+            .on_action(
+                cx.listener(|this, _: &clipboard_area::OpenClipboard, window, cx| {
+                    this.toggle_clipboard(window, cx);
+                }),
+            )
             .on_action(cx.listener(|this, _: &search_area::OpenGoto, window, cx| {
                 this.open_search(search_area::Page::Goto, window, cx);
             }))
@@ -3417,6 +3442,8 @@ impl Render for DogrApp {
             .text_color(p.foreground)
             .text_sm()
             .child(self.columns_view(&columns, window, cx))
+            // The clipboard panel lies under the big picture, which it opens.
+            .children(self.clipboard_view(cx))
             .children(self.preview_view(window, cx))
             .children(self.swap_hint())
             .children(self.branch_bar())

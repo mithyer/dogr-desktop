@@ -227,8 +227,8 @@ impl DogrApp {
     /// - `cx`: the view context.
     // TEST: none; checked in a real window (docs/design.md, "The search panel")
     pub(super) fn open_search(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
-        // A big picture on show keeps the keyboard.
-        if self.preview.is_some() {
+        // A big picture on show keeps the keyboard, and so does the clipboard panel.
+        if self.preview.is_some() || self.clip.is_some() {
             return;
         }
         // The find page needs a terminal to search.

@@ -14,6 +14,12 @@ pub mod backend;
 pub mod backend_toast;
 pub mod backends;
 pub mod choice;
+/// The clipboard panel: the list and the editor of one machine's clipboard.
+pub mod clip_panel;
+/// Where a machine's clipboard is kept (this computer's disk, or another machine through `machine.exec`).
+pub mod clip_store;
+/// The clipboard panel's items as plain data (names, paths, order, limits).
+pub mod clipboard;
 pub mod commands;
 pub mod community;
 pub mod core_toast;

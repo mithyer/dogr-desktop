@@ -39,6 +39,26 @@ pub const SWAP_PATH: &str = "icons/arrow-left-right.svg";
 /// The text of the swap picture.
 const SWAP_FILE: &str = include_str!("../assets/icons/arrow-left-right.svg");
 
+/// The pictures of the clipboard (Lucide's `clipboard`, `pin`, `paperclip` and `file-image`, see `NOTICE`): the
+/// clipboard button of the bar, the pin of an item, and the chips of its attachments. The toolkit's own icon set does
+/// not carry them. Each is its asset path and its text.
+// TEST:icons[the_clipboard_pictures_are_served]
+const CLIP_PICTURES: [(&str, &str); 4] = [
+    (
+        "icons/clipboard.svg",
+        include_str!("../assets/icons/clipboard.svg"),
+    ),
+    ("icons/pin.svg", include_str!("../assets/icons/pin.svg")),
+    (
+        "icons/paperclip.svg",
+        include_str!("../assets/icons/paperclip.svg"),
+    ),
+    (
+        "icons/file-image.svg",
+        include_str!("../assets/icons/file-image.svg"),
+    ),
+];
+
 /// The asset path of the pencil picture (Lucide's `pencil`, see `NOTICE`): the "Rename" buttons of the small windows.
 /// The toolkit's own icon set does not carry it.
 pub const PENCIL_PATH: &str = "icons/pencil.svg";
@@ -386,6 +406,9 @@ impl AssetSource for Assets {
         if path == APP_PATH {
             return Ok(Some(Cow::Borrowed(APP_FILE.as_bytes())));
         }
+        if let Some((_, file)) = CLIP_PICTURES.iter().find(|(known, _)| *known == path) {
+            return Ok(Some(Cow::Borrowed(file.as_bytes())));
+        }
         if path == QR_DISCORD_PATH {
             return Ok(Some(Cow::Owned(sized_qr(QR_DISCORD_FILE).into_bytes())));
         }
@@ -486,6 +509,34 @@ pub fn fork_icon(side: Pixels, ink: Hsla) -> AnyElement {
 /// The icon; its size is chosen by whoever draws it.
 pub fn swap_icon() -> Icon {
     Icon::empty().path(SWAP_PATH)
+}
+
+/// One of the clipboard's pictures, a one-colour line drawing that takes the text colour around it.
+///
+/// # Parameters
+/// - `at`: its place in [`CLIP_PICTURES`].
+fn clip_icon(at: usize) -> Icon {
+    Icon::empty().path(CLIP_PICTURES[at].0)
+}
+
+/// The clipboard picture (the button of the bar that opens the clipboard).
+pub fn clipboard_icon() -> Icon {
+    clip_icon(0)
+}
+
+/// The pin picture (a pinned item of the clipboard, and its pin button).
+pub fn pin_icon() -> Icon {
+    clip_icon(1)
+}
+
+/// The paperclip picture (an attachment that is not a picture, and the add button of the attachments).
+pub fn paperclip_icon() -> Icon {
+    clip_icon(2)
+}
+
+/// The picture of a picture file (an attachment the preview can show).
+pub fn picture_file_icon() -> Icon {
+    clip_icon(3)
 }
 
 /// The pencil picture, a one-colour line drawing that takes the text colour of the button it sits in.
@@ -627,6 +678,19 @@ mod tests {
         let served = super::Assets.load(super::SWAP_PATH).unwrap().unwrap();
         let text = String::from_utf8(served.into_owned()).unwrap();
         assert!(text.contains("<svg") && text.contains("currentColor"));
+    }
+
+    #[test]
+    fn the_clipboard_pictures_are_served() {
+        use gpui_kit::AssetSource;
+        for (path, _) in super::CLIP_PICTURES {
+            let served = super::Assets.load(path).unwrap().unwrap();
+            let text = String::from_utf8(served.into_owned()).unwrap();
+            assert!(
+                text.contains("<svg") && text.contains("currentColor"),
+                "{path}"
+            );
+        }
     }
 
     #[test]

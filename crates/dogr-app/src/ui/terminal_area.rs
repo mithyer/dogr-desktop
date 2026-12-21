@@ -944,7 +944,8 @@ impl DogrApp {
             .h_full()
             .flex_none()
             .gap_1()
-            // The magnifier stands first, so the gear and the caption buttons keep the corner as they had it.
+            // The clipboard and the magnifier stand first, so the gear and the caption buttons keep the corner as they had it.
+            .child(self.clipboard_button(cx))
             .child(self.search_button(cx))
             .children(self.terminal_bar_gear(cx))
             .children(self.terminal_caption_buttons(window, cx))

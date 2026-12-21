@@ -70,7 +70,9 @@ Lucide (https://lucide.dev), ISC License, Copyright (c) Lucide Icons and Contrib
   <-  icons/pencil.svg of the same crate (unchanged; same reason), and crates/dogr-app/assets/icons/picture-in-picture-2.svg
   <-  icons/picture-in-picture-2.svg of the same crate (unchanged; same reason: the "Float" button), and
   crates/dogr-app/assets/icons/circle-question-mark.svg,
-  info.svg and keyboard.svg  <-  the files of the same names in the same crate (unchanged; the pictures of the hover hints).
+  info.svg and keyboard.svg  <-  the files of the same names in the same crate (unchanged; the pictures of the hover hints),
+  and crates/dogr-app/assets/icons/clipboard.svg, pin.svg, paperclip.svg and file-image.svg  <-  the files of the same names
+  in the same crate (unchanged; the clipboard button and the clipboard panel).
   The other icons are drawn from the toolkit's own set.
 
 Ghostty (https://github.com/ghostty-org/ghostty), MIT License

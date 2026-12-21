@@ -1,0 +1,2146 @@
+//! The clipboard panel: the items of one machine's clipboard on the left, the open item on the right (a title, the text
+//! and the attachments the text names). It reads and writes through a [`Store`], in the background, and tells the window
+//! only what the window must do itself ([`ClipEvent`]: close, show a picture, paste into the chosen pane).
+//!
+//! The text is the one truth: an attachment is in the item exactly while its path is in the text. A path shows as one
+//! underlined token (deleted whole, a click opens the file), derived from the text after every change; the chips under
+//! the text list the same files. Files are written at once (the text needs their paths), and the files no text names
+//! any more are removed at Save, or at Discard for the ones added since. See `docs/design.md`, "Clipboard".
+//!
+//! Every text is a key of the shared table; the words a person typed are data.
+// TEST: the plain parts are in clipboard.rs and clip_store.rs; the panel is checked in a real window (docs/design.md, "Clipboard")
+use crate::clip_store::{Listing, Store, file_meta};
+use crate::clipboard::{self, Age, Draft, Item, MAX_FILES, PathStyle, UNDO_MS};
+use crate::i18n::{t, tf};
+use crate::icons;
+use crate::palette::Palette;
+use dogr_term::paste::{self, Clip};
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{
+    InlineToken, InlineTokenContext, Input, InputContent, InputEvent, InputState, Textarea,
+    TextareaState,
+};
+use gpui_kit::component::popover::Popover;
+use gpui_kit::component::{Disableable, IconName, Sizable, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// The key context of the panel (its Esc and save keys).
+pub const CONTEXT: &str = "ClipboardPanel";
+
+/// How many items the list must hold before the search field shows (as on the phone).
+const SEARCH_FROM: usize = 6;
+
+actions!(
+    clipboard_panel,
+    [
+        /// Closes the panel (asks first when the open item has changes).
+        CloseClipboard,
+        /// Saves the open item.
+        SaveClip
+    ]
+);
+
+/// Binds the keys of the panel. Called once at start.
+///
+/// # Parameters
+/// - `cx`: the application.
+pub fn bind_keys(cx: &mut App) {
+    let save = if cfg!(target_os = "macos") {
+        "cmd-s"
+    } else {
+        "ctrl-s"
+    };
+    cx.bind_keys([
+        KeyBinding::new("escape", CloseClipboard, Some(CONTEXT)),
+        KeyBinding::new(save, SaveClip, Some(CONTEXT)),
+    ]);
+}
+
+/// What the panel tells the window.
+pub enum ClipEvent {
+    /// The panel is done: take it away.
+    Close,
+    /// Show these picture bytes in the big preview (over the panel).
+    Preview(Vec<u8>),
+    /// Paste this text into the chosen pane (it is on the panel's machine), then close the panel.
+    Paste(String),
+}
+
+/// One machine the panel can show.
+pub struct ClipMachine {
+    /// The machine's key (the same text as the window's machine keys).
+    pub key: String,
+    /// The name the window shows for it.
+    pub title: String,
+    /// Its clipboard; `None` when Dogr cannot run commands there.
+    pub store: Option<Store>,
+}
+
+/// What the list knows about the clipboard of the machine shown.
+enum Listed {
+    /// Asked, no answer yet.
+    Loading,
+    /// The items.
+    Ready(Listing),
+    /// The machine did not answer, or the clipboard could not be read.
+    Failed,
+}
+
+/// What a step away from the open item is going to: kept while the person answers "Unsaved changes".
+#[derive(Clone)]
+enum Leave {
+    /// Close the panel.
+    Close,
+    /// Open another item.
+    Open(String),
+    /// Start a new item.
+    New(Fresh),
+    /// Show another machine's clipboard.
+    Machine(usize),
+}
+
+/// How a new item starts.
+#[derive(Clone, Copy)]
+enum Fresh {
+    /// Empty.
+    Blank,
+    /// With what the system clipboard holds.
+    System,
+}
+
+/// The ways a save can go when the item changed elsewhere.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SaveMode {
+    /// Check first; a change elsewhere stops the save and asks.
+    Normal,
+    /// Write over the change elsewhere.
+    Overwrite,
+    /// Keep the change elsewhere and save this text as a new item.
+    AsNew,
+}
+
+/// What a save ended with.
+enum Saved {
+    /// Written; the item as written, the list after it, and the new text when the paths moved to a new item.
+    Done {
+        /// The item as written.
+        item: Item,
+        /// The list after the save (and after the oldest items over the limit went).
+        listing: Option<Listing>,
+        /// The text to show when it changed (a save as a new item names the files in the new folder).
+        text: Option<String>,
+    },
+    /// The item changed elsewhere since it was opened: nothing was written.
+    Conflict,
+}
+
+/// A file that is to become an attachment.
+enum Source {
+    /// A file of this computer.
+    Path(PathBuf),
+    /// Bytes (a picture from the system clipboard).
+    Bytes(Vec<u8>),
+}
+
+/// The line at the foot of the panel for a few seconds (a result, an error, or a deletion that can still be undone).
+struct Notice {
+    /// The words.
+    text: SharedString,
+    /// The item whose deletion the Undo button takes back.
+    undo: Option<String>,
+    /// The serial number, so that an older timer does not take a newer line away.
+    serial: u64,
+}
+
+/// A deletion that waits for its Undo time to pass.
+struct Deleting {
+    /// The item.
+    id: String,
+    /// The clipboard it is in.
+    store: Store,
+    /// The serial number, so that the timer of an earlier deletion does not do this one.
+    serial: u64,
+}
+
+/// The panel.
+pub struct ClipPanel {
+    /// The colours of the theme.
+    palette: Palette,
+    /// The machines it can show, in the order of the window.
+    machines: Vec<ClipMachine>,
+    /// The machine shown (an index into `machines`).
+    current: usize,
+    /// The machine of the chosen pane: "Paste into pane" works only for an item of that machine.
+    paste_machine: Option<String>,
+    /// What the list knows.
+    listed: Listed,
+    /// Counts the machine switches, so that a late answer for an earlier machine is dropped.
+    generation: u64,
+    /// The search field (shown from [`SEARCH_FROM`] items).
+    search: Entity<InputState>,
+    /// The title field of the open item.
+    title: Entity<InputState>,
+    /// The text of the open item.
+    text: Entity<TextareaState>,
+    /// The open item; `None` when none is open.
+    draft: Option<Draft>,
+    /// A step away that waits for the answer to "Unsaved changes".
+    leave: Option<Leave>,
+    /// Whether the last save found a change made elsewhere (the bar asks what to do).
+    conflict: bool,
+    /// Whether a save, a pin or a copy is running (the buttons wait).
+    busy: bool,
+    /// Whether the small "New" menu is open.
+    new_open: bool,
+    /// The line at the foot.
+    notice: Option<Notice>,
+    /// The timer of the line at the foot.
+    notice_timer: Option<Task<()>>,
+    /// The serial number of the newest line.
+    notice_serial: u64,
+    /// A deletion that can still be undone (its item is hidden from the list).
+    deleting: Option<Deleting>,
+    /// The panel's keyboard focus (for Esc and the save key).
+    focus: FocusHandle,
+}
+
+impl EventEmitter<ClipEvent> for ClipPanel {}
+
+impl ClipPanel {
+    /// Builds the panel and starts reading the clipboard of the machine shown first.
+    ///
+    /// # Parameters
+    /// - `machines`: the machines it can show (at least one).
+    /// - `current`: the machine to show first (the chosen pane's).
+    /// - `paste_machine`: the key of the chosen pane's machine, when a pane is chosen.
+    /// - `palette`: the colours.
+    /// - `window`: the window (the fields need it).
+    /// - `cx`: the panel's context.
+    pub fn new(
+        machines: Vec<ClipMachine>,
+        current: usize,
+        paste_machine: Option<String>,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> ClipPanel {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("clipboard.search")));
+        let title =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t("clipboard.editor.titleLabel")));
+        let text = cx.new(|cx| {
+            TextareaState::new(window, cx).placeholder(t("clipboard.editor.textPlaceholder"))
+        });
+        cx.subscribe_in(&search, window, |_, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.subscribe_in(&title, window, |_, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+        // The tokens follow the text: every change finds the paths again (an undo, a paste, a typed letter).
+        cx.subscribe_in(&text, window, |this, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.refresh_tokens(cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        let current = current.min(machines.len().saturating_sub(1));
+        let mut panel = ClipPanel {
+            palette,
+            machines,
+            current,
+            paste_machine,
+            listed: Listed::Loading,
+            generation: 0,
+            search,
+            title,
+            text,
+            draft: None,
+            leave: None,
+            conflict: false,
+            busy: false,
+            new_open: false,
+            notice: None,
+            notice_timer: None,
+            notice_serial: 0,
+            deleting: None,
+            focus: cx.focus_handle(),
+        };
+        panel.reload(cx);
+        panel
+    }
+
+    /// Gives the panel the keyboard (after it opens, and when the big preview over it closes).
+    ///
+    /// # Parameters
+    /// - `window`: the window.
+    /// - `cx`: the application.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus, cx);
+    }
+
+    /// Takes in a new theme.
+    ///
+    /// # Parameters
+    /// - `palette`: the colours.
+    /// - `cx`: the panel's context.
+    pub fn set_palette(&mut self, palette: Palette, cx: &mut Context<Self>) {
+        self.palette = palette;
+        cx.notify();
+    }
+
+    /// Asks to close the panel: at once, or after "Unsaved changes" is answered.
+    ///
+    /// # Parameters
+    /// - `window`: the window.
+    /// - `cx`: the panel's context.
+    pub fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.request(Leave::Close, window, cx);
+    }
+
+    /// The clipboard of the machine shown.
+    fn store(&self) -> Option<Store> {
+        self.machines
+            .get(self.current)
+            .and_then(|m| m.store.clone())
+    }
+
+    /// The list, when it has been read.
+    fn listing(&self) -> Option<&Listing> {
+        match &self.listed {
+            Listed::Ready(listing) => Some(listing),
+            _ => None,
+        }
+    }
+
+    /// Reads the list of the machine shown again, in the background.
+    ///
+    /// # Parameters
+    /// - `cx`: the panel's context.
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        let Some(store) = self.store() else {
+            self.listed = Listed::Failed;
+            cx.notify();
+            return;
+        };
+        let generation = self.generation;
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { store.list() })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                this.listed = match result {
+                    Ok(listing) => Listed::Ready(listing),
+                    Err(_) => Listed::Failed,
+                };
+                this.refresh_tokens(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Shows a line at the foot of the panel for a few seconds.
+    ///
+    /// # Parameters
+    /// - `text`: the words.
+    /// - `undo`: the item whose deletion an Undo button takes back, if any.
+    /// - `cx`: the panel's context.
+    fn notify_line(&mut self, text: SharedString, undo: Option<String>, cx: &mut Context<Self>) {
+        self.notice_serial += 1;
+        let serial = self.notice_serial;
+        let wait = if undo.is_some() { UNDO_MS } else { 3_000 };
+        self.notice = Some(Notice { text, undo, serial });
+        self.notice_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(wait))
+                .await;
+            this.update(cx, |this, cx| {
+                if this.notice.as_ref().is_some_and(|n| n.serial == serial) {
+                    this.notice = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// Whether the open item has changes that are not saved (a new item that is still empty has none).
+    ///
+    /// # Parameters
+    /// - `cx`: the panel's context (the fields are read).
+    fn is_dirty(&self, cx: &App) -> bool {
+        let Some(draft) = &self.draft else {
+            return false;
+        };
+        let title = self.title.read(cx).value();
+        let text = self.text.read(cx).value();
+        if !draft.saved
+            && title.trim().is_empty()
+            && text.trim().is_empty()
+            && draft.pending.is_empty()
+        {
+            return false;
+        }
+        draft.is_dirty(&title, &text) || !draft.pending.is_empty()
+    }
+
+    /// Steps away from the open item: at once when it has no changes, else after the person answers.
+    ///
+    /// # Parameters
+    /// - `leave`: where to.
+    /// - `window`: the window.
+    /// - `cx`: the panel's context.
+    fn request(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        if self.is_dirty(cx) {
+            self.leave = Some(leave);
+            cx.notify();
+            return;
+        }
+        self.go(leave, window, cx);
+    }
+
+    /// Steps away from the open item without asking (its changes are dropped).
+    ///
+    /// # Parameters
+    /// - `leave`: where to.
+    /// - `window`: the window.
+    /// - `cx`: the panel's context.
+    fn go(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave = None;
+        self.conflict = false;
+        self.drop_draft(window, cx);
+        match leave {
+            Leave::Close => {
+                self.finish_deleting();
+                cx.emit(ClipEvent::Close);
+            }
+            Leave::Open(id) => self.open_item(&id, window, cx),
+            Leave::New(fresh) => self.start_new(fresh, window, cx),
+            Leave::Machine(index) => {
+                self.finish_deleting();
+                self.current = index.min(self.machines.len().saturating_sub(1));
+                self.generation += 1;
+                self.listed = Listed::Loading;
+                self.reload(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Closes the open item and removes, in the background, the files it added that no saved text names (and its
+    /// folder when it was never saved).
+    ///
+    /// # Parameters
+    /// - `window`: the window.
+    /// - `cx`: the panel's context.
+    fn drop_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = self.draft.take() else {
+            return;
+        };
+        self.title
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.text
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        let leftovers = draft.leftovers();
+        if draft.saved && leftovers.is_empty() {
+            return;
+        }
+        if let (Some(store), Some(root)) = (self.store(), self.listing().map(|l| l.root.clone())) {
+            cx.background_executor()
+                .spawn(async move { forget(&store, &root, &draft.id, &leftovers) })
+                .detach();
+        }
+    }
+
+    /// Opens an item of the list in the editor.
+    ///
+    /// # Parameters
+    /// - `id`: the item.
+    /// - `window`: the window.
+    /// - `cx`: the panel's context.
+    fn open_item(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self
+            .listing()
+            .and_then(|l| l.items.iter().find(|i| i.id == id))
+            .cloned()
+        else {
+            return;
+        };
+        self.draft = Some(Draft::open(&item));
+        self.title.update(cx, |state, cx| {
+            state.set_value(item.meta.title.clone(), window, cx)
+        });
+        self.text.update(cx, |state, cx| {
+            state.set_value(item.text.clone(), window, cx)
+        });
+        self.refresh_tokens(cx);
+        self.text.update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    /// Starts a new item: empty, or with what the system clipboard holds.
+    ///
+    /// # Parameters
+    /// - `fresh`: how it starts.
+    /// - `window`: the window.
+    /// - `cx`: the panel's context.
+    fn start_new(&mut self, fresh: Fresh, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(listing) = self.listing() else {
+            return;
+        };
+        let taken: Vec<&str> = listing.items.iter().map(|i| i.id.as_str()).collect();
+        let id = clipboard::new_id(seed(), &taken);
+        self.draft = Some(Draft::new(&id));
+        self.title
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.text
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        if let Fresh::System = fresh {
+            match cx.read_from_clipboard().map(|item| paste::read(&item)) {
+                Some(Clip::Text(text)) => {
+                    self.text
+                        .update(cx, |state, cx| state.set_value(text, window, cx));
+                    self.refresh_tokens(cx);
+                }
+                Some(Clip::Nothing) | None => {
+                    self.notify_line(t("clipboard.toast.noRead"), None, cx)
+                }
+                Some(clip) => self.attach_clip(clip, window, cx),
+            }
+        }
+        self.text.update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    /// Finds the paths of the attachments in the text again and makes each one token.
+    ///
+    /// # Parameters
+    /// - `cx`: the panel's context.
+    fn refresh_tokens(&mut self, cx: &mut Context<Self>) {
+        let (Some(draft), Some(listing)) = (&self.draft, self.listing()) else {
+            return;
+        };
+        let paths = draft.paths(&listing.root, listing.style);
+        let text = self.text.read(cx).value();
+        let mut content = InputContent::new(text.clone());
+        for (range, name) in clipboard::scan(&text, &paths) {
+            let token = InlineToken::new(name, text[range.clone()].to_owned());
+            match content.with_token(range, token) {
+                Ok(next) => content = next,
+                Err(_) => return,
+            }
+        }
+        // A token that would cut the selection is set at the next change (the cursor moves on).
+        self.text.update(cx, |state, cx| {
+            let _ = state.set_tokens(content, cx);
+        });
+    }
+
+    /// The attachments the text names now, in the order they first appear.
+    ///
+    /// # Parameters
+    /// - `cx`: the panel's context.
+    fn named(&self, cx: &App) -> Vec<String> {
+        let (Some(draft), Some(listing)) = (&self.draft, self.listing()) else {
+            return Vec::new();
+        };
+        let text = self.text.read(cx).value();
+        let mut names: Vec<String> = Vec::new();
+        for (_, name) in clipboard::scan(&text, &draft.paths(&listing.root, listing.style)) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names
+    }
+
+    /// Adds what a paste or the system clipboard gave: files, or a picture.
+    ///
+    /// # Parameters
+    /// - `clip`: what it gave (text is not handled here).
+    /// - `window`: the window.
+    /// - `cx`: the panel's context.
+    fn attach_clip(&mut self, clip: Clip, window: &mut Window, cx: &mut Context<Self>) {
+        match clip {
+            Clip::Files(paths) => self.attach_paths(paths, window, cx),
+            Clip::Picture(format, bytes) => {
+                if let Some((extension, bytes)) = paste::picture_bytes(format, &bytes) {
+                    let name = format!("paste-{}.{extension}", clipboard::now_ms());
+                    self.attach(name, Source::Bytes(bytes), window, cx);
+                }
+            }
+            Clip::Text(_) | Clip::Nothing => {}
+        }
+    }
+
+    /// Adds files of this computer (a drop, a paste, the + button). A folder is refused.
+    ///
+    /// # Parameters
+    /// - `paths`: the files.
+    /// - `window`: the window.
+    /// - `cx`: the panel's context.
+    fn attach_paths(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.draft.is_none() {
+            self.start_new(Fresh::Blank, window, cx);
+        }
+        for path in paths {
+            let original = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if path.is_dir() {
+                self.notify_line(tf("desktop.clipboard.folder %@", &[&original]), None, cx);
+                continue;
+            }
+            self.attach(original, Source::Path(path), window, cx);
+        }
+    }
+
+    /// Adds one file: its path goes into the text at the cursor at once (as a waiting token), the file is written in
+    /// the background, and the token becomes a live one when it is there (or goes again when it fails).
+    ///
+    /// # Parameters
+    /// - `original`: the file's name where it came from.
+    /// - `source`: the file.
+    /// - `window`: the window.
+    /// - `cx`: the panel's context.
+    fn attach(
+        &mut self,
+        original: String,
+        source: Source,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(store), Some((root, style))) = (
+            self.store(),
+            self.listing().map(|l| (l.root.clone(), l.style)),
+        ) else {
+            return;
+        };
+        if self.draft.is_none() {
+            self.start_new(Fresh::Blank, window, cx);
+        }
+        let limit = store.file_limit();
+        let size = match &source {
+            Source::Path(path) => std::fs::metadata(path).map(|m| m.len()).unwrap_or(u64::MAX),
+            Source::Bytes(bytes) => bytes.len() as u64,
+        };
+        if size > limit {
+            let megabytes = limit / 1_000_000;
+            self.notify_line(
+                tf(
+                    "desktop.clipboard.cannotAdd %@ %lld",
+                    &[&original, &megabytes],
+                ),
+                None,
+                cx,
+            );
+            return;
+        }
+        let named = self.named(cx);
+        let Some(draft) = self.draft.as_mut() else {
+            return;
+        };
+        let waiting = draft.pending.iter().filter(|n| !named.contains(n)).count();
+        if named.len() + waiting >= MAX_FILES {
+            self.notify_line(
+                tf("desktop.clipboard.tooMany %lld", &[&MAX_FILES]),
+                None,
+                cx,
+            );
+            return;
+        }
+        let name = clipboard::unique_name(&clipboard::file_name(&original), &draft.taken());
+        draft.pending.push(name.clone());
+        let id = draft.id.clone();
+        self.insert_path(&clipboard::path_text(&root, &id, &name, style), window, cx);
+        let job_store = store.clone();
+        let job_name = name.clone();
+        let job_id = id.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    match source {
+                        Source::Path(path) => job_store.add_file(&job_id, &job_name, &path),
+                        Source::Bytes(bytes) => job_store
+                            .add_bytes(&job_id, &job_name, &bytes)
+                            .map(|_| bytes.len() as u64),
+                    }
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                this.arrived(&store, &root, &id, &name, &original, result, window, cx)
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Takes in a file that has been written (or failed).
+    ///
+    /// # Parameters
+    /// - `store`: the clipboard it was written to.
+    /// - `root`: the clipboard's folder.
+    /// - `id`: the item it belongs to.
+    /// - `name`: its name in the item.
+    /// - `original`: its name where it came from.
+    /// - `result`: its size, or why it failed.
+    /// - `window`: the window.
+    /// - `cx`: the panel's context.
+    #[allow(clippy::too_many_arguments)]
+    fn arrived(
+        &mut self,
+        store: &Store,
+        root: &str,
+        id: &str,
+        name: &str,
+        original: &str,
+        result: Result<u64, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open = self
+            .draft
+            .as_ref()
+            .is_some_and(|d| d.id == id && d.pending.iter().any(|n| n == name));
+        if !open {
+            // The item was left while the file was on its way: nothing names it, so it goes again.
+            if result.is_ok() {
+                let (store, root, id, name) = (
+                    store.clone(),
+                    root.to_owned(),
+                    id.to_owned(),
+                    name.to_owned(),
+                );
+                cx.background_executor()
+                    .spawn(async move { forget(&store, &root, &id, &[name]) })
+                    .detach();
+            }
+            return;
+        }
+        match result {
+            Ok(size) => {
+                if let Some(draft) = self.draft.as_mut() {
+                    draft.arrived(file_meta(name, original, size));
+                }
+            }
+            Err(_) => {
+                if let Some(draft) = self.draft.as_mut() {
+                    draft.pending.retain(|n| n != name);
+                }
+                self.remove_paths(name, window, cx);
+                let megabytes = store.file_limit() / 1_000_000;
+                self.notify_line(
+                    tf(
+                        "desktop.clipboard.cannotAdd %@ %lld",
+                        &[&original, &megabytes],
+                    ),
+                    None,
+                    cx,
+                );
+            }
+        }
+        self.refresh_tokens(cx);
+        cx.notify();
+    }
+
+    /// Writes a path at the cursor, with a space on each side where a letter would touch it (a path glued to a word is
+    /// not found as a path).
+    ///
+    /// # Parameters
+    /// - `path`: the text of the path.
+    /// - `window`: the window.
+    /// - `cx`: the panel's context.
+    fn insert_path(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.text.update(cx, |state, cx| {
+            let text = state.value();
+            let range = state.selected_range();
+            let before = text[..range.start.min(text.len())].chars().next_back();
+            let after = text[range.end.min(text.len())..].chars().next();
+            let mut insert = String::new();
+            if before.is_some_and(|c| !c.is_whitespace()) {
+                insert.push(' ');
+            }
+            insert.push_str(path);
+            if after.is_some_and(|c| !c.is_whitespace()) {
+                insert.push(' ');
+            }
+            state.replace(insert, window, cx);
+        });
+        self.refresh_tokens(cx);
+    }
+
+    /// Removes every path of one attachment from the text (the remove button of its chip; a failed write).
+    ///
+    /// # Parameters
+    /// - `name`: the attachment.
+    /// - `window`: the window.
+    /// - `cx`: the panel's context.
+    fn remove_paths(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(draft), Some(listing)) = (&self.draft, self.listing()) else {
+            return;
+        };
+        let paths = draft.paths(&listing.root, listing.style);
+        let text = self.text.read(cx).value();
+        let mut ranges: Vec<_> = clipboard::scan(&text, &paths)
+            .into_iter()
+            .filter(|(_, found)| found == name)
+            .map(|(range, _)| range)
+            .collect();
+        // From the end, so the ranges still ahead keep their places.
+        ranges.reverse();
+        self.text.update(cx, |state, cx| {
+            for range in ranges {
+                state.set_selected_range(range, cx);
+                state.replace("", window, cx);
+            }
+        });
+        self.refresh_tokens(cx);
+    }
+
+    /// Opens an attachment: a picture in the big preview, another file with this computer's program for it (a file of
+    /// another machine is fetched into a temporary folder first).
+    ///
+    /// # Parameters
+    /// - `name`: the attachment.
+    /// - `cx`: the panel's context.
+    fn open_attachment(&mut self, name: &str, cx: &mut Context<Self>) {
+        let (Some(draft), Some(store), Some(root)) = (
+            &self.draft,
+            self.store(),
+            self.listing().map(|l| l.root.clone()),
+        ) else {
+            return;
+        };
+        if draft.pending.iter().any(|n| n == name) {
+            return;
+        }
+        let (id, name) = (draft.id.clone(), name.to_owned());
+        let picture = clipboard::is_picture(&name);
+        if !picture && let Some(path) = store.local_path(&id, &name) {
+            dogr_term::links::open(&dogr_term::links::Target::File(path));
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let bytes = store.read(&root, &id, &name)?;
+                    if picture {
+                        return Ok((bytes, None));
+                    }
+                    // Another machine's file: a copy in this computer's temporary folder, opened from there.
+                    let folder = paste::temp_base().join("dogr-clipboard").join(&id);
+                    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+                    let path = folder.join(&name);
+                    std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+                    Ok::<_, String>((Vec::new(), Some(path)))
+                })
+                .await;
+            this.update(cx, |this, cx| match result {
+                Ok((bytes, None)) => cx.emit(ClipEvent::Preview(bytes)),
+                Ok((_, Some(path))) => {
+                    dogr_term::links::open(&dogr_term::links::Target::File(path))
+                }
+                Err(_) => this.notify_line(t("desktop.clipboard.openFailed"), None, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Saves the open item (the save key, the Save button, Save in the "Unsaved changes" bar).
+    ///
+    /// # Parameters
+    /// - `mode`: what to do about a change made elsewhere.
+    /// - `window`: the window.
+    /// - `cx`: the panel's context.
+    fn save(&mut self, mode: SaveMode, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let (Some(draft), Some(store), Some(listing)) =
+            (self.draft.clone(), self.store(), self.listing())
+        else {
+            return;
+        };
+        if !draft.pending.is_empty() {
+            return;
+        }
+        let title = self.title.read(cx).value().to_string();
+        let text = self.text.read(cx).value().to_string();
+        // An item that was never saved and holds nothing is dropped, as on the phone.
+        if !draft.saved && title.trim().is_empty() && text.trim().is_empty() {
+            let leave = self.leave.take();
+            self.drop_draft(window, cx);
+            self.notify_line(t("clipboard.toast.discarded"), None, cx);
+            if let Some(leave) = leave {
+                self.go(leave, window, cx);
+            }
+            return;
+        }
+        let (root, style) = (listing.root.clone(), listing.style);
+        let taken: Vec<String> = listing.items.iter().map(|i| i.id.clone()).collect();
+        let named = self.named(cx);
+        self.busy = true;
+        self.conflict = false;
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    write_item(
+                        &store, &root, style, &draft, &title, &text, &named, &taken, mode,
+                    )
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| this.saved(result, window, cx))
+                .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Takes in the end of a save.
+    ///
+    /// # Parameters
+    /// - `result`: what the save did.
+    /// - `window`: the window.
+    /// - `cx`: the panel's context.
+    fn saved(
+        &mut self,
+        result: Result<Saved, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.busy = false;
+        match result {
+            Ok(Saved::Done {
+                item,
+                listing,
+                text,
+            }) => {
+                if let Some(draft) = self.draft.as_mut() {
+                    if text.is_some() {
+                        *draft = Draft::open(&item);
+                    } else {
+                        draft.saved_as(&item);
+                    }
+                }
+                if let Some(text) = text {
+                    self.text
+                        .update(cx, |state, cx| state.set_value(text, window, cx));
+                }
+                if let Some(listing) = listing {
+                    self.listed = Listed::Ready(listing);
+                }
+                self.refresh_tokens(cx);
+                self.notify_line(t("clipboard.editor.saved"), None, cx);
+                if let Some(leave) = self.leave.take() {
+                    self.go(leave, window, cx);
+                }
+            }
+            Ok(Saved::Conflict) => self.conflict = true,
+            Err(_) => {
+                self.leave = None;
+                self.notify_line(t("clipboard.editor.saveFailed"), None, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Runs a change of the list in the background (pin, duplicate) and shows the list it leaves.
+    ///
+    /// # Parameters
+    /// - `done`: the line to show when it worked (`None`: no line).
+    /// - `job`: the change; returns the list after it.
+    /// - `cx`: the panel's context.
+    fn change_list(
+        &mut self,
+        done: Option<SharedString>,
+        job: impl FnOnce(&Store, &str, PathStyle) -> Result<Listing, String> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        let (Some(store), Some((root, style))) = (
+            self.store(),
+            self.listing().map(|l| (l.root.clone(), l.style)),
+        ) else {
+            return;
+        };
+        self.busy = true;
+        let generation = self.generation;
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { job(&store, &root, style) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                if this.generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(listing) => {
+                        this.listed = Listed::Ready(listing);
+                        if let Some(done) = done {
+                            this.notify_line(done, None, cx);
+                        }
+                    }
+                    Err(_) => this.notify_line(t("desktop.clipboard.failed"), None, cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Pins an item or takes its pin away (only its details are written, so an open editor of it does not conflict).
+    ///
+    /// # Parameters
+    /// - `item`: the item.
+    /// - `cx`: the panel's context.
+    fn toggle_pin(&mut self, item: &Item, cx: &mut Context<Self>) {
+        let (id, fallback) = (item.id.clone(), item.meta.clone());
+        self.change_list(
+            None,
+            move |store, root, _| {
+                let mut meta = store.meta(root, &id)?.unwrap_or(fallback);
+                meta.pinned = !meta.pinned;
+                store.save_meta(&id, &meta)?;
+                store.list()
+            },
+            cx,
+        );
+    }
+
+    /// Makes a copy of an item, attachments included (the copy's text names the copy's files).
+    ///
+    /// # Parameters
+    /// - `item`: the item.
+    /// - `cx`: the panel's context.
+    fn duplicate(&mut self, item: &Item, cx: &mut Context<Self>) {
+        let item = item.clone();
+        let taken: Vec<String> = self
+            .listing()
+            .map(|l| l.items.iter().map(|i| i.id.clone()).collect())
+            .unwrap_or_default();
+        self.change_list(
+            Some(t("clipboard.toast.duplicated")),
+            move |store, root, style| {
+                let draft = Draft::open(&item);
+                let named: Vec<String> = item.meta.files.iter().map(|f| f.name.clone()).collect();
+                match write_item(
+                    store,
+                    root,
+                    style,
+                    &draft,
+                    &item.meta.title,
+                    &item.text,
+                    &named,
+                    &taken,
+                    SaveMode::AsNew,
+                )? {
+                    Saved::Done {
+                        listing: Some(listing),
+                        ..
+                    } => Ok(listing),
+                    _ => store.list(),
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Deletes an item after the Undo time (it leaves the list at once).
+    ///
+    /// # Parameters
+    /// - `id`: the item.
+    /// - `window`: the window.
+    /// - `cx`: the panel's context.
+    fn delete(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(store) = self.store() else {
+            return;
+        };
+        self.finish_deleting();
+        if self.draft.as_ref().is_some_and(|d| d.id == id) {
+            self.drop_draft(window, cx);
+        }
+        self.notice_serial += 1;
+        let serial = self.notice_serial;
+        let owned = id.to_owned();
+        self.deleting = Some(Deleting {
+            id: owned.clone(),
+            store,
+            serial,
+        });
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(UNDO_MS))
+                .await;
+            // Still this deletion (not undone, not done by a later one): the item stays hidden until it is gone.
+            let job = this
+                .update(cx, |this, _| {
+                    this.deleting
+                        .as_ref()
+                        .filter(|d| d.serial == serial)
+                        .map(|d| (d.store.clone(), d.id.clone()))
+                })
+                .ok()
+                .flatten();
+            let Some((store, id)) = job else {
+                return;
+            };
+            let _ = cx
+                .background_executor()
+                .spawn(async move { store.remove_item(&id) })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.deleting.as_ref().is_some_and(|d| d.serial == serial) {
+                    this.deleting = None;
+                    this.reload(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+        self.notify_line(t("clipboard.toast.deleted"), Some(owned), cx);
+    }
+
+    /// Takes a deletion back (the Undo button).
+    ///
+    /// # Parameters
+    /// - `cx`: the panel's context.
+    fn undo_delete(&mut self, cx: &mut Context<Self>) {
+        self.deleting = None;
+        self.notice = None;
+        cx.notify();
+    }
+
+    /// Does a waiting deletion now, in the background (the item leaves the list at once).
+    fn finish_deleting(&mut self) {
+        if let Some(deleting) = self.deleting.take() {
+            let (store, id) = (deleting.store, deleting.id);
+            if let Listed::Ready(listing) = &mut self.listed {
+                listing.items.retain(|item| item.id != id);
+            }
+            std::thread::spawn(move || {
+                let _ = store.remove_item(&id);
+            });
+        }
+    }
+
+    /// Copies a text to the system clipboard as plain text.
+    ///
+    /// # Parameters
+    /// - `text`: the text.
+    /// - `cx`: the panel's context.
+    fn copy_text(&mut self, text: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.notify_line(t("common.copied"), None, cx);
+    }
+
+    /// Whether "Paste into pane" may run: the chosen pane is on the machine shown.
+    fn can_paste(&self) -> bool {
+        let key = self.machines.get(self.current).map(|m| m.key.as_str());
+        key.is_some() && self.paste_machine.as_deref() == key
+    }
+}
+
+/// Removes files an item no longer needs; when the item is not saved on the machine, its whole folder.
+///
+/// # Parameters
+/// - `store`: the clipboard.
+/// - `root`: the clipboard's folder.
+/// - `id`: the item.
+/// - `names`: the files.
+fn forget(store: &Store, root: &str, id: &str, names: &[String]) {
+    match store.meta(root, id) {
+        Ok(None) => {
+            let _ = store.remove_item(id);
+        }
+        Ok(Some(_)) => {
+            let _ = store.remove_files(id, names);
+        }
+        Err(_) => {}
+    }
+}
+
+/// A number that differs from call to call, for a new id.
+fn seed() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64)
+}
+
+/// Writes an item (runs in the background): checks for a change made elsewhere, writes the text and the details,
+/// removes the files the text no longer names, and drops the oldest unpinned items over the limit.
+///
+/// # Parameters
+/// - `store`: the clipboard.
+/// - `root`: the clipboard's folder.
+/// - `style`: how the machine's shell reads a path.
+/// - `draft`: the item as the editor knows it.
+/// - `title`: the title field's text.
+/// - `text`: the text.
+/// - `named`: the attachments the text names.
+/// - `taken`: the ids in the list (a new item's id must be free).
+/// - `mode`: what to do about a change made elsewhere.
+///
+/// # Returns
+/// What was written, or that the item changed elsewhere; or why it failed.
+#[allow(clippy::too_many_arguments)]
+fn write_item(
+    store: &Store,
+    root: &str,
+    style: PathStyle,
+    draft: &Draft,
+    title: &str,
+    text: &str,
+    named: &[String],
+    taken: &[String],
+    mode: SaveMode,
+) -> Result<Saved, String> {
+    let on_disk = store.meta(root, &draft.id)?;
+    let now = clipboard::now_ms();
+    let (item, remove, new_text) = match mode {
+        SaveMode::Normal if draft.conflicts(on_disk.as_ref()) => return Ok(Saved::Conflict),
+        SaveMode::AsNew => {
+            // The files move to the new item's folder, so the text must name them there.
+            let found = clipboard::scan(text, &draft.paths(root, style));
+            let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
+            let id = clipboard::new_id(seed(), &taken);
+            store.copy_files(root, &draft.id, &id, named)?;
+            let moved = clipboard::rewrite(text, &found, &|name| {
+                clipboard::path_text(root, &id, name, style)
+            });
+            let mut fresh = Draft::new(&id);
+            fresh.files = draft
+                .files
+                .iter()
+                .filter(|f| named.contains(&f.name))
+                .cloned()
+                .collect();
+            let plan = fresh.finish(title, &moved, named, now, None);
+            // The old item keeps what was saved; the files added for this text are not its own.
+            if draft.saved && on_disk.is_some() {
+                let _ = store.remove_files(&draft.id, &draft.leftovers());
+            }
+            (plan.item, Vec::new(), Some(moved))
+        }
+        _ => {
+            let plan = draft.finish(title, text, named, now, on_disk.as_ref());
+            (plan.item, plan.remove, None)
+        }
+    };
+    store.save(&item)?;
+    let _ = store.remove_files(&item.id, &remove);
+    let listing = store.list().ok().map(|mut listing| {
+        let gone = clipboard::prune(&listing.items, &item.id);
+        for id in &gone {
+            let _ = store.remove_item(id);
+        }
+        listing.items.retain(|i| !gone.contains(&i.id));
+        listing
+    });
+    Ok(Saved::Done {
+        item,
+        listing,
+        text: new_text,
+    })
+}
+
+/// The words for the age of an item.
+///
+/// # Parameters
+/// - `age`: the age.
+fn age_text(age: Age) -> SharedString {
+    match age {
+        Age::Now => t("clipboard.age.now"),
+        Age::Minutes(n) => tf("clipboard.age.minutes %lld", &[&n]),
+        Age::Hours(n) => tf("desktop.clipboard.age.hours %lld", &[&n]),
+        Age::Days(n) => tf("desktop.clipboard.age.days %lld", &[&n]),
+    }
+}
+
+impl ClipPanel {
+    /// The row of machine buttons (only when there is more than one machine).
+    ///
+    /// # Parameters
+    /// - `cx`: the panel's context.
+    fn machine_row(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if self.machines.len() < 2 {
+            return None;
+        }
+        let buttons = self.machines.iter().enumerate().map(|(i, machine)| {
+            let button = Button::new(SharedString::from(format!("clip-machine-{i}")))
+                .small()
+                .label(SharedString::from(machine.title.clone()))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if i != this.current {
+                        this.request(Leave::Machine(i), window, cx);
+                    }
+                }));
+            if i == self.current {
+                button.primary()
+            } else {
+                button.ghost()
+            }
+        });
+        Some(
+            h_flex()
+                .id("clip-machines")
+                .gap_1()
+                .min_w_0()
+                .overflow_x_scroll()
+                .children(buttons),
+        )
+    }
+
+    /// The left column: search, the items, the limit and the folder.
+    ///
+    /// # Parameters
+    /// - `cx`: the panel's context.
+    fn list_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette.clone();
+        let mut column = v_flex()
+            .w(rems(17.0))
+            .flex_none()
+            .h_full()
+            .border_r_1()
+            .border_color(p.border)
+            .bg(p.chrome);
+        let listing = match &self.listed {
+            Listed::Loading => {
+                return column
+                    .child(self.quiet(t("common.loading")))
+                    .into_any_element();
+            }
+            Listed::Failed => {
+                let key = if self.store().is_none() {
+                    "desktop.clipboard.none"
+                } else {
+                    "desktop.clipboard.loadFailed"
+                };
+                return column.child(self.quiet(t(key))).into_any_element();
+            }
+            Listed::Ready(listing) => listing,
+        };
+        let hidden = self.deleting.as_ref().map(|d| d.id.clone());
+        let visible: Vec<&Item> = listing
+            .items
+            .iter()
+            .filter(|item| Some(&item.id) != hidden.as_ref())
+            .collect();
+        if visible.len() >= SEARCH_FROM {
+            column = column.child(
+                div().p_2().child(
+                    Input::new(&self.search)
+                        .small()
+                        .prefix(gpui_kit::component::Icon::new(IconName::Search).small()),
+                ),
+            );
+        }
+        let query = self.search.read(cx).value().to_string();
+        let shown: Vec<&Item> = visible
+            .iter()
+            .copied()
+            .filter(|item| item.matches(&query))
+            .collect();
+        let has_pins = shown.iter().any(|item| item.meta.pinned);
+        let now = clipboard::now_ms();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut last_pinned: Option<bool> = None;
+        for (i, item) in shown.iter().enumerate() {
+            if has_pins && last_pinned != Some(item.meta.pinned) {
+                let key = if item.meta.pinned {
+                    "clipboard.pinned"
+                } else {
+                    "clipboard.recent"
+                };
+                rows.push(
+                    div()
+                        .px_3()
+                        .pt_2()
+                        .pb_1()
+                        .text_xs()
+                        .text_color(p.muted)
+                        .child(t(key))
+                        .into_any_element(),
+                );
+            }
+            last_pinned = Some(item.meta.pinned);
+            rows.push(self.row(i, item, now, cx).into_any_element());
+        }
+        let body = if visible.is_empty() {
+            self.quiet(t("desktop.clipboard.empty")).into_any_element()
+        } else if shown.is_empty() {
+            self.quiet(t("clipboard.noMatch")).into_any_element()
+        } else {
+            v_flex()
+                .id("clip-rows")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .pb_2()
+                .children(rows)
+                .into_any_element()
+        };
+        column
+            .child(body)
+            .child(
+                v_flex()
+                    .p_2()
+                    .gap_1()
+                    .border_t_1()
+                    .border_color(p.border)
+                    .text_xs()
+                    .text_color(p.dim)
+                    .child(tf("clipboard.limit %lld", &[&clipboard::MAX_ITEMS]))
+                    .child(
+                        div()
+                            .truncate()
+                            .child(tf("desktop.clipboard.where %@", &[&listing.root])),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// A quiet line in the middle of an empty place.
+    ///
+    /// # Parameters
+    /// - `text`: the words.
+    fn quiet(&self, text: SharedString) -> impl IntoElement {
+        div()
+            .flex_1()
+            .p_4()
+            .text_sm()
+            .text_color(self.palette.muted)
+            .child(text)
+    }
+
+    /// One row of the list: the headline, the start of the text, the age and the attachments; its buttons show while the
+    /// pointer is on it.
+    ///
+    /// # Parameters
+    /// - `i`: its place in the list shown (for the element ids).
+    /// - `item`: the item.
+    /// - `now`: the clock.
+    /// - `cx`: the panel's context.
+    fn row(&self, i: usize, item: &Item, now: u64, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette.clone();
+        let open = self.draft.as_ref().is_some_and(|d| d.id == item.id);
+        let headline = item.headline();
+        let headline = if headline.is_empty() {
+            t("clipboard.card.attachmentsOnly")
+        } else {
+            SharedString::from(headline)
+        };
+        let excerpt = item.excerpt();
+        let files = item.meta.files.len();
+        let group = SharedString::from(format!("clip-row-{i}"));
+        let id = item.id.clone();
+        let (copy, pin, dup, del, fill) = (
+            item.clone(),
+            item.clone(),
+            item.clone(),
+            item.id.clone(),
+            item.text.clone(),
+        );
+        let pinned = item.meta.pinned;
+        let can_paste = self.can_paste();
+        let buttons = h_flex()
+            .gap_0p5()
+            .flex_none()
+            .opacity(0.0)
+            .group_hover(group.clone(), |s| s.opacity(1.0))
+            .when(can_paste, |row| {
+                row.child(
+                    Button::new(SharedString::from(format!("clip-fill-{i}")))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::ArrowRight)
+                        .tooltip(t("desktop.clipboard.paste"))
+                        .on_click(
+                            cx.listener(move |_, _, _, cx| cx.emit(ClipEvent::Paste(fill.clone()))),
+                        ),
+                )
+            })
+            .child(
+                Button::new(SharedString::from(format!("clip-copy-{i}")))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Copy)
+                    .tooltip(t("common.copy"))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.copy_text(copy.text.clone(), cx)),
+                    ),
+            )
+            .child(
+                Button::new(SharedString::from(format!("clip-pin-{i}")))
+                    .ghost()
+                    .xsmall()
+                    .icon(icons::pin_icon())
+                    .tooltip(t(if pinned {
+                        "clipboard.card.unpin"
+                    } else {
+                        "clipboard.card.pin"
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_pin(&pin, cx))),
+            )
+            .child(
+                Button::new(SharedString::from(format!("clip-dup-{i}")))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Plus)
+                    .tooltip(t("clipboard.card.duplicate"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.duplicate(&dup, cx))),
+            )
+            .child(
+                Button::new(SharedString::from(format!("clip-del-{i}")))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Delete)
+                    .tooltip(t("clipboard.card.delete"))
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.delete(&del, window, cx)),
+                    ),
+            );
+        h_flex()
+            .group(group)
+            .mx_1()
+            .px_2()
+            .py_1p5()
+            .gap_1()
+            .items_start()
+            .rounded_md()
+            .when(open, |row| row.bg(p.selected))
+            .when(!open, |row| row.hover(|s| s.bg(p.hover)))
+            .child(
+                v_flex()
+                    .id(SharedString::from(format!("clip-open-{i}")))
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let open = this.draft.as_ref().is_some_and(|d| d.id == id);
+                        if !open {
+                            this.request(Leave::Open(id.clone()), window, cx);
+                        }
+                    }))
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            .when(pinned, |line| {
+                                line.child(
+                                    div()
+                                        .flex_none()
+                                        .text_color(p.accent)
+                                        .child(icons::pin_icon().size_3()),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.foreground)
+                                    .child(headline),
+                            ),
+                    )
+                    .when(!excerpt.is_empty(), |col| {
+                        col.child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(p.muted)
+                                .child(SharedString::from(excerpt.replace('\n', " "))),
+                        )
+                    })
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .text_xs()
+                            .text_color(p.dim)
+                            .child(age_text(clipboard::age(item.meta.updated, now)))
+                            .when(files > 0, |line| {
+                                line.child(
+                                    h_flex()
+                                        .gap_0p5()
+                                        .items_center()
+                                        .child(icons::paperclip_icon().size_3())
+                                        .child(SharedString::from(files.to_string())),
+                                )
+                            }),
+                    ),
+            )
+            .child(buttons)
+    }
+
+    /// The right column: the open item, or a hint.
+    ///
+    /// # Parameters
+    /// - `window`: the window.
+    /// - `cx`: the panel's context.
+    fn editor_column(&self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette.clone();
+        let Some(draft) = &self.draft else {
+            let key = if self.listing().is_some_and(|l| l.items.is_empty()) {
+                "desktop.clipboard.empty"
+            } else {
+                "desktop.clipboard.pick"
+            };
+            return v_flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .items_center()
+                .justify_center()
+                .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                    this.attach_paths(paths.paths().to_vec(), window, cx);
+                }))
+                .child(div().text_sm().text_color(p.muted).child(t(key)))
+                .into_any_element();
+        };
+        let dirty = self.is_dirty(cx);
+        let waiting = !draft.pending.is_empty();
+        let text_value = self.text.read(cx).value();
+        let characters = text_value.chars().count();
+        let panel = cx.entity().downgrade();
+        let pending_names = draft.pending.clone();
+        let token_palette = p.clone();
+        let click_panel = panel.clone();
+        let paste_panel = panel.clone();
+        let textarea = Textarea::new(&self.text)
+            .h_full()
+            .token(move |ctx: &InlineTokenContext, _, _| {
+                let name = ctx.token().id().to_string();
+                let waiting = pending_names.contains(&name);
+                let icon = if waiting {
+                    gpui_kit::component::Icon::new(IconName::Loader)
+                } else if clipboard::is_picture(&name) {
+                    icons::picture_file_icon()
+                } else {
+                    icons::paperclip_icon()
+                };
+                let color = if waiting {
+                    token_palette.muted
+                } else {
+                    token_palette.accent
+                };
+                h_flex()
+                    .id("clip-token")
+                    .h(ctx.line_height())
+                    .max_w(ctx.available_width())
+                    .gap_0p5()
+                    .items_center()
+                    .text_color(color)
+                    .when(ctx.is_selected(), |token| token.bg(token_palette.selected))
+                    .when(!waiting, |token| token.cursor_pointer())
+                    .child(icon.size_3().flex_none())
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_ellipsis()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .underline()
+                            .child(ctx.token().label().clone()),
+                    )
+            })
+            .on_token_click(move |event, _, cx| {
+                let name = event.token().id().to_string();
+                click_panel
+                    .update(cx, |panel, cx| panel.open_attachment(&name, cx))
+                    .ok();
+            })
+            .on_paste(move |item, window, cx| match paste::read(item) {
+                Clip::Text(_) | Clip::Nothing => false,
+                clip => {
+                    let panel = paste_panel.clone();
+                    window.defer(cx, move |window, cx| {
+                        panel
+                            .update(cx, |panel, cx| panel.attach_clip(clip, window, cx))
+                            .ok();
+                    });
+                    true
+                }
+            });
+        let named = self.named(cx);
+        let chips = named.iter().enumerate().map(|(i, name)| {
+            let waiting = draft.pending.contains(name);
+            let original = draft
+                .files
+                .iter()
+                .find(|f| f.name == *name)
+                .map(|f| f.original.clone())
+                .filter(|o| !o.is_empty())
+                .unwrap_or_else(|| name.clone());
+            let icon = if waiting {
+                gpui_kit::component::Icon::new(IconName::Loader)
+            } else if clipboard::is_picture(name) {
+                icons::picture_file_icon()
+            } else {
+                icons::paperclip_icon()
+            };
+            let (open_name, remove_name) = (name.clone(), name.clone());
+            h_flex()
+                .gap_1()
+                .pl_2()
+                .pr_0p5()
+                .h(rems(1.6))
+                .items_center()
+                .rounded_md()
+                .border_1()
+                .border_color(p.border)
+                .bg(p.raised)
+                .text_xs()
+                .text_color(if waiting { p.muted } else { p.foreground })
+                .child(
+                    h_flex()
+                        .id(SharedString::from(format!("clip-chip-{i}")))
+                        .gap_1()
+                        .items_center()
+                        .max_w(rems(14.0))
+                        .when(!waiting, |chip| chip.cursor_pointer())
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.open_attachment(&open_name, cx)),
+                        )
+                        .child(icon.size_3().flex_none())
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(SharedString::from(original)),
+                        )
+                        .when(waiting, |chip| {
+                            chip.child(
+                                div()
+                                    .text_color(p.dim)
+                                    .child(t("desktop.clipboard.uploading")),
+                            )
+                        }),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("clip-chip-remove-{i}")))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Close)
+                        .tooltip(t("common.remove"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.remove_paths(&remove_name, window, cx)
+                        })),
+                )
+        });
+        let full = named.len() >= MAX_FILES;
+        let attachments = h_flex()
+            .flex_wrap()
+            .gap_1()
+            .items_center()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(p.muted)
+                    .mr_1()
+                    .child(t("clipboard.editor.attachments")),
+            )
+            .children(chips)
+            .child(
+                Button::new("clip-add-files")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Plus)
+                    .tooltip(t("desktop.clipboard.addFiles"))
+                    .disabled(full)
+                    .on_click(cx.listener(|_, _, window, cx| {
+                        let paths = cx.prompt_for_paths(PathPromptOptions {
+                            files: true,
+                            directories: false,
+                            multiple: true,
+                            prompt: None,
+                        });
+                        cx.spawn_in(window, async move |this, cx| {
+                            if let Ok(Ok(Some(paths))) = paths.await {
+                                this.update_in(cx, |this, window, cx| {
+                                    this.attach_paths(paths, window, cx)
+                                })
+                                .ok();
+                            }
+                        })
+                        .detach();
+                    })),
+            )
+            .when(named.is_empty(), |row| {
+                row.child(
+                    div()
+                        .text_xs()
+                        .text_color(p.dim)
+                        .child(t("desktop.clipboard.dropHint")),
+                )
+            });
+        let text_for_copy = text_value.to_string();
+        let text_for_paste = text_value.to_string();
+        let can_paste = self.can_paste();
+        let head =
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(div().flex_1().min_w_0().child(Input::new(&self.title)))
+                .child(
+                    Button::new("clip-copy")
+                        .outline()
+                        .small()
+                        .icon(IconName::Copy)
+                        .label(t("common.copy"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.copy_text(text_for_copy.clone(), cx)
+                        })),
+                )
+                .child(
+                    Button::new("clip-paste")
+                        .outline()
+                        .small()
+                        .icon(IconName::ArrowRight)
+                        .label(t("desktop.clipboard.paste"))
+                        .disabled(!can_paste || waiting)
+                        .when(!can_paste, |b| b.tooltip(t("desktop.clipboard.pasteOther")))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(ClipEvent::Paste(text_for_paste.clone()))
+                        })),
+                )
+                .when(dirty && draft.saved, |row| {
+                    row.child(
+                        Button::new("clip-discard")
+                            .ghost()
+                            .small()
+                            .label(t("clipboard.editor.discard"))
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if let Some(draft) = this.draft.as_ref() {
+                                    let id = draft.id.clone();
+                                    this.go(Leave::Open(id), window, cx);
+                                }
+                            })),
+                    )
+                })
+                .child(
+                    Button::new("clip-save")
+                        .primary()
+                        .small()
+                        .label(t("clipboard.editor.save"))
+                        .loading(self.busy)
+                        .disabled(!dirty || waiting || self.busy)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.save(SaveMode::Normal, window, cx)
+                        })),
+                );
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .p_3()
+            .gap_2()
+            .child(head)
+            .children(self.question_bar(cx))
+            .child(
+                div()
+                    .id("clip-text")
+                    .flex_1()
+                    .min_h_0()
+                    .rounded_md()
+                    .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(p.hover))
+                    .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                        this.attach_paths(paths.paths().to_vec(), window, cx);
+                    }))
+                    .child(textarea),
+            )
+            .child(attachments)
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(self.palette.dim)
+                    .child(tf("clipboard.editor.count %lld", &[&characters])),
+            )
+            .into_any_element()
+    }
+
+    /// The bar that asks a question about the open item: unsaved changes before stepping away, or a change made
+    /// elsewhere before a save.
+    ///
+    /// # Parameters
+    /// - `cx`: the panel's context.
+    fn question_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let p = self.palette.clone();
+        let bar = |title: SharedString, message: Option<SharedString>| {
+            h_flex()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .items_center()
+                .rounded_md()
+                .border_1()
+                .border_color(p.blocked)
+                .bg(p.raised)
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.foreground)
+                                .child(title),
+                        )
+                        .children(message.map(|m| div().text_xs().text_color(p.muted).child(m))),
+                )
+        };
+        if self.conflict {
+            return Some(
+                bar(t("desktop.clipboard.conflict"), None)
+                    .child(
+                        Button::new("clip-overwrite")
+                            .outline()
+                            .small()
+                            .label(t("desktop.clipboard.overwrite"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.save(SaveMode::Overwrite, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("clip-save-new")
+                            .primary()
+                            .small()
+                            .label(t("desktop.clipboard.saveAsNew"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.save(SaveMode::AsNew, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("clip-conflict-cancel")
+                            .ghost()
+                            .small()
+                            .label(t("common.cancel"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.conflict = false;
+                                this.leave = None;
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
+        self.leave.as_ref()?;
+        Some(
+            bar(
+                t("clipboard.editor.unsaved.title"),
+                Some(t("clipboard.editor.unsaved.message")),
+            )
+            .child(
+                Button::new("clip-leave-discard")
+                    .outline()
+                    .small()
+                    .label(t("clipboard.editor.discard"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if let Some(leave) = this.leave.take() {
+                            this.go(leave, window, cx);
+                        }
+                    })),
+            )
+            .child(
+                Button::new("clip-leave-save")
+                    .primary()
+                    .small()
+                    .label(t("clipboard.editor.save"))
+                    .disabled(self.draft.as_ref().is_some_and(|d| !d.pending.is_empty()))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.save(SaveMode::Normal, window, cx)),
+                    ),
+            )
+            .child(
+                Button::new("clip-leave-cancel")
+                    .ghost()
+                    .small()
+                    .label(t("common.cancel"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.leave = None;
+                        cx.notify();
+                    })),
+            )
+            .into_any_element(),
+        )
+    }
+}
+
+impl Render for ClipPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette.clone();
+        let panel = cx.entity();
+        let new_panel = panel.clone();
+        let can_new = self.listing().is_some();
+        let new_menu = Popover::new("clip-new-menu")
+            .open(self.new_open && can_new)
+            .appearance(true)
+            .p_1()
+            .on_open_change(move |open, _, cx| {
+                let open = *open;
+                new_panel.update(cx, |panel, cx| {
+                    panel.new_open = open;
+                    cx.notify();
+                });
+            })
+            .trigger(
+                Button::new("clip-new")
+                    .outline()
+                    .small()
+                    .icon(IconName::Plus)
+                    .label(t("clipboard.new"))
+                    .disabled(!can_new),
+            )
+            .content(move |_, _, _| {
+                let (blank, system) = (panel.clone(), panel.clone());
+                v_flex()
+                    .gap_1()
+                    .w(rems(12.0))
+                    .child(
+                        Button::new("clip-new-blank")
+                            .ghost()
+                            .w_full()
+                            .label(t("clipboard.new.blank"))
+                            .on_click(move |_, window, cx| {
+                                blank.update(cx, |panel, cx| {
+                                    panel.new_open = false;
+                                    panel.request(Leave::New(Fresh::Blank), window, cx);
+                                });
+                            }),
+                    )
+                    .child(
+                        Button::new("clip-new-system")
+                            .ghost()
+                            .w_full()
+                            .label(t("clipboard.new.system"))
+                            .on_click(move |_, window, cx| {
+                                system.update(cx, |panel, cx| {
+                                    panel.new_open = false;
+                                    panel.request(Leave::New(Fresh::System), window, cx);
+                                });
+                            }),
+                    )
+            });
+        let header = h_flex()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .items_center()
+            .border_b_1()
+            .border_color(p.border)
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(p.muted)
+                    .child(icons::clipboard_icon().size_4()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.foreground)
+                    .child(t("clipboard.title")),
+            )
+            .children(self.machine_row(cx))
+            .child(div().flex_1())
+            .child(new_menu)
+            .child(
+                Button::new("clip-close")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Close)
+                    .tooltip(t("common.close"))
+                    .on_click(cx.listener(|this, _, window, cx| this.request_close(window, cx))),
+            );
+        let notice = self.notice.as_ref().map(|notice| {
+            h_flex()
+                .gap_2()
+                .px_3()
+                .py_1p5()
+                .items_center()
+                .border_t_1()
+                .border_color(p.border)
+                .text_xs()
+                .text_color(p.foreground)
+                .child(div().flex_1().min_w_0().child(notice.text.clone()))
+                .when(notice.undo.is_some(), |line| {
+                    line.child(
+                        Button::new("clip-undo")
+                            .ghost()
+                            .xsmall()
+                            .label(t("clipboard.toast.undo"))
+                            .on_click(cx.listener(|this, _, _, cx| this.undo_delete(cx))),
+                    )
+                })
+        });
+        v_flex()
+            .id("clipboard-panel")
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &CloseClipboard, window, cx| {
+                if this.leave.is_some() || this.conflict {
+                    // The first Esc only takes the question away.
+                    this.leave = None;
+                    this.conflict = false;
+                    cx.notify();
+                } else {
+                    this.request_close(window, cx);
+                }
+            }))
+            .on_action(
+                cx.listener(|this, _: &SaveClip, window, cx| {
+                    this.save(SaveMode::Normal, window, cx)
+                }),
+            )
+            .w(rems(60.0))
+            .max_w(relative(0.94))
+            .h(rems(38.0))
+            .max_h(relative(0.9))
+            .rounded_lg()
+            .border_1()
+            .border_color(p.border)
+            .bg(p.popover)
+            .shadow_lg()
+            .overflow_hidden()
+            .child(header)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.list_column(cx))
+                    .child(self.editor_column(window, cx)),
+            )
+            .children(notice)
+    }
+}

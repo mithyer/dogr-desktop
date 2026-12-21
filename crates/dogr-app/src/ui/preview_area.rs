@@ -37,10 +37,14 @@ pub(super) fn bind_keys(cx: &mut App) {
 
 /// A picture of a terminal shown big over the window after a click on it.
 pub(super) struct Preview {
-    /// The pane whose picture it is: the preview ends when that pane is no longer on screen.
-    pub(super) address: String,
+    /// The pane whose picture it is: the preview ends when that pane is no longer on screen. `None` for a picture that
+    /// belongs to no pane (an attachment of the clipboard panel).
+    pub(super) address: Option<String>,
     /// The picture as it is on the screen (cropped to what shows there): shown until the real one is loaded.
     first: Arc<RenderImage>,
+    /// Whether `first` was made for the preview alone (a clipboard picture), so it is dropped from the window's atlas when
+    /// the preview closes; a terminal's picture stays with its terminal.
+    owned: bool,
     /// The real picture at the size of the preview, once it is loaded.
     sharp: Option<Arc<RenderImage>>,
     /// The real picture's own size in pixels (it gives the shape and the size limit of the preview).
@@ -90,8 +94,9 @@ impl DogrApp {
             });
         });
         self.preview = Some(Preview {
-            address: address.to_owned(),
+            address: Some(address.to_owned()),
             first: clicked.image.clone(),
+            owned: false,
             sharp: None,
             original,
             _load: load,
@@ -100,10 +105,62 @@ impl DogrApp {
         cx.notify();
     }
 
+    /// Shows a picture file big (an attachment of the clipboard panel): it is decoded on a background thread at the size
+    /// of the window and shown once it is ready. A file that is not a picture shows nothing.
+    ///
+    /// # Parameters
+    /// - `bytes`: the file.
+    /// - `window`: the window (its size and scale decide the size the picture is decoded at).
+    /// - `cx`: the view context.
+    // TEST:read_pictures::tests[a_picture_file_becomes_a_small_copy] (the decoding); checked in a real window (docs/design.md, "Clipboard")
+    pub(super) fn show_picture_bytes(
+        &mut self,
+        bytes: Vec<u8>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let scale = window.scale_factor();
+        let viewport = window.viewport_size();
+        // The device pixels of the whole window: the preview is never bigger, and the picture is never made bigger.
+        let fit = (
+            (f32::from(viewport.width) * scale).round().max(1.0) as u32,
+            (f32::from(viewport.height) * scale).round().max(1.0) as u32,
+        );
+        cx.spawn(async move |app, cx| {
+            let decoded = cx
+                .background_executor()
+                .spawn(async move { dogr_term::read_pictures::decode_fitted(&bytes, fit) })
+                .await;
+            let Ok((decoded, original)) = decoded else {
+                return;
+            };
+            let Some(image) = render_image(decoded) else {
+                return;
+            };
+            let _ = app.update(cx, |app, cx| {
+                app.close_preview_now();
+                app.preview = Some(Preview {
+                    address: None,
+                    first: image,
+                    owned: true,
+                    sharp: None,
+                    original,
+                    _load: Task::ready(()),
+                });
+                app.preview_focus_pending = true;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Ends the preview and hands its picture over for dropping from the window's atlas (done at the next frame).
     pub(super) fn close_preview_now(&mut self) {
         if let Some(preview) = self.preview.take() {
             self.preview_gone.extend(preview.sharp);
+            if preview.owned {
+                self.preview_gone.push(preview.first);
+            }
             // The keyboard goes back to the chosen terminal.
             self.focus_pending = true;
         }
@@ -121,7 +178,8 @@ impl DogrApp {
     /// when the pane is shown again.
     pub(super) fn settle_preview(&mut self) {
         if let Some(preview) = &self.preview
-            && !self.shown_panes().contains(&preview.address)
+            && let Some(address) = &preview.address
+            && !self.shown_panes().contains(address)
         {
             self.close_preview_now();
         }
