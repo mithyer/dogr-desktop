@@ -1911,6 +1911,64 @@ The order can change if the owner wants something earlier. G1 comes first becaus
 | A5 | Program icons in this round | Yes, in G9 | The owner said "everything iOS has". They need the pictures drawn by `tools/agent-icons.ts`; if these cannot be shown by GPUI as they are, the fallback is a coloured letter badge, and the real icons wait **Result (G9):** herdr-app's own SVG files are drawn directly (a one-colour picture as a mask in the theme's text colour, a colour picture as it is), so no letter badge was needed; the pictures of `tools/agent-icons.ts` were not used because they cover only some agents |
 | A6 | Press and drag for manual reorder (instead of iOS's press and hold) | Press and drag; the engine starts a drag after 2 px of movement (a fixed value in gpui-fast), a press that does not move is still a click | A hold timer is awkward with a mouse and a click would have to wait for it. The other choice, a drag handle on each card, takes space and differs from iOS |
 
+## Clipboard (owner's request and decisions, 2026-12-21)
+
+### Result
+
+A clipboard panel keeps texts with files attached, per machine, so that a text with pictures can be put together on one
+computer and pasted into a coding agent on another. It opens from a button left of the magnifier in the top right
+corner of the window (Cmd+Shift+V on macOS, Ctrl+Shift+B elsewhere, because Ctrl+Shift+V is the terminal's paste
+there). Built and checked offline (compiles, `cargo clippy` clean, unit tests); **not yet checked in a real window**.
+
+### Decisions of the owner (2026-12-21)
+
+| Point | Decision |
+|---|---|
+| D1 Where an item is kept | On the machine it belongs to: `~/.dogr/clipboard/<8 hex id>/` with `text.txt`, `item.json` (title, pin, times, the attachments) and `files/`. This computer's cores share one clipboard; another machine is reached through `machine.exec` |
+| D2 Saving | By hand (Save / Discard); removing an attachment's files waits for Save, and Discard removes only the files added since the item was opened |
+| D3 Attachments in the text | The text is the one truth: an attachment belongs to the item exactly while its full path is in the text. The path shows as one underlined token, deleted whole; a click on it opens a picture in the big preview (the same as a terminal picture), another file with the system's program (a file of another machine is first copied to a temporary file) |
+| D4 Paste into a pane | Offered only when the chosen pane runs on the item's machine (the paths in the text are that machine's paths); it is sent as a paste (bracketed when the program asked for it) |
+| D5 File limits | 25 MB on this computer, 8 MB on another machine (the backend's limit for the input of one `machine.exec`) |
+| D6 Extras | Title, pin, search (shown from 6 items), undo of a deletion for 6 seconds, at most 50 items (the oldest unpinned go first) and 8 attachments per item |
+
+The panel is drawn for a desktop: a list on the left (search, pinned first, then newest; a row's buttons show on hover:
+paste, copy, pin, duplicate, delete) and the open item on the right (title, the text with its path tokens, the chips of
+the attachments with a remove button, a `+` that adds files, and a drop target). "Copy" copies the plain text with the
+paths. Adding a file from this computer to an item of another machine uploads it there (a waiting token shows until it
+has arrived). An item changed elsewhere since it was opened is not overwritten silently: Save asks whether to overwrite
+or save as a new item.
+
+### Code
+
+| File | What it does |
+|---|---|
+| `crates/dogr-app/src/clipboard.rs` | The items as plain data: names, path text (`<root>/<id>/files/<name>`, quoted where needed), the scan for path tokens, order, pruning, the draft and its save plan, the conflict check, ages (16 tests) |
+| `crates/dogr-app/src/clip_store.rs` | One `Store` for both places: this computer's disk, or `dogr_hc::clipboard` for another machine; folders are made private (`0700`) (2 tests) |
+| `crates/dogr-hc/src/clipboard.rs` | The fixed `sh` scripts run through `machine.exec`: every name and path is an argument (`$1`, `$2`, ...) and checked again by the script, so nothing typed or pasted is taken for a command; file bytes go in on standard input (`exec_with_input` in `exec.rs`) |
+| `crates/dogr-app/src/clip_panel.rs` | The panel (list, editor, tokens, attachments, conflict and unsaved questions, delete with undo) |
+| `crates/dogr-app/src/ui/clipboard_area.rs` | The button, the shortcut, the backdrop, the machines it offers and the window's side of its events (big picture, paste, close) |
+
+### Limits and risks
+
+- A machine without `sh` (a Windows machine reached over SSH) has no clipboard: its listing fails and the panel says so.
+- Pictures are recognised by their file name only; a file that is not a picture opens with the system's program.
+- Two windows can change one item at the same time; the second Save then asks (see above). Nothing merges texts.
+- The items stay on disk until they are deleted or pruned (50 items). Nothing in them is ever sent to Dogr's own
+  servers.
+
+### Verification (2026-12-21)
+
+| Check | Where | Result |
+|---|---|---|
+| `cargo check`, `cargo clippy -p dogr-app --all-targets` | offline | clean |
+| `cargo test -p dogr-app -p dogr-hc -p dogr-term` | offline | 1166 passed (18 of them clipboard tests) |
+| The panel in a real window, a remote machine, upload and paste | check host | **not done yet** |
+
+### Rollback
+
+Remove the button and the shortcut (`ui/clipboard_area.rs`, its wiring in `ui.rs` and `ui/terminal_area.rs`); the data
+layer has no other users. Items already written stay in `~/.dogr/clipboard` on each machine and can be deleted by hand.
+
 ## Feature comparison with the iOS app
 
 | Category | Feature | Version 1 |
