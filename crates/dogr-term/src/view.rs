@@ -1634,11 +1634,7 @@ impl TerminalView {
         };
         match paste::read(&item) {
             Clip::Files(paths) => self.paste_files(paths, false, cx),
-            Clip::Text(text) => {
-                let bytes = self.live_mut().paste_bytes(&text);
-                self.send(&bytes);
-                cx.notify();
-            }
+            Clip::Text(text) => self.paste_text(&text, cx),
             Clip::Picture(format, bytes) => {
                 match paste::picture_file(&paste::temp_base(), format, &bytes) {
                     Some(file) => self.paste_files(vec![file], true, cx),
@@ -1648,6 +1644,20 @@ impl TerminalView {
             Clip::Nothing => {}
         }
     }
+
+    /// Pastes a text into the program the way a paste from the clipboard does (bracketed when the program asked for it),
+    /// without going through the system clipboard. The clipboard panel's "Paste into pane" uses it.
+    ///
+    /// # Parameters
+    /// - `text`: the text.
+    /// - `cx`: the view context (for a redraw).
+    // TEST: none; checked in a real window (docs/design.md, "Clipboard")
+    pub fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        let bytes = self.live_mut().paste_bytes(text);
+        self.send(&bytes);
+        cx.notify();
+    }
+
     /// Ctrl+V on a program that runs on another machine, with a picture on the clipboard: sends the picture there as
     /// a file and pastes its path (see [`TerminalView::paste_files`]).
     ///

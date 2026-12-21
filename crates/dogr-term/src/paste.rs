@@ -282,15 +282,32 @@ pub fn stage_temporary_screenshot(base: &Path, paths: &[PathBuf]) -> Option<Vec<
 /// The path of the new file, or `None` when it could not be made.
 // TEST:paste::tests[a_clipboard_picture_becomes_a_file_and_a_bmp_becomes_a_png]
 pub fn picture_file(base: &Path, format: ImageFormat, bytes: &[u8]) -> Option<PathBuf> {
-    let converted;
-    let (extension, bytes) = match format {
-        ImageFormat::Jpeg => ("jpg", bytes),
-        ImageFormat::Gif => ("gif", bytes),
-        ImageFormat::Webp => ("webp", bytes),
-        ImageFormat::Svg => ("svg", bytes),
-        ImageFormat::Png => ("png", bytes),
-        ImageFormat::Ico => ("ico", bytes),
-        ImageFormat::Pnm => ("pnm", bytes),
+    let (extension, bytes) = picture_bytes(format, bytes)?;
+    let now = SystemTime::now();
+    let path = folder(base, now)?.join(format!("paste-{}.{extension}", stamp(now)));
+    std::fs::write(&path, bytes).ok()?;
+    Some(path)
+}
+
+/// The bytes of a clipboard picture as they go into a file, with the file's extension. A TIFF or BMP (what some programs
+/// put on the clipboard) becomes a PNG, which every program that reads pictures opens; the other formats stay as they are.
+///
+/// # Parameters
+/// - `format`: the format of `bytes`.
+/// - `bytes`: the picture.
+///
+/// # Returns
+/// The extension (without the dot) and the bytes, or `None` when a TIFF or BMP could not be converted.
+// TEST:paste::tests[a_clipboard_picture_becomes_a_file_and_a_bmp_becomes_a_png]
+pub fn picture_bytes(format: ImageFormat, bytes: &[u8]) -> Option<(&'static str, Vec<u8>)> {
+    let extension = match format {
+        ImageFormat::Jpeg => "jpg",
+        ImageFormat::Gif => "gif",
+        ImageFormat::Webp => "webp",
+        ImageFormat::Svg => "svg",
+        ImageFormat::Png => "png",
+        ImageFormat::Ico => "ico",
+        ImageFormat::Pnm => "pnm",
         ImageFormat::Tiff | ImageFormat::Bmp => {
             let source = if format == ImageFormat::Tiff {
                 image::ImageFormat::Tiff
@@ -300,14 +317,10 @@ pub fn picture_file(base: &Path, format: ImageFormat, bytes: &[u8]) -> Option<Pa
             let picture = image::load_from_memory_with_format(bytes, source).ok()?;
             let mut png = std::io::Cursor::new(Vec::new());
             picture.write_to(&mut png, image::ImageFormat::Png).ok()?;
-            converted = png.into_inner();
-            ("png", converted.as_slice())
+            return Some(("png", png.into_inner()));
         }
     };
-    let now = SystemTime::now();
-    let path = folder(base, now)?.join(format!("paste-{}.{extension}", stamp(now)));
-    std::fs::write(&path, bytes).ok()?;
-    Some(path)
+    Some((extension, bytes.to_vec()))
 }
 
 /// The system's temporary folder, where the files of this module go.
