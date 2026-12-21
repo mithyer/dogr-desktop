@@ -20,9 +20,10 @@
 //!      `DOGR-BUILD:<version>:<commit>:release` stamp of `dogr-app`, and checks `dogr/build-info.json` against the
 //!      offer.
 //! 2. [`finish`] (when the person presses "Restart now"):
-//!    - On macOS, renames `Dogr.app` to `.Dogr-previous.app` and moves the checked bundle into its place, rolling back on
-//!      failure. The next launch removes `.Dogr-previous.app` ([`clean_up`]): a second bundle with the same identifier
-//!      makes the system name and check privacy permissions against the wrong copy.
+//!    - On macOS, renames `Dogr.app` to `.Dogr-previous` (no `.app` ending, so the system never takes it for an app) and
+//!      moves the checked bundle into its place, rolling back on failure. The next launch removes `.Dogr-previous` and the
+//!      `.Dogr-previous.app` that versions up to 0.4.3 left ([`clean_up`]): a second app with the same identifier makes
+//!      the system name and check privacy permissions against the wrong copy.
 //!    - On Windows, renames the running `Dogr.exe` to `.Dogr-previous.exe` (allowed on the same NTFS volume while running),
 //!      moves the new `Dogr.exe` and companion metadata/notices into place, rolling back on failure, and launches the
 //!      new `Dogr.exe` path explicitly before quitting. The next launch cleans up `.Dogr-previous.exe`.
@@ -88,7 +89,16 @@ const NOTICES_NAME: &str = "Third-Party-Notices.html";
 
 /// Where the replaced macOS app waits, next to the installed one: hidden (no Launchpad or Finder entry), one copy only,
 /// and only until the new app has started ([`clean_up`]).
-const PREVIOUS_NAME: &str = ".Dogr-previous.app";
+///
+/// The name has no `.app` ending on purpose: without it the folder is a plain folder to the system (checked 2026-12-21:
+/// `isApplication` false, type `public.folder`), so it is never registered as a second app with the identifier
+/// `dev.dogr.desktop`. Such a second app made the privacy questions name ".Dogr-previous" and, once deleted, made the
+/// system refuse the running app's reads in `~/Documents` without asking (`Failed to get code requirements`).
+const PREVIOUS_NAME: &str = ".Dogr-previous";
+
+/// The name the replaced app had up to 0.4.3. The swap is done by the old version's code, so an update from such a
+/// version still leaves this name; the new app removes it at its start like [`PREVIOUS_NAME`].
+const LEGACY_PREVIOUS_NAME: &str = ".Dogr-previous.app";
 
 /// Where the replaced Windows executable waits while the old process finishes exiting; deleted at next start.
 const PREVIOUS_WIN_EXE: &str = ".Dogr-previous.exe";
@@ -861,8 +871,9 @@ fn app_is_trusted(app: &Path, offer: &Offer, running_id: &str, options: &Options
 }
 
 /// Removes what an earlier update left: the work folder, unpacked staging directories beside the installed app, and the
-/// replaced app (`.Dogr-previous.app` on macOS, `.Dogr-previous.exe` on Windows, left only while the replaced program
-/// was exiting). Called at the start of the running app, so the new version has started by then.
+/// replaced app (`.Dogr-previous`, or `.Dogr-previous.app` from versions up to 0.4.3, on macOS; `.Dogr-previous.exe` on
+/// Windows, left only while the replaced program was exiting). Called at the start of the running app, so the new
+/// version has started by then.
 ///
 /// On macOS the replaced bundle must not stay: it has the same identifier as the installed one, and the system then
 /// names the app after the hidden copy in its privacy questions ("\".Dogr-previous\" would like to access files in your
@@ -882,9 +893,12 @@ pub fn clean_up(bundle: &Path, work: &Path) {
         let _ = std::fs::remove_file(parent.join(PREVIOUS_WIN_EXE));
     } else if !is_linux_target(bundle)
         // An app started from the hidden copy itself (by hand, as a way back) never removes itself.
-        && bundle.file_name().is_none_or(|name| name != PREVIOUS_NAME)
+        && bundle
+            .file_name()
+            .is_none_or(|name| name != PREVIOUS_NAME && name != LEGACY_PREVIOUS_NAME)
     {
         remove_entry(&parent.join(PREVIOUS_NAME));
+        remove_entry(&parent.join(LEGACY_PREVIOUS_NAME));
     }
     let Ok(entries) = std::fs::read_dir(parent) else {
         return;
@@ -1280,8 +1294,8 @@ fn finish_linux(staged: &Staged) -> Result<(), Problem> {
     Ok(())
 }
 
-/// Replaces the installed app with the checked one. On macOS the old bundle waits in `.Dogr-previous.app` (removed by
-/// [`clean_up`] when the new app starts); on Windows
+/// Replaces the installed app with the checked one. On macOS the old bundle waits in `.Dogr-previous` (a plain folder to
+/// the system, removed by [`clean_up`] when the new app starts); on Windows
 /// the running executable moves to `.Dogr-previous.exe` (cleaned up on next launch); on Linux the new `dogr-app`
 /// atomically replaces the installed binary.
 ///
@@ -1339,7 +1353,7 @@ mod tests {
     }
 
     /// Writes a bundle-shaped directory for filesystem tests that never run or sign an executable.
-    // TEST:app_install[the_swap_keeps_the_old_app_aside,the_swap_puts_the_old_app_back_when_it_fails,leftovers_are_removed_and_the_previous_app_stays]
+    // TEST:app_install[the_swap_keeps_the_old_app_aside,the_swap_puts_the_old_app_back_when_it_fails,leftovers_are_removed_with_the_previous_app,a_running_previous_app_is_not_removed]
     fn marker_bundle(dir: &Path, name: &str, marker: &str) -> PathBuf {
         let app = dir.join(name);
         std::fs::create_dir_all(app.join("Contents/Resources")).unwrap();
@@ -1559,6 +1573,8 @@ mod tests {
             |app: &Path| std::fs::read_to_string(app.join("Contents/Resources/marker")).unwrap();
         assert_eq!(read(&bundle), "new");
         assert_eq!(read(&previous_dir(&bundle)), "old");
+        // The copy aside has no `.app` ending, so the system never registers it as a second app.
+        assert!(previous_dir(&bundle).extension().is_none());
         assert!(!staging.exists(), "the unpacking folder is removed");
         // The next update replaces the copy aside: one old app only.
         let staging = staging_dir(&bundle, "0.4.0");
@@ -1598,6 +1614,8 @@ mod tests {
         let place = Scratch::new("clean");
         let bundle = marker_bundle(&place.0, "Dogr.app", "old");
         let _ = marker_bundle(&place.0, PREVIOUS_NAME, "older");
+        // What an update done by a version up to 0.4.3 leaves.
+        let legacy = marker_bundle(&place.0, LEGACY_PREVIOUS_NAME, "oldest");
         std::fs::create_dir_all(place.0.join(".Dogr-update-0.3.0/Dogr.app")).unwrap();
         std::fs::create_dir_all(place.0.join(".Dogr-update-0.4.0")).unwrap();
         std::fs::write(place.0.join("other.txt"), "keep").unwrap();
@@ -1611,18 +1629,21 @@ mod tests {
         assert!(place.0.join("other.txt").exists());
         assert!(bundle.exists());
         assert!(!previous_dir(&bundle).exists());
+        assert!(!legacy.exists());
     }
 
-    /// An app that runs from the hidden copy (started by hand as the way back) does not remove itself.
+    /// An app that runs from the hidden copy (started by hand as the way back, under either name) does not remove itself.
     #[test]
     fn a_running_previous_app_is_not_removed() {
-        let place = Scratch::new("clean-self");
-        let _ = marker_bundle(&place.0, "Dogr.app", "new");
-        let running = marker_bundle(&place.0, PREVIOUS_NAME, "old");
-        let work = place.0.join("work/updates");
-        clean_up(&running, &work);
-        assert!(running.exists());
-        assert!(place.0.join("Dogr.app").exists());
+        for name in [PREVIOUS_NAME, LEGACY_PREVIOUS_NAME] {
+            let place = Scratch::new("clean-self");
+            let _ = marker_bundle(&place.0, "Dogr.app", "new");
+            let running = marker_bundle(&place.0, name, "old");
+            let work = place.0.join("work/updates");
+            clean_up(&running, &work);
+            assert!(running.exists(), "{name} keeps itself");
+            assert!(place.0.join("Dogr.app").exists());
+        }
     }
 
     /// A release-shaped archive stages successfully without weakening the signature and identity checks.
