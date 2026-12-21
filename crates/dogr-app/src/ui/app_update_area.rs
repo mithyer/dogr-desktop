@@ -62,31 +62,83 @@ impl DogrApp {
     /// - `cx`: the view context.
     // TEST:app_update::tests[an_automatic_failure_keeps_the_earlier_answer]; the timer and the panel are checked in a real window
     pub(super) fn check_for_update(&mut self, manual: bool, cx: &mut Context<Self>) {
+        self.start_update_check(manual, false, cx);
+    }
+
+    /// Starts an update check against the stable feed (and the preview feed when [`Settings::update_preview`] is on).
+    ///
+    /// # Parameters
+    /// - `manual`: whether the person requested the check (shows errors and runs even when `update_check` is off).
+    /// - `supersede`: when `true` (channel toggle changed), replaces any in-flight check and ignores the previous
+    ///   channel's cached answer.
+    /// - `cx`: the view context.
+    pub(super) fn start_update_check(
+        &mut self,
+        manual: bool,
+        supersede: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(target) = app_update::target_name() else {
             return;
         };
         if !manual && !self.settings.update_check {
             return;
         }
-        let before = self.app_update.clone().unwrap_or_default();
-        // One look at a time: a second click or a timer round during a look changes nothing.
-        if before == Status::Checking {
+        let before = if supersede {
+            Status::Idle
+        } else {
+            self.app_update.clone().unwrap_or_default()
+        };
+        // One look at a time unless a channel switch supersedes the in-flight look.
+        if !supersede && before == Status::Checking {
             return;
         }
+        self.update_generation += 1;
+        let generation = self.update_generation;
         self.set_app_update(Some(Status::Checking), cx);
-        let url = app_update::feed_url(
+        let stable_url = app_update::feed_url(
             target,
             std::env::var(app_update::FEED_OVERRIDE).ok().as_deref(),
         );
+        let preview_url = self.settings.update_preview.then(|| {
+            app_update::preview_feed_url(
+                target,
+                std::env::var(app_update::PREVIEW_FEED_OVERRIDE)
+                    .ok()
+                    .as_deref(),
+            )
+        });
         cx.spawn(async move |this, cx| {
             let found = cx
                 .background_executor()
-                .spawn(async move { app_update::check(&url, target, crate::about::VERSION) })
+                .spawn(async move {
+                    app_update::check_channel(
+                        &stable_url,
+                        preview_url.as_deref(),
+                        target,
+                        app_update::RunningBuild::current(),
+                    )
+                })
                 .await;
             let shown = app_update::after_check(&before, found, manual);
-            let _ = this.update(cx, |app, cx| app.set_app_update(Some(shown), cx));
+            let _ = this.update(cx, |app, cx| {
+                if app.update_generation == generation {
+                    app.set_app_update(Some(shown), cx);
+                }
+            });
         })
         .detach();
+    }
+
+    /// Clears a previous failed install state (used when switching update channels so an old failure does not mask
+    /// the new channel's status).
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    pub(super) fn clear_failed_install(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.app_install, Some(Install::Failed(_))) {
+            self.set_app_install(None, cx);
+        }
     }
 
     /// Keeps a new status, hands it to the settings panel when that is open and draws the window again.
@@ -116,7 +168,7 @@ impl DogrApp {
         if let Some(Status::Available(offer)) = &self.app_update {
             dogr_term::links::open(&dogr_term::links::Target::Url(offer.download_url()));
             // Hide the corner toast once download starts; the Settings Updates section keeps the button available.
-            self.update_dismissed = Some(offer.version.clone());
+            self.update_dismissed = Some(offer.identity());
             cx.notify();
         }
     }
@@ -372,7 +424,7 @@ impl DogrApp {
             &|name| std::env::var(name).ok(),
             cfg!(debug_assertions),
         );
-        let version = offer.version.clone();
+        let version = offer.identity();
         self.set_app_install(
             Some(Install::Working(Step::Downloading, version.clone())),
             cx,

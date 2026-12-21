@@ -177,6 +177,12 @@ pub struct Settings {
     /// A file from before this setting has no key and gets the struct's default (`true`).
     #[serde(rename = "updateCheck")]
     pub update_check: bool,
+    /// Whether update checks (both automatic and manual "Check now") also read the preview channel
+    /// (`preview/<target>.json`) in addition to stable releases. Off by default; a file from before this setting has
+    /// no key and gets `false`.
+    // TEST:settings::tests[an_old_file_does_not_enable_preview_updates, save_then_load_gives_the_same_settings]
+    #[serde(rename = "updatePreview", default)]
+    pub update_preview: bool,
     /// The parent folder a new worktree goes into when the folder field of the create page is left empty: an absolute
     /// path, `~/...`, or a path relative to the repository's main checkout (`../trees`), cleaned by
     /// [`clean_worktree_parent`]. Empty means the built-in place, `~/.dogr/worktrees/<repository folder name>`. A file from
@@ -211,6 +217,7 @@ impl Default for Settings {
             folded: crate::layout::Folded::None,
             core: None,
             update_check: true,
+            update_preview: false,
             worktree_parent: String::new(),
             disk_advice_closed: false,
         }
@@ -538,6 +545,18 @@ mod tests {
         assert!(!Settings::load(&scratch.0).settings.update_check);
     }
 
+    // TEST:settings[an_old_file_does_not_enable_preview_updates]
+    #[test]
+    fn an_old_file_does_not_enable_preview_updates() {
+        let scratch = Scratch::new("update-preview");
+        // A file from before the setting has no key and defaults to off.
+        std::fs::write(scratch.0.join(FILE), r#"{ "fontSize": 14 }"#).unwrap();
+        assert!(!Settings::load(&scratch.0).settings.update_preview);
+        // Enabling preview updates persists across reloads.
+        std::fs::write(scratch.0.join(FILE), r#"{ "updatePreview": true }"#).unwrap();
+        assert!(Settings::load(&scratch.0).settings.update_preview);
+    }
+
     // TEST:settings[a_fresh_start_has_the_built_in_buttons, an_old_file_gets_the_built_in_buttons_once]
     #[test]
     fn a_fresh_start_has_the_built_in_buttons() {
@@ -620,6 +639,7 @@ mod tests {
             core: Some("/opt/herdr/bin/herdr-core".to_owned()),
             // The opposite of the default, so the round trip proves the key is kept.
             update_check: false,
+            update_preview: true,
             worktree_parent: "../trees".to_owned(),
             // The opposite of the default, so the round trip proves the key is kept.
             disk_advice_closed: true,

@@ -829,9 +829,13 @@ fn app_is_trusted(app: &Path, offer: &Offer, running_id: &str, options: &Options
     let id_ok = plist_value(&plist, "CFBundleIdentifier").as_deref() == Some(running_id);
     let version_ok = plist_value(&plist, "CFBundleShortVersionString")
         == Some(crate::about::short_version(&offer.version));
+    // Verify the exact source commit when the bundle records `DogrGitCommitFull`, so same-version preview packages
+    // cannot be swapped for a different commit.
+    let commit_ok =
+        plist_value(&plist, "DogrGitCommitFull").is_none_or(|commit| commit == offer.commit);
     let executable_ok = plist_value(&plist, "CFBundleExecutable")
         .is_some_and(|name| !name.contains('/') && app.join("Contents/MacOS").join(name).is_file());
-    if !(id_ok && version_ok && executable_ok) {
+    if !(id_ok && version_ok && commit_ok && executable_ok) {
         return false;
     }
     // A signature that does not hold together (an edited file, a missing seal) fails here, signed ad hoc or not.
@@ -987,7 +991,7 @@ pub fn fetch(
         plist_value(&plist, "CFBundleIdentifier").ok_or(Problem::NotHere)?
     };
     clean_up(bundle, work);
-    let staging = staging_dir(bundle, &offer.version);
+    let staging = staging_dir(bundle, &offer.identity());
     // Making the folder proves that this place can be written; it is also where the package is unpacked.
     std::fs::create_dir(&staging).map_err(|_| Problem::NotHere)?;
     let archive_name = if is_linux_target(bundle) {
@@ -1103,7 +1107,7 @@ fn unpack_and_verify(
         bundle: fetched.bundle.clone(),
         staging: fetched.staging.clone(),
         app,
-        version: offer.version.clone(),
+        version: offer.identity(),
     })
 }
 
@@ -1157,7 +1161,7 @@ fn unpack_and_verify_windows(offer: &Offer, fetched: &Fetched) -> Result<Staged,
         bundle: fetched.bundle.clone(),
         staging: fetched.staging.clone(),
         app: exe,
-        version: offer.version.clone(),
+        version: offer.identity(),
     })
 }
 
@@ -1184,7 +1188,7 @@ fn unpack_and_verify_linux_for(
         bundle: fetched.bundle.clone(),
         staging: fetched.staging.clone(),
         app: exe,
-        version: offer.version.clone(),
+        version: offer.identity(),
     })
 }
 
@@ -1415,6 +1419,8 @@ mod tests {
     fn offer_for(zip: &Path) -> Offer {
         Offer {
             version: "0.3.0".into(),
+            preview_build: None,
+            published: None,
             tag: "v0.3.0-macos-arm64".into(),
             commit: "a".repeat(40),
             zip: Asset {
@@ -1742,6 +1748,62 @@ mod tests {
     }
 
     #[test]
+    fn a_preview_package_stages_under_its_preview_identity_and_checks_commit() {
+        if !have_tools() {
+            return;
+        }
+        let place = Scratch::new("preview-prepare");
+        let installed = place.0.join("Applications");
+        let downloads = place.0.join("downloads");
+        let build = place.0.join("build");
+        std::fs::create_dir_all(&installed).unwrap();
+        std::fs::create_dir_all(&downloads).unwrap();
+        std::fs::create_dir_all(&build).unwrap();
+        let bundle = fake_app(&installed, "Dogr.app", "dev.dogr.desktop", "0.3", "old");
+        let fresh = fake_app(&build, "Dogr.app", "dev.dogr.desktop", "0.3", "new");
+        let commit = "a".repeat(40);
+        // Add `DogrGitCommitFull` the way `package-macos.sh` writes it.
+        let plist = fresh.join("Contents/Info.plist");
+        let text = std::fs::read_to_string(&plist).unwrap().replace(
+            "</dict>",
+            &format!("<key>DogrGitCommitFull</key><string>{commit}</string>\n</dict>"),
+        );
+        std::fs::write(&plist, text).unwrap();
+        if !sign_ad_hoc(&fresh) {
+            return;
+        }
+        let zip = downloads.join("Dogr-0.3.0-aaaaaaaa-arm64.zip");
+        zip_of(&fresh, &zip).expect("zip");
+        let mut offer = offer_for(&zip);
+        offer.preview_build = Some(2);
+        let work = place.0.join("work");
+        let staged = prepare(
+            &offer,
+            &bundle,
+            &work,
+            &scratch_options(&downloads),
+            &|_| {},
+        )
+        .expect("preview package stages with plain Info.plist version");
+        assert_eq!(staged.version, "0.3.0-preview.2");
+        assert_eq!(
+            staged.app,
+            installed.join(".Dogr-update-0.3.0-preview.2/Dogr.app")
+        );
+        // A package whose `DogrGitCommitFull` disagrees with the offer is refused.
+        let mut wrong_commit = offer;
+        wrong_commit.commit = "b".repeat(40);
+        let refused = prepare(
+            &wrong_commit,
+            &bundle,
+            &work,
+            &scratch_options(&downloads),
+            &|_| {},
+        );
+        assert_eq!(refused, Err(Problem::NotTrusted));
+    }
+
+    #[test]
     fn a_damaged_download_is_refused() {
         if !have_tools() {
             return;
@@ -1807,6 +1869,8 @@ mod tests {
         let bundle = fake_app(&installed, "Dogr.app", "dev.dogr.desktop", "0.2", "old");
         let offer = Offer {
             version: "0.3.0".into(),
+            preview_build: None,
+            published: None,
             tag: "v0.3.0-macos-arm64".into(),
             commit: "a".repeat(40),
             zip: Asset {
@@ -1834,6 +1898,8 @@ mod tests {
         let place = Scratch::new("nothere");
         let offer = Offer {
             version: "0.3.0".into(),
+            preview_build: None,
+            published: None,
             tag: "v0.3.0-macos-arm64".into(),
             commit: "a".repeat(40),
             zip: Asset {
@@ -1974,6 +2040,8 @@ mod tests {
         let commit = "b".repeat(40);
         let offer = Offer {
             version: "0.3.0".into(),
+            preview_build: None,
+            published: None,
             tag: "v0.3.0-windows-x86_64".into(),
             commit: commit.clone(),
             zip: Asset {
@@ -2175,6 +2243,8 @@ mod tests {
 
         let offer = Offer {
             version: "0.3.0".into(),
+            preview_build: None,
+            published: None,
             tag: "v0.3.0-windows-x86_64".into(),
             commit: commit.clone(),
             zip: Asset {
@@ -2326,6 +2396,8 @@ mod tests {
         for (target, machine) in [("linux-x86_64", 0x003E), ("linux-arm64", 0x00B7)] {
             let offer = Offer {
                 version: "0.3.5".into(),
+                preview_build: None,
+                published: None,
                 tag: "v0.3.5".into(),
                 commit: commit.clone(),
                 zip: Asset {
@@ -2353,6 +2425,8 @@ mod tests {
         // Reject 32-bit ELF, big-endian ELF, non-executable `ET_REL`, missing stamp, and wrong profile.
         let offer = Offer {
             version: "0.3.5".into(),
+            preview_build: None,
+            published: None,
             tag: "v0.3.5".into(),
             commit: commit.clone(),
             zip: Asset {
@@ -2515,6 +2589,8 @@ mod tests {
 
         let offer = Offer {
             version: "0.3.5".into(),
+            preview_build: None,
+            published: None,
             tag: "v0.3.5".into(),
             commit: commit.clone(),
             zip: Asset {

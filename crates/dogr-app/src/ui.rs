@@ -453,6 +453,8 @@ pub struct DogrApp {
     /// The version whose reminder in the window's bottom right corner the person closed (in memory only: the reminder
     /// comes back at the next start while the version is still newer).
     update_dismissed: Option<String>,
+    /// Monotonic counter incremented for each update check so switching channels discards stale in-flight results.
+    update_generation: u64,
     /// Whether the person closed the reminder about a herdr-core that could not be updated at the start (or opened the
     /// settings from it). In memory only: it comes back at the next start while the core is still older
     /// (`ui/core_update_area.rs`, `core_toast`).
@@ -855,6 +857,7 @@ impl DogrApp {
             // Linux `dogr-app` binaries; `cargo run` dev builds open the release page.
             can_install: Self::running_install().is_some(),
             update_dismissed: None,
+            update_generation: 0,
             core_toast_dismissed: false,
             backend_toast_dismissed: false,
             access_reports: HashMap::new(),
@@ -1825,6 +1828,23 @@ impl DogrApp {
             SettingsEvent::UpdateCheck(on) => {
                 self.settings.update_check = *on;
                 self.save_settings();
+            }
+            SettingsEvent::UpdatePreview(on) => {
+                if self.settings.update_preview != *on {
+                    self.settings.update_preview = *on;
+                    self.save_settings();
+                    // Re-check immediately on the new channel unless an install is actively running or ready to restart.
+                    if !matches!(
+                        self.app_install,
+                        Some(
+                            crate::app_install::Install::Working(..)
+                                | crate::app_install::Install::Ready(_)
+                        )
+                    ) {
+                        self.clear_failed_install(cx);
+                        self.start_update_check(true, true, cx);
+                    }
+                }
             }
             SettingsEvent::OpenRelease => self.open_release(),
             SettingsEvent::OpenWhatsNew => self.open_whats_new(),

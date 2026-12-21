@@ -47,6 +47,27 @@ fn commit_label(manifest: &std::path::Path) -> Option<String> {
     Some(if dirty { format!("{commit}+") } else { commit })
 }
 
+/// Finds the full 40-character lowercase hexadecimal commit of a clean checkout.
+///
+/// # Parameters
+/// - `manifest`: the crate's folder.
+///
+/// # Returns
+/// The full commit hash when the repository is clean; `None` when the tree is dirty or not a git checkout.
+fn clean_full_commit(manifest: &std::path::Path) -> Option<String> {
+    let dirty = git(manifest, &["--no-optional-locks", "status", "--porcelain"])
+        .is_some_and(|s| !s.is_empty());
+    if dirty {
+        return None;
+    }
+    let full = git(manifest, &["rev-parse", "HEAD"])?;
+    (full.len() == 40
+        && full
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+    .then_some(full)
+}
+
 /// Finds the commit label of the `dogr-shell` library checkout that this build links: six characters of its `HEAD`, `+`
 /// when its tree is not clean.
 ///
@@ -155,6 +176,7 @@ END
 /// TEST:i18n::tests[switching_the_language_changes_the_texts]
 fn main() {
     println!("cargo:rerun-if-env-changed=DOGR_GIT_COMMIT");
+    println!("cargo:rerun-if-env-changed=DOGR_GIT_COMMIT_FULL");
     println!("cargo:rerun-if-env-changed=DOGR_SHELL_GIT_COMMIT");
     println!("cargo:rerun-if-env-changed=DOGR_STRINGS_CSV");
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
@@ -202,6 +224,20 @@ fn main() {
         .or_else(|| commit_label(&manifest));
     if let Some(commit) = commit {
         println!("cargo:rustc-env=DOGR_GIT_COMMIT={commit}");
+    }
+    // Emit the full 40-character commit for clean builds so preview update checks can tell two builds of the same
+    // base version apart without false matches against dirty working trees.
+    let full_commit = std::env::var("DOGR_GIT_COMMIT_FULL")
+        .ok()
+        .or_else(|| std::env::var("DOGR_BUILD_COMMIT").ok())
+        .filter(|c| {
+            c.len() == 40
+                && c.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+        .or_else(|| clean_full_commit(&manifest));
+    if let Some(full) = full_commit {
+        println!("cargo:rustc-env=DOGR_GIT_COMMIT_FULL={full}");
     }
     // The library's label changes with its own commits (its reflog grows) and with edits of the code this build links
     // (the `+`); only files that exist are watched, because Cargo treats a missing one as changed on every build.

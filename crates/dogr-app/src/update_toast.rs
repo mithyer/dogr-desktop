@@ -64,7 +64,8 @@ pub fn plan(
     let Status::Available(offer) = status else {
         return None;
     };
-    if dismissed == Some(offer.version.as_str()) {
+    let identity = offer.identity();
+    if dismissed == Some(identity.as_str()) {
         return None;
     }
     // Starting the install is a retry too, so a failure offers it again (when this copy can do it).
@@ -89,7 +90,7 @@ pub fn plan(
     let mut actions: Vec<Action> = buttons.into_iter().flatten().collect();
     actions.push(Action::Close);
     Some(Toast {
-        version: offer.version.clone(),
+        version: identity,
         note,
         // Keep progress, restart, and error messages focused on the step that needs attention.
         summary: if install.is_none() {
@@ -112,6 +113,8 @@ mod tests {
     fn offer() -> Offer {
         Offer {
             version: "0.3.0".into(),
+            preview_build: None,
+            published: None,
             tag: "v0.3.0-macos-arm64".into(),
             commit: "a".repeat(40),
             zip: Asset {
@@ -165,7 +168,7 @@ mod tests {
     /// The localized summary appears with the first offer only, without replacing its release-page action.
     #[test]
     fn the_reminder_follows_the_install() {
-        let status = Status::Available(offer());
+        let status = Status::Available(Box::new(offer()));
         // The offer: install (when this copy can), the release page, close.
         let first = plan(Some(&status), None, true, None, "zh").expect("offer");
         assert_eq!(first.version, "0.3.0");
@@ -192,7 +195,7 @@ mod tests {
         let mut without_summary = offer();
         without_summary.summary.clear();
         let plain = plan(
-            Some(&Status::Available(without_summary)),
+            Some(&Status::Available(Box::new(without_summary))),
             None,
             true,
             None,
@@ -229,7 +232,7 @@ mod tests {
     /// A summary cannot bring back a reminder dismissed for the same version.
     #[test]
     fn a_closed_reminder_stays_closed_for_its_version() {
-        let status = Status::Available(offer());
+        let status = Status::Available(Box::new(offer()));
         assert_eq!(plan(Some(&status), None, true, Some("0.3.0"), "en"), None);
         // Closed for another version: this one still shows.
         assert!(plan(Some(&status), None, true, Some("0.2.5"), "en").is_some());
@@ -239,6 +242,42 @@ mod tests {
         assert_eq!(
             plan(Some(&status), Some(&ready), true, Some("0.3.0"), "en"),
             None
+        );
+        // Preview builds are identified by their preview build number, so dismissing preview.1 does not silence preview.2.
+        let mut preview1 = offer();
+        preview1.version = "0.4.7".into();
+        preview1.preview_build = Some(1);
+        let mut preview2 = preview1.clone();
+        preview2.preview_build = Some(2);
+        let toast1 = plan(
+            Some(&Status::Available(Box::new(preview1.clone()))),
+            None,
+            true,
+            None,
+            "en",
+        )
+        .expect("preview1");
+        assert_eq!(toast1.version, "0.4.7-preview.1");
+        assert_eq!(toast1.note.1.as_deref(), Some("0.4.7-preview.1"));
+        assert_eq!(
+            plan(
+                Some(&Status::Available(Box::new(preview1))),
+                None,
+                true,
+                Some("0.4.7-preview.1"),
+                "en",
+            ),
+            None
+        );
+        assert!(
+            plan(
+                Some(&Status::Available(Box::new(preview2))),
+                None,
+                true,
+                Some("0.4.7-preview.1"),
+                "en",
+            )
+            .is_some()
         );
     }
 }

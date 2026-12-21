@@ -53,11 +53,20 @@ pub const PACKAGE_MAX_BYTES: u64 = 512 * 1024 * 1024;
 /// for a mirror. The release page address does not follow it.
 pub const FEED_OVERRIDE: &str = "DOGR_UPDATE_FEED";
 
+/// The environment variable that points the app at another preview update file (an address or a `file://` path), for
+/// tests and mirrors.
+pub const PREVIEW_FEED_OVERRIDE: &str = "DOGR_PREVIEW_UPDATE_FEED";
+
 /// The newest version the update file offers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Offer {
     /// The version as Cargo writes it, for example `0.3.0`.
     pub version: String,
+    /// Preview build number (`1`, `2`, ...) when this offer came from `preview/<target>.json`; `None` for stable.
+    pub preview_build: Option<u32>,
+    /// Validated UTC publication timestamp (`YYYY-MM-DDTHH:MM:SSZ`) from the feed, used to order same-version stable
+    /// and preview builds.
+    pub published: Option<String>,
     /// The tag of the release on GitHub (checked: letters, digits, dot, dash and underscore only).
     pub tag: String,
     /// The full source commit of the release (40 lowercase hexadecimal characters).
@@ -97,10 +106,30 @@ impl Offer {
             .map(String::as_str)
     }
 
-    /// The version as people read it (`0.3` for `0.3.0`), the same way the settings page shows the running version.
+    /// Whether this offer comes from the preview channel.
+    pub fn is_preview(&self) -> bool {
+        self.preview_build.is_some()
+    }
+
+    /// Unique display/dismissal identifier for this offer: plain `version` for stable releases (for example `0.3.0`),
+    /// and `<version>-preview.<N>` for preview builds (so dismissing `0.4.7-preview.1` does not hide `0.4.7-preview.2`
+    /// or stable `0.4.7`, and staging directories stay distinct).
+    // TEST:app_update::tests[an_offer_is_shown_like_the_running_version]
+    pub fn identity(&self) -> String {
+        match self.preview_build {
+            Some(build) => format!("{}-preview.{build}", self.version),
+            None => self.version.clone(),
+        }
+    }
+
+    /// The version as people read it (`0.3` for stable `0.3.0`, `0.4.7-preview.2` for a preview build), the same way
+    /// the settings page and GitHub release titles show it.
     // TEST:app_update::tests[an_offer_is_shown_like_the_running_version]
     pub fn shown_version(&self) -> String {
-        crate::about::short_version(&self.version)
+        match self.preview_build {
+            Some(build) => format!("{}-preview.{build}", self.version),
+            None => crate::about::short_version(&self.version),
+        }
     }
 
     /// The address of the release page, built from the fixed repository and the checked tag.
@@ -174,7 +203,7 @@ pub enum Status {
     /// The newest version is the one that runs (or an older one is offered).
     UpToDate,
     /// A newer version exists.
-    Available(Offer),
+    Available(Box<Offer>),
     /// The look failed.
     Failed(Problem),
 }
@@ -236,6 +265,24 @@ pub fn feed_url(target: &str, override_with: Option<&str>) -> String {
                 "https://raw.githubusercontent.com/{REPOSITORY}/{FEED_BRANCH}/{folder}/{target}.json"
             )
         }
+    }
+}
+
+/// The address of the preview update feed file for one target.
+///
+/// # Parameters
+/// - `target`: the name from [`target_name`].
+/// - `override_with`: the value of [`PREVIEW_FEED_OVERRIDE`], when it is set and not empty.
+///
+/// # Returns
+/// The override as it is, or `preview/<target>.json` on the public feed branch.
+// TEST:app_update::tests[the_feed_address_is_fixed_unless_overridden]
+pub fn preview_feed_url(target: &str, override_with: Option<&str>) -> String {
+    match override_with.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(url) => url.to_owned(),
+        None => format!(
+            "https://raw.githubusercontent.com/{REPOSITORY}/{FEED_BRANCH}/preview/{target}.json"
+        ),
     }
 }
 
@@ -311,6 +358,15 @@ struct RawFeed {
     target: String,
     /// The newest version.
     version: String,
+    /// Preview build number (`1`, `2`, ...) in `preview/<target>.json`; omitted in stable feeds.
+    #[serde(default)]
+    preview_build: Option<u32>,
+    /// Human-readable preview version (`<version>-preview.<N>`) in preview feeds.
+    #[serde(default)]
+    display_version: Option<String>,
+    /// UTC publication timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
+    #[serde(default)]
+    published: Option<String>,
     /// The tag of its release.
     tag: String,
     /// Its source commit.
@@ -377,6 +433,28 @@ fn asset_ok(asset: &RawAsset, suffix: &str) -> bool {
     name_ok && hash_ok && (1..=PACKAGE_MAX_BYTES).contains(&asset.size)
 }
 
+/// Tells whether a publication timestamp has the exact UTC format written by `tools/desktop-publish.py`
+/// (`YYYY-MM-DDTHH:MM:SSZ`), so lexicographical comparison matches chronological order.
+///
+/// # Parameters
+/// - `text`: the raw `published` string from the feed.
+// TEST:app_update::tests[preview_and_stable_feeds_pick_the_newer_build_without_loops]
+fn published_ok(text: &str) -> bool {
+    let b = text.as_bytes();
+    if b.len() != 20 {
+        return false;
+    }
+    b[4] == b'-'
+        && b[7] == b'-'
+        && b[10] == b'T'
+        && b[13] == b':'
+        && b[16] == b':'
+        && b[19] == b'Z'
+        && [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18]
+            .into_iter()
+            .all(|i| b[i].is_ascii_digit())
+}
+
 /// Keeps only supported translations with a short, single-line text from the feed's optional `summary` object.
 // TEST:app_update::tests[an_optional_summary_is_localized_and_does_not_block_updates]
 fn clean_summary(raw: &Value) -> BTreeMap<String, String> {
@@ -423,9 +501,18 @@ pub fn parse_feed(text: &str, target: &str) -> Result<Offer, Problem> {
             .commit
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    let preview_ok = match (raw.preview_build, raw.display_version.as_deref()) {
+        (None, None) => true,
+        (Some(build), Some(display)) if build >= 1 => {
+            display == format!("{}-preview.{build}", raw.version)
+        }
+        (Some(build), None) if build >= 1 => true,
+        _ => false,
+    };
     if raw.schema != FEED_SCHEMA
         || raw.target != target
         || parse_version(&raw.version).is_none()
+        || !preview_ok
         || !tag_ok(&raw.tag)
         || !commit_ok
     {
@@ -457,6 +544,8 @@ pub fn parse_feed(text: &str, target: &str) -> Result<Offer, Problem> {
     };
     Ok(Offer {
         version: raw.version,
+        preview_build: raw.preview_build,
+        published: raw.published.filter(|s| published_ok(s)),
         tag: raw.tag,
         commit: raw.commit,
         zip: Asset {
@@ -473,6 +562,161 @@ pub fn parse_feed(text: &str, target: &str) -> Result<Offer, Problem> {
     })
 }
 
+/// Reads a preview update file (`preview/<target>.json`), requiring a valid `preview_build` number.
+///
+/// # Parameters
+/// - `text`: the file's text.
+/// - `target`: the name from [`target_name`].
+///
+/// # Returns
+/// The preview offer, or why the file is invalid or too new.
+// TEST:app_update::tests[a_preview_feed_requires_a_positive_preview_build]
+pub fn parse_preview_feed(text: &str, target: &str) -> Result<Offer, Problem> {
+    let offer = parse_feed(text, target)?;
+    if offer.preview_build.is_none() {
+        return Err(Problem::Invalid);
+    }
+    Ok(offer)
+}
+
+/// What this running build knows about itself when comparing against stable and preview update feeds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RunningBuild<'a> {
+    /// Cargo package version (`crate::about::VERSION`).
+    pub version: &'a str,
+    /// Full 40-character clean source commit (`crate::about::COMMIT_FULL`), when compiled from a clean checkout.
+    pub commit_full: Option<&'a str>,
+    /// Short 6-character commit label (`crate::about::COMMIT`), fallback when clean.
+    pub commit_short: Option<&'a str>,
+}
+
+impl RunningBuild<'static> {
+    /// Identity of this compiled binary.
+    pub fn current() -> Self {
+        Self {
+            version: crate::about::VERSION,
+            commit_full: crate::about::COMMIT_FULL,
+            commit_short: crate::about::COMMIT,
+        }
+    }
+}
+
+impl RunningBuild<'_> {
+    /// Whether this running binary was built cleanly from `offered_commit`.
+    fn matches_commit(&self, offered_commit: &str) -> bool {
+        crate::about::matches_commit(offered_commit, self.commit_full, self.commit_short)
+    }
+}
+
+/// Picks the newer candidate between a stable offer and a preview offer.
+///
+/// # Parameters
+/// - `stable`: offer from the stable feed.
+/// - `preview`: offer from the preview feed.
+///
+/// # Returns
+/// `(winner, same_version_preview_existed)` where `same_version_preview_existed` is `true` when both feeds share the
+/// same base `X.Y.Z` version (so a preview user can still graduate to the newer stable release of that same version).
+fn prefer_offer(stable: Offer, preview: Offer) -> (Offer, bool) {
+    match (
+        parse_version(&preview.version),
+        parse_version(&stable.version),
+    ) {
+        (Some(p), Some(s)) if p > s => (preview, false),
+        (Some(p), Some(s)) if s > p => (stable, false),
+        (Some(_), Some(_)) => {
+            if preview.commit == stable.commit {
+                return (stable, true);
+            }
+            // Same base version, different commits: prefer whichever was published more recently (preferring preview
+            // only when strictly newer than stable, or when stable carries no timestamp).
+            let preview_newer = match (&preview.published, &stable.published) {
+                (Some(p), Some(s)) => p > s,
+                (Some(_), None) => true,
+                _ => false,
+            };
+            if preview_newer {
+                (preview, true)
+            } else {
+                (stable, true)
+            }
+        }
+        _ => (stable, false),
+    }
+}
+
+/// Tells whether `offer` should be offered to `running` when preview updates are enabled.
+///
+/// # Parameters
+/// - `offer`: the winning offer from stable/preview comparison.
+/// - `same_version_preview`: whether a preview existed at `offer.version` (lets a preview user upgrade to the final
+///   stable build of the same `X.Y.Z` without downgrading an unrelated local build when no preview exists).
+/// - `running`: the running build's version and commit.
+fn offer_is_newer(offer: &Offer, same_version_preview: bool, running: RunningBuild<'_>) -> bool {
+    match (
+        parse_version(&offer.version),
+        parse_version(running.version),
+    ) {
+        (Some(offered), Some(current)) if offered > current => true,
+        (Some(offered), Some(current)) if offered < current => false,
+        (Some(_), Some(_)) if offer.is_preview() || same_version_preview => {
+            !running.matches_commit(&offer.commit)
+        }
+        _ => false,
+    }
+}
+
+/// Decides what the stable and preview feeds mean together for the running build when preview updates are enabled.
+///
+/// # Parameters
+/// - `stable`: parsed stable feed result.
+/// - `preview`: parsed preview feed result (`Ok(None)` when no preview feed exists yet, e.g. HTTP 404).
+/// - `running`: the running build's version and commit.
+///
+/// # Returns
+/// [`Status::Available`] with the newer of the two feeds, [`Status::UpToDate`], or [`Status::Failed`].
+// TEST:app_update::tests[preview_and_stable_feeds_pick_the_newer_build_without_loops]
+pub fn decide_with_preview(
+    stable: Result<Offer, Problem>,
+    preview: Result<Option<Offer>, Problem>,
+    running: RunningBuild<'_>,
+) -> Status {
+    match (stable, preview) {
+        (Ok(stable), Ok(Some(preview))) => {
+            let (winner, same_version_preview) = prefer_offer(stable, preview);
+            if offer_is_newer(&winner, same_version_preview, running) {
+                Status::Available(Box::new(winner))
+            } else {
+                Status::UpToDate
+            }
+        }
+        (Ok(stable), Ok(None)) => {
+            if is_newer(&stable.version, running.version) {
+                Status::Available(Box::new(stable))
+            } else {
+                Status::UpToDate
+            }
+        }
+        (Ok(stable), Err(preview_problem)) => {
+            if is_newer(&stable.version, running.version) {
+                Status::Available(Box::new(stable))
+            } else {
+                Status::Failed(preview_problem)
+            }
+        }
+        (Err(stable_problem), Ok(Some(preview))) => {
+            if offer_is_newer(&preview, true, running) {
+                Status::Available(Box::new(preview))
+            } else {
+                Status::Failed(stable_problem)
+            }
+        }
+        (Err(stable_problem), Ok(None)) | (Err(stable_problem), Err(_)) => {
+            Status::Failed(stable_problem)
+        }
+    }
+}
+
 /// Decides what the file's text means for the running version.
 ///
 /// # Parameters
@@ -486,7 +730,7 @@ pub fn parse_feed(text: &str, target: &str) -> Result<Offer, Problem> {
 // TEST:app_update::tests[a_higher_version_is_available_and_the_same_one_is_up_to_date]
 pub fn decide(text: &str, target: &str, running: &str) -> Status {
     match parse_feed(text, target) {
-        Ok(offer) if is_newer(&offer.version, running) => Status::Available(offer),
+        Ok(offer) if is_newer(&offer.version, running) => Status::Available(Box::new(offer)),
         Ok(_) => Status::UpToDate,
         Err(problem) => Status::Failed(problem),
     }
@@ -564,6 +808,92 @@ pub fn fetch(url: &str) -> Result<String, Problem> {
     String::from_utf8(out.stdout).map_err(|_| Problem::Invalid)
 }
 
+/// Reads an optional update file (such as `preview/<target>.json`), treating HTTP 404 or a missing `file://` path as
+/// `Ok(None)` instead of an error because a target may have no preview published yet.
+///
+/// # Parameters
+/// - `url`: the address (`https://`, `http://`, or `file://` for tests).
+///
+/// # Returns
+/// `Ok(Some(text))` when present, `Ok(None)` when absent (404 / missing file), or a [`Problem`] on network or size
+/// errors.
+// TEST:app_update::tests[an_optional_feed_returns_none_when_missing]
+pub fn fetch_optional(url: &str) -> Result<Option<String>, Problem> {
+    let agent = format!("Dogr/{}", crate::about::VERSION);
+    let is_http = url.starts_with("http://") || url.starts_with("https://");
+    if is_http {
+        let out = dogr_platform::spawn::curl()
+            .args([
+                "-sSL",
+                "--max-time",
+                FETCH_SECONDS,
+                "--max-filesize",
+                &FEED_MAX_BYTES.to_string(),
+                "-A",
+                &agent,
+                "-w",
+                "\n%{http_code}",
+                "--",
+                url,
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| Problem::Fetch(format!("curl: {e}")))?;
+        if !out.status.success() {
+            return Err(Problem::Fetch(last_line(&String::from_utf8_lossy(
+                &out.stderr,
+            ))));
+        }
+        let Some(split) = out.stdout.iter().rposition(|b| *b == b'\n') else {
+            return Err(Problem::Invalid);
+        };
+        let (body, code_bytes) = (&out.stdout[..split], &out.stdout[split + 1..]);
+        let code = std::str::from_utf8(code_bytes).unwrap_or("").trim();
+        return match code {
+            "404" => Ok(None),
+            "200" => {
+                if body.len() > FEED_MAX_BYTES {
+                    return Err(Problem::Invalid);
+                }
+                String::from_utf8(body.to_vec())
+                    .map(Some)
+                    .map_err(|_| Problem::Invalid)
+            }
+            _ => Err(Problem::Fetch(format!("HTTP {code}"))),
+        };
+    }
+    let out = dogr_platform::spawn::curl()
+        .args([
+            "-fsSL",
+            "--max-time",
+            FETCH_SECONDS,
+            "--max-filesize",
+            &FEED_MAX_BYTES.to_string(),
+            "-A",
+            &agent,
+            "--",
+            url,
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| Problem::Fetch(format!("curl: {e}")))?;
+    if !out.status.success() {
+        // curl exit code 37 is CURLE_FILE_COULDNT_READ_FILE (missing local file in tests).
+        if out.status.code() == Some(37) {
+            return Ok(None);
+        }
+        return Err(Problem::Fetch(last_line(&String::from_utf8_lossy(
+            &out.stderr,
+        ))));
+    }
+    if out.stdout.len() > FEED_MAX_BYTES {
+        return Err(Problem::Invalid);
+    }
+    String::from_utf8(out.stdout)
+        .map(Some)
+        .map_err(|_| Problem::Invalid)
+}
+
 /// Looks for an update: reads the file and decides. Blocks, so it runs off the window's thread.
 ///
 /// # Parameters
@@ -578,6 +908,35 @@ pub fn check(url: &str, target: &str, running: &str) -> Status {
         Ok(text) => decide(&text, target, running),
         Err(problem) => Status::Failed(problem),
     }
+}
+
+/// Looks for an update on the chosen channel: stable only when `preview_url` is `None`, or both stable and preview
+/// feeds together when `preview_url` is `Some`. Blocks, so it runs off the window's thread.
+///
+/// # Parameters
+/// - `stable_url`: the address of the stable update/download feed.
+/// - `preview_url`: the address of the preview feed when preview updates are enabled, else `None`.
+/// - `target`: the name from [`target_name`].
+/// - `running`: the running build's version and commit.
+///
+/// # Returns
+/// [`Status::Available`], [`Status::UpToDate`] or [`Status::Failed`]; never an unfinished state.
+// TEST:app_update::tests[an_optional_feed_returns_none_when_missing, preview_and_stable_feeds_pick_the_newer_build_without_loops]
+pub fn check_channel(
+    stable_url: &str,
+    preview_url: Option<&str>,
+    target: &str,
+    running: RunningBuild<'_>,
+) -> Status {
+    let Some(preview_url) = preview_url else {
+        return check(stable_url, target, running.version);
+    };
+    let stable = fetch(stable_url).and_then(|text| parse_feed(&text, target));
+    let preview = fetch_optional(preview_url).and_then(|opt| {
+        opt.map(|text| parse_preview_feed(&text, target))
+            .transpose()
+    });
+    decide_with_preview(stable, preview, running)
 }
 
 #[cfg(test)]
@@ -891,7 +1250,7 @@ mod tests {
     fn an_automatic_failure_keeps_the_earlier_answer() {
         let offer = parse_feed(&feed("0.3.0"), "macos-arm64").expect("offer");
         let failed = || Status::Failed(Problem::Fetch("offline".into()));
-        for before in [Status::Available(offer.clone()), Status::UpToDate] {
+        for before in [Status::Available(Box::new(offer.clone())), Status::UpToDate] {
             // Automatic: the earlier answer stays. Asked for: the failure is shown.
             assert_eq!(after_check(&before, failed(), false), before);
             assert_eq!(after_check(&before, failed(), true), failed());
@@ -925,8 +1284,168 @@ mod tests {
     fn an_offer_is_shown_like_the_running_version() {
         let offer = parse_feed(&feed("0.3.0"), "macos-arm64").expect("offer");
         assert_eq!(offer.shown_version(), "0.3");
+        assert_eq!(offer.identity(), "0.3.0");
+        assert!(!offer.is_preview());
         let offer = parse_feed(&feed("0.3.1"), "macos-arm64").expect("offer");
         assert_eq!(offer.shown_version(), "0.3.1");
+        assert_eq!(offer.identity(), "0.3.1");
+        let preview = parse_preview_feed(
+            &preview_feed("0.4.0", 2, &"c".repeat(40), "2026-12-21T18:00:00Z"),
+            "macos-arm64",
+        )
+        .expect("preview");
+        assert!(preview.is_preview());
+        assert_eq!(preview.shown_version(), "0.4.0-preview.2");
+        assert_eq!(preview.identity(), "0.4.0-preview.2");
+    }
+
+    /// A preview update file for `macos-arm64` at the given version, build number, commit and timestamp.
+    fn preview_feed(version: &str, build: u32, commit: &str, published: &str) -> String {
+        format!(
+            r#"{{"schema":1,"target":"macos-arm64","version":"{version}","preview_build":{build},"display_version":"{version}-preview.{build}","tag":"v{version}-preview-{build}","commit":"{commit}","published":"{published}","zip":{{"name":"Dogr-{version}-aaaaaaaa-arm64.zip","size":1234567,"sha256":"{}"}}}}"#,
+            "b".repeat(64)
+        )
+    }
+
+    /// A stable update file for `macos-arm64` with explicit commit and publication timestamp.
+    fn stable_feed_at(version: &str, commit: &str, published: &str) -> String {
+        format!(
+            r#"{{"schema":1,"target":"macos-arm64","version":"{version}","tag":"v{version}","commit":"{commit}","published":"{published}","zip":{{"name":"Dogr-{version}-aaaaaaaa-arm64.zip","size":1234567,"sha256":"{}"}}}}"#,
+            "b".repeat(64)
+        )
+    }
+
+    #[test]
+    fn a_preview_feed_requires_a_positive_preview_build() {
+        let good = preview_feed("0.4.7", 1, &"1".repeat(40), "2026-12-21T18:00:00Z");
+        let parsed = parse_preview_feed(&good, "macos-arm64").expect("valid preview");
+        assert_eq!(parsed.preview_build, Some(1));
+        assert_eq!(parsed.published.as_deref(), Some("2026-12-21T18:00:00Z"));
+        // A plain stable feed is rejected as a preview feed.
+        assert_eq!(
+            parse_preview_feed(&feed("0.4.7"), "macos-arm64"),
+            Err(Problem::Invalid)
+        );
+        // Zero build or mismatched display_version is invalid.
+        let zero = good
+            .replace("\"preview_build\":1", "\"preview_build\":0")
+            .replace("0.4.7-preview.1", "0.4.7-preview.0");
+        assert_eq!(parse_feed(&zero, "macos-arm64"), Err(Problem::Invalid));
+        let mismatch = good.replace("0.4.7-preview.1", "0.4.7-preview.9");
+        assert_eq!(parse_feed(&mismatch, "macos-arm64"), Err(Problem::Invalid));
+    }
+
+    #[test]
+    fn preview_and_stable_feeds_pick_the_newer_build_without_loops() {
+        let c_stable = "1".repeat(40);
+        let c_p1 = "2".repeat(40);
+        let c_p2 = "3".repeat(40);
+        let c_stable_new = "4".repeat(40);
+        let c_local = "5".repeat(40);
+        let s46 = parse_feed(
+            &stable_feed_at("0.4.6", &c_stable, "2026-12-21T01:00:00Z"),
+            "macos-arm64",
+        )
+        .unwrap();
+        let p46_1 = parse_preview_feed(
+            &preview_feed("0.4.6", 1, &c_p1, "2026-12-21T10:00:00Z"),
+            "macos-arm64",
+        )
+        .unwrap();
+        let p46_2 = parse_preview_feed(
+            &preview_feed("0.4.6", 2, &c_p2, "2026-12-21T12:00:00Z"),
+            "macos-arm64",
+        )
+        .unwrap();
+        let p47_1 = parse_preview_feed(
+            &preview_feed("0.4.7", 1, &c_p1, "2026-12-21T10:00:00Z"),
+            "macos-arm64",
+        )
+        .unwrap();
+        let s47 = parse_feed(
+            &stable_feed_at("0.4.7", &c_stable_new, "2026-12-22T10:00:00Z"),
+            "macos-arm64",
+        )
+        .unwrap();
+
+        fn on<'a>(version: &'a str, commit: &'a str) -> RunningBuild<'a> {
+            RunningBuild {
+                version,
+                commit_full: Some(commit),
+                commit_short: Some(&commit[..6]),
+            }
+        }
+
+        // Stable 0.4.6 user with preview enabled gets same-version 0.4.6-preview.1 published later.
+        assert_eq!(
+            decide_with_preview(
+                Ok(s46.clone()),
+                Ok(Some(p46_1.clone())),
+                on("0.4.6", &c_stable)
+            ),
+            Status::Available(Box::new(p46_1.clone()))
+        );
+        // Once running 0.4.6-preview.1, matching commit reports UpToDate (no update loop).
+        assert_eq!(
+            decide_with_preview(Ok(s46.clone()), Ok(Some(p46_1.clone())), on("0.4.6", &c_p1)),
+            Status::UpToDate
+        );
+        // Next preview 0.4.6-preview.2 on a new commit is offered.
+        assert_eq!(
+            decide_with_preview(Ok(s46.clone()), Ok(Some(p46_2.clone())), on("0.4.6", &c_p1)),
+            Status::Available(Box::new(p46_2.clone()))
+        );
+        // Missing preview feed (404 -> Ok(None)) falls back cleanly to stable without failing.
+        assert_eq!(
+            decide_with_preview(Ok(s46.clone()), Ok(None), on("0.4.6", &c_stable)),
+            Status::UpToDate
+        );
+        assert_eq!(
+            decide_with_preview(Ok(s47.clone()), Ok(None), on("0.4.6", &c_stable)),
+            Status::Available(Box::new(s47.clone()))
+        );
+        // Stable 0.4.7 published after 0.4.7-preview.1 wins: preview user upgrades to stable 0.4.7...
+        assert_eq!(
+            decide_with_preview(Ok(s47.clone()), Ok(Some(p47_1.clone())), on("0.4.7", &c_p1)),
+            Status::Available(Box::new(s47.clone()))
+        );
+        // ...and a user already on stable 0.4.7 is UpToDate (never downgrades back to preview.1).
+        assert_eq!(
+            decide_with_preview(
+                Ok(s47.clone()),
+                Ok(Some(p47_1.clone())),
+                on("0.4.7", &c_stable_new)
+            ),
+            Status::UpToDate
+        );
+        // Higher preview 0.4.7-preview.1 beats older stable 0.4.6.
+        assert_eq!(
+            decide_with_preview(
+                Ok(s46.clone()),
+                Ok(Some(p47_1.clone())),
+                on("0.4.6", &c_stable)
+            ),
+            Status::Available(Box::new(p47_1.clone()))
+        );
+        // Local 0.4.7 build does not downgrade to stable 0.4.7 when no preview exists.
+        assert_eq!(
+            decide_with_preview(Ok(s47.clone()), Ok(None), on("0.4.7", &c_local)),
+            Status::UpToDate
+        );
+        // If preview fails while stable already offers a newer release, still offer stable.
+        assert_eq!(
+            decide_with_preview(
+                Ok(s47.clone()),
+                Err(Problem::Fetch("timeout".into())),
+                on("0.4.6", &c_stable)
+            ),
+            Status::Available(Box::new(s47))
+        );
+        // If preview fails and stable is already up to date, surface the preview error.
+        assert_eq!(
+            decide_with_preview(Ok(s46), Err(Problem::TooNew), on("0.4.6", &c_stable)),
+            Status::Failed(Problem::TooNew)
+        );
     }
 
     #[test]
@@ -954,6 +1473,18 @@ mod tests {
         assert_eq!(
             feed_url("macos-arm64", Some(" file:///tmp/f.json ")),
             "file:///tmp/f.json"
+        );
+        assert_eq!(
+            preview_feed_url("macos-arm64", None),
+            "https://raw.githubusercontent.com/mithyer/dogr-desktop/release-feeds/preview/macos-arm64.json"
+        );
+        assert_eq!(
+            preview_feed_url("windows-x86_64", None),
+            "https://raw.githubusercontent.com/mithyer/dogr-desktop/release-feeds/preview/windows-x86_64.json"
+        );
+        assert_eq!(
+            preview_feed_url("macos-arm64", Some(" file:///tmp/p.json ")),
+            "file:///tmp/p.json"
         );
     }
 
@@ -1030,6 +1561,53 @@ mod tests {
         // A file over the limit is not an update file.
         std::fs::write(&file, "x".repeat(FEED_MAX_BYTES + 1)).expect("write");
         assert!(fetch(&url).is_err());
+        std::fs::remove_dir_all(&dir).expect("remove");
+    }
+
+    #[test]
+    fn an_optional_feed_returns_none_when_missing() {
+        if dogr_platform::spawn::command("curl")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let dir =
+            std::env::temp_dir().join(format!("dogr-app-update-preview-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let stable_file = dir.join("stable.json");
+        let preview_file = dir.join("preview.json");
+        let c1 = "1".repeat(40);
+        let c2 = "2".repeat(40);
+        std::fs::write(
+            &stable_file,
+            stable_feed_at("0.4.6", &c1, "2026-12-21T01:00:00Z"),
+        )
+        .expect("write stable");
+        let stable_url = format!("file://{}", stable_file.display());
+        let preview_url = format!("file://{}", preview_file.display());
+        let running = RunningBuild {
+            version: "0.4.6",
+            commit_full: Some(&c1),
+            commit_short: Some(&c1[..6]),
+        };
+        // Missing preview file is treated as absent, not an error.
+        assert_eq!(fetch_optional(&preview_url), Ok(None));
+        assert_eq!(
+            check_channel(&stable_url, Some(&preview_url), "macos-arm64", running),
+            Status::UpToDate
+        );
+        // Once a preview file appears at the same base version with a new commit, check_channel offers it.
+        std::fs::write(
+            &preview_file,
+            preview_feed("0.4.6", 1, &c2, "2026-12-21T10:00:00Z"),
+        )
+        .expect("write preview");
+        match check_channel(&stable_url, Some(&preview_url), "macos-arm64", running) {
+            Status::Available(offer) => assert_eq!(offer.shown_version(), "0.4.6-preview.1"),
+            other => panic!("expected preview offer, got {other:?}"),
+        }
         std::fs::remove_dir_all(&dir).expect("remove");
     }
 }

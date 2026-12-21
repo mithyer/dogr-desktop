@@ -12,6 +12,9 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The commit label `build.rs` found (`DOGR_GIT_COMMIT`), exactly as written; `None` when the build was made without git.
 pub const COMMIT: Option<&str> = option_env!("DOGR_GIT_COMMIT");
 
+/// The full 40-character lowercase hexadecimal commit of a clean build (`DOGR_GIT_COMMIT_FULL`), when available.
+pub const COMMIT_FULL: Option<&str> = option_env!("DOGR_GIT_COMMIT_FULL");
+
 /// The version of the `dogr-shell` library this build links, as written in the library's own `Cargo.toml` (the settings page
 /// shows it beside the herdr-core versions, so a report says which library and which core met). It is the library's own
 /// constant, so there is no second number to keep.
@@ -56,6 +59,42 @@ pub fn commit_label(raw: Option<&str>) -> Option<String> {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
     hex.then(|| text.to_owned())
+}
+
+/// Tells whether a 40-character commit hash represents the same clean build as the running binary.
+///
+/// # Parameters
+/// - `offered_commit`: the 40-character lowercase hexadecimal commit from a release feed.
+/// - `running_full`: the running binary's full commit ([`COMMIT_FULL`]), if compiled in.
+/// - `running_short`: the running binary's short commit label ([`COMMIT`]), used as a fallback when clean (no `+`).
+///
+/// # Returns
+/// `true` when the running build is clean and matches `offered_commit`.
+// TEST:about::tests[running_commit_matches_clean_builds_only]
+pub fn matches_commit(
+    offered_commit: &str,
+    running_full: Option<&str>,
+    running_short: Option<&str>,
+) -> bool {
+    let offered_ok = offered_commit.len() == 40
+        && offered_commit
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if !offered_ok {
+        return false;
+    }
+    if let Some(full) = running_full.map(str::trim)
+        && full.len() == 40
+        && full
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return full == offered_commit;
+    }
+    match commit_label(running_short) {
+        Some(short) if !short.ends_with('+') => offered_commit.starts_with(&short),
+        _ => false,
+    }
 }
 
 /// The line the settings page shows: the app's name, its version and, in brackets, the commit.
@@ -121,7 +160,21 @@ pub fn current_library_line() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{commit_label, library_line, short_version, version_line};
+    use super::{commit_label, library_line, matches_commit, short_version, version_line};
+
+    #[test]
+    fn running_commit_matches_clean_builds_only() {
+        let full = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+        let other = "a1b2c3ffffffffffffffffffffffffffffffffff";
+        // Exact full-hash comparison wins over a matching 6-char prefix.
+        assert!(matches_commit(full, Some(full), Some("a1b2c3")));
+        assert!(!matches_commit(other, Some(full), Some("a1b2c3")));
+        // Without a full hash, a clean 6-char label matches by prefix; a dirty `+` label never matches.
+        assert!(matches_commit(full, None, Some("a1b2c3")));
+        assert!(!matches_commit(full, None, Some("a1b2c3+")));
+        assert!(!matches_commit(full, None, None));
+        assert!(!matches_commit("not-a-commit", Some(full), Some("a1b2c3")));
+    }
 
     #[test]
     fn a_zero_patch_number_is_left_out() {

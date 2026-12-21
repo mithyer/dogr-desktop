@@ -71,6 +71,8 @@ pub enum SettingsEvent {
     CheckUpdate,
     /// The person switched the automatic look for a newer Dogr on or off.
     UpdateCheck(bool),
+    /// The person switched checking for preview updates on or off.
+    UpdatePreview(bool),
     /// The person asked to open the release page of the newer Dogr that was found.
     OpenRelease,
     /// The "What's new" button: open the page of the desktop app's release notes on the web site.
@@ -1659,6 +1661,14 @@ impl Render for SettingsPanel {
                             cx.emit(SettingsEvent::UpdateCheck(*checked));
                         })),
                 )
+                .child(
+                    Switch::new("update-preview")
+                        .checked(state.settings.update_preview)
+                        .label(t("desktop.settings.update.preview"))
+                        .on_click(cx.listener(|_, checked: &bool, _, cx| {
+                            cx.emit(SettingsEvent::UpdatePreview(*checked));
+                        })),
+                )
                 .child(self.hint(if state.can_install {
                     t("desktop.settings.update.hint")
                 } else {
@@ -1834,6 +1844,8 @@ mod tests {
         );
         let offer = Offer {
             version: "0.3.0".into(),
+            preview_build: None,
+            published: None,
             tag: "v0.3.0-macos-arm64".into(),
             commit: "a".repeat(40),
             zip: Asset {
@@ -1847,10 +1859,22 @@ mod tests {
         };
         // The version is shown the short way, like the running one.
         assert_eq!(
-            update_note(&AppUpdate::Available(offer)),
+            update_note(&AppUpdate::Available(Box::new(offer.clone()))),
             Some((
                 "desktop.settings.update.available",
                 Some("0.3".into()),
+                false
+            ))
+        );
+        // A preview offer shows its full preview label.
+        let mut preview = offer;
+        preview.version = "0.4.7".into();
+        preview.preview_build = Some(2);
+        assert_eq!(
+            update_note(&AppUpdate::Available(Box::new(preview))),
+            Some((
+                "desktop.settings.update.available",
+                Some("0.4.7-preview.2".into()),
                 false
             ))
         );
