@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "target": "linux-x86_64",
+  "version": "0.4.7",
+  "tag": "v0.4.7-215374732380-50786491736-1",
+  "commit": "21537473238037c0738f65e3c68e12726121d11d",
+  "published": "2026-12-21T11:37:30Z",
+  "preview_build": 1,
+  "display_version": "0.4.7-preview.1",
+  "tar_gz": {
+    "name": "Dogr-0.4.7-215374732380-linux-x86_64.tar.gz",
+    "size": 27742322,
+    "sha256": "01fe13b1df13c0c8058cf52017503b3e616778df6135ee93d53afb0ccbd4ed19"
+  }
+}
