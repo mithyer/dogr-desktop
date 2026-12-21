@@ -124,7 +124,7 @@ class PublishTests(unittest.TestCase):
 
     # TEST:tools/desktop-publish.py[release_is_preview,writes_small_file,publish_targets,publish_feed,feed_document]
     def test_windows_and_linux_always_get_download_files(self):
-        """Stable runs write update/ for macOS and download/ for Windows & Linux; preview runs write only download/."""
+        """Stable runs write update/ (macOS) and download/ (Windows/Linux); preview runs write preview/ only."""
         base = {"repository": "owner/releases", "target_branch": "release-feeds",
                 "team_id": "ABCDEFGHIJ", "latest": False}
         stable, preview = {**base, "prerelease": False}, {**base, "prerelease": True}
@@ -135,11 +135,15 @@ class PublishTests(unittest.TestCase):
         )
         self.assertEqual(
             [publish.writes_small_file(preview, t, preview=True) for t in targets],
-            [False, False, True, True, True],
+            [True, True, True, True, True],
         )
         self.assertEqual(
             [publish.small_file_folder(t) for t in targets],
             ["update", "update", "download", "download", "download"],
+        )
+        self.assertEqual(
+            [publish.small_file_folder(t, preview_feed=True) for t in targets],
+            ["preview", "preview", "preview", "preview", "preview"],
         )
 
         events = []
@@ -148,36 +152,95 @@ class PublishTests(unittest.TestCase):
             """Publish all targets as one release with mocked GitHub calls."""
             events.clear()
 
-            def fake_read(_config, target):
+            def fake_read(_config, target, *, preview_feed=False):
                 """Record feed reads and answer with configured existing JSON."""
-                events.append(("read", target))
+                events.append(("read", target, preview_feed))
                 return (existing or {}).get(target), "s"
 
             with (mock.patch.object(publish, "verify_targets"),
                   mock.patch.object(publish, "read_feed", side_effect=fake_read),
                   mock.patch.object(publish, "ensure_feed_branch", side_effect=lambda _c: events.append(("branch", _c["target_branch"]))),
-                  mock.patch.object(publish, "publish_combined", side_effect=lambda _c, tlist, _o, _v, _cm, tag, **_kw: (events.append(("release", tag, tuple(tlist))), tag)[1]),
-                  mock.patch.object(publish, "publish_feed", side_effect=lambda _c, t, *_a, **_kw: events.append(("file", t)))):
+                  mock.patch.object(publish, "publish_combined", side_effect=lambda _c, tlist, _o, _v, _cm, tag, **kw: (events.append(("release", tag, kw.get("display_version"), tuple(tlist))), tag)[1]),
+                  mock.patch.object(publish, "publish_feed", side_effect=lambda _c, t, *_a, **kw: events.append(("file", t, kw.get("preview_build"))))):
                 publish.publish_targets(config, Path("/tmp/out"), "1.0.0", "a" * 40, targets, "v1.0.0", True)
 
         run(stable)
         self.assertEqual(events, [
-            ("read", "macos-arm64"), ("read", "macos-x86_64"),
-            ("read", "windows-x86_64"), ("read", "linux-x86_64"), ("read", "linux-arm64"),
-            ("release", "v1.0.0", tuple(targets)),
+            ("read", "macos-arm64", False), ("read", "macos-x86_64", False),
+            ("read", "windows-x86_64", False), ("read", "linux-x86_64", False), ("read", "linux-arm64", False),
+            ("release", "v1.0.0", None, tuple(targets)),
             ("branch", "release-feeds"),
-            ("file", "macos-arm64"), ("file", "macos-x86_64"),
-            ("file", "windows-x86_64"), ("file", "linux-x86_64"), ("file", "linux-arm64"),
+            ("file", "macos-arm64", None), ("file", "macos-x86_64", None),
+            ("file", "windows-x86_64", None), ("file", "linux-x86_64", None), ("file", "linux-arm64", None),
         ])
         run(preview)
         self.assertEqual(events, [
-            ("read", "windows-x86_64"), ("read", "linux-x86_64"), ("read", "linux-arm64"),
-            ("release", "v1.0.0", tuple(targets)),
+            ("read", "macos-arm64", True), ("read", "macos-x86_64", True),
+            ("read", "windows-x86_64", True), ("read", "linux-x86_64", True), ("read", "linux-arm64", True),
+            ("release", "v1.0.0", "1.0.0-preview.1", tuple(targets)),
             ("branch", "release-feeds"),
-            ("file", "windows-x86_64"), ("file", "linux-x86_64"), ("file", "linux-arm64"),
+            ("file", "macos-arm64", 1), ("file", "macos-x86_64", 1),
+            ("file", "windows-x86_64", 1), ("file", "linux-x86_64", 1), ("file", "linux-arm64", 1),
         ])
         with self.assertRaisesRegex(ValueError, "download file of linux-x86_64 already offers"):
             run(stable, existing={"linux-x86_64": {"version": "1.0.0"}})
+
+    # TEST:tools/desktop-publish.py[check_feed_order,feed_document,publish_feed,read_feed]
+    def test_preview_releases_write_preview_feed_with_build_number(self):
+        """Previews write preview/<target>.json with incrementing preview_build without blocking stable releases."""
+        self.assertEqual(publish.check_feed_order("0.4.6", "windows-x86_64", None, preview_feed=True), 1)
+        self.assertEqual(
+            publish.check_feed_order("0.4.6", "windows-x86_64", {"version": "0.4.5", "preview_build": 4}, preview_feed=True),
+            1,
+        )
+        self.assertEqual(
+            publish.check_feed_order("0.4.6", "windows-x86_64", {"version": "0.4.6", "preview_build": 1}, preview_feed=True),
+            2,
+        )
+        self.assertEqual(
+            publish.check_feed_order("0.4.6", "windows-x86_64", {"version": "0.4.6"}, preview_feed=True),
+            1,
+        )
+        with self.assertRaises(ValueError):
+            publish.check_feed_order("0.4.5", "windows-x86_64", {"version": "0.4.6", "preview_build": 1}, preview_feed=True)
+        with self.assertRaises(ValueError):
+            publish.check_feed_order("0.4.6", "windows-x86_64", {"version": "0.4.6", "preview_build": True}, preview_feed=True)
+
+        config = {"repository": "owner/releases", "target_branch": "release-feeds", "team_id": "ABCDEFGHIJ",
+                  "prerelease": True, "latest": False}
+        with tempfile.TemporaryDirectory(prefix="dogr-preview-feed-") as temp:
+            root = Path(temp)
+            names = publish._target_assets("windows-x86_64", "0.4.6", "a" * 40)
+            for name in names:
+                (root / name).write_bytes(name.encode())
+            view = json.dumps({
+                "tagName": "v0.4.6-prev-1",
+                "isDraft": False,
+                "isPrerelease": True,
+                "assets": [{"name": name} for name in names],
+            })
+            with (mock.patch.object(publish.signed, "run", return_value=view),
+                  mock.patch.object(publish, "read_feed",
+                                    return_value=({"version": "0.4.6", "preview_build": 2}, "rev2")),
+                  mock.patch.object(publish, "github_api") as api):
+                publish.publish_feed(config, "windows-x86_64", "0.4.6", "a" * 40, "v0.4.6-prev-1", root,
+                                     "2026-12-21T01:00:00Z", release_preview=True, preview_build=3)
+            method, endpoint, payload = api.call_args.args
+            self.assertEqual((method, endpoint), ("PUT", "repos/owner/releases/contents/preview/windows-x86_64.json"))
+            self.assertEqual(payload["sha"], "rev2")
+            doc = json.loads(base64.b64decode(payload["content"]))
+            self.assertEqual(doc["version"], "0.4.6")
+            self.assertEqual(doc["preview_build"], 3)
+            self.assertEqual(doc["display_version"], "0.4.6-preview.3")
+            # Reject an older preview build number against a newer feed state.
+            with (mock.patch.object(publish.signed, "run", return_value=view),
+                  mock.patch.object(publish, "read_feed",
+                                    return_value=({"version": "0.4.6", "preview_build": 3}, "rev3")),
+                  mock.patch.object(publish, "github_api") as api,
+                  self.assertRaisesRegex(ValueError, "already reached preview build 3")):
+                publish.publish_feed(config, "windows-x86_64", "0.4.6", "a" * 40, "v0.4.6-prev-1", root,
+                                     "2026-12-21T01:00:00Z", release_preview=True, preview_build=2)
+            api.assert_not_called()
 
     # TEST:tools/desktop-publish.py[publish_combined]
     def test_unified_release_stages_all_targets_and_checks_download(self):
@@ -862,14 +925,16 @@ class PublishTests(unittest.TestCase):
 
     # TEST:tools/desktop-publish.py[publish_feeds, main]
     def test_feed_operation_writes_only_for_stable_releases(self):
-        """The recovery command writes the feeds of public releases and refuses preview macOS update feeds."""
+        """The recovery command writes update/download feeds for stable releases and preview/ feeds for previews."""
         targets = ["macos-arm64", "macos-x86_64"]
         with (mock.patch.object(publish, "verify_targets"),
               mock.patch.object(publish, "ensure_feed_branch"),
+              mock.patch.object(publish, "read_feed", return_value=(None, None)),
               mock.patch.object(publish, "publish_feed") as write):
-            with self.assertRaises(ValueError):
-                publish.publish_feeds({"prerelease": True, "latest": False}, Path("/tmp/out"), "1.0.0", "a" * 40, targets, "v1", True)
-            write.assert_not_called()
+            publish.publish_feeds({"prerelease": True, "latest": False}, Path("/tmp/out"), "1.0.0", "a" * 40, targets, "v1", True)
+            self.assertEqual([(c.args[1], c.kwargs["release_preview"], c.kwargs["preview_build"]) for c in write.call_args_list],
+                             [("macos-arm64", True, 1), ("macos-x86_64", True, 1)])
+            write.reset_mock()
             publish.publish_feeds({"prerelease": False, "latest": False}, Path("/tmp/out"), "1.0.0", "a" * 40, targets, "v1", True)
             self.assertEqual([call.args[1:5] for call in write.call_args_list],
                              [("macos-arm64", "1.0.0", "a" * 40, "v1"),
@@ -882,13 +947,12 @@ class PublishTests(unittest.TestCase):
         feeds.assert_called_once_with({}, Path("/tmp/out"), "1.0.0", "a" * 40, ["macos-arm64"], "v1", True, portable_macos=False)
         with (mock.patch.object(publish, "verify_targets"),
               mock.patch.object(publish, "ensure_feed_branch"),
+              mock.patch.object(publish, "read_feed", return_value=({"version": "1.0.0", "preview_build": 2}, "s")),
               mock.patch.object(publish, "publish_feed") as write):
             publish.publish_feeds({"prerelease": True, "latest": False}, Path("/tmp/out"), "1.0.0", "a" * 40,
                                   ["windows-x86_64", "linux-x86_64"], "v1", True)
-            self.assertEqual([call.args[1] for call in write.call_args_list], ["windows-x86_64", "linux-x86_64"])
-            with self.assertRaises(ValueError):
-                publish.publish_feeds({"prerelease": True, "latest": False}, Path("/tmp/out"), "1.0.0", "a" * 40,
-                                      ["macos-arm64", "windows-x86_64"], "v1", True)
+            self.assertEqual([(c.args[1], c.kwargs["release_preview"], c.kwargs["preview_build"]) for c in write.call_args_list],
+                             [("windows-x86_64", True, 3), ("linux-x86_64", True, 3)])
         with (mock.patch.object(sys, "argv", command[:-2]), mock.patch.object(publish, "load_config", return_value={}),
               mock.patch.object(publish, "publish_feeds") as feeds):
             self.assertEqual(publish.main(), 1)

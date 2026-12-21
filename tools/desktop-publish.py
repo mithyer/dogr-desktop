@@ -219,11 +219,13 @@ def check_publish_selection(config: dict, targets: list[str]) -> None:
         raise ValueError("a prerelease or unsigned-only release cannot be marked latest (latest=false)")
 
 
-# A small JSON file in the public feed branch follows each public release: stable macOS update feeds and
-# Windows/Linux download descriptors for the web site.
-# TEST:tools/test-desktop-publish.py[PublishTests.test_windows_and_linux_always_get_download_files]
+# A small JSON file in the public feed branch follows each public release:
+# - stable releases write `update/<target>.json` (macOS) and `download/<target>.json` (Windows/Linux),
+# - preview releases write `preview/<target>.json` for all selected targets with an auto-incrementing `preview_build`
+#   so previews never collide with or block the stable release of the same base version.
+# TEST:tools/test-desktop-publish.py[PublishTests.test_windows_and_linux_always_get_download_files,PublishTests.test_preview_releases_write_preview_feed_with_build_number]
 def writes_small_file(config: dict, target: str, *, preview: bool | None = None) -> bool:
-    """Tell whether publishing a target writes its small JSON metadata file.
+    """Tell whether publishing a target writes a small JSON metadata file on the feed branch.
 
     Args:
         config: Validated release settings.
@@ -231,12 +233,11 @@ def writes_small_file(config: dict, target: str, *, preview: bool | None = None)
         preview: Optional prerelease state of the aggregated release (defaults to `config['prerelease']`).
 
     Returns:
-        True for Windows/Linux download descriptors and stable macOS update feeds; False for macOS previews.
+        True for every canonical target; stable releases write `update/` or `download/`, and preview releases write
+        the isolated `preview/` folder without touching stable feeds.
     """
-    if target == windows_package.TARGET or is_linux_target(target):
-        return True
-    is_preview = bool(config["prerelease"]) if preview is None else preview
-    return not is_preview
+    _ = (config, preview)
+    return target in TARGETS
 
 
 # What the owner still has to do on dogr.dev once a stable release is public. The tool only lists it: the site lives in the
@@ -266,13 +267,17 @@ def stable_follow_ups(config: dict, targets: list[str], version: str, publishing
     ]
 
 
-def small_file_folder(target: str) -> str:
+def small_file_folder(target: str, *, preview_feed: bool = False) -> str:
     """Name the folder of the feed branch that holds the small JSON file of a target."""
+    if preview_feed:
+        return "preview"
     return "download" if (target == windows_package.TARGET or is_linux_target(target)) else "update"
 
 
-def small_file_name(target: str) -> str:
+def small_file_name(target: str, *, preview_feed: bool = False) -> str:
     """Name the small JSON file of a target for messages."""
+    if preview_feed:
+        return "preview file"
     return "download file" if (target == windows_package.TARGET or is_linux_target(target)) else "update file"
 
 
@@ -571,7 +576,7 @@ def _target_platform_label(target: str) -> str:
 # TEST:tools/test-desktop-publish.py[PublishTests.test_unified_release_stages_all_targets_and_checks_download]
 def publish_combined(config: dict, targets: list[str], outputs: dict[str, Path],
                      version: str, commit: str, tag: str, *, portable_macos: bool = False,
-                     windows_signed: bool = False) -> str:
+                     windows_signed: bool = False, display_version: str | None = None) -> str:
     """Verify all selected targets, stage one combined Release and publish after byte comparison.
 
     Args:
@@ -626,17 +631,18 @@ def publish_combined(config: dict, targets: list[str], outputs: dict[str, Path],
         upload_paths.append(combined_sums)
 
         combined_notes = stage / "release-notes.md"
+        shown = display_version or version
         if len(targets) == 1:
             combined_notes.write_text(note_sections[0] + "\n", encoding="utf-8")
-            title = f"Dogr {version} {_target_platform_label(targets[0])}"
+            title = f"Dogr {shown} {_target_platform_label(targets[0])}"
         else:
             combined_notes.write_text(
-                f"# Dogr {version}\n\n"
+                f"# Dogr {shown}\n\n"
                 f"Source commit: `{commit}`.\n\n"
                 "---\n\n" + "\n\n---\n\n".join(note_sections) + "\n",
                 encoding="utf-8",
             )
-            title = f"Dogr {version}"
+            title = f"Dogr {shown}"
 
         repository = f"github.com/{config['repository']}"
         # Tag the exact verified source commit rather than the feed branch so GitHub tags match built source.
@@ -709,17 +715,22 @@ def read_update_summary(version: str) -> dict[str, str]:
     return {language: text.strip() for language, text in data.items()}
 
 
-# The update/download file of one target lives at a fixed path of the configured feed branch.
-# TEST:tools/test-desktop-publish.py[PublishTests.test_feed_document_describes_the_release_without_addresses]
+# The update/download/preview file of one target lives at a fixed path of the configured feed branch.
+# TEST:tools/test-desktop-publish.py[PublishTests.test_feed_document_describes_the_release_without_addresses,PublishTests.test_preview_releases_write_preview_feed_with_build_number]
 def feed_document(target: str, version: str, commit: str, tag: str, directory: Path,
-                  published: str) -> dict:
-    """Describe a published release for the app's update check, or for the site's download buttons."""
+                  published: str, *, preview_build: int | None = None) -> dict:
+    """Describe a published release for the app's update check, the site's download buttons, or preview feeds."""
     def entry(name: str) -> dict:
         path = directory / name
         return {"name": name, "size": path.stat().st_size, "sha256": signed.preview.sha256(path)}
 
     document = {"schema": FEED_SCHEMA, "target": target, "version": version, "tag": tag, "commit": commit,
                 "published": published}
+    if preview_build is not None:
+        if isinstance(preview_build, bool) or not isinstance(preview_build, int) or preview_build < 1:
+            raise ValueError("preview_build must be a positive integer")
+        document["preview_build"] = preview_build
+        document["display_version"] = f"{version}-preview.{preview_build}"
     if target == windows_package.TARGET:
         return {
             **document,
@@ -728,7 +739,7 @@ def feed_document(target: str, version: str, commit: str, tag: str, directory: P
         }
     if is_linux_target(target):
         return {**document, "tar_gz": entry(linux_package.asset_name(target, version, commit))}
-    if summary := read_update_summary(version):
+    if preview_build is None and (summary := read_update_summary(version)):
         document["summary"] = summary
     dmg_name, zip_name = signed.preview.asset_names(version, commit, TARGETS[target][0])
     return {**document, "zip": entry(zip_name), "dmg": entry(dmg_name)}
@@ -764,9 +775,11 @@ def ensure_feed_branch(config: dict) -> None:
 
 # A missing file is normal for the first release; any other failure stops publication.
 # TEST:tools/test-desktop-publish.py[PublishTests.test_feed_is_read_with_its_revision_and_a_missing_file_is_none]
-def read_feed(config: dict, target: str) -> tuple[dict | None, str | None]:
-    """Read the current update or download file of a target from the configured repository."""
-    endpoint = (f"repos/{config['repository']}/contents/{small_file_folder(target)}/{target}.json"
+def read_feed(config: dict, target: str, *, preview_feed: bool = False) -> tuple[dict | None, str | None]:
+    """Read the current update, download, or preview file of a target from the configured repository."""
+    folder = small_file_folder(target, preview_feed=preview_feed)
+    label = small_file_name(target, preview_feed=preview_feed)
+    endpoint = (f"repos/{config['repository']}/contents/{folder}/{target}.json"
                 f"?ref={quote(config['target_branch'], safe='')}")
     command = ["gh", "api", "--hostname", "github.com", "--method", "GET",
                "-H", "Accept: application/vnd.github+json", endpoint]
@@ -779,60 +792,85 @@ def read_feed(config: dict, target: str) -> tuple[dict | None, str | None]:
     try:
         document = json.loads(base64.b64decode(data["content"]))
     except ValueError as error:
-        raise ValueError(f"the existing {small_file_name(target)} of {target} is not valid JSON; "
+        raise ValueError(f"the existing {label} of {target} is not valid JSON; "
                          f"fix or delete it first") from error
     return document, data["sha"]
 
 
-# A release must be newer than what the feed already offers, or the app would never see it.
-# TEST:tools/test-desktop-publish.py[PublishTests.test_feed_must_not_go_back_to_an_older_version]
-def check_feed_order(version: str, target: str, existing: dict | None) -> None:
-    """Refuse a version that is not higher than the one the feed file already offers."""
+# Stable releases must strictly increase `version`. Preview releases allow repeated builds for the same base
+# `version` with an auto-incrementing `preview_build` (`<version>-preview.<N>`) stored in `preview/<target>.json`.
+# TEST:tools/test-desktop-publish.py[PublishTests.test_feed_must_not_go_back_to_an_older_version,PublishTests.test_preview_releases_write_preview_feed_with_build_number]
+def check_feed_order(version: str, target: str, existing: dict | None, *, preview_feed: bool = False) -> int | None:
+    """Validate version ordering and return the next `preview_build` for preview feeds (or `None` for stable)."""
+    label = small_file_name(target, preview_feed=preview_feed)
     wanted = parse_version(version)
     if existing is None:
-        return
+        return 1 if preview_feed else None
     try:
         current_text = existing.get("version")
         if not isinstance(current_text, str):
             raise ValueError("missing version string")
         current = parse_version(current_text)
     except (ValueError, AttributeError) as error:
-        raise ValueError(f"the {small_file_name(target)} of {target} has an unreadable version; "
+        raise ValueError(f"the {label} of {target} has an unreadable version; "
                          f"fix or delete it first") from error
-    if wanted <= current:
-        raise ValueError(f"the {small_file_name(target)} of {target} already offers {existing['version']}; "
-                         f"a new release needs a higher version than that")
+    if not preview_feed:
+        if wanted <= current:
+            raise ValueError(f"the {label} of {target} already offers {existing['version']}; "
+                             f"a new release needs a higher version than that")
+        return None
+    if wanted < current:
+        raise ValueError(f"the {label} of {target} already offers {existing['version']}; "
+                         f"a new preview needs version {existing['version']} or higher")
+    if wanted > current:
+        return 1
+    previous = existing.get("preview_build", 0)
+    if isinstance(previous, bool) or not isinstance(previous, int) or previous < 0:
+        raise ValueError(f"the {label} of {target} has an unreadable preview_build; fix or delete it first")
+    return previous + 1
 
 
-# macOS: stable releases only, a preview must never reach the update check of people who run a real version.
-# Windows and Linux: always write their download descriptor for the web site.
-# TEST:tools/test-desktop-publish.py[PublishTests.test_feed_is_written_only_for_a_public_stable_release,PublishTests.test_windows_and_linux_always_get_download_files]
+# Stable releases write `update/<target>.json` (macOS) or `download/<target>.json` (Windows/Linux).
+# Preview releases write `preview/<target>.json` with `preview_build` and never touch stable feeds.
+# TEST:tools/test-desktop-publish.py[PublishTests.test_feed_is_written_only_for_a_public_stable_release,PublishTests.test_windows_and_linux_always_get_download_files,PublishTests.test_preview_releases_write_preview_feed_with_build_number]
 def publish_feed(config: dict, target: str, version: str, commit: str, tag: str, directory: Path,
-                 published: str | None = None, *, release_preview: bool | None = None) -> None:
+                 published: str | None = None, *, release_preview: bool | None = None,
+                 preview_build: int | None = None) -> None:
     """Write the small JSON file of a target after the GitHub release is public."""
     repository = f"github.com/{config['repository']}"
-    if not writes_small_file(config, target, preview=release_preview):
-        raise ValueError("the update file is written only for a stable release")
     expected_preview = bool(config["prerelease"]) if release_preview is None else release_preview
+    if not writes_small_file(config, target, preview=expected_preview):
+        raise ValueError("this target does not write a feed file for this release channel")
+    folder = small_file_folder(target, preview_feed=expected_preview)
+    label = small_file_name(target, preview_feed=expected_preview)
     needed = set(_target_assets(target, version, commit))
     view = json.loads(signed.run("gh", "release", "view", tag, "--repo", repository,
                                  "--json", "tagName,isDraft,isPrerelease,assets"))
     names = {item.get("name") for item in view.get("assets", [])}
     if (view.get("tagName") != tag or view.get("isDraft") is not False
             or view.get("isPrerelease") is not expected_preview or not needed <= names):
-        raise ValueError(f"the {small_file_name(target)} is written only for a public release that has "
+        raise ValueError(f"the {label} is written only for a public release that has "
                          f"the expected assets and stability")
-    existing, revision = read_feed(config, target)
-    check_feed_order(version, target, existing)
+    existing, revision = read_feed(config, target, preview_feed=expected_preview)
+    next_build = check_feed_order(version, target, existing, preview_feed=expected_preview)
+    chosen_build: int | None = None
+    if expected_preview:
+        assert next_build is not None
+        chosen_build = next_build if preview_build is None else preview_build
+        if chosen_build < next_build:
+            raise ValueError(f"the {label} of {target} already reached preview build {next_build - 1} for {version}; "
+                             f"cannot write older build {chosen_build}")
     when = published or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    text = json.dumps(feed_document(target, version, commit, tag, directory, when), indent=2, ensure_ascii=False) + "\n"
-    verb = "Offer" if is_macos_target(target) else "Point the site at"
-    payload = {"message": f"{verb} Dogr {version} for {target}",
+    document = feed_document(target, version, commit, tag, directory, when, preview_build=chosen_build)
+    text = json.dumps(document, indent=2, ensure_ascii=False) + "\n"
+    shown = document.get("display_version", version)
+    verb = "Offer preview" if expected_preview else ("Offer" if is_macos_target(target) else "Point the site at")
+    payload = {"message": f"{verb} Dogr {shown} for {target}",
                "content": base64.b64encode(text.encode("utf-8")).decode("ascii"),
                "branch": config["target_branch"]}
     if revision:
         payload["sha"] = revision
-    github_api("PUT", f"repos/{config['repository']}/contents/{small_file_folder(target)}/{target}.json", payload)
+    github_api("PUT", f"repos/{config['repository']}/contents/{folder}/{target}.json", payload)
 
 
 # Validate the single unified tag before any target is made public.
@@ -867,23 +905,35 @@ def publish_targets(config: dict, output: Path, version: str, commit: str, targe
                    portable_macos=portable_macos, windows_signed=windows_signed)
     preview = release_is_preview(config, targets)
     writers = [target for target in targets if writes_small_file(config, target, preview=preview)]
-    if any(is_macos_target(target) for target in writers):
+    if not preview and any(is_macos_target(target) for target in writers):
         read_update_summary(version)
-    for target in writers:
-        check_feed_order(version, target, read_feed(config, target)[0])
+    preview_build: int | None = None
+    display_version: str | None = None
+    if preview and writers:
+        preview_build = max(
+            check_feed_order(
+                version, target, read_feed(config, target, preview_feed=True)[0], preview_feed=True
+            ) or 1
+            for target in writers
+        )
+        display_version = f"{version}-preview.{preview_build}"
+    else:
+        for target in writers:
+            check_feed_order(version, target, read_feed(config, target)[0])
 
     outputs = {target: output_directory(output, target, grouped) for target in targets}
     published_tag = publish_combined(config, targets, outputs, version, commit, resolved_tag,
-                                     portable_macos=portable_macos, windows_signed=windows_signed)
+                                     portable_macos=portable_macos, windows_signed=windows_signed,
+                                     display_version=display_version)
     print(f"Published release: {published_tag} ({', '.join(targets)})", flush=True)
 
     if writers:
         ensure_feed_branch(config)
         for target in writers:
-            label = small_file_name(target)
+            label = small_file_name(target, preview_feed=preview)
             try:
                 publish_feed(config, target, version, commit, published_tag, outputs[target],
-                             release_preview=preview)
+                             release_preview=preview, preview_build=preview_build)
             except (OSError, ValueError, RuntimeError) as error:
                 raise ValueError(f"Release {published_tag} is public but {target} {label} was not written ({error}); "
                                  f"run the feed operation with the same arguments to write it") from error
@@ -898,15 +948,23 @@ def publish_feeds(config: dict, output: Path, version: str, commit: str, targets
     """Write the small JSON files of an already public release."""
     preview = release_is_preview(config, targets)
     if any(not writes_small_file(config, target, preview=preview) for target in targets):
-        raise ValueError("preview releases have no update file; set prerelease to false for a stable release")
+        raise ValueError("this target does not write a feed file for this release channel")
     resolved_tag = release_tag(tag)
     verify_targets(config, output, version, commit, targets, grouped,
                    portable_macos=portable_macos, windows_signed=windows_signed)
     ensure_feed_branch(config)
+    preview_build: int | None = None
+    if preview and targets:
+        preview_build = max(
+            check_feed_order(
+                version, target, read_feed(config, target, preview_feed=True)[0], preview_feed=True
+            ) or 1
+            for target in targets
+        )
     for target in targets:
         publish_feed(config, target, version, commit, resolved_tag, output_directory(output, target, grouped),
-                     release_preview=preview)
-        print(f"{small_file_name(target).capitalize()} written: {target}", flush=True)
+                     release_preview=preview, preview_build=preview_build)
+        print(f"{small_file_name(target, preview_feed=preview).capitalize()} written: {target}", flush=True)
 
 
 # A failed build or signature check for any target prevents all publication.

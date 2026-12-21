@@ -239,11 +239,11 @@ directly. Keep personal or unreviewed fixtures out of the public repository (see
       `origin/<branch>` does not point at it. Pushing is the owner's decision (rule 2): when it is not pushed, ask before
       pushing that one branch, and never force-push. (3) The workflow must exist on the default branch (`main`). (4) The
       released version is the one in `crates/dogr-app/Cargo.toml`; the owner decides when it changes (rule 12).
-      (5) **Every publication needs a new version, previews and single-target runs included.** The publish job refuses a
-      version that is not higher than the one the feed file of each selected target on `release-feeds` already offers
-      (`download/<target>.json` for Windows and Linux, `update/<target>.json` for macOS), and it does so only at the end,
-      after the builds (on 2026-12-19 a Windows preview of 0.4.3 failed this way after a 30-minute build). So before
-      dispatching, read the offered versions:
+      (5) **Stable releases need a new version; preview releases write to `preview/<target>.json` with an
+      auto-incrementing build number (updated 2026-12-21).** Stable releases (`prerelease: false` with at least one
+      signed macOS target) write `update/<target>.json` (macOS) and `download/<target>.json` (Windows and Linux), and
+      the publish job refuses a version that is not strictly higher than every selected target's existing stable feed.
+      Before dispatching a **stable** release, read the offered stable versions:
 
       ```text
       for f in download/windows-x86_64.json download/linux-x86_64.json download/linux-arm64.json update/macos-arm64.json update/macos-x86_64.json; do
@@ -251,13 +251,22 @@ directly. Keep personal or unreviewed fixtures out of the public repository (see
       done
       ```
 
-      When the version in `crates/dogr-app/Cargo.toml` is not higher than every offered version of the selected
+      When the version in `crates/dogr-app/Cargo.toml` is not higher than every offered stable version of the selected
       targets, ask the owner for the new number (normally +0.0.1) before running anything, then bump it in one commit
       `chore(repo): bump version to <version>`: the version line in `crates/dogr-app/Cargo.toml`,
       `cargo update -p dogr-app --offline` for `Cargo.lock`, and the two fingerprints that the bump changes in
       `resources/third-party-notices.json` (`cargo_lock_sha256` and `workspace_manifests_sha256`, computed with
       `file_sha256` and `workspace_manifests_sha256` of `tools/third_party_credits.py`; nothing else may change), checked
       with `python3 tools/macos-preview.py check-credits`. Then push and dispatch.
+
+      **Preview releases** (`prerelease: true`, or unsigned-only selections such as `--architecture windows-x86_64`)
+      never touch `update/<target>.json` or `download/<target>.json`. They write `preview/<target>.json` on
+      `release-feeds`, keeping `version` as the plain `X.Y.Z` base version from `Cargo.toml` (so existing updaters,
+      Windows `VersionInfoVersion`, and macOS `Info.plist` stay valid) while recording an auto-incrementing
+      `preview_build` and `display_version` (`<version>-preview.<N>`) per `(target, version)` (resetting to `1` when
+      `version` moves up; refusing a `version` lower than the preview feed's current base version). Multiple previews
+      can therefore ship at the same `Cargo.toml` version without blocking or colliding with the stable release of
+      that version.
     - **Preview or stable** is decided by `publish.prerelease` in `.dogr-local.json` when present (or `true` when omitted
       in pure `--open` mode without a config; pass `--config` to select stable `prerelease: false` for one run without
       changing shared defaults). A stable macOS release updates `update/<target>.json` on `release-feeds` (which the
