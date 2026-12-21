@@ -1328,7 +1328,8 @@ impl ClipPanel {
     fn list_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette.clone();
         let mut column = v_flex()
-            .w(rems(17.0))
+            // Wide enough for the five hover buttons beside a readable headline (owner's request 2026-12-21: a larger panel).
+            .w(rems(20.0))
             .flex_none()
             .h_full()
             .border_r_1()
@@ -1528,7 +1529,7 @@ impl ClipPanel {
                 Button::new(SharedString::from(format!("clip-del-{i}")))
                     .ghost()
                     .xsmall()
-                    .icon(IconName::Delete)
+                    .icon(icons::trash_icon())
                     .tooltip(t("clipboard.card.delete"))
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.delete(&del, window, cx)),
@@ -2132,9 +2133,11 @@ impl Render for ClipPanel {
                     this.save(SaveMode::Normal, window, cx)
                 }),
             )
-            .w(rems(60.0))
+            // A large working panel (owner's request 2026-12-21; it was 60 x 38 rem): the editor gets the room, and the
+            // limits keep it inside a small window.
+            .w(rems(80.0))
             .max_w(relative(0.94))
-            .h(rems(38.0))
+            .h(rems(50.0))
             .max_h(relative(0.9))
             .rounded_lg()
             .border_1()

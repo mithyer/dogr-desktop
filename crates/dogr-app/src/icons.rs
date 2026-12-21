@@ -39,11 +39,11 @@ pub const SWAP_PATH: &str = "icons/arrow-left-right.svg";
 /// The text of the swap picture.
 const SWAP_FILE: &str = include_str!("../assets/icons/arrow-left-right.svg");
 
-/// The pictures of the clipboard (Lucide's `clipboard`, `pin`, `paperclip` and `file-image`, see `NOTICE`): the
-/// clipboard button of the bar, the pin of an item, and the chips of its attachments. The toolkit's own icon set does
-/// not carry them. Each is its asset path and its text.
+/// The pictures of the clipboard (Lucide's `clipboard`, `pin`, `paperclip`, `file-image` and `trash`, see `NOTICE`):
+/// the clipboard button of the bar, the pin of an item, the chips of its attachments, and the delete button of a row.
+/// The toolkit's own icon set does not carry them. Each is its asset path and its text.
 // TEST:icons[the_clipboard_pictures_are_served]
-const CLIP_PICTURES: [(&str, &str); 4] = [
+const CLIP_PICTURES: [(&str, &str); 5] = [
     (
         "icons/clipboard.svg",
         include_str!("../assets/icons/clipboard.svg"),
@@ -57,6 +57,7 @@ const CLIP_PICTURES: [(&str, &str); 4] = [
         "icons/file-image.svg",
         include_str!("../assets/icons/file-image.svg"),
     ),
+    ("icons/trash.svg", include_str!("../assets/icons/trash.svg")),
 ];
 
 /// The asset path of the pencil picture (Lucide's `pencil`, see `NOTICE`): the "Rename" buttons of the small windows.
@@ -537,6 +538,12 @@ pub fn paperclip_icon() -> Icon {
 /// The picture of a picture file (an attachment the preview can show).
 pub fn picture_file_icon() -> Icon {
     clip_icon(3)
+}
+
+/// The trash can picture (the delete button of a clipboard row; the toolkit's `Delete` is a backspace key, which reads
+/// as "erase a character", not "throw the item away").
+pub fn trash_icon() -> Icon {
+    clip_icon(4)
 }
 
 /// The pencil picture, a one-colour line drawing that takes the text colour of the button it sits in.

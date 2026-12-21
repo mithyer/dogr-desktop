@@ -1933,7 +1933,7 @@ this computer and one ssh machine (see "Verification"); not yet checked on Windo
 | D6 Extras | Title, pin, search (shown from 6 items), undo of a deletion for 6 seconds, at most 50 items (the oldest unpinned go first) and 8 attachments per item |
 
 The panel is drawn for a desktop: a list on the left (search, pinned first, then newest; a row's buttons show on hover:
-paste, copy, pin, duplicate, delete; a row names an attachment by its file name, not by its path) and the open item on
+paste, copy, pin, duplicate, delete (a trash can); a row names an attachment by its file name, not by its path) and the open item on
 the right (title, the text with its path tokens, the chips of
 the attachments with a remove button, a `+` that adds files, and a drop target). "Copy" copies the plain text with the
 paths. Adding a file from this computer to an item of another machine uploads it there (a waiting token shows until it
@@ -1987,6 +1987,10 @@ added through herdr-core), each step confirmed by a screenshot:
 
 Two faults the check found were fixed the same day: the New menu ran past the panel's right edge (it now opens to the
 left), and a row showed the attachment's long path (it now shows the file name, `Item::shown_text`).
+
+The owner then asked for a larger panel and a trash can on the delete button (2026-12-21): the panel is 80 x 50 rem (was
+60 x 38; still at most 94 % of the window's width and 90 % of its height), its list column 20 rem (was 17), and the delete
+button of a row shows Lucide's `trash` (`icons::trash_icon`) instead of the toolkit's backspace-key `Delete`.
 
 ### Rollback
 
