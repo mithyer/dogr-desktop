@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "target": "macos-arm64",
+  "version": "0.4.7",
+  "tag": "v0.4.7-215374732380-50786491736-1",
+  "commit": "21537473238037c0738f65e3c68e12726121d11d",
+  "published": "2026-12-21T11:37:25Z",
+  "preview_build": 1,
+  "display_version": "0.4.7-preview.1",
+  "zip": {
+    "name": "Dogr-0.4.7-215374732380-macos-arm64.zip",
+    "size": 17214065,
+    "sha256": "d57a2217cb82376e97bcc725e65ebc15332a5fb76b05c4d66f352bd464bca8a4"
+  },
+  "dmg": {
+    "name": "Dogr-0.4.7-215374732380-macos-arm64.dmg",
+    "size": 20291164,
+    "sha256": "61cc0bf23df35ad4b2c774c9442e8895e01c03b644da91c1e5b7d700d3199cb2"
+  }
+}
