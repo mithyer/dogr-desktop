@@ -21,7 +21,8 @@
 //!      offer.
 //! 2. [`finish`] (when the person presses "Restart now"):
 //!    - On macOS, renames `Dogr.app` to `.Dogr-previous.app` and moves the checked bundle into its place, rolling back on
-//!      failure.
+//!      failure. The next launch removes `.Dogr-previous.app` ([`clean_up`]): a second bundle with the same identifier
+//!      makes the system name and check privacy permissions against the wrong copy.
 //!    - On Windows, renames the running `Dogr.exe` to `.Dogr-previous.exe` (allowed on the same NTFS volume while running),
 //!      moves the new `Dogr.exe` and companion metadata/notices into place, rolling back on failure, and launches the
 //!      new `Dogr.exe` path explicitly before quitting. The next launch cleans up `.Dogr-previous.exe`.
@@ -85,7 +86,8 @@ const BUILD_INFO_NAME: &str = "build-info.json";
 /// The third-party notices file packaged beside the binary in release archives.
 const NOTICES_NAME: &str = "Third-Party-Notices.html";
 
-/// Where the replaced macOS app waits, next to the installed one: hidden (no Launchpad or Finder entry), one copy only.
+/// Where the replaced macOS app waits, next to the installed one: hidden (no Launchpad or Finder entry), one copy only,
+/// and only until the new app has started ([`clean_up`]).
 const PREVIOUS_NAME: &str = ".Dogr-previous.app";
 
 /// Where the replaced Windows executable waits while the old process finishes exiting; deleted at next start.
@@ -858,14 +860,19 @@ fn app_is_trusted(app: &Path, offer: &Offer, running_id: &str, options: &Options
     team_ok && gatekeeper_ok
 }
 
-/// Removes what an earlier update left: the work folder and unpacked staging directories beside the installed app. On
-/// macOS `.Dogr-previous.app` stays as the on-disk rollback copy; on Windows `.Dogr-previous.exe` (left only while the
-/// replaced binary was exiting) is cleaned up here.
+/// Removes what an earlier update left: the work folder, unpacked staging directories beside the installed app, and the
+/// replaced app (`.Dogr-previous.app` on macOS, `.Dogr-previous.exe` on Windows, left only while the replaced program
+/// was exiting). Called at the start of the running app, so the new version has started by then.
+///
+/// On macOS the replaced bundle must not stay: it has the same identifier as the installed one, and the system then
+/// names the app after the hidden copy in its privacy questions ("\".Dogr-previous\" would like to access files in your
+/// Documents folder") and records the answer against that copy's signature (seen 2026-12-21 with an ad-hoc signed
+/// copy next to the signed app).
 ///
 /// # Parameters
 /// - `bundle`: the installed app (`.../Dogr.app` or `.../Dogr.exe`).
 /// - `work`: the work folder ([`work_dir`]).
-// TEST:app_install::tests[leftovers_are_removed_and_the_previous_app_stays, windows_swap_keeps_previous_and_updates_companion_files]
+// TEST:app_install::tests[leftovers_are_removed_with_the_previous_app, a_running_previous_app_is_not_removed, windows_swap_keeps_previous_and_updates_companion_files]
 pub fn clean_up(bundle: &Path, work: &Path) {
     let _ = std::fs::remove_dir_all(work);
     let Some(parent) = bundle.parent() else {
@@ -873,21 +880,36 @@ pub fn clean_up(bundle: &Path, work: &Path) {
     };
     if is_windows_target(bundle) {
         let _ = std::fs::remove_file(parent.join(PREVIOUS_WIN_EXE));
+    } else if !is_linux_target(bundle)
+        // An app started from the hidden copy itself (by hand, as a way back) never removes itself.
+        && bundle.file_name().is_none_or(|name| name != PREVIOUS_NAME)
+    {
+        remove_entry(&parent.join(PREVIOUS_NAME));
     }
     let Ok(entries) = std::fs::read_dir(parent) else {
         return;
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let is_staging = name.to_string_lossy().starts_with(STAGING_PREFIX);
-        // `file_type` does not follow a link, so a link with that name is never entered, only removed.
-        if is_staging && let Ok(kind) = entry.file_type() {
-            if kind.is_dir() {
-                let _ = std::fs::remove_dir_all(entry.path());
-            } else {
-                let _ = std::fs::remove_file(entry.path());
-            }
+        if name.to_string_lossy().starts_with(STAGING_PREFIX) {
+            remove_entry(&entry.path());
         }
+    }
+}
+
+/// Removes a folder with what is in it, or a file. A link is removed, never followed (`symlink_metadata` does not
+/// follow it, so a link with that name is never entered). Nothing happens when nothing is there.
+///
+/// # Parameters
+/// - `path`: what to remove.
+fn remove_entry(path: &Path) {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.is_dir() {
+        let _ = std::fs::remove_dir_all(path);
+    } else {
+        let _ = std::fs::remove_file(path);
     }
 }
 
@@ -1258,7 +1280,8 @@ fn finish_linux(staged: &Staged) -> Result<(), Problem> {
     Ok(())
 }
 
-/// Replaces the installed app with the checked one. On macOS the old bundle waits in `.Dogr-previous.app`; on Windows
+/// Replaces the installed app with the checked one. On macOS the old bundle waits in `.Dogr-previous.app` (removed by
+/// [`clean_up`] when the new app starts); on Windows
 /// the running executable moves to `.Dogr-previous.exe` (cleaned up on next launch); on Linux the new `dogr-app`
 /// atomically replaces the installed binary.
 ///
@@ -1569,9 +1592,9 @@ mod tests {
         assert!(!previous_dir(&bundle).exists());
     }
 
-    /// Cleanup removes temporary directories without touching either retained bundle.
+    /// Cleanup removes temporary directories and the replaced app, and leaves the installed app and other files alone.
     #[test]
-    fn leftovers_are_removed_and_the_previous_app_stays() {
+    fn leftovers_are_removed_with_the_previous_app() {
         let place = Scratch::new("clean");
         let bundle = marker_bundle(&place.0, "Dogr.app", "old");
         let _ = marker_bundle(&place.0, PREVIOUS_NAME, "older");
@@ -1586,7 +1609,20 @@ mod tests {
         assert!(!place.0.join(".Dogr-update-0.4.0").exists());
         assert!(!work.exists());
         assert!(place.0.join("other.txt").exists());
-        assert!(bundle.exists() && previous_dir(&bundle).exists());
+        assert!(bundle.exists());
+        assert!(!previous_dir(&bundle).exists());
+    }
+
+    /// An app that runs from the hidden copy (started by hand as the way back) does not remove itself.
+    #[test]
+    fn a_running_previous_app_is_not_removed() {
+        let place = Scratch::new("clean-self");
+        let _ = marker_bundle(&place.0, "Dogr.app", "new");
+        let running = marker_bundle(&place.0, PREVIOUS_NAME, "old");
+        let work = place.0.join("work/updates");
+        clean_up(&running, &work);
+        assert!(running.exists());
+        assert!(place.0.join("Dogr.app").exists());
     }
 
     /// A release-shaped archive stages successfully without weakening the signature and identity checks.

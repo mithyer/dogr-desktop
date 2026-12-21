@@ -26,8 +26,8 @@ impl DogrApp {
         if app_update::target_name().is_none() {
             return;
         }
-        // What an earlier run of the install left (an unpacked package nobody finished, or `.Dogr-previous.exe` on
-        // Windows) goes now, before a new one starts.
+        // What an earlier run of the install left (an unpacked package nobody finished, the replaced app:
+        // `.Dogr-previous.app` on macOS, `.Dogr-previous.exe` on Windows) goes now, before a new one starts.
         if let Some(target) = Self::running_install() {
             let work = app_install::work_dir(self.config_dir.as_deref());
             cx.background_executor()
