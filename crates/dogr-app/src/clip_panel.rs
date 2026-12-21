@@ -1454,13 +1454,17 @@ impl ClipPanel {
     fn row(&self, i: usize, item: &Item, now: u64, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette.clone();
         let open = self.draft.as_ref().is_some_and(|d| d.id == item.id);
-        let headline = item.headline();
+        // The row names an attachment by its file name, not by its long path in the clipboard's folder.
+        let (root, style) = self.listing().map_or(("", PathStyle::Unix), |listing| {
+            (listing.root.as_str(), listing.style)
+        });
+        let headline = item.headline(root, style);
         let headline = if headline.is_empty() {
             t("clipboard.card.attachmentsOnly")
         } else {
             SharedString::from(headline)
         };
-        let excerpt = item.excerpt();
+        let excerpt = item.excerpt(root, style);
         let files = item.meta.files.len();
         let group = SharedString::from(format!("clip-row-{i}"));
         let id = item.id.clone();
@@ -2007,6 +2011,8 @@ impl Render for ClipPanel {
         let new_panel = panel.clone();
         let can_new = self.listing().is_some();
         let new_menu = Popover::new("clip-new-menu")
+            // The button sits at the panel's right edge: the menu grows to the left so it stays inside the panel.
+            .anchor(Anchor::TopRight)
             .open(self.new_open && can_new)
             .appearance(true)
             .p_1()

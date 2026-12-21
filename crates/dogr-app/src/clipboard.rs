@@ -140,17 +140,48 @@ impl Item {
         serde_json::to_vec_pretty(&self.meta).unwrap_or_default()
     }
 
-    /// The line a row of the list shows first: the title, or the first line of the text that is not blank.
+    /// The text as a row of the list shows it: the path of each attachment ([`path_text`]) is replaced by the file's
+    /// name, so the long folder of the clipboard does not push the person's words out of the row.
+    ///
+    /// # Parameters
+    /// - `root`: the clipboard's folder on the item's machine.
+    /// - `style`: how that machine's shell reads a path.
+    ///
+    /// # Returns
+    /// The text with the paths shortened; the text as it is when it names no attachment.
+    // TEST:clipboard::tests[a_row_shows_the_title_or_the_first_line]
+    pub fn shown_text(&self, root: &str, style: PathStyle) -> String {
+        let paths: Vec<(String, String)> = self
+            .meta
+            .files
+            .iter()
+            .map(|file| {
+                (
+                    file.name.clone(),
+                    path_text(root, &self.id, &file.name, style),
+                )
+            })
+            .collect();
+        let found = scan(&self.text, &paths);
+        rewrite(&self.text, &found, &|name| name.to_owned())
+    }
+
+    /// The line a row of the list shows first: the title, or the first line of the text that is not blank (with the
+    /// attachments' paths shortened to their names, [`Item::shown_text`]).
+    ///
+    /// # Parameters
+    /// - `root`: the clipboard's folder on the item's machine.
+    /// - `style`: how that machine's shell reads a path.
     ///
     /// # Returns
     /// The line, trimmed; empty when the item holds neither.
     // TEST:clipboard::tests[a_row_shows_the_title_or_the_first_line]
-    pub fn headline(&self) -> String {
+    pub fn headline(&self, root: &str, style: PathStyle) -> String {
         let title = self.meta.title.trim();
         if !title.is_empty() {
             return title.to_owned();
         }
-        self.text
+        self.shown_text(root, style)
             .lines()
             .map(str::trim)
             .find(|line| !line.is_empty())
@@ -158,13 +189,19 @@ impl Item {
             .to_owned()
     }
 
-    /// The text under the headline: the whole text when the headline is the title, else the text after its first line.
+    /// The text under the headline: the whole text when the headline is the title, else the text after its first line
+    /// (with the attachments' paths shortened to their names, [`Item::shown_text`]).
+    ///
+    /// # Parameters
+    /// - `root`: the clipboard's folder on the item's machine.
+    /// - `style`: how that machine's shell reads a path.
     ///
     /// # Returns
     /// The text, trimmed (the row cuts it to what fits).
     // TEST:clipboard::tests[a_row_shows_the_title_or_the_first_line]
-    pub fn excerpt(&self) -> String {
-        let body = self.text.trim();
+    pub fn excerpt(&self, root: &str, style: PathStyle) -> String {
+        let shown = self.shown_text(root, style);
+        let body = shown.trim();
         if !self.meta.title.trim().is_empty() {
             return body.to_owned();
         }
@@ -726,13 +763,34 @@ mod tests {
 
     #[test]
     fn a_row_shows_the_title_or_the_first_line() {
+        let (root, unix) = ("/h/.dogr/clipboard", PathStyle::Unix);
         let titled = item("1", " Review ", "\n line one\nline two\n", false, 0);
-        assert_eq!(titled.headline(), "Review");
-        assert_eq!(titled.excerpt(), "line one\nline two");
+        assert_eq!(titled.headline(root, unix), "Review");
+        assert_eq!(titled.excerpt(root, unix), "line one\nline two");
         let plain = item("2", "", "\n line one\nline two\n", false, 0);
-        assert_eq!(plain.headline(), "line one");
-        assert_eq!(plain.excerpt(), "line two");
-        assert_eq!(item("3", "", "  ", false, 0).headline(), "");
+        assert_eq!(plain.headline(root, unix), "line one");
+        assert_eq!(plain.excerpt(root, unix), "line two");
+        assert_eq!(item("3", "", "  ", false, 0).headline(root, unix), "");
+        // The path of an attachment is shown as its name; other paths stay as they are.
+        let mut with_file = item(
+            "0a1b2c3d",
+            "",
+            "look /h/.dogr/clipboard/0a1b2c3d/files/a.png\nand /tmp/x.png",
+            false,
+            0,
+        );
+        with_file.meta.files.push(FileMeta {
+            name: "a.png".into(),
+            original: "a.png".into(),
+            size: 3,
+        });
+        assert_eq!(with_file.headline(root, unix), "look a.png");
+        assert_eq!(with_file.excerpt(root, unix), "and /tmp/x.png");
+        // On another machine's folder the same path is not an attachment of this list.
+        assert_eq!(
+            with_file.headline("/other", unix),
+            "look /h/.dogr/clipboard/0a1b2c3d/files/a.png"
+        );
     }
 
     #[test]
