@@ -279,13 +279,16 @@ impl ClipPanel {
         panel
     }
 
-    /// Gives the panel the keyboard (after it opens, and when the big preview over it closes).
+    /// Gives the panel the keyboard (after it opens, and when the big preview over it closes). A field of the panel that
+    /// has it keeps it: the window asks again whenever anything moved the keyboard, and the person may be typing.
     ///
     /// # Parameters
     /// - `window`: the window.
     /// - `cx`: the application.
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
-        window.focus(&self.focus, cx);
+        if !self.focus.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
     }
 
     /// Takes in a new theme.
