@@ -1918,7 +1918,8 @@ The order can change if the owner wants something earlier. G1 comes first becaus
 A clipboard panel keeps texts with files attached, per machine, so that a text with pictures can be put together on one
 computer and pasted into a coding agent on another. It opens from a button left of the magnifier in the top right
 corner of the window (Cmd+Shift+V on macOS, Ctrl+Shift+B elsewhere, because Ctrl+Shift+V is the terminal's paste
-there). Built and checked offline (compiles, `cargo clippy` clean, unit tests); **not yet checked in a real window**.
+there). Built, checked offline (compiles, `cargo clippy` clean, unit tests) and in a real window on the check host with
+this computer and one ssh machine (see "Verification"); not yet checked on Windows.
 
 ### Decisions of the owner (2026-12-21)
 
@@ -1932,7 +1933,8 @@ there). Built and checked offline (compiles, `cargo clippy` clean, unit tests); 
 | D6 Extras | Title, pin, search (shown from 6 items), undo of a deletion for 6 seconds, at most 50 items (the oldest unpinned go first) and 8 attachments per item |
 
 The panel is drawn for a desktop: a list on the left (search, pinned first, then newest; a row's buttons show on hover:
-paste, copy, pin, duplicate, delete) and the open item on the right (title, the text with its path tokens, the chips of
+paste, copy, pin, duplicate, delete; a row names an attachment by its file name, not by its path) and the open item on
+the right (title, the text with its path tokens, the chips of
 the attachments with a remove button, a `+` that adds files, and a drop target). "Copy" copies the plain text with the
 paths. Adding a file from this computer to an item of another machine uploads it there (a waiting token shows until it
 has arrived). An item changed elsewhere since it was opened is not overwritten silently: Save asks whether to overwrite
@@ -1962,7 +1964,29 @@ or save as a new item.
 |---|---|---|
 | `cargo check`, `cargo clippy -p dogr-app --all-targets` | offline | clean |
 | `cargo test -p dogr-app -p dogr-hc -p dogr-term` | offline | 1166 passed (18 of them clipboard tests) |
-| The panel in a real window, a remote machine, upload and paste | check host | **not done yet** |
+| The panel in a real window (macOS x86_64 release build, isolated core session, scratch settings) | check host | done, see below |
+| The panel on Windows (Ctrl+Shift+B, `PathStyle::Windows`) | | **not done yet** |
+| A file added with `+`, a dropped file, the conflict question, the search field (6 items and more) | | **not done yet** (unit tests only) |
+
+Window check on the check host (2026-12-21), this computer and one ssh machine (a scratch `sshd` on `127.0.0.1`,
+added through herdr-core), each step confirmed by a screenshot:
+
+| Step | Result |
+|---|---|
+| The button left of the magnifier and Cmd+Shift+V open the panel; the backdrop and Esc close it | works |
+| New, Blank item, typing; Cmd+V with a picture on the system clipboard | the picture is saved as `files/paste-<time>.png`, its path shows as one underlined token and as a chip |
+| A click on the token | the big preview opens over the panel; Esc goes back to the panel with the keyboard in the text |
+| Cmd+S | the row appears, "Saved" shows; `item.json`, `text.txt` and the file are on disk, `~/.dogr` and `clipboard` are `0700` |
+| Paste into pane (this computer) | the text with the path arrives in the terminal as one paste and the panel closes |
+| Delete, then Undo within 6 seconds | the item comes back; after 6 seconds it is gone from disk |
+| Esc with unsaved changes | the question bar (Discard, Save, Cancel); Discard closes without writing |
+| The ssh machine's chip | its own (empty) list; Cmd+V uploads the picture there, a click on its token downloads and previews it, Save writes the files on that machine; Paste into pane is disabled (the chosen pane is on this computer, D4) |
+| Copy | the plain text with the remote path is on the system clipboard |
+| The chip's remove button, then Save | the path leaves the text and the file is deleted on that machine |
+| Duplicate, Pin | a copy appears; the pinned item moves to a "Pinned" group above "Recent" |
+
+Two faults the check found were fixed the same day: the New menu ran past the panel's right edge (it now opens to the
+left), and a row showed the attachment's long path (it now shows the file name, `Item::shown_text`).
 
 ### Rollback
 
