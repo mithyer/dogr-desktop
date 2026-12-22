@@ -1111,7 +1111,7 @@ The owner asked for three changes in the Machines and Spaces columns, then refin
 | Limits | (1) herdr-core (`hc`) cannot say who has the size, and the first size told after an attach counts as use there: opening a pane for the first time in a second window still takes the size; coming to the front does not. (2) When the window that has the size quits, the other one keeps the last size until the terminal is used in it. (3) Both computers need this version: an older Dogr still takes the size when it comes to the front. (4) Rex blocks are now told the focus (`focus` in and out), which they were not before. |
 | Checked in a real window | `mb17`, release build, two Dogr windows (147×57 and 93×35 cells) on one scratch dogr-backend 0.1.23-d5. No change of size: the second window shows the tab, either window comes to the front, the pointer passes over a program with mouse reports (mode 1003). Change to the window's own grid: click on the screen, one key, scroll, click on the note, split (in each window). After a restart of both the first window gets the size and the second leaves it. When the window with the size quit, the size stayed, and a click in the other took it. herdr-core 0.1.23 with a second viewer (`hc attach` in a 60×16 pseudo-terminal): coming to the front left 60×16, a click took the size. |
 | Not checked | Two real computers over SSH, Windows and Linux, a live Rex server, a floating terminal, a quick command and a new space with two windows (a split was checked, and all of them use the same call). |
-| Tests | `attached_io::tests`, `size_note::tests[only_a_known_other_size_is_elsewhere]`, and in the library `herdr_attach[a_passive_attach_does_not_take_the_size, focus_does_not_take_the_size_of_another_viewer]`. `cargo test --workspace`: 1275 passed, 27 ignored; `dogr-shell`: 676 passed, 60 ignored. |
+| Tests | `attached_io::tests`, `size_note::tests[only_a_known_other_size_is_elsewhere]`, and in the library `herdr_attach[a_passive_attach_does_not_take_the_size, focus_does_not_take_the_size_of_another_viewer]`. `cargo test --workspace`: 1276 passed, 27 ignored; `dogr-shell`: 676 passed, 60 ignored. |
 | Rollback | Revert the commit here together with the `dogr-shell` pointer; no setting or stored file is involved. |
 
 ### Details windows name their kind, and a card's plus shows on hover (2026-12-02)
@@ -2254,6 +2254,14 @@ and home, a **fake pi** that reports made-up sessions with real OSC 7577 message
 
 Offline: 1275 tests here, 674 in dogr-shell, 1005 in dogr-backend, all passed. Not checked: a real pi with step 2, a lost
 connection to the core in the window (only as a test of the rules), the paths of `--session-dir` and `--agent-dir` in the window.
+
+**The preview build of `a958e1a` failed (GitHub run 51082586036, 2026-12-22), nothing was published.** Two tests, both
+corrected the same night; the corrections have not run on Windows or Linux yet:
+
+| Platform | Cause | Correction |
+|---|---|---|
+| Windows | `std::fs::canonicalize` answers with the long form (`\\?\C:\...`), which holds characters no folder name may have and which pi never writes. In the app this only meant that a folder reached through a link was not found by its resolved name; in the test the folder could not be made. | `conversation::short_form`, used for the list and by the tests; the made-up session header is written by the JSON library, because a Windows path has backslashes. |
+| Linux arm64 | `dogr-hc` `clipboard::tests[the_scripts_keep_an_item_on_the_machine]`: a script that refuses can end before the test has written its input (`BrokenPipe`), depending on timing. | The test's helper accepts that one error. |
 
 ### Rollback
 

@@ -546,6 +546,24 @@ pub fn reported_file(
         .map(|file| file.path())
 }
 
+/// A path the system has resolved, written the way a program sees its own folder: `std::fs::canonicalize` answers with the
+/// long form on Windows (`\\?\C:\work`, `\\?\UNC\server\share`), pi writes `C:\work` and `\\server\share`. A path of
+/// another system has no such beginning and stays as it is.
+///
+/// # Parameters
+/// - `path`: the resolved path.
+// TEST:conversation::tests[a_long_windows_path_is_written_short]
+fn short_form(path: PathBuf) -> PathBuf {
+    let short = path.to_str().and_then(|text| {
+        let rest = text.strip_prefix(r"\\?\")?;
+        Some(match rest.strip_prefix(r"UNC\") {
+            Some(share) => PathBuf::from(format!(r"\\{share}")),
+            None => PathBuf::from(rest),
+        })
+    });
+    short.unwrap_or(path)
+}
+
 /// The sessions pi has for a working folder. It reads the start of each file, so call it in the background.
 ///
 /// # Parameters
@@ -559,7 +577,7 @@ pub fn reported_file(
 pub fn sessions(home: &Path, folder: &Path) -> Vec<Listed> {
     // pi asks the system for its folder, which has every link resolved (`/tmp` is `/private/tmp` on a Mac); the core may
     // report the folder as the shell wrote it.
-    let real = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    let real = std::fs::canonicalize(folder).map_or_else(|_| folder.to_path_buf(), short_form);
     let mut files: Vec<(PathBuf, u64)> = Vec::new();
     let mut places = vec![sessions_folder(home, &real)];
     let plain = sessions_folder(home, folder);
@@ -659,7 +677,7 @@ mod tests {
                 .join(format!("dogr-conversation-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
-            Scratch(std::fs::canonicalize(dir).unwrap())
+            Scratch(short_form(std::fs::canonicalize(dir).unwrap()))
         }
     }
 
@@ -671,7 +689,9 @@ mod tests {
 
     /// The header line of a session in `cwd`.
     fn header(cwd: &str) -> String {
-        format!("{{\"type\":\"session\",\"version\":3,\"id\":\"s\",\"cwd\":\"{cwd}\"}}\n")
+        // Written by the JSON library: a Windows path has backslashes.
+        let cwd = serde_json::to_string(cwd).unwrap();
+        format!("{{\"type\":\"session\",\"version\":3,\"id\":\"s\",\"cwd\":{cwd}}}\n")
     }
 
     /// A message line: `parent` empty is a root, `rest` is what follows the role in the message.
@@ -886,6 +906,18 @@ mod tests {
             sessions_folder(Path::new("/h"), Path::new("/Users/a/my.app")),
             Path::new("/h/.pi/agent/sessions/--Users-a-my.app--")
         );
+    }
+
+    #[test]
+    fn a_long_windows_path_is_written_short() {
+        for (long, short) in [
+            (r"\\?\C:\work\app", r"C:\work\app"),
+            (r"\\?\UNC\server\share\app", r"\\server\share\app"),
+            (r"C:\work", r"C:\work"),
+            ("/private/tmp/work", "/private/tmp/work"),
+        ] {
+            assert_eq!(short_form(PathBuf::from(long)), PathBuf::from(short));
+        }
     }
 
     #[test]

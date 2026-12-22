@@ -489,7 +489,10 @@ mod tests {
             .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        child.stdin.take().unwrap().write_all(input).unwrap();
+        // A script that refuses ends without reading its input, and may be gone before all of it is written.
+        if let Err(problem) = child.stdin.take().unwrap().write_all(input) {
+            assert_eq!(problem.kind(), std::io::ErrorKind::BrokenPipe);
+        }
         let out = child.wait_with_output().unwrap();
         (out.status.code().unwrap_or(-1), out.stdout)
     }
