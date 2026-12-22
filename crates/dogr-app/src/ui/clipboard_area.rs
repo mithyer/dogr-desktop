@@ -183,10 +183,11 @@ impl DogrApp {
             .clipboard_layout
             .and_then(|saved| saved.list_width)
             .unwrap_or(clip_bounds::DEFAULT_LIST_WIDTH);
+        let remembered = self.settings.clipboard_selected.clone();
         let palette = self.palette.clone();
         let panel = cx.new(|cx| {
             ClipPanel::new(
-                machines, current, chosen, palette, list_width, rect.width, window, cx,
+                machines, current, chosen, palette, list_width, rect.width, remembered, window, cx,
             )
         });
         let events = cx.subscribe_in(&panel, window, |this, _, event: &ClipEvent, window, cx| {
@@ -276,6 +277,41 @@ impl DogrApp {
             ClipEvent::MoveStart(start) => self.start_clip_drag(*start, window),
             ClipEvent::ResetBounds => self.reset_clip_bounds(window, cx),
             ClipEvent::ListWidth(width) => self.save_clip_list_width(*width, window, cx),
+            ClipEvent::Selected { machine, item } => {
+                self.save_clip_selected(machine, item.as_deref());
+            }
+        }
+    }
+
+    /// Persists the last opened saved clipboard item id for one machine in `settings.json` when it changes.
+    ///
+    /// # Parameters
+    /// - `machine`: machine key (`""` for this computer, `<conn>|<machine>` for a remote machine).
+    /// - `item`: saved item id to remember, or `None` to clear.
+    fn save_clip_selected(&mut self, machine: &str, item: Option<&str>) {
+        let changed = match item {
+            Some(id) => {
+                let is_same = self
+                    .settings
+                    .clipboard_selected
+                    .get(machine)
+                    .is_some_and(|saved| saved == id);
+                if is_same {
+                    false
+                } else {
+                    self.settings
+                        .clipboard_selected
+                        .insert(machine.to_owned(), id.to_owned());
+                    self.settings.clipboard_selected = crate::settings::clean_clipboard_selected(
+                        std::mem::take(&mut self.settings.clipboard_selected),
+                    );
+                    true
+                }
+            }
+            None => self.settings.clipboard_selected.remove(machine).is_some(),
+        };
+        if changed {
+            self.save_settings();
         }
     }
 

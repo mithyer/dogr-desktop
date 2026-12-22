@@ -2095,6 +2095,32 @@ dragged across the whole desktop window, resized from any edge or corner within 
   resize clamping cleanly at `620 px` (`x=681, right=1301` preserved), `settings.json` persistence across close/reopen,
   and double-click header reset back to centred `1229 × 877`.
 
+Later the same day (2026-12-22) the owner requested remembering which clipboard item was selected so closing and
+reopening the panel restores that item directly:
+
+- **Persisted per-machine selection (`settings.rs`):** `Settings::clipboard_selected` (serialized as optional
+  `"clipboardSelected"`, omitted when empty) maps each machine key (`""` for this computer, `<conn>|<machine>` for
+  remote machines) to its last opened saved item id. `clean_clipboard_selected` enforces size and character bounds
+  (at most 64 machines, machine keys up to 256 chars with no control characters, item ids up to 128 ASCII
+  alphanumeric/`-`/`_`/`.` characters and no `..`) on load and before saving.
+- **Restore and edge-case rules (`clip_panel.rs`, `ui/clipboard_area.rs`):** `ClipPanel::new` receives the saved map
+  and queues `pending_restore` for the active machine (following the active terminal's machine on open, and re-arming
+  `pending_restore` when switching machine tabs). Once the machine's list arrives (`Listed::Ready`), if no draft is
+  open and no delete is in progress, the panel opens the remembered item; to keep the modeless window from stealing
+  keyboard input from a background terminal during a slow remote load, focus moves to the editor only when the
+  clipboard panel still holds focus (`self.focus.contains_focused(window, cx)`). Opening a saved item or saving a new
+  one emits `ClipEvent::Selected` and updates `settings.json`; clicking `+ New` leaves the previously saved selection
+  intact until the new draft is actually saved; deleting the remembered item clears its entry, and clicking Undo
+  within the undo window restores both the remembered entry and the view when no other item is open; if a remembered
+  item was deleted or evicted externally, its stale id is silently cleared on load.
+- **Verification:** offline (`cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+  `cargo test --workspace` 1238 passed, including `settings::tests[clipboard_selected_is_saved_and_sanitized, save_then_load_gives_the_same_settings]`),
+  and live in a real macOS release window on the check host: created two saved items, switched selection back to the
+  first item, confirmed `settings.json` updated `clipboardSelected`, closed and reopened the panel with `Cmd+Shift+V`
+  and saw the first item highlighted and open in the editor, clicked `+ New` and closed without saving and confirmed
+  reopening still restored the first item, and restarted the app process and confirmed reopening still restored the
+  first item. Multi-machine switching and remote slow-load focus retention were verified by code review only.
+
 ### Rollback
 
 Remove the button and the shortcut (`ui/clipboard_area.rs`, its wiring in `ui.rs` and `ui/terminal_area.rs`); the data

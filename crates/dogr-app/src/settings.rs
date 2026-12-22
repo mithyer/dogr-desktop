@@ -7,6 +7,7 @@
 //! person wrote is lost silently. This module is plain data (no GPUI): it is tested on its own.
 // TEST:settings::tests (this file)
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// The file name inside the settings folder.
@@ -169,6 +170,15 @@ pub struct Settings {
         skip_serializing_if = "Option::is_none"
     )]
     pub clipboard_layout: Option<crate::clip_bounds::ClipLayout>,
+    /// Last opened saved clipboard item id per machine key (`""` for this computer, `<conn>|<machine>` for a remote
+    /// machine), so closing and reopening the clipboard restores what was shown. Omitted when empty.
+    // TEST:settings::tests[clipboard_selected_is_saved_and_sanitized, save_then_load_gives_the_same_settings]
+    #[serde(
+        rename = "clipboardSelected",
+        default,
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub clipboard_selected: BTreeMap<String, String>,
     /// How much of a pane's width the conversation panel takes, as a part of 1 (see `ui/conversation_area.rs`): one width
     /// for every pane, changed by dragging the panel's left edge. A file from before the panel has no key and gets the
     /// struct's default.
@@ -230,6 +240,7 @@ impl Default for Settings {
             notify: crate::notify::Rules::default(),
             window_size: None,
             clipboard_layout: None,
+            clipboard_selected: BTreeMap::new(),
             conversation_width: DEFAULT_CONVERSATION_WIDTH,
             folded: crate::layout::Folded::None,
             core: None,
@@ -321,6 +332,34 @@ pub fn clean_session_name(raw: &str) -> String {
     } else {
         kept
     }
+}
+
+/// Keeps only safe, bounded `(machine_key -> item_id)` entries loaded from `settings.json`.
+///
+/// # Parameters
+/// - `raw`: the deserialized map of remembered clipboard selections.
+///
+/// # Returns
+/// A cleaned map with at most 64 entries whose keys and item ids are bounded and free of control or path characters.
+// TEST:settings::tests[clipboard_selected_is_saved_and_sanitized]
+pub fn clean_clipboard_selected(raw: BTreeMap<String, String>) -> BTreeMap<String, String> {
+    const MAX_MACHINES: usize = 64;
+    const MAX_KEY_CHARS: usize = 256;
+    const MAX_ID_CHARS: usize = 128;
+    raw.into_iter()
+        .filter(|(machine, id)| {
+            let key_ok =
+                machine.chars().count() <= MAX_KEY_CHARS && !machine.chars().any(char::is_control);
+            let id_ok = !id.is_empty()
+                && id.len() <= MAX_ID_CHARS
+                && !id.contains("..")
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+            key_ok && id_ok
+        })
+        .take(MAX_MACHINES)
+        .collect()
 }
 
 /// Brings the default parent folder of new worktrees into what a machine takes.
@@ -447,6 +486,8 @@ impl Settings {
         self.clipboard_layout = self
             .clipboard_layout
             .and_then(crate::clip_bounds::ClipLayout::valid);
+        self.clipboard_selected =
+            clean_clipboard_selected(std::mem::take(&mut self.clipboard_selected));
         self.conversation_width = clamp_conversation_width(self.conversation_width);
         self
     }
@@ -482,6 +523,7 @@ mod tests {
         clamp_font_size, clamp_ui_scale, clean_session_name, clean_worktree_parent,
         window_size_changed,
     };
+    use std::collections::BTreeMap;
     use std::path::PathBuf;
 
     /// A scratch folder that removes itself.
@@ -685,6 +727,10 @@ mod tests {
                 height: 560.0,
                 list_width: Some(280.0),
             }),
+            clipboard_selected: BTreeMap::from([
+                ("".to_owned(), "a1b2c3d4".to_owned()),
+                ("local-core|box".to_owned(), "deadbeef".to_owned()),
+            ]),
             conversation_width: 0.6,
             folded: crate::layout::Folded::Machines,
             core: Some("/opt/herdr/bin/herdr-core".to_owned()),
@@ -990,6 +1036,33 @@ mod tests {
         assert_eq!(
             Settings::load(&scratch.0).settings.clipboard_layout,
             settings.clipboard_layout
+        );
+    }
+
+    #[test]
+    fn clipboard_selected_is_saved_and_sanitized() {
+        let scratch = Scratch::new("clipboard-selected");
+        // An older settings file without clipboardSelected loads cleanly with an empty map.
+        std::fs::write(scratch.0.join(FILE), r#"{"theme":"dogr"}"#).unwrap();
+        assert!(
+            Settings::load(&scratch.0)
+                .settings
+                .clipboard_selected
+                .is_empty()
+        );
+        // Hand-edited bad ids (empty, path traversal, slash, control chars) are dropped while valid entries survive.
+        std::fs::write(
+            scratch.0.join(FILE),
+            r#"{"clipboardSelected":{"":"a1b2c3d4","bad1":"","bad2":"../escape","bad3":"a/b","bad\n":"ok123456","remote|1":"2026-item_1"}}"#,
+        )
+        .unwrap();
+        let loaded = Settings::load(&scratch.0).settings.clipboard_selected;
+        assert_eq!(
+            loaded,
+            BTreeMap::from([
+                ("".to_owned(), "a1b2c3d4".to_owned()),
+                ("remote|1".to_owned(), "2026-item_1".to_owned()),
+            ])
         );
     }
 }

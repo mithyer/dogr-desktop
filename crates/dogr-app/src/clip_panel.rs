@@ -24,6 +24,7 @@ use gpui_kit::component::input::{
 use gpui_kit::component::{Disableable, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -96,6 +97,13 @@ pub enum ClipEvent {
     ResetBounds,
     /// The person finished dragging (or reset) the internal list/editor divider to this preferred width in logical px.
     ListWidth(f32),
+    /// The remembered saved item for `machine` changed (opened, saved, deleted, or pruned because it no longer exists).
+    Selected {
+        /// The machine's key (`""` for this computer, `<conn>|<machine>` for a remote machine).
+        machine: String,
+        /// The remembered item id, or `None` to clear the remembered selection for `machine`.
+        item: Option<String>,
+    },
 }
 
 /// One machine the panel can show.
@@ -183,6 +191,8 @@ struct Deleting {
     store: Store,
     /// The serial number, so that the timer of an earlier deletion does not do this one.
     serial: u64,
+    /// Whether this item was the remembered selection for its machine before deletion, so Undo restores it.
+    was_selected: bool,
 }
 
 /// The panel.
@@ -229,6 +239,12 @@ pub struct ClipPanel {
     panel_width: f32,
     /// Whether the internal divider moved during the current drag and still needs to be persisted on release.
     divider_dirty: bool,
+    /// Last opened saved item id per machine key, kept in sync with `Settings::clipboard_selected` so switching
+    /// machines or reopening the clipboard restores what was shown.
+    remembered: BTreeMap<String, String>,
+    /// Saved item id waiting to be opened once the current machine's list finishes loading. Cleared immediately if the
+    /// person starts a new draft or opens another item before the list arrives.
+    pending_restore: Option<String>,
 }
 
 impl EventEmitter<ClipEvent> for ClipPanel {}
@@ -243,6 +259,7 @@ impl ClipPanel {
     /// - `palette`: the colours.
     /// - `list_width`: preferred width of the left item-list column in logical pixels.
     /// - `panel_width`: initial outer width of the panel in logical pixels.
+    /// - `remembered`: previously selected saved item id per machine key (from `settings.json`).
     /// - `window`: the window (the fields need it).
     /// - `cx`: the panel's context.
     #[allow(clippy::too_many_arguments)]
@@ -253,6 +270,7 @@ impl ClipPanel {
         palette: Palette,
         list_width: f32,
         panel_width: f32,
+        remembered: BTreeMap<String, String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> ClipPanel {
@@ -283,6 +301,9 @@ impl ClipPanel {
         })
         .detach();
         let current = current.min(machines.len().saturating_sub(1));
+        let pending_restore = machines
+            .get(current)
+            .and_then(|m| remembered.get(&m.key).cloned());
         let mut panel = ClipPanel {
             palette,
             machines,
@@ -305,9 +326,43 @@ impl ClipPanel {
             list_width,
             panel_width: panel_width.max(1.0),
             divider_dirty: false,
+            remembered,
+            pending_restore,
         };
         panel.reload(cx);
         panel
+    }
+
+    /// The machine key of the clipboard tab currently shown, or `None` when the machine list is empty.
+    fn current_machine_key(&self) -> Option<String> {
+        self.machines.get(self.current).map(|m| m.key.clone())
+    }
+
+    /// Updates the remembered saved item id for the current machine and emits [`ClipEvent::Selected`] when it changes.
+    ///
+    /// # Parameters
+    /// - `item`: the saved item id to remember, or `None` to clear.
+    /// - `cx`: the panel's context.
+    fn remember_selected(&mut self, item: Option<String>, cx: &mut Context<Self>) {
+        let Some(machine) = self.current_machine_key() else {
+            return;
+        };
+        let changed = match &item {
+            Some(id) => self.remembered.get(&machine) != Some(id),
+            None => self.remembered.contains_key(&machine),
+        };
+        if !changed {
+            return;
+        }
+        match &item {
+            Some(id) => {
+                self.remembered.insert(machine.clone(), id.clone());
+            }
+            None => {
+                self.remembered.remove(&machine);
+            }
+        }
+        cx.emit(ClipEvent::Selected { machine, item });
     }
 
     /// Updates the panel's known outer width so the left list column clamps cleanly when the panel resizes.
@@ -498,11 +553,22 @@ impl ClipPanel {
                 self.finish_deleting();
                 cx.emit(ClipEvent::Close);
             }
-            Leave::Open(id) => self.open_item(&id, window, cx),
-            Leave::New => self.start_new(window, cx),
+            Leave::Open(id) => {
+                self.pending_restore = None;
+                if self.open_item(&id, true, window, cx) {
+                    self.remember_selected(Some(id), cx);
+                }
+            }
+            Leave::New => {
+                self.pending_restore = None;
+                self.start_new(window, cx);
+            }
             Leave::Machine(index) => {
                 self.finish_deleting();
                 self.current = index.min(self.machines.len().saturating_sub(1));
+                self.pending_restore = self
+                    .current_machine_key()
+                    .and_then(|key| self.remembered.get(&key).cloned());
                 self.generation += 1;
                 self.listed = Listed::Loading;
                 self.reload(cx);
@@ -540,15 +606,27 @@ impl ClipPanel {
     ///
     /// # Parameters
     /// - `id`: the item.
+    /// - `focus_editor`: when `true`, moves keyboard focus into the text editor; when `false` (used when restoring an
+    ///   async list after focus has already moved to the background terminal), populates the editor without stealing
+    ///   focus.
     /// - `window`: the window.
     /// - `cx`: the panel's context.
-    fn open_item(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    ///
+    /// # Returns
+    /// `true` when the item existed in the loaded list and was opened; `false` otherwise.
+    fn open_item(
+        &mut self,
+        id: &str,
+        focus_editor: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(item) = self
             .listing()
             .and_then(|l| l.items.iter().find(|i| i.id == id))
             .cloned()
         else {
-            return;
+            return false;
         };
         self.draft = Some(Draft::open(&item));
         self.title.update(cx, |state, cx| {
@@ -558,7 +636,10 @@ impl ClipPanel {
             state.set_value(item.text.clone(), window, cx)
         });
         self.refresh_tokens(cx);
-        self.text.update(cx, |state, cx| state.focus(window, cx));
+        if focus_editor {
+            self.text.update(cx, |state, cx| state.focus(window, cx));
+        }
+        true
     }
 
     /// Starts a new blank item and puts the keyboard in the text editor.
@@ -1003,6 +1084,8 @@ impl ClipPanel {
                 if let Some(listing) = listing {
                     self.listed = Listed::Ready(listing);
                 }
+                self.pending_restore = None;
+                self.remember_selected(Some(item.id.clone()), cx);
                 self.refresh_tokens(cx);
                 self.notify_line(t("clipboard.editor.saved"), None, cx);
                 if let Some(leave) = self.leave.take() {
@@ -1135,6 +1218,16 @@ impl ClipPanel {
             return;
         };
         self.finish_deleting();
+        let was_selected = self
+            .current_machine_key()
+            .and_then(|key| self.remembered.get(&key))
+            .is_some_and(|remembered| remembered == id);
+        if self.pending_restore.as_deref() == Some(id) {
+            self.pending_restore = None;
+        }
+        if was_selected {
+            self.remember_selected(None, cx);
+        }
         if self.draft.as_ref().is_some_and(|d| d.id == id) {
             self.drop_draft(window, cx);
         }
@@ -1145,6 +1238,7 @@ impl ClipPanel {
             id: owned.clone(),
             store,
             serial,
+            was_selected,
         });
         cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -1184,7 +1278,14 @@ impl ClipPanel {
     /// # Parameters
     /// - `cx`: the panel's context.
     fn undo_delete(&mut self, cx: &mut Context<Self>) {
-        self.deleting = None;
+        if let Some(deleting) = self.deleting.take()
+            && deleting.was_selected
+        {
+            self.remember_selected(Some(deleting.id.clone()), cx);
+            if self.draft.is_none() {
+                self.pending_restore = Some(deleting.id);
+            }
+        }
         self.notice = None;
         cx.notify();
     }
@@ -2104,6 +2205,19 @@ impl ClipPanel {
 
 impl Render for ClipPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Restore the last opened saved item once the machine's list is ready, without clobbering a draft the person
+        // already started or stealing keyboard focus if focus has moved to the background terminal.
+        if matches!(self.listed, Listed::Ready(_))
+            && let Some(id) = self.pending_restore.take()
+            && self.draft.is_none()
+            && self.deleting.as_ref().is_none_or(|d| d.id != id)
+        {
+            let keep_focus = self.focus.contains_focused(window, cx);
+            if !self.open_item(&id, keep_focus, window, cx) {
+                // Prune a stale selection whose item was deleted externally or evicted past the limit.
+                self.remember_selected(None, cx);
+            }
+        }
         // Persist the preferred list column width once an internal divider drag ends.
         if self.divider_dirty && !cx.has_active_drag() {
             self.divider_dirty = false;
