@@ -234,30 +234,44 @@ directly. Keep personal or unreviewed fixtures out of the public repository (see
       `update/<target>.json` (for stable macOS targets) and `download/<target>.json` (for Windows/Linux targets) to the
       orphan `release-feeds` branch (creating the orphan branch automatically if missing). `--tag <tag>` (for example
       `v0.3.0`, requires `--publish`) sets the tag; otherwise one is generated from version, commit, and run.
+    - **Publish workflow: stable vs preview (owner's decision of 2026-12-22).** Whenever the owner asks to publish to
+      GitHub, there are two channels: **stable** and **preview**. If the owner says only "publish" without specifying
+      which channel, ask first rather than guessing. Every publish still runs **Rule 14** (submodule release-order
+      check) and `python3 tools/macos-preview.py check-credits` before pushing or dispatching. Unless specific targets
+      are named, default to all five targets (`--open`); note that a **stable** release must include signed macOS
+      targets (unsigned-only selections are forced to preview by `release_is_preview`).
+
+      Determine the current cycle state by comparing `V` (`crates/dogr-app/Cargo.toml`) against `max_stable` (the
+      highest version across all selected targets' stable feeds on `release-feeds`: `update/macos-arm64.json`,
+      `update/macos-x86_64.json`, `download/windows-x86_64.json`, `download/linux-x86_64.json`,
+      `download/linux-arm64.json`):
+      - **Currently stable (`V <= max_stable`):**
+        1. **Publish stable:** ask the owner for the new version number (normally `+0.0.1`), bump `Cargo.toml`,
+           `Cargo.lock` (`cargo update -p dogr-app --offline`), and only the two affected fingerprints in
+           `resources/third-party-notices.json` (`cargo_lock_sha256` and `workspace_manifests_sha256`), verify with
+           `python3 tools/macos-preview.py check-credits`, commit `chore(repo): bump version to <new>`, push `main`,
+           and dispatch the stable release (`prerelease: false`, `latest: true`, `--tag v<new>`).
+        2. **Publish preview:** ask the owner for the new version number (normally `+0.0.1`), bump and commit the same
+           way, push `main`, and dispatch a preview (`prerelease: true`, `latest: false`); CI automatically assigns
+           `preview.1` in `preview/<target>.json`.
+      - **Currently in preview (`V > max_stable`):**
+        1. **Publish stable:** keep the current `V` (no version bump). When the working tree is clean and checks pass,
+           push `main` directly (reporting the pushed commit range) and dispatch the stable release
+           (`prerelease: false`, `latest: true`, `--tag v<V>`).
+        2. **Publish preview:** keep the current `V` (no version bump). When the working tree is clean and checks pass,
+           push `main` directly (reporting the pushed commit range) and dispatch a preview (`prerelease: true`,
+           `latest: false`); CI automatically increments `preview_build + 1` in `preview/<target>.json`.
     - **Before running.** (1) Commit: the script refuses a checkout with uncommitted changes, and builds the checked-out
       branch and commit (`--ref` and `--commit` select others). (2) The commit must be on GitHub: the script refuses when
-      `origin/<branch>` does not point at it. Pushing is the owner's decision (rule 2): when it is not pushed, ask before
-      pushing that one branch, and never force-push. (3) The workflow must exist on the default branch (`main`). (4) The
-      released version is the one in `crates/dogr-app/Cargo.toml`; the owner decides when it changes (rule 12).
-      (5) **Stable releases need a new version; preview releases write to `preview/<target>.json` with an
-      auto-incrementing build number (updated 2026-12-21).** Stable releases (`prerelease: false` with at least one
-      signed macOS target) write `update/<target>.json` (macOS) and `download/<target>.json` (Windows and Linux), and
-      the publish job refuses a version that is not strictly higher than every selected target's existing stable feed.
-      Before dispatching a **stable** release, read the offered stable versions:
+      `origin/<branch>` does not point at it. Under an explicit publish request above, pushing a clean `main` is
+      authorized once checks (and any version prompt) pass; never force-push. (3) The workflow must exist on the
+      default branch (`main`). (4) Read the stable feed versions before deciding the state above:
 
       ```text
       for f in download/windows-x86_64.json download/linux-x86_64.json download/linux-arm64.json update/macos-arm64.json update/macos-x86_64.json; do
         echo "$f: $(gh api "repos/mithyer/dogr-desktop/contents/$f?ref=release-feeds" --jq .content | base64 -d | python3 -c 'import json,sys;print(json.load(sys.stdin)["version"])')"
       done
       ```
-
-      When the version in `crates/dogr-app/Cargo.toml` is not higher than every offered stable version of the selected
-      targets, ask the owner for the new number (normally +0.0.1) before running anything, then bump it in one commit
-      `chore(repo): bump version to <version>`: the version line in `crates/dogr-app/Cargo.toml`,
-      `cargo update -p dogr-app --offline` for `Cargo.lock`, and the two fingerprints that the bump changes in
-      `resources/third-party-notices.json` (`cargo_lock_sha256` and `workspace_manifests_sha256`, computed with
-      `file_sha256` and `workspace_manifests_sha256` of `tools/third_party_credits.py`; nothing else may change), checked
-      with `python3 tools/macos-preview.py check-credits`. Then push and dispatch.
 
       **Preview releases** (`prerelease: true`, or unsigned-only selections such as `--architecture windows-x86_64`)
       never touch `update/<target>.json` or `download/<target>.json`. They write `preview/<target>.json` on
@@ -281,18 +295,19 @@ directly. Keep personal or unreviewed fixtures out of the public repository (see
       python3 -c "import json;d=json.load(open('.dogr-local.json'));d['publish'].update(prerelease=False,latest=True);json.dump({'publish':d['publish']},open('/tmp/dogr-stable.json','w'))"
       python3 tools/desktop-publish.py package --open --publish --config /tmp/dogr-stable.json --tag v<version>
       ```
-    - **After a stable release is public, remind the owner of the dogr.dev follow-ups** (a stable run prints them under
-      the run URL, `stable_follow_ups` in `tools/desktop-publish.py`; a preview prints nothing). Say them again in every
-      report of that release's result, and do not do them unasked, because the site is in the parent repository's `dogr/`
-      submodule and its push and deploy are the owner's decision: (1) add the version and its notes in all twelve languages
-      to `dogr/site/desktop-whatsnew-1.json` (its newest entry is the version the `/desktop` page shows; there is no
-      generator for it), (2) run `node --test tests/site.test.mjs` in `dogr/` and deploy with `npx wrangler@4 deploy`,
-      (3) check that `/get/mac`, `/get/windows` and `/get/linux` lead to this release (the site reads the small files on
-      the `release-feeds` branch of this repository, so it needs no code change; a cached answer can take a minute to change).
-    - **After it starts** it prints `GitHub build started: <run URL>`. Tell the owner and give the URL, then return: do
-      not wait for or poll the run (the same as rule 12). For an explicit status request use
-      `gh run view <id> -R mithyer/dogr-desktop`. If the script says "dispatch was not confirmed", look at the Actions
-      list before trying again, as a run may exist.
+    - **After a stable release starts (post-release watcher hook, 2026-12-22).** Do not wait or poll inside the
+      conversation. Instead, when `DOGR_LOCAL_NOTES` configures a post-release watcher script for this machine, prepare
+      the 12-language What's New entry for the dispatched version (summarizing commits since the previous stable tag)
+      into a staged JSON file and launch that detached watcher immediately with the new GitHub run id and staged notes
+      file. Once the run succeeds and the public release and all five stable feeds are verified, the watcher updates
+      the site's What's New data, runs its site tests, creates a local commit (never pushing the site repository),
+      deploys the site, verifies live endpoints, and notifies the owner. Report the GitHub Actions run URL together with
+      the watcher's log/status command, then return. If no watcher is configured on this machine, remind the owner of
+      the manual `dogr.dev` follow-ups printed by `tools/desktop-publish.py` (`stable_follow_ups`).
+    - **After a preview release starts** it prints `GitHub build started: <run URL>`. Tell the owner and give the URL,
+      then return: do not start a site watcher and do not wait for or poll the run (the same as rule 12). For an
+      explicit status request use `gh run view <id> -R mithyer/dogr-desktop`. If the script says "dispatch was not
+      confirmed", look at the Actions list before trying again, as a run may exist.
     - **Credentials.** macOS signing and notarization use Actions secrets (`DOGR_SIGN_P12_BASE64`, `DOGR_SIGN_P12_PASSWORD`,
       `ASC_NOTARY_P8_BASE64`, `ASC_NOTARY_KEY_ID`, `ASC_NOTARY_ISSUER_ID`). On open-source `mithyer/dogr-desktop`, `publish`
       uses the workflow's scoped `secrets.GITHUB_TOKEN` (`contents: write`, granted only to the `publish` job after all builds
