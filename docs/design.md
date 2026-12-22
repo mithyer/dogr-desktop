@@ -2057,6 +2057,30 @@ and screenshots). Verified offline (`cargo fmt --check`, `cargo clippy --workspa
 to 94 % x 92 % with full-height textarea, clicking "New" opens and focuses a blank draft immediately with no popup menu,
 and clicking "New" with unsaved text shows the "Unsaved changes" bar cleanly.
 
+Later on 2026-12-22 the owner decided to turn the clipboard panel into a **modeless floating window** that can be
+dragged across the whole desktop window, resized from any edge or corner within min/max bounds, persist its layout in
+`settings.json`, and adjust its internal list/editor divider with limits:
+
+- **Pure geometry (`clip_bounds.rs`):** defaults to 80 % × 80 % centred inside safe margins (`EDGE_MARGIN = 8 px`, top
+  inset `34 px` on macOS below the 28 px transparent title strip), allows resizing between `620 × 380 px` (shrunk down
+  automatically if the main window is smaller) and `96 % × 94 %` of the main window with anchored opposite edges, and
+  clamps the internal left list column to `180..=460 px` while keeping at least `380 px` (or 60 % on very narrow panels)
+  for the editor (`DEFAULT_LIST_WIDTH = 300 px`).
+- **Modeless floating frame (`ui/clipboard_area.rs`, `ui.rs`, `ui/preview_area.rs`):** removed the dimmed full-window
+  backdrop so clicks outside the floating panel pass straight through to the terminal and side columns (and
+  `paste_machine` tracks the active pane live); keyboard focus returns to the clipboard only after closing a picture
+  preview opened from a clipboard attachment (`clip_focus_pending`). Eight invisible handles along the edges and corners
+  drive `ClipResizeDrag`, while dragging the header icon/title or middle spacer drives `ClipMoveDrag` (double-clicking
+  the header restores the default centred size; double-clicking the internal divider resets the list width).
+- **Persistence (`settings.rs`):** saved under optional `clipboardLayout` (`x`, `y`, `width`, `height`, `listWidth`)
+  in `settings.json`, sanitized on load (`ClipLayout::valid`), and clamped against the live viewport on every frame.
+- **Verification:** offline (`cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+  `cargo test --workspace` 1237 passed, including `clip_bounds::tests` and `settings::tests`), and live in a real macOS
+  release window on the check host: verified bottom-right corner resize, header drag move, internal list/editor divider
+  drag (`300 -> 201 px`), typing directly into the background terminal while the clipboard stays open, anchored left-edge
+  resize clamping cleanly at `620 px` (`x=681, right=1301` preserved), `settings.json` persistence across close/reopen,
+  and double-click header reset back to centred `1229 × 877`.
+
 ### Rollback
 
 Remove the button and the shortcut (`ui/clipboard_area.rs`, its wiring in `ui.rs` and `ui/terminal_area.rs`); the data

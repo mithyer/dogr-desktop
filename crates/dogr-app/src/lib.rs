@@ -14,6 +14,8 @@ pub mod backend;
 pub mod backend_toast;
 pub mod backends;
 pub mod choice;
+/// The floating clipboard panel's geometry rules (position, edge/corner resize limits and internal split width).
+pub mod clip_bounds;
 /// The clipboard panel: the list and the editor of one machine's clipboard.
 pub mod clip_panel;
 /// Where a machine's clipboard is kept (this computer's disk, or another machine through `machine.exec`).

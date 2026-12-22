@@ -160,6 +160,15 @@ pub struct Settings {
     /// left out of the file) until the person has resized it once, then the window opens at the default size.
     #[serde(rename = "windowSize", skip_serializing_if = "Option::is_none")]
     pub window_size: Option<WindowSize>,
+    /// The remembered floating clipboard geometry (position, size and internal list width inside the main window);
+    /// `None` (left out of the file) until the person moves or resizes the clipboard panel.
+    // TEST:settings::tests[the_clipboard_layout_is_saved_and_a_file_without_it_has_none, save_then_load_gives_the_same_settings]
+    #[serde(
+        rename = "clipboardLayout",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub clipboard_layout: Option<crate::clip_bounds::ClipLayout>,
     /// Which side columns the person folded away (the square buttons at the bottom of the dividers), so that the next
     /// start opens them folded again. The key is left out of the file while nothing is folded.
     #[serde(
@@ -214,6 +223,7 @@ impl Default for Settings {
             quick_seeded: true,
             notify: crate::notify::Rules::default(),
             window_size: None,
+            clipboard_layout: None,
             folded: crate::layout::Folded::None,
             core: None,
             update_check: true,
@@ -406,6 +416,9 @@ impl Settings {
         self.quick = crate::quick::clean(std::mem::take(&mut self.quick));
         self.notify = self.notify.valid();
         self.window_size = self.window_size.and_then(WindowSize::valid);
+        self.clipboard_layout = self
+            .clipboard_layout
+            .and_then(crate::clip_bounds::ClipLayout::valid);
         self
     }
 
@@ -634,6 +647,13 @@ mod tests {
             window_size: Some(WindowSize {
                 width: 1280.0,
                 height: 800.0,
+            }),
+            clipboard_layout: Some(crate::clip_bounds::ClipLayout {
+                x: 120.0,
+                y: 80.0,
+                width: 900.0,
+                height: 560.0,
+                list_width: Some(280.0),
             }),
             folded: crate::layout::Folded::Machines,
             core: Some("/opt/herdr/bin/herdr-core".to_owned()),
@@ -896,6 +916,30 @@ mod tests {
         assert_eq!(
             Settings::load(&scratch.0).settings.ui_scale,
             DEFAULT_UI_SCALE
+        );
+    }
+
+    #[test]
+    fn the_clipboard_layout_is_saved_and_a_file_without_it_has_none() {
+        let scratch = Scratch::new("clipboard-layout");
+        // An older settings file without clipboardLayout loads cleanly with `None`.
+        std::fs::write(scratch.0.join(FILE), r#"{"theme":"dogr"}"#).unwrap();
+        assert_eq!(Settings::load(&scratch.0).settings.clipboard_layout, None);
+        // Saving a layout persists it and reads the exact rounded layout back.
+        let settings = Settings {
+            clipboard_layout: Some(crate::clip_bounds::ClipLayout {
+                x: 120.0,
+                y: 90.0,
+                width: 880.0,
+                height: 540.0,
+                list_width: Some(260.0),
+            }),
+            ..Settings::default()
+        };
+        settings.save(&scratch.0).unwrap();
+        assert_eq!(
+            Settings::load(&scratch.0).settings.clipboard_layout,
+            settings.clipboard_layout
         );
     }
 }

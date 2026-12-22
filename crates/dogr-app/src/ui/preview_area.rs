@@ -157,12 +157,18 @@ impl DogrApp {
     /// Ends the preview and hands its picture over for dropping from the window's atlas (done at the next frame).
     pub(super) fn close_preview_now(&mut self) {
         if let Some(preview) = self.preview.take() {
+            let from_clipboard = preview.address.is_none() && self.clip.is_some();
             self.preview_gone.extend(preview.sharp);
             if preview.owned {
                 self.preview_gone.push(preview.first);
             }
-            // The keyboard goes back to the chosen terminal.
-            self.focus_pending = true;
+            // A preview opened from a clipboard attachment returns focus to the clipboard; a terminal preview returns
+            // it to the chosen terminal.
+            if from_clipboard {
+                self.clip_focus_pending = true;
+            } else {
+                self.focus_pending = true;
+            }
         }
     }
 

@@ -9,6 +9,7 @@
 //!
 //! Every text is a key of the shared table; the words a person typed are data.
 // TEST: the plain parts are in clipboard.rs and clip_store.rs; the panel is checked in a real window (docs/design.md, "Clipboard")
+use crate::clip_bounds;
 use crate::clip_store::{Listing, Store, file_meta};
 use crate::clipboard::{self, Age, Draft, Item, MAX_FILES, PathStyle, UNDO_MS};
 use crate::i18n::{t, tf};
@@ -31,6 +32,29 @@ pub const CONTEXT: &str = "ClipboardPanel";
 
 /// How many items the list must hold before the search field shows (as on the phone).
 const SEARCH_FROM: usize = 6;
+
+/// Width in logical pixels of the invisible grab strip centered on the list/editor divider.
+const DIVIDER_GRAB: f32 = 9.0;
+
+/// Width in logical pixels of the accent line shown when hovering the list/editor divider.
+const DIVIDER_LINE: f32 = 2.0;
+
+/// Drag payload emitted when the person drags the clipboard header to move the floating panel inside the main window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClipMoveDrag;
+
+/// Drag payload emitted when dragging the internal divider between the item list and editor columns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ClipDividerDrag;
+
+/// Empty drag ghost so GPUI shows no floating preview tile while moving the panel or dragging its divider.
+struct NoGhost;
+
+impl Render for NoGhost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
 
 actions!(
     clipboard_panel,
@@ -66,6 +90,12 @@ pub enum ClipEvent {
     Preview(Vec<u8>),
     /// Paste this text into the chosen pane (it is on the panel's machine), then close the panel.
     Paste(String),
+    /// The person pressed the panel's title drag area at this window coordinate to start moving the floating panel.
+    MoveStart(Point<Pixels>),
+    /// The person double-clicked the panel's title drag area to restore the default centred size and position.
+    ResetBounds,
+    /// The person finished dragging (or reset) the internal list/editor divider to this preferred width in logical px.
+    ListWidth(f32),
 }
 
 /// One machine the panel can show.
@@ -193,6 +223,12 @@ pub struct ClipPanel {
     deleting: Option<Deleting>,
     /// The panel's keyboard focus (for Esc and the save key).
     focus: FocusHandle,
+    /// Preferred width of the left item-list column in logical pixels, clamped against [`Self::panel_width`] at draw.
+    list_width: f32,
+    /// Current outer width of the clipboard panel in logical pixels, kept in sync by `ui/clipboard_area.rs`.
+    panel_width: f32,
+    /// Whether the internal divider moved during the current drag and still needs to be persisted on release.
+    divider_dirty: bool,
 }
 
 impl EventEmitter<ClipEvent> for ClipPanel {}
@@ -205,13 +241,18 @@ impl ClipPanel {
     /// - `current`: the machine to show first (the chosen pane's).
     /// - `paste_machine`: the key of the chosen pane's machine, when a pane is chosen.
     /// - `palette`: the colours.
+    /// - `list_width`: preferred width of the left item-list column in logical pixels.
+    /// - `panel_width`: initial outer width of the panel in logical pixels.
     /// - `window`: the window (the fields need it).
     /// - `cx`: the panel's context.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         machines: Vec<ClipMachine>,
         current: usize,
         paste_machine: Option<String>,
         palette: Palette,
+        list_width: f32,
+        panel_width: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> ClipPanel {
@@ -261,9 +302,43 @@ impl ClipPanel {
             notice_serial: 0,
             deleting: None,
             focus: cx.focus_handle(),
+            list_width,
+            panel_width: panel_width.max(1.0),
+            divider_dirty: false,
         };
         panel.reload(cx);
         panel
+    }
+
+    /// Updates the panel's known outer width so the left list column clamps cleanly when the panel resizes.
+    ///
+    /// # Parameters
+    /// - `width`: current outer width in logical pixels.
+    /// - `cx`: the panel's context.
+    pub fn set_panel_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        let clamped = width.max(1.0);
+        if (clamped - self.panel_width).abs() >= 0.5 {
+            self.panel_width = clamped;
+            cx.notify();
+        }
+    }
+
+    /// Returns the preferred internal list column width in logical pixels.
+    pub fn list_width(&self) -> f32 {
+        self.list_width
+    }
+
+    /// Updates which machine's terminal is currently active behind this modeless floating panel so the "Paste into pane"
+    /// button stays accurate when the person switches panes while the clipboard remains open.
+    ///
+    /// # Parameters
+    /// - `machine`: the key of the chosen pane's machine, or `None` when no pane is chosen.
+    /// - `cx`: the panel's context.
+    pub fn set_paste_machine(&mut self, machine: Option<String>, cx: &mut Context<Self>) {
+        if self.paste_machine != machine {
+            self.paste_machine = machine;
+            cx.notify();
+        }
     }
 
     /// Gives the panel the keyboard (after it opens, and when the big preview over it closes). A field of the panel that
@@ -1297,14 +1372,12 @@ impl ClipPanel {
     /// The left column: search, the items, the limit and the folder.
     ///
     /// # Parameters
+    /// - `width`: clamped width in logical pixels for this frame.
     /// - `cx`: the panel's context.
-    fn list_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn list_column(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette.clone();
         let mut column = v_flex()
-            // Wide enough for the five hover buttons beside a readable headline, capped on narrow windows so the editor
-            // keeps most of the panel.
-            .w(rems(22.0))
-            .max_w(relative(0.35))
+            .w(px(width))
             .flex_none()
             .h_full()
             .border_r_1()
@@ -1980,12 +2053,65 @@ impl ClipPanel {
             .into_any_element(),
         )
     }
+    /// The draggable vertical divider laid over the boundary between the item list and the editor. Double-clicking it
+    /// resets the list column back to [`clip_bounds::DEFAULT_LIST_WIDTH`].
+    ///
+    /// # Parameters
+    /// - `list_width`: current clamped width of the left list column in logical pixels.
+    /// - `cx`: the panel's context.
+    fn split_divider(&self, list_width: f32, cx: &mut Context<Self>) -> AnyElement {
+        let p = &self.palette;
+        let name = SharedString::from("clip-split-divider");
+        div()
+            .id(name.clone())
+            .group(name.clone())
+            .absolute()
+            .top_0()
+            .h_full()
+            .left(px(list_width - DIVIDER_GRAB / 2.0))
+            .w(px(DIVIDER_GRAB))
+            .cursor_col_resize()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.focus(window, cx);
+                    if ev.click_count == 2 {
+                        let next = clip_bounds::clamp_list_width(
+                            clip_bounds::DEFAULT_LIST_WIDTH,
+                            this.panel_width,
+                        );
+                        this.list_width = next;
+                        this.divider_dirty = false;
+                        cx.emit(ClipEvent::ListWidth(next));
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_drag(ClipDividerDrag, |_, _, _, cx| cx.new(|_| NoGhost))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .h_full()
+                    .left(px((DIVIDER_GRAB - DIVIDER_LINE) / 2.0))
+                    .w(px(DIVIDER_LINE))
+                    .group_hover(name, |s| s.bg(p.accent)),
+            )
+            .into_any_element()
+    }
 }
 
 impl Render for ClipPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Persist the preferred list column width once an internal divider drag ends.
+        if self.divider_dirty && !cx.has_active_drag() {
+            self.divider_dirty = false;
+            cx.emit(ClipEvent::ListWidth(self.list_width));
+        }
         let p = self.palette.clone();
         let can_new = self.listing().is_some();
+        let list_width = clip_bounds::clamp_list_width(self.list_width, self.panel_width);
         // Clicking New starts a blank item directly (owner's decision 2026-12-22: no "From system clipboard" menu).
         let new_button = Button::new("clip-new")
             .outline()
@@ -1996,13 +2122,26 @@ impl Render for ClipPanel {
             .on_click(cx.listener(|this, _, window, cx| {
                 this.request(Leave::New, window, cx);
             }));
-        let header = h_flex()
+        // The icon+title on the left and the flexible gap in the middle drag the floating panel without catching clicks
+        // on the machine selector, New button or Close button.
+        let drag_lead = h_flex()
+            .id("clip-drag-lead")
             .gap_2()
-            .px_3()
             .py_2()
             .items_center()
-            .border_b_1()
-            .border_color(p.border)
+            .cursor_grab()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    this.focus(window, cx);
+                    if ev.click_count == 2 {
+                        cx.emit(ClipEvent::ResetBounds);
+                    } else {
+                        cx.emit(ClipEvent::MoveStart(ev.position));
+                    }
+                }),
+            )
+            .on_drag(ClipMoveDrag, |_, _, _, cx| cx.new(|_| NoGhost))
             .child(
                 div()
                     .flex_none()
@@ -2015,17 +2154,46 @@ impl Render for ClipPanel {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(p.foreground)
                     .child(t("clipboard.title")),
+            );
+        let drag_spacer = div()
+            .id("clip-drag-spacer")
+            .flex_1()
+            .self_stretch()
+            .min_w(px(16.0))
+            .cursor_grab()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    this.focus(window, cx);
+                    if ev.click_count == 2 {
+                        cx.emit(ClipEvent::ResetBounds);
+                    } else {
+                        cx.emit(ClipEvent::MoveStart(ev.position));
+                    }
+                }),
             )
+            .on_drag(ClipMoveDrag, |_, _, _, cx| cx.new(|_| NoGhost));
+        let header = h_flex()
+            .gap_2()
+            .px_3()
+            .items_center()
+            .border_b_1()
+            .border_color(p.border)
+            .child(drag_lead)
             .children(self.machine_row(cx))
-            .child(div().flex_1())
-            .child(new_button)
+            .child(drag_spacer)
+            .child(div().py_1p5().child(new_button))
             .child(
-                Button::new("clip-close")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Close)
-                    .tooltip(t("common.close"))
-                    .on_click(cx.listener(|this, _, window, cx| this.request_close(window, cx))),
+                div().py_1p5().child(
+                    Button::new("clip-close")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Close)
+                        .tooltip(t("common.close"))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.request_close(window, cx)),
+                        ),
+                ),
             );
         let notice = self.notice.as_ref().map(|notice| {
             h_flex()
@@ -2052,6 +2220,10 @@ impl Render for ClipPanel {
             .id("clipboard-panel")
             .key_context(CONTEXT)
             .track_focus(&self.focus)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.focus(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &CloseClipboard, window, cx| {
                 if this.leave.is_some() || this.conflict {
                     // The first Esc only takes the question away.
@@ -2067,8 +2239,6 @@ impl Render for ClipPanel {
                     this.save(SaveMode::Normal, window, cx)
                 }),
             )
-            // Fill the backdrop container (`ui/clipboard_area.rs`, 94% x 92% of the window) so the working area grows
-            // with large windows instead of stopping at a fixed rem box (owner's request 2026-12-22).
             .size_full()
             .rounded_lg()
             .border_1()
@@ -2079,10 +2249,27 @@ impl Render for ClipPanel {
             .child(header)
             .child(
                 h_flex()
+                    .id("clip-body")
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .child(self.list_column(cx))
-                    .child(self.editor_column(window, cx)),
+                    .on_drag_move(cx.listener(
+                        |this, event: &DragMoveEvent<ClipDividerDrag>, _window, cx| {
+                            let pointer_x =
+                                f32::from(event.event.position.x - event.bounds.origin.x);
+                            let panel_w = f32::from(event.bounds.size.width).max(1.0);
+                            this.panel_width = panel_w;
+                            let next = clip_bounds::clamp_list_width(pointer_x, panel_w);
+                            if (next - this.list_width).abs() >= 0.5 {
+                                this.list_width = next;
+                                this.divider_dirty = true;
+                                cx.notify();
+                            }
+                        },
+                    ))
+                    .child(self.list_column(list_width, cx))
+                    .child(self.editor_column(window, cx))
+                    .child(self.split_divider(list_width, cx)),
             )
             .children(notice)
     }

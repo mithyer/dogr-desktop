@@ -513,6 +513,9 @@ pub struct DogrApp {
     search: Option<search_area::SearchPanel>,
     /// The clipboard panel while it is open (see `ui/clipboard_area.rs`).
     clip: Option<clipboard_area::ClipOpen>,
+    /// Whether the clipboard panel should regain keyboard focus on the next frame (set when a picture preview opened
+    /// from the clipboard closes, so clicking behind the modeless clipboard still focuses the terminal instead).
+    clip_focus_pending: bool,
     /// The pane that asked for the find page and has not got it yet (opened at the next frame, which has a window).
     find_pending: Option<String>,
     /// When the next look at `size_notes` is due and the wait that makes it: a difference shows its note only after
@@ -881,6 +884,7 @@ impl DogrApp {
             recent_commands: Vec::new(),
             search: None,
             clip: None,
+            clip_focus_pending: false,
             find_pending: None,
             size_wake: None,
             window_seen: None,
@@ -3302,19 +3306,20 @@ impl Render for DogrApp {
             self.close_search(cx);
         }
         self.prune_finds();
-        // The clipboard panel keeps the keyboard while it is open (a big picture over it gives it back when it closes).
-        if self.focus_pending
+        // A big picture preview opened from a clipboard attachment gives the keyboard back to the clipboard when it
+        // closes. Clicking a terminal or workspace behind the modeless clipboard still uses `focus_pending` below.
+        if self.clip_focus_pending
             && self.preview.is_none()
             && !self.pop_open()
             && self.refocus_clipboard(window, cx)
         {
+            self.clip_focus_pending = false;
             self.focus_pending = false;
         }
         if self.focus_pending
             && self.preview.is_none()
             && !self.pop_open()
             && self.search.is_none()
-            && self.clip.is_none()
             && let Some(view) = self.chosen_view()
         {
             let focus = view.read(cx).focus_handle().clone();
@@ -3359,6 +3364,8 @@ impl Render for DogrApp {
         if !cx.has_active_drag() {
             self.finish_divider_drag(cx);
         }
+        // Keep the open modeless clipboard synced with the live viewport and chosen pane, and save finished drags.
+        self.sync_clipboard(window, cx);
         let columns = layout::columns(
             f32::from(window.viewport_size().width),
             self.side_widths,
@@ -3401,6 +3408,17 @@ impl Render for DogrApp {
                     }
                 }
             }))
+            // Moving or edge-resizing the floating clipboard panel tracks across the whole window viewport.
+            .on_drag_move(cx.listener(
+                |this, event: &DragMoveEvent<crate::clip_panel::ClipMoveDrag>, window, cx| {
+                    this.drag_clip_move(event.event.position, window, cx);
+                },
+            ))
+            .on_drag_move(cx.listener(
+                |this, event: &DragMoveEvent<clipboard_area::ClipResizeDrag>, window, cx| {
+                    this.drag_clip_resize(event.drag(cx).0, event.event.position, window, cx);
+                },
+            ))
             // A press on an empty part of the top edge that moves drags the window (see `ui/chrome_area.rs`).
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, _| {
                 this.drag_window(ev, window);
@@ -3467,7 +3485,7 @@ impl Render for DogrApp {
             .text_sm()
             .child(self.columns_view(&columns, window, cx))
             // The clipboard panel lies under the big picture, which it opens.
-            .children(self.clipboard_view(cx))
+            .children(self.clipboard_view(window, cx))
             .children(self.preview_view(window, cx))
             .children(self.swap_hint())
             .children(self.branch_bar())
