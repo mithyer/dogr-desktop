@@ -3,14 +3,18 @@
 //!
 //! The panel only reads. It follows the agent's session file (`conversation.rs`), lays the text out for its own width
 //! (`turn_text.rs`) and feeds it to a [`TerminalView`] that is connected to no program, so selecting, copying, links,
-//! scrolling and the theme work as in every terminal. Which file belongs to the pane is not known: when the folder has
-//! one session it is opened, and when it has several the person chooses, because two agents may run in one folder and a
-//! guess would show the wrong conversation. Where the panel sits and what the window does with it is in
+//! scrolling and the theme work as in every terminal.
+//!
+//! Which file belongs to the pane is asked from the pane's backend again and again (`session_ask.rs`), so the panel goes
+//! along when the person starts or resumes another session. A backend that cannot tell leaves the panel to the folder:
+//! when it has one session that is opened, and when it has several the person chooses, because two agents may run in one
+//! folder and a guess would show the wrong conversation. Where the panel sits and what the window does with it is in
 //! `ui/conversation_area.rs`. See `docs/design.md`, "Conversation panel".
 // TEST:conversation_panel::tests (the plain parts); the panel is checked in a real window (docs/design.md, "Conversation panel")
 use crate::conversation::{self, Block, Kind, Listed, Reader};
 use crate::i18n::{t, tf};
 use crate::palette::Palette;
+use crate::session_ask::{Follower, Step, Told};
 use crate::status_dot::{DotLook, status_dot_fading};
 use crate::turn_text;
 use crate::workspaces::age_text;
@@ -32,6 +36,9 @@ const POLL: Duration = Duration::from_secs(1);
 
 /// How often the list of sessions is made again while it is on show (a new session, the ages).
 const LIST_POLL: Duration = Duration::from_secs(3);
+
+/// How often the pane's backend is asked which session the pane shows. One small call on the open connection.
+const ASK_POLL: Duration = Duration::from_secs(2);
 
 /// How long to wait before asking again whether the terminal has taken in everything it was fed.
 const CATCH_UP: Duration = Duration::from_millis(10);
@@ -55,8 +62,11 @@ const CLEAR: &[u8] = b"\x1b[0m\x1b[H\x1b[2J\x1b[3J";
 pub enum PanelEvent {
     /// The person closed the panel.
     Close,
-    /// This session file is on show: the window remembers it for the pane.
+    /// This session file is on show because the person chose it or the folder has no other: the window remembers it for the
+    /// pane.
     Opened(PathBuf),
+    /// The session the backend named is on show: a remembered choice is out of date.
+    Named,
     /// The person went back to the list of sessions: the remembered file is not the right one any more.
     Forgotten,
     /// A selection was copied to the clipboard.
@@ -73,14 +83,25 @@ enum Stage {
     Follow(Follow),
 }
 
+/// Asks the pane's backend which session the pane shows. It blocks, so it is called in the background.
+pub type Ask = Arc<dyn Fn() -> Told + Send + Sync>;
+
 /// The session on show.
 struct Follow {
     /// The terminal its text is drawn in.
-    view: Entity<TerminalView>,
+    screen: Screen,
     /// The session's name or first question; empty until it is known.
     title: String,
     /// What the last look at the file gave.
     state: FileState,
+}
+
+/// The terminal of the panel. It is kept when the panel goes along to another session, so the keyboard stays where it is.
+struct Screen {
+    /// The terminal.
+    view: Entity<TerminalView>,
+    /// Its number of columns, after every new size.
+    sizes: async_channel::Receiver<usize>,
     /// Passes the "copied" news of the terminal on.
     _copied: Subscription,
 }
@@ -216,6 +237,14 @@ pub struct ConversationPanel {
     font_size: f32,
     /// Whether the agent is working on an answer: the file gets it only when it is finished, so the panel says so.
     working: bool,
+    /// The session file the person chose for this pane before the panel was opened, if any.
+    known: Option<PathBuf>,
+    /// Turns the backend's answers into steps.
+    follower: Follower,
+    /// Names the connection that is asked; `None` while none can be.
+    source: Option<usize>,
+    /// Asks the backend; a new one replaces and ends the old one.
+    _asking: Option<Task<()>>,
     /// Reads the list or follows the file; a new one replaces and ends the old one.
     _task: Option<Task<()>>,
 }
@@ -230,6 +259,7 @@ impl ConversationPanel {
     /// - `home`: the person's home folder.
     /// - `folder`: the pane's working folder, absolute.
     /// - `known`: the session file the person chose for this pane before, if any.
+    /// - `source`: the pane's backend, when it can tell the session (see [`Self::set_source`]).
     /// - `palette`, `theme`: the window's and the terminal's colours.
     /// - `font_size`: the terminal text size in points.
     /// - `cx`: the panel's context.
@@ -239,6 +269,7 @@ impl ConversationPanel {
         home: PathBuf,
         folder: PathBuf,
         known: Option<PathBuf>,
+        source: Option<(usize, Ask)>,
         palette: Palette,
         theme: TerminalTheme,
         font_size: f32,
@@ -253,13 +284,91 @@ impl ConversationPanel {
             theme,
             font_size,
             working: false,
+            known,
+            follower: Follower::default(),
+            source: None,
+            _asking: None,
             _task: None,
         };
-        match known.filter(|path| path.is_file()) {
-            Some(path) => panel.follow(path, String::new(), cx),
-            None => panel.look(true, cx),
-        }
+        panel.listen(source, cx);
         panel
+    }
+
+    /// Says which backend can tell the pane's session. Called at every frame; only another connection (a reconnect, an agent
+    /// that ended or started) changes anything.
+    ///
+    /// # Parameters
+    /// - `key`: names the connection; `None` when there is none to ask, or no agent whose sessions are known in the pane.
+    /// - `ask`: makes the question, called only for a new key.
+    /// - `cx`: the panel's context.
+    pub fn set_source(
+        &mut self,
+        key: Option<usize>,
+        ask: impl FnOnce() -> Ask,
+        cx: &mut Context<Self>,
+    ) {
+        if self.source != key {
+            self.listen(key.map(|key| (key, ask())), cx);
+        }
+    }
+
+    /// Asks a backend from now on, or nobody.
+    ///
+    /// # Parameters
+    /// - `source`: the connection's key and the question.
+    /// - `cx`: the panel's context.
+    fn listen(&mut self, source: Option<(usize, Ask)>, cx: &mut Context<Self>) {
+        self.follower.pause();
+        let Some((key, ask)) = source else {
+            self.source = None;
+            self._asking = None;
+            // Without anybody to ask the panel must not wait for the first answer.
+            self.hear(Told::Unknown, cx);
+            return;
+        };
+        self.source = Some(key);
+        self._asking = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let ask = Arc::clone(&ask);
+                let told = cx.background_executor().spawn(async move { ask() }).await;
+                if this.update(cx, |panel, cx| panel.hear(told, cx)).is_err() {
+                    return;
+                }
+                cx.background_executor().timer(ASK_POLL).await;
+            }
+        }));
+    }
+
+    /// Takes an answer about the pane's session and shows what follows from it.
+    ///
+    /// # Parameters
+    /// - `told`: the answer.
+    /// - `cx`: the panel's context.
+    // TEST:session_ask::tests (the rules)
+    fn hear(&mut self, told: Told, cx: &mut Context<Self>) {
+        let step = self.follower.hear(told);
+        let known = || self.known.clone().filter(|path| path.is_file());
+        match step {
+            Step::Stay => {}
+            Step::Guess | Step::List => match known() {
+                Some(path) => self.follow_chosen(path, String::new(), cx),
+                None => self.look(step == Step::Guess, cx),
+            },
+            Step::Fresh => {
+                // The person may have gone to the list meanwhile, which stays.
+                if let Stage::Follow(follow) = &mut self.stage {
+                    follow.title = String::new();
+                    follow.state = FileState::Empty;
+                    self._task = None;
+                    cx.notify();
+                }
+            }
+            Step::Show(path) => {
+                self.known = None;
+                self.follow(path, String::new(), cx);
+                cx.emit(PanelEvent::Named);
+            }
+        }
     }
 
     /// Takes the window's colours after a change of theme.
@@ -270,7 +379,8 @@ impl ConversationPanel {
     pub fn set_theme(&mut self, palette: Palette, theme: TerminalTheme, cx: &mut Context<Self>) {
         if let Stage::Follow(follow) = &self.stage {
             let theme = theme.clone();
-            follow.view.update(cx, |view, cx| view.set_theme(theme, cx));
+            let view = &follow.screen.view;
+            view.update(cx, |view, cx| view.set_theme(theme, cx));
         }
         self.palette = palette;
         self.theme = theme;
@@ -284,9 +394,8 @@ impl ConversationPanel {
     /// - `cx`: the panel's context.
     pub fn set_font_size(&mut self, size: f32, cx: &mut Context<Self>) {
         if let Stage::Follow(follow) = &self.stage {
-            follow
-                .view
-                .update(cx, |view, cx| view.set_font_size(size, cx));
+            let view = &follow.screen.view;
+            view.update(cx, |view, cx| view.set_font_size(size, cx));
         }
         self.font_size = size;
         cx.notify();
@@ -326,7 +435,7 @@ impl ConversationPanel {
                     if open_single && found.len() == 1 {
                         let only = found.remove(0);
                         // This replaces the task that is running here: it ends at its next wait.
-                        panel.follow(only.path, only.title, cx);
+                        panel.follow_chosen(only.path, only.title, cx);
                         return;
                     }
                     panel.stage = Stage::Choose(found);
@@ -341,6 +450,15 @@ impl ConversationPanel {
         cx.notify();
     }
 
+    /// Shows a session that the backend did not name, and has the window remember it for the pane.
+    ///
+    /// # Parameters
+    /// - `path`, `title`, `cx`: see [`Self::follow`].
+    fn follow_chosen(&mut self, path: PathBuf, title: String, cx: &mut Context<Self>) {
+        self.follow(path.clone(), title, cx);
+        cx.emit(PanelEvent::Opened(path));
+    }
+
     /// Shows a session and follows its file.
     ///
     /// # Parameters
@@ -348,6 +466,31 @@ impl ConversationPanel {
     /// - `title`: its name or first question, empty when it is not known.
     /// - `cx`: the panel's context.
     fn follow(&mut self, path: PathBuf, title: String, cx: &mut Context<Self>) {
+        let screen = match std::mem::replace(&mut self.stage, Stage::Looking) {
+            Stage::Follow(follow) => follow.screen,
+            _ => self.new_screen(cx),
+        };
+        // A terminal that was on show before knows its width; a new one tells it at its first paint.
+        let cols = screen.view.read(cx).vt.cols;
+        let width = if cols == START.0 {
+            0
+        } else {
+            usize::from(cols)
+        };
+        self._task = Some(Self::read_on(path, screen.sizes.clone(), width, cx));
+        self.stage = Stage::Follow(Follow {
+            screen,
+            title,
+            state: FileState::Loading,
+        });
+        cx.notify();
+    }
+
+    /// Makes the panel's terminal, which no program is behind.
+    ///
+    /// # Parameters
+    /// - `cx`: the panel's context.
+    fn new_screen(&self, cx: &mut Context<Self>) -> Screen {
         let (tell, sizes) = async_channel::unbounded();
         let font = GridFont {
             family: fonts::FAMILY,
@@ -365,15 +508,11 @@ impl ConversationPanel {
             view
         });
         let copied = cx.subscribe(&view, |_, _, _: &Copied, cx| cx.emit(PanelEvent::Copied));
-        self.stage = Stage::Follow(Follow {
+        Screen {
             view,
-            title,
-            state: FileState::Loading,
+            sizes,
             _copied: copied,
-        });
-        self._task = Some(Self::read_on(path.clone(), sizes, cx));
-        cx.emit(PanelEvent::Opened(path));
-        cx.notify();
+        }
     }
 
     /// Reads a session file for as long as it is on show, and keeps the terminal's text in step with the file and with
@@ -382,10 +521,12 @@ impl ConversationPanel {
     /// # Parameters
     /// - `path`: the session file.
     /// - `sizes`: the terminal's number of columns, after every change.
+    /// - `width`: its number of columns now, 0 when it was not drawn yet.
     /// - `cx`: the panel's context.
     fn read_on(
         path: PathBuf,
         sizes: async_channel::Receiver<usize>,
+        mut width: usize,
         cx: &mut Context<Self>,
     ) -> Task<()> {
         cx.spawn(async move |this, cx| {
@@ -394,7 +535,6 @@ impl ConversationPanel {
             let mut blocks: Arc<Vec<Block>> = Arc::default();
             let mut drawn: Arc<Vec<Block>> = Arc::default();
             let mut drawn_width = 0;
-            let mut width = 0;
             loop {
                 let (back, read) = cx
                     .background_executor()
@@ -439,6 +579,8 @@ impl ConversationPanel {
                     else {
                         return;
                     };
+                    // The place in the text of another session means nothing in this one: start at the newest rows.
+                    let place = place.map(|place| if drawn_width == 0 { 1.0 } else { place });
                     drawn = Arc::clone(&blocks);
                     drawn_width = width;
                     if let Some(place) = place {
@@ -508,7 +650,7 @@ impl ConversationPanel {
         let Stage::Follow(follow) = &self.stage else {
             return None;
         };
-        follow.view.update(cx, |view, cx| {
+        follow.screen.view.update(cx, |view, cx| {
             let bar = view.vt.scrollbar();
             let place = place_of(bar.total, bar.offset, bar.len).filter(|_| anew);
             let mut all = Vec::with_capacity(CLEAR.len() + bytes.len() + HIDE_CURSOR.len());
@@ -534,7 +676,7 @@ impl ConversationPanel {
         let Stage::Follow(follow) = &self.stage else {
             return true;
         };
-        follow.view.update(cx, |view, cx| {
+        follow.screen.view.update(cx, |view, cx| {
             if !view.caught_up() {
                 return false;
             }
@@ -650,7 +792,7 @@ impl ConversationPanel {
                 .cursor_pointer()
                 .hover(|s| s.bg(p.hover))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.follow(path.clone(), name.clone(), cx);
+                    this.follow_chosen(path.clone(), name.clone(), cx);
                 }))
                 .child(
                     div()
@@ -712,7 +854,7 @@ impl Render for ConversationPanel {
                 div()
                     .size_full()
                     .relative()
-                    .child(follow.view.clone())
+                    .child(follow.screen.view.clone())
                     .children(hint.map(|text| {
                         div()
                             .absolute()

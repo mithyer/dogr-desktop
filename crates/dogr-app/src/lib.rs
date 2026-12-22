@@ -63,6 +63,8 @@ pub mod rex_probe;
 pub mod rex_world;
 pub mod seen_share;
 pub mod session;
+/// Which session of its agent a pane shows, asked from the pane's backend.
+pub mod session_ask;
 pub mod settings;
 pub mod settings_panel;
 pub mod setup;

@@ -8,9 +8,12 @@
 // TEST:conversation_area::tests (the width rules); the button, the drag and the focus are checked in a real window (docs/design.md, "Conversation panel")
 use super::terminal_area::NoGhost;
 use super::*;
+use crate::backend::Handle;
 use crate::conversation;
-use crate::conversation_panel::{ConversationPanel, PanelEvent};
+use crate::conversation_panel::{Ask, ConversationPanel, PanelEvent};
+use crate::session_ask;
 use crate::split::DIVIDER;
+use dogr_shell::live::Terminal;
 use std::path::PathBuf;
 
 /// The rows at the bottom of the pane's screen that the panel leaves free: the agent's input box with its status line.
@@ -92,6 +95,16 @@ fn panel_width(part: f32, pane: f32, font_size: f32) -> PanelWidth {
     }
 }
 
+/// The question a panel asks again and again: which session its pane shows.
+///
+/// # Parameters
+/// - `handle`: the pane's connection.
+/// - `terminal`: the pane, as its backend addresses it.
+fn session_question(handle: Handle, terminal: Terminal) -> Ask {
+    let home = std::env::home_dir().unwrap_or_default();
+    Arc::new(move || session_ask::ask(&handle, &terminal, &home))
+}
+
 impl DogrApp {
     /// The folder of a pane whose conversation can be shown.
     ///
@@ -108,6 +121,26 @@ impl DogrApp {
             return None;
         }
         dogr_term::links::folder_of(facts.cwd, std::env::home_dir().as_deref())
+    }
+
+    /// The connection that can tell which session a pane shows, and the pane as its backend addresses it.
+    ///
+    /// # Parameters
+    /// - `address`: the pane.
+    ///
+    /// # Returns
+    /// A key that names the connection, and what [`session_question`] needs; `None` while no known agent runs in the pane,
+    /// its connection is closed, or the backend cannot tell.
+    fn session_source(&self, address: &str) -> Option<(usize, Handle, Terminal)> {
+        let (_, pane) = self.model.world.terminal(address)?;
+        if !conversation::is_known(pane.facts().agent) {
+            return None;
+        }
+        let pane = identity::parse_pane_key(address)?;
+        let (handle, terminal) = self.handles.terminal(&self.model.world, &pane)?;
+        // The connection's own object names it: after a reconnect the question goes to the new one.
+        let key = Arc::as_ptr(&handle).cast::<()>() as usize;
+        session_ask::can_ask(handle.as_ref()).then_some((key, handle, terminal))
     }
 
     /// The button in the top right corner of a pane's screen that opens its conversation panel. It floats over the
@@ -172,19 +205,27 @@ impl DogrApp {
         };
         self.clear_hover(cx);
         let known = self.conversation_files.get(address).cloned();
+        let source = self
+            .session_source(address)
+            .map(|(key, handle, terminal)| (key, session_question(handle, terminal)));
         let (palette, theme) = (self.palette.clone(), self.terminal_theme.clone());
         let font_size = self.settings.font_size;
         let pane = address.to_owned();
         // The events are heard from the first one on: the panel is made before the subscription, but it sends its events
         // only when this turn is over.
         let panel = cx.new(|cx| {
-            ConversationPanel::new(pane, home, folder, known, palette, theme, font_size, cx)
+            ConversationPanel::new(
+                pane, home, folder, known, source, palette, theme, font_size, cx,
+            )
         });
         let pane = address.to_owned();
         let events = cx.subscribe(&panel, move |this, _, event: &PanelEvent, cx| match event {
             PanelEvent::Close => this.close_conversation(&pane, cx),
             PanelEvent::Opened(path) => {
                 this.conversation_files.insert(pane.clone(), path.clone());
+            }
+            PanelEvent::Named => {
+                this.conversation_files.remove(&pane);
             }
             PanelEvent::Forgotten => {
                 this.conversation_files.remove(&pane);
@@ -247,8 +288,19 @@ impl DogrApp {
                 .world
                 .terminal(address)
                 .is_some_and(|(_, pane)| pane.facts().status == AgentStatus::Working);
-            open.panel
-                .update(cx, |panel, cx| panel.set_working(working, cx));
+            let source = self.session_source(address);
+            open.panel.update(cx, |panel, cx| {
+                panel.set_working(working, cx);
+                panel.set_source(
+                    source.as_ref().map(|(key, ..)| *key),
+                    || {
+                        let (_, handle, terminal) =
+                            source.expect("a key is made only from a found source");
+                        session_question(handle, terminal)
+                    },
+                    cx,
+                );
+            });
         }
     }
 

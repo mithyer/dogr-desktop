@@ -11,7 +11,7 @@
 // TEST:conversation::tests
 use serde::Deserialize;
 use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -43,6 +43,19 @@ const TITLE_CHARS: usize = 160;
 pub fn is_known(agent: &str) -> bool {
     agent == "pi"
 }
+
+/// The argument of pi's resume command that names the session: its id, or its file when that is not in the usual folder.
+const SESSION: &str = "--session";
+
+/// The argument that names the folder of the sessions when it is not pi's own.
+const SESSION_DIR: &str = "--session-dir";
+
+/// The argument that names pi's folder when it is not `~/.pi/agent`.
+const AGENT_DIR: &str = "--agent-dir";
+
+/// The arguments of the command an agent reports for its next start (OSC 7577) that tell where its session is. pi reports
+/// `pi --session <id>`, with the other two only when they are not the usual ones.
+pub const SESSION_ARGS: [&str; 3] = [SESSION, SESSION_DIR, AGENT_DIR];
 
 /// What a block of the conversation is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -483,10 +496,54 @@ pub struct Listed {
 /// between two pairs of dashes.
 // TEST:conversation::tests[a_folder_has_the_name_pi_gives_it]
 pub fn sessions_folder(home: &Path, folder: &Path) -> PathBuf {
+    sessions_in(&home.join(".pi/agent"), folder)
+}
+
+/// The folder of a working folder's sessions below pi's own folder (see [`sessions_folder`]).
+///
+/// # Parameters
+/// - `agent`: pi's folder.
+/// - `folder`: the working folder, absolute.
+fn sessions_in(agent: &Path, folder: &Path) -> PathBuf {
     let folder = folder.to_string_lossy();
     let name = folder.strip_prefix(['/', '\\']).unwrap_or(&folder);
     let name = name.replace(['/', '\\', ':'], "-");
-    home.join(".pi/agent/sessions").join(format!("--{name}--"))
+    agent.join("sessions").join(format!("--{name}--"))
+}
+
+/// The session file an agent's own report names. It looks into a folder, so call it in the background.
+///
+/// # Parameters
+/// - `home`: the person's home folder.
+/// - `cwd`: the folder of the reported command, when it is known.
+/// - `values`: the reported arguments, by the names of [`SESSION_ARGS`].
+///
+/// # Returns
+/// The file; `None` when the report names no session, or when its file is not there.
+// TEST:conversation::tests[a_reported_session_is_found, a_report_without_a_file_finds_nothing]
+pub fn reported_file(
+    home: &Path,
+    cwd: Option<&Path>,
+    values: &BTreeMap<String, String>,
+) -> Option<PathBuf> {
+    // A path of the report is relative to the command's folder; `join` keeps an absolute one as it is.
+    let at = |text: &str| cwd.map_or_else(|| PathBuf::from(text), |cwd| cwd.join(text));
+    let session = values.get(SESSION).filter(|text| !text.is_empty())?;
+    if session.contains(['/', '\\']) {
+        return Some(at(session)).filter(|path| path.is_file());
+    }
+    let folder = match (values.get(SESSION_DIR), values.get(AGENT_DIR)) {
+        (Some(sessions), _) => at(sessions),
+        (None, Some(agent)) => sessions_in(&at(agent), cwd?),
+        (None, None) => sessions_folder(home, cwd?),
+    };
+    // pi names a session's file `<time>_<id>.jsonl`.
+    let ending = format!("_{session}.jsonl");
+    std::fs::read_dir(folder)
+        .ok()?
+        .flatten()
+        .find(|file| file.file_name().to_string_lossy().ends_with(&ending))
+        .map(|file| file.path())
 }
 
 /// The sessions pi has for a working folder. It reads the start of each file, so call it in the background.
@@ -868,5 +925,72 @@ mod tests {
                 ("old.jsonl".to_owned(), "Old one".to_owned()),
             ]
         );
+    }
+
+    /// The reported arguments, from pairs of name and value.
+    fn report(values: &[(&str, &str)]) -> BTreeMap<String, String> {
+        values
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn a_reported_session_is_found() {
+        let scratch = Scratch::new("reported");
+        let home = scratch.0.as_path();
+        let cwd = Path::new("/work/app");
+        let save = |folder: PathBuf, id: &str| {
+            std::fs::create_dir_all(&folder).unwrap();
+            let path = folder.join(format!("2026-12-22T10-00-00-000Z_{id}.jsonl"));
+            std::fs::write(&path, "").unwrap();
+            path
+        };
+        let usual = save(sessions_folder(home, cwd), "one");
+        save(sessions_folder(home, cwd), "two");
+        let found = |values: &[(&str, &str)]| reported_file(home, Some(cwd), &report(values));
+        assert_eq!(found(&[("--session", "one")]), Some(usual.clone()));
+        // Another folder for pi, and another one for the sessions alone: there the files are not sorted by folder.
+        let agent = home.join("agent");
+        let moved = save(agent.join("sessions/--work-app--"), "three");
+        let agent = agent.to_string_lossy();
+        assert_eq!(
+            found(&[("--session", "three"), ("--agent-dir", &agent)]),
+            Some(moved)
+        );
+        let flat = save(home.join("flat"), "four");
+        let place = home.join("flat");
+        let place = place.to_string_lossy();
+        assert_eq!(
+            found(&[
+                ("--session", "four"),
+                ("--agent-dir", &agent),
+                ("--session-dir", &place)
+            ]),
+            Some(flat)
+        );
+        // A session opened from somewhere else is reported by its path.
+        let path = usual.to_string_lossy().into_owned();
+        assert_eq!(
+            reported_file(home, None, &report(&[("--session", &path)])),
+            Some(usual)
+        );
+    }
+
+    #[test]
+    fn a_report_without_a_file_finds_nothing() {
+        let scratch = Scratch::new("reported-none");
+        let home = scratch.0.as_path();
+        let cwd = Path::new("/work/app");
+        let folder = sessions_folder(home, cwd);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("1_long-one.jsonl"), "").unwrap();
+        let found = |cwd, values: &[(&str, &str)]| reported_file(home, cwd, &report(values));
+        assert_eq!(found(Some(cwd), &[]), None);
+        assert_eq!(found(Some(cwd), &[("--session", "")]), None);
+        // The whole id counts, not its end.
+        assert_eq!(found(Some(cwd), &[("--session", "one")]), None);
+        assert_eq!(found(Some(cwd), &[("--session", "/gone/x.jsonl")]), None);
+        assert_eq!(found(None, &[("--session", "long-one")]), None);
     }
 }

@@ -2132,8 +2132,10 @@ layer has no other users. Items already written stay in `~/.dogr/clipboard` on e
 
 A panel over the right side of a pane shows the conversation of the agent in it, drawn like a terminal: only the person's
 questions and the agent's final answers, without thinking, tool calls and remarks on the way. It opens from a button that
-floats in the top right corner of the pane's screen, and new questions and answers are added while it is open. **Step 1
-is built: pi on this computer.** Checked offline and in a real window on the check host (see "Verification").
+floats in the top right corner of the pane's screen, and new questions and answers are added while it is open. **Steps 1
+and 2 are built: pi on this computer, and on a dogr-backend the panel finds the pane's own session and follows it.** Checked
+offline and in a real window on the check host (see "Verification"). Step 2 works only with a dogr-backend that has
+`terminal.resume_args`; no published release has it yet (2026-12-22), and with any other core the panel works as in step 1.
 
 The panel is a native, read-only view of a file. It is not the reserved chat view (rule 9 of `AGENTS.md`): no web view, no
 Collie code, nothing can be sent from it.
@@ -2147,22 +2149,40 @@ Collie code, nothing can be sent from it.
 | D3 The button | In the top right corner of the pane's **content**, floating over it (first planned on the pane's top line; changed by the owner the same day). It is there only when the conversation can be shown (today: pi, on this computer); a shell or another agent has none. Its ground lets the text under it through a little, and it stays clear of the scroll bar. The open panel covers the corner and has its own close button |
 | D4 The panel | An overlay, 45 % of the pane's width at first, not a split: a narrower terminal would make pi draw its whole session again. The left edge can be dragged (one width for all panes, `conversationWidth` in `settings.json`); at least 40 columns, and a pane too narrow for that is covered whole. The lowest six rows stay free for pi's input box |
 | D5 The keyboard | Stays with the terminal when the panel opens; a click in the panel moves it there (select and copy work), Esc or the close button gives it back |
-| D6 Which session | One session in the pane's folder opens at once. Several give a list (name or first question, age) and the person chooses; the choice is remembered for the pane while the app runs, and the arrow in the panel's header goes back to the list. Nothing is guessed: two pi panes in one folder are common |
+| D6 Which session | On a dogr-backend that can tell (step 2), the session the agent itself reports; see "Which session a pane shows". Otherwise one session in the pane's folder opens at once. Several give a list (name or first question, age) and the person chooses; the choice is remembered for the pane while the app runs, and the arrow in the panel's header goes back to the list. Nothing is guessed: two pi panes in one folder are common |
 
 ### Steps
 
 | Step | What | State |
 |---|---|---|
 | 1 | The panel, pi on this computer, a list when a folder has several sessions | Built 2026-12-22 |
-| 2 | The exact session of a pane: pi reports `pi --session <id>` through OSC 7577 and dogr-backend keeps it; the core would have to give the id (never the whole command) to its clients, then dogr-shell and the desktop follow (three releases in the order of rule 14) | Not started |
+| 2 | The exact session of a pane: pi reports `pi --session <id>` through OSC 7577, dogr-backend keeps it and gives single arguments of it by name (`terminal.resume_args`, never the token or the whole command), dogr-shell passes that on (its design, D60), and the panel follows | Built 2026-12-22 in all three repositories; **not released**: three releases in the order of rule 14 |
 | 3 | Panes of another machine: filtered there and sent in pages, because a session file can be larger (199 MB seen) than what one `machine.exec` returns (8 MiB) | Not started |
 | 4 | Claude Code, then Codex: a reader for each, the panel stays the same | Not started |
+
+### Which session a pane shows (step 2)
+
+While the panel is open and its pane runs the agent, the app asks the core every 2 seconds for `--session`, `--session-dir` and
+`--agent-dir` of the command pi reported. The rules are plain data in `session_ask.rs`:
+
+| The answer | What the panel does |
+|---|---|
+| A session with a file | Shows it. Only a **change** of the answer moves the panel, so a session chosen by hand from the list stays until the agent goes to another one (`/new`, `/resume`, `/fork`) |
+| Nothing, after a session was known | A new session that has no file yet: the panel is empty ("Nothing has been said yet.") until pi writes the first message. It takes two such answers in a row, because an agent that is quitting takes its report back too |
+| Nothing, from the start | The list, as without step 2: a pi too old to report looks the same as a pi that has not been asked anything |
+| The call failed | Nothing changes; it is asked again |
+| The core has no such method (herdr-core, Rex, an older dogr-backend) | The way of step 1 (D6) |
+| The agent ended | The app stops asking; the conversation stays readable until the panel is closed |
+
+Opening the panel again starts from the agent's own session, not from one chosen by hand before. The core is recognised by
+its list of methods, not by its version.
 
 ### Code
 
 | File | What it does |
 |---|---|
-| `crates/dogr-app/src/conversation.rs` | pi's session files as plain data: which agents are known, the sessions of a folder, and a `Reader` that takes in only what was added, follows the tree, and starts again when the file was replaced (11 tests) |
+| `crates/dogr-app/src/session_ask.rs` | Which session the agent of a pane is in: the question to the core (at most 5 seconds) and the rules above (5 tests) |
+| `crates/dogr-app/src/conversation.rs` | pi's session files as plain data: which agents are known, the sessions of a folder, and a `Reader` that takes in only what was added, follows the tree, and starts again when the file was replaced; also the file a reported session id stands for (13 tests) |
 | `crates/dogr-app/src/turn_text.rs` | A question or an answer as terminal text: Markdown (headings, lists, code, tables, quotes, links) with wrapping by cell width, so tables with Chinese text line up; control characters in the text are taken out first (11 tests) |
 | `crates/dogr-app/src/conversation_panel.rs` | The panel: list and conversation, one background task per session that looks at the file every second, a `TerminalView` without a program. New parts are appended; after a change of branch or of width everything is written again and the place scrolled to is kept (5 tests) |
 | `crates/dogr-app/src/ui/conversation_area.rs` | The button, the place of the panel, the dragged edge, and which file belongs to which pane (1 test) |
@@ -2174,8 +2194,8 @@ packages and their features did not change.
 
 - pi writes a message when it is complete, so an answer appears whole, not word by word.
 - Moving to another branch with `/tree` shows only after pi writes its next entry.
-- `/new`, `/resume` and `/fork` go on in another file: the panel keeps showing the old one until the person chooses the other in the list. Step 2 solves this.
-- Sessions kept elsewhere (`PI_CODING_AGENT_DIR`) are not found. The list holds the 30 sessions written last.
+- Without step 2's core, `/new`, `/resume` and `/fork` go on in another file: the panel keeps showing the old one until the person chooses the other in the list. With it the panel follows within about 2 seconds (about 4 to the empty panel after `/new`).
+- Sessions kept elsewhere (`PI_CODING_AGENT_DIR`) are found only through step 2 (pi reports the folder); the list does not have them. The list holds the 30 sessions written last.
 - Only the first 40 lines of a long question are shown. A picture in a question is shown as `[Image]`.
 - The button hides a few characters of the first two rows, and the panel hides the right side of the terminal.
 - The height of the free rows is estimated from the text size, not read from the terminal.
@@ -2203,9 +2223,25 @@ Not checked: a real pi session in the window, Windows and Linux, a floating pane
 selection itself was seen). Bold text does not look bold on the check host, in an ordinary terminal pane neither, so
 it is not a matter of the panel.
 
+**Step 2** (the same evening, check host, release builds of all three parts, dogr-backend built from `e4362d4`, a scratch core
+and home, a **fake pi** that reports made-up sessions with real OSC 7577 messages; no model was called):
+
+| Step in the window | Result |
+|---|---|
+| Two sessions in the folder, the panel opened | the agent's session at once, no list |
+| The agent goes to the other session | the panel follows |
+| The agent takes its report back (`/new`), then reports a third session once its file is there | an empty panel, then the third session |
+| Another session chosen by hand from the list | stays (watched for 9 seconds); closing and opening shows the agent's session again; the agent's next move is followed |
+| The agent quits | the conversation is still there 14 seconds later, the button is gone |
+| An agent that reports nothing; the same agent on a herdr-core | the list |
+
+Offline: 1275 tests here, 674 in dogr-shell, 1005 in dogr-backend, all passed. Not checked: a real pi with step 2, a lost
+connection to the core in the window (only as a test of the rules), the paths of `--session-dir` and `--agent-dir` in the window.
+
 ### Rollback
 
-Remove `ui/conversation_area.rs` and its wiring in `ui.rs` and `ui/terminal_area.rs`, then the three modules above; nothing
+Step 2 alone: give `ConversationPanel::new` no source in `ui/conversation_area.rs`; the panel is then as in step 1.
+The whole panel: remove `ui/conversation_area.rs` and its wiring in `ui.rs` and `ui/terminal_area.rs`, then the modules above; nothing
 else uses them. The panel writes nothing except `conversationWidth` in `settings.json`, which an older version ignores.
 
 ## Feature comparison with the iOS app
