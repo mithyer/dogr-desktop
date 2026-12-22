@@ -66,6 +66,7 @@ fn window_options() -> AttachOptions {
         extra_credit: 32 << 20,
         ack: AckMode::Explicit,
         display: DisplayFacts::default(),
+        passive: true,
     }
 }
 

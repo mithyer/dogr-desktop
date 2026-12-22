@@ -6,10 +6,12 @@
 //!
 //! - **Who owns the terminal's size.** A Rex terminal has one explicit owner. Asking to own it is a call of its own
 //!   (`AttachmentHandle::claim_size`), which a backend without such an owner (herdr-core) answers with
-//!   `OwnershipOutcome::Unsupported` and sends nothing. [`open`] makes that call once, and [`AttachedIo`] follows the answer:
-//!   an explicit owner is claimed when the window gains the focus or the person clicks the screen, and a backend without one
-//!   is told the focus instead (herdr-core counts "gained focus" as being active, which gives this window the size of a
-//!   shared terminal).
+//!   `OwnershipOutcome::Unsupported` and sends nothing. [`open`] makes that call once, and [`AttachedIo`] follows the answer
+//!   when the person takes the size: an explicit owner is claimed, and a backend without one is told the focus instead
+//!   (herdr-core counts "gained focus" as being active, which gives this window the size of a shared terminal).
+//! - **When the size is taken.** Only when the person uses the terminal in this window: a click on its screen, typing,
+//!   scrolling, the note that says another window has the size, or making the terminal here. Attaching and gaining the focus
+//!   leave the size to the window that has it (`docs/design.md`, "The size follows use, not focus").
 //! - **What the first item is.** A backend that declares `Capability::RestoreSnapshot` (Rex) starts every attachment with the
 //!   terminal's state, so [`open`] waits for it and hands it over ([`Opened::restore`]); the others replay output and the
 //!   screen starts blank.
@@ -51,7 +53,9 @@ pub const VIEWER_CREDIT: usize = 32 << 20;
 ///
 /// Credit goes back to the backend only when the view has fed the bytes to its screen ([`AckMode::Explicit`]), so a slow
 /// screen holds the output back instead of letting a queue grow. The colours are not told (the core keeps what it has,
-/// see `docs/design.md`); the cell size is told later ([`TerminalIo::cell_size`]).
+/// see `docs/design.md`); the cell size is told later ([`TerminalIo::cell_size`]). The attach is passive: the window attaches
+/// terminals by itself (every pane of the tab on show, also one that another window has just made), so the size stays with the
+/// window that has it.
 ///
 /// # Returns
 /// The options for `Live::attach`.
@@ -63,31 +67,7 @@ pub fn attach_options() -> AttachOptions {
         extra_credit: VIEWER_CREDIT,
         ack: AckMode::Explicit,
         display: DisplayFacts::default(),
-    }
-}
-
-/// What the window does when its view gains or loses the keyboard focus.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum OnFocus {
-    /// Tell the backend (herdr-core counts "gained focus" as being active and gives this window the size).
-    Tell(bool),
-    /// Take the size back (a backend whose size has an explicit owner).
-    Claim,
-    /// Nothing: losing the focus gives the size up to nobody.
-    Nothing,
-}
-
-/// What to do on a focus change.
-///
-/// # Parameters
-/// - `explicit_size`: whether the size of the terminal has an explicit owner (see the module's description).
-/// - `focused`: whether the view has the focus now.
-// TEST:attached_io::tests[focus_claims_an_explicit_size_and_is_told_to_the_others]
-fn on_focus(explicit_size: bool, focused: bool) -> OnFocus {
-    match (explicit_size, focused) {
-        (true, true) => OnFocus::Claim,
-        (true, false) => OnFocus::Nothing,
-        (false, focused) => OnFocus::Tell(focused),
+        passive: true,
     }
 }
 
@@ -100,7 +80,7 @@ enum OnClaim {
     ClaimAndResize,
 }
 
-/// What to do on an explicit size claim ("Take size" or gaining focus with an explicit owner).
+/// What to do when the person takes the size (see the module's description).
 ///
 /// # Parameters
 /// - `explicit_size`: whether the size of the terminal has an explicit owner.
@@ -180,18 +160,15 @@ impl TerminalIo for AttachedIo {
         let _ = self.handle.resize(cols, rows);
     }
     fn focus(&self, focused: bool) {
-        match on_focus(self.explicit_size, focused) {
-            OnFocus::Tell(focused) => {
-                let _ = self.handle.set_focus(focused);
-            }
-            // As with herdr-core, the window that was looked at last decides the size: gaining the focus takes it back.
-            OnFocus::Claim => self.claim_size(),
-            OnFocus::Nothing => {}
-        }
+        // Only news for the program (it may have asked for focus reports), never a claim of the size. The library sends
+        // nothing while another viewer of a dogr-backend has the size; herdr-core has no owner to ask and counts a gained
+        // focus as being active, so the window calls this there only when the size stays the same
+        // (`DogrApp::focus_gained`).
+        let _ = self.handle.set_focus(focused);
     }
     fn claim_size(&self) {
         match on_claim(self.explicit_size) {
-            // Backends without an explicit size owner (`herdr-core`) treat focus as the active-window signal: reassert
+            // Backends without an explicit size owner (`herdr-core`) treat focus as the active-window signal: tell the
             // focus before `TerminalView::take_size` re-sends the grid.
             OnClaim::Focus => {
                 let _ = self.handle.set_focus(true);
@@ -228,7 +205,7 @@ pub struct Opened {
     /// The terminal's state as the backend sent it first, for a backend that declares `Capability::RestoreSnapshot`; `None`
     /// for one that replays output (the screen then starts blank and the output fills it).
     pub restore: Option<Restore>,
-    /// Whether the terminal's size has an explicit owner that this window now holds the claim of ([`AttachedIo::new`]).
+    /// Whether the terminal's size has an explicit owner that this window can become ([`AttachedIo::new`]).
     pub explicit_size: bool,
     /// The sender of pasted files for this terminal, or `None` (see [`AttachedIo::new`]).
     pub upload: Option<Upload>,
@@ -236,9 +213,8 @@ pub struct Opened {
 
 /// Attaches to a terminal through its connection's handle, as the window always does.
 ///
-/// The window takes the size at once when the backend has an explicit owner of it (the person is looking at it, as with
-/// herdr-core, where the window that was active last decides); the answer is dropped, because an attachment that cannot own
-/// the size still shows the terminal. A backend that starts from a snapshot is then waited for until it has sent it.
+/// The window asks for the size without taking it from the client that has it: with nobody there it gets it, so a window that
+/// is alone sets the size as before. A backend that starts from a snapshot is then waited for until it has sent it.
 ///
 /// It blocks while the backend answers, so it runs on the background executor.
 ///
@@ -266,9 +242,10 @@ pub fn open(
         .attach(&terminal, size, &attach_options(), CallOptions::default())
         .map_err(|e| e.to_string())?;
     // The backend's own answer says whether the size has an owner to claim: `Unsupported` means no, and nothing was sent.
+    // `NotOwner` means that it has one and that another client is it now.
     let explicit_size = matches!(
-        attachment.handle().claim_size(SizeClaim::Take),
-        Ok(OwnershipOutcome::Accepted)
+        attachment.handle().claim_size(SizeClaim::Request),
+        Ok(OwnershipOutcome::Accepted | OwnershipOutcome::NotOwner)
     );
     let restore = if handle.info().supports(Capability::RestoreSnapshot) {
         Some(first_state(&mut attachment)?)
@@ -369,6 +346,8 @@ mod tests {
         assert_eq!(options.extra_credit, 32 << 20);
         assert_eq!(options.ack, AckMode::Explicit);
         assert_eq!(options.display, DisplayFacts::default());
+        // The size stays with the window that has it.
+        assert!(options.passive);
     }
 
     #[test]
@@ -377,16 +356,6 @@ mod tests {
         assert_eq!(cell_px(65_535, 1), Some((65_535, 1)));
         assert_eq!(cell_px(65_536, 1), None);
         assert_eq!(cell_px(1, 70_000), None);
-    }
-
-    #[test]
-    fn focus_claims_an_explicit_size_and_is_told_to_the_others() {
-        // A terminal whose size has an owner: gaining the focus takes the size, losing it does nothing.
-        assert_eq!(on_focus(true, true), OnFocus::Claim);
-        assert_eq!(on_focus(true, false), OnFocus::Nothing);
-        // A terminal that follows the window active last: both changes are told, and nothing is claimed.
-        assert_eq!(on_focus(false, true), OnFocus::Tell(true));
-        assert_eq!(on_focus(false, false), OnFocus::Tell(false));
     }
 
     #[test]

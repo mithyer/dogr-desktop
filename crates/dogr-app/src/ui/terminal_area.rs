@@ -15,6 +15,7 @@ use super::*;
 use crate::history_io::{self, HistoryRead};
 use crate::read_source::{LocalSource, RemoteSource};
 use crate::rex_layout;
+use crate::size_note;
 use crate::split::{self, DIVIDER, Path, Side};
 use crate::store::{SplitDir, SplitNode};
 use dogr_hc::git;
@@ -1312,9 +1313,13 @@ impl DogrApp {
         let looks: Vec<_> = addresses
             .into_iter()
             .filter_map(|address| {
-                let view = self.panes.get(&address)?.view.read(cx);
-                let here = (view.vt.cols, view.vt.rows);
                 let core = self.core_grid(&address);
+                // The view itself treats the pointer and the wheel in another way while another window has the size.
+                let here = self.panes.get(&address)?.view.update(cx, |view, _| {
+                    let here = (view.vt.cols, view.vt.rows);
+                    view.set_size_elsewhere(size_note::elsewhere(core, here));
+                    here
+                });
                 Some((address, core, here))
             })
             .collect();
@@ -1338,8 +1343,30 @@ impl DogrApp {
         ));
     }
 
+    /// A terminal's view gained the keyboard focus, also because the window came to the front: the program is told, unless
+    /// another window has set the terminal's size.
+    ///
+    /// herdr-core gives the size to a viewer that gains the focus and has no way to ask who has it, so there the sizes
+    /// decide: when they agree, the news changes nothing. (dogr-backend says who has the size, and the library sends nothing
+    /// for a viewer that has not.)
+    ///
+    /// # Parameters
+    /// - `address`: the pane.
+    /// - `cx`: the view context.
+    // TEST:size_note::tests[only_a_known_other_size_is_elsewhere] (the rule); checked with two windows
+    pub(super) fn focus_gained(&mut self, address: &str, cx: &mut Context<Self>) {
+        let core = self.core_grid(address);
+        let Some(pane) = self.panes.get(address) else {
+            return;
+        };
+        let view = pane.view.read(cx);
+        if !size_note::elsewhere(core, (view.vt.cols, view.vt.rows)) {
+            view.tell_focus();
+        }
+    }
+
     /// The person clicked the note "another window sets the size": this window's grid is told to the program, which
-    /// makes this window the one the core follows, and the note goes away at once.
+    /// gives this window the size, and the note goes away at once.
     ///
     /// # Parameters
     /// - `address`: the pane that showed the note.
@@ -1634,8 +1661,7 @@ impl DogrApp {
                     )
             });
         // The note "another window sets the size": a small bubble at the bottom right of the screen. The strip around it
-        // takes no click (as the "Copied" note); the bubble itself does, and a click makes this window the one the
-        // core follows. The colours are the hover hints' (rule 5: from the theme).
+        // takes no click (as the "Copied" note); the bubble itself does, and a click gives this window the size. The colours are the hover hints' (rule 5: from the theme).
         let size_note = terminal
             .and_then(|_| self.size_notes.shown(address, Instant::now()))
             .map(|(cols, rows)| {
@@ -1652,6 +1678,8 @@ impl DogrApp {
                     .child(
                         div()
                             .id(SharedString::from(format!("size-note-{address}")))
+                            // In a narrow pane the sentence takes more lines; without this its start would be cut off.
+                            .min_w_0()
                             .px_3()
                             .py_1()
                             .rounded_md()

@@ -1,9 +1,9 @@
 //! The note that says another window has set a terminal's size.
 //!
 //! A terminal that several windows show (this app and another one, on this computer or over the network) has one
-//! size: herdr-core takes the size of the window that was active last. When another window is the active one, the
+//! size: that of the window it was used in last (clicked, typed or scrolled in). When another window has the size, the
 //! program draws for a grid that is not this window's, and its screen looks garbled here. The pane then shows a small
-//! note, "click to use this window's size", which makes this window the active one again.
+//! note, "click to use this window's size", which gives this window the size again.
 //!
 //! This module holds only the decision of when the note shows, as plain data with no window: the sizes come from
 //! the core (`Pane::cols`, `Pane::rows`) and from the view (its grid), and the time from the caller.
@@ -18,6 +18,16 @@ pub const SHOW_AFTER: Duration = Duration::from_millis(1500);
 
 /// A size in columns and rows.
 pub type Grid = (u16, u16);
+
+/// Whether another window has set the size of a terminal: the core's size is known and is not this window's grid.
+///
+/// # Parameters
+/// - `core`: the size the core reports; `None`, or a side of 0, means unknown, which counts as no difference.
+/// - `here`: the grid of this window's view.
+// TEST:size_note::tests[only_a_known_other_size_is_elsewhere]
+pub fn elsewhere(core: Option<Grid>, here: Grid) -> bool {
+    core.is_some_and(|core| core.0 > 0 && core.1 > 0 && core != here)
+}
 
 /// One pane's difference that is being timed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,12 +71,9 @@ impl SizeNotes {
         let mut next: HashMap<String, Seen> = HashMap::new();
         let mut wait: Option<Duration> = None;
         for (address, core, here) in panes {
-            let Some(core) = core.filter(|&(cols, rows)| cols > 0 && rows > 0) else {
+            let Some(core) = core.filter(|_| elsewhere(core, here)) else {
                 continue;
             };
-            if core == here {
-                continue;
-            }
             // The same pair as before keeps its start; a new pair starts the wait again.
             let since = match self.seen.get(&address) {
                 Some(old) if old.core == core && old.here == here => old.since,
@@ -113,6 +120,14 @@ mod tests {
     /// One pane as `look` takes it.
     fn pane(core: Option<Grid>, here: Grid) -> Vec<(String, Option<Grid>, Grid)> {
         vec![("t1".to_owned(), core, here)]
+    }
+
+    #[test]
+    fn only_a_known_other_size_is_elsewhere() {
+        assert!(elsewhere(Some((207, 57)), (287, 79)));
+        assert!(!elsewhere(Some((287, 79)), (287, 79)));
+        assert!(!elsewhere(None, (287, 79)));
+        assert!(!elsewhere(Some((0, 57)), (287, 79)));
     }
 
     #[test]

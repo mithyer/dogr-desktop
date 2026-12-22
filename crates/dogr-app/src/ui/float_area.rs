@@ -732,6 +732,7 @@ impl DogrApp {
                 if let Some(float) = self.float.as_mut() {
                     float.address = address.clone();
                 }
+                self.made_here(&address, cx);
                 self.ensure_attached(cx);
                 self.type_when_ready(address, line, cx);
             }

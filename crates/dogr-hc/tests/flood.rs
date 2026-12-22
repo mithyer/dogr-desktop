@@ -137,6 +137,7 @@ fn run_flood(
         extra_credit: 32 << 20,
         ack: AckMode::Explicit,
         display: DisplayFacts::default(),
+        passive: true,
     };
     let mut attachment = connection
         .attach(&pane, size, &options, CallOptions::default())

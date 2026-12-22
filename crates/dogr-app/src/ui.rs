@@ -56,8 +56,8 @@ use dogr_term::fonts;
 use dogr_term::paint::GridFont;
 use dogr_term::restore::RestoreLimits;
 use dogr_term::view::{
-    Copied, CopyNote, FindChanged, FindRequested, PasteNote, PictureClicked, TerminalIo,
-    TerminalView,
+    Copied, CopyNote, FindChanged, FindRequested, FocusGained, PasteNote, PictureClicked,
+    TerminalIo, TerminalView,
 };
 use dogr_term::vt::{OptionAsAlt, Theme as TerminalTheme, Vt};
 use dogr_theme::catalog::Catalog;
@@ -252,6 +252,8 @@ struct PaneTerminal {
     _find_asked: Subscription,
     /// Listens for a change of the terminal's search (a match found, one chosen), to draw the find page's count again.
     _find_changed: Subscription,
+    /// Listens for the terminal gaining the keyboard focus, to tell the program (ends with the pane).
+    _focus_gained: Subscription,
 }
 
 impl Drop for PaneTerminal {
@@ -323,6 +325,9 @@ pub struct DogrApp {
     panes: HashMap<String, PaneTerminal>,
     /// Pane keys whose attach is running.
     attaching: HashSet<String>,
+    /// Terminals that were made in this window and are not attached yet: this window sets their size once they are
+    /// (see `DogrApp::made_here`).
+    made_here: HashSet<String>,
     /// A terminal that was just started: choose it (machine key, pane key) as soon as the world shows it.
     pending_select: Option<(String, String)>,
     /// Set when the chosen pane was closed and nothing took its place (its workspace went with it): the terminal column
@@ -807,6 +812,7 @@ impl DogrApp {
             temp_hidden_core: None,
             panes: HashMap::new(),
             attaching: HashSet::new(),
+            made_here: HashSet::new(),
             pending_select: None,
             left_blank: false,
             focus_pending: true,
@@ -1284,6 +1290,10 @@ impl DogrApp {
         let find_changed = cx.subscribe(&view, move |this, _, _: &FindChanged, cx| {
             this.find_news(&pane, cx);
         });
+        let pane = key.clone();
+        let focus_gained = cx.subscribe(&view, move |this, _, _: &FocusGained, cx| {
+            this.focus_gained(&pane, cx);
+        });
         let screen = view.downgrade();
         let reader_key = key.clone();
         let reader = cx.spawn(async move |app, cx| {
@@ -1341,12 +1351,35 @@ impl DogrApp {
                 _paste: pasted,
                 _find_asked: find_asked,
                 _find_changed: find_changed,
+                _focus_gained: focus_gained,
             },
         );
+        if self.made_here.remove(&key) {
+            self.made_here(&key, cx);
+        }
         // A terminal attached anew (a lost connection came back) has no search yet: an open find page starts it again.
         self.find_again(&key, cx);
         self.focus_pending = true;
         cx.notify();
+    }
+
+    /// A terminal was made in this window (a new space, a split, a quick command): this window sets its size.
+    ///
+    /// Every window that shows the terminal's tab attaches it by itself, and the first of them gets the size of a new
+    /// terminal; that may be a window nobody uses, on another computer. The window the person made it in takes the size as a
+    /// click on its screen would: now when it is attached already, else at the end of the attach.
+    ///
+    /// # Parameters
+    /// - `key`: the terminal's pane key.
+    /// - `cx`: the view context.
+    // TEST: none; checked with two windows (docs/design.md, "The size follows use, not focus")
+    fn made_here(&mut self, key: &str, cx: &mut Context<Self>) {
+        match self.panes.get(key) {
+            Some(pane) => pane.view.update(cx, |view, _| view.take_size()),
+            None => {
+                self.made_here.insert(key.to_owned());
+            }
+        }
     }
 
     /// The view of the chosen pane's terminal, once it is attached.
@@ -1434,6 +1467,7 @@ impl DogrApp {
             let result = cx.background_executor().spawn(async move { start() }).await;
             let _ = this.update(cx, |app, cx| {
                 if let Ok(pane) = &result {
+                    app.made_here(pane, cx);
                     app.pending_select = Some((machine, pane.clone()));
                     // The world may already show it.
                     app.resolve_pending(cx);

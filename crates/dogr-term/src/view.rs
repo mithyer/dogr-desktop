@@ -73,9 +73,8 @@ pub trait TerminalIo {
     /// - `cols`, `rows`: the new size in cells.
     fn resize(&self, cols: u16, rows: u16);
     /// The view gained or lost the keyboard focus (and so does the whole window when it is activated or put
-    /// behind another one). A program that several windows show takes the size of the window that was active last,
-    /// and "gained focus" counts as being active, so a window that is only looked at and clicked away from the keys
-    /// still takes the size back. The default does nothing.
+    /// behind another one). It is news for a program that asked for focus reports, not a claim of the size
+    /// ([`TerminalIo::claim_size`]). The default does nothing.
     ///
     /// # Parameters
     /// - `focused`: true when the view has the focus now.
@@ -176,6 +175,12 @@ impl EventEmitter<PasteNote> for TerminalView {}
 // TEST:input::tests[shortcuts_follow_the_system]
 pub struct FindRequested;
 impl EventEmitter<FindRequested> for TerminalView {}
+
+/// Sent when the view gained the keyboard focus, also because its window came to the front. The app decides whether the
+/// program hears of it ([`TerminalView::tell_focus`]): herdr-core counts a gained focus as being active and would give this
+/// window the size of a terminal that another window is using.
+pub struct FocusGained;
+impl EventEmitter<FocusGained> for TerminalView {}
 
 /// Sent when what the find page shows changed: the count of matches grew, the selected match moved or the search
 /// finished. The app draws the bar's count again.
@@ -516,6 +521,8 @@ pub struct TerminalView {
     scrolled: Point<f32>,
     /// Mouse buttons that went down in this view and are still down.
     buttons_down: Vec<MouseButton>,
+    /// Another window has set the program's size (the app tells it at every frame, [`TerminalView::set_size_elsewhere`]).
+    size_elsewhere: bool,
     /// A selection drag is running.
     selecting: bool,
     /// Where the pointer was last seen during a selection drag (the auto-scroll timer reads it).
@@ -655,6 +662,7 @@ impl TerminalView {
             ctrl_v_pastes: false,
             scrolled: Point::default(),
             buttons_down: Vec::new(),
+            size_elsewhere: false,
             selecting: false,
             selection_pointer: Point::default(),
             selection_scroll: None,
@@ -1348,25 +1356,42 @@ impl TerminalView {
         &self.focus
     }
 
-    /// Makes this window the one that sets the size of a program that several windows show (herdr-core lets the
-    /// window that was active last decide): the program is told this view's grid at once. A window size that still
-    /// waits to rest is told when it has.
+    /// Makes this window the one that sets the size of a program that several windows show: the program is told this
+    /// view's grid at once. A window size that still waits to rest is told when it has.
     ///
-    /// Called by a click on the screen, and by the app when the person asks for it (the note that says another
-    /// window has set the size).
+    /// Called when the person uses the terminal here: a click on the screen, a scroll, and by the app for the note that
+    /// says another window has set the size and for a terminal that was made in this window. Typing needs no call: the
+    /// backend gives the size to the window that types. Never called for a focus change or an attach.
     // TEST: none; checked in a real window (docs/design.md, "Several windows on one terminal")
     pub fn take_size(&mut self) {
         // A program with an explicit owner of its size (Rex) must be made the owner first; for herdr-core this is nothing.
         self.io.claim_size();
         self.io.resize(self.vt.cols, self.vt.rows);
         self.size.told_now((self.vt.cols, self.vt.rows));
+        // Until the core has answered; the app looks again at the next frame.
+        self.size_elsewhere = false;
     }
 
-    /// Makes the listeners that tell the program when the focus comes and goes ([`TerminalIo::focus`]). Done once,
-    /// at the first frame, because it needs the window.
+    /// Says whether another window has set the program's size. While it has, the pointer that only passes over the
+    /// screen is not reported to the program (the backend would count the report as typing and give this window the
+    /// size), and a scroll takes the size first.
     ///
-    /// herdr-core counts "gained focus" as being active, so the size the program gets follows the window the person
-    /// looks at, with no click or key needed. A window that is put behind another one counts as losing it.
+    /// # Parameters
+    /// - `elsewhere`: whether the size the core reports is another one than this view's grid.
+    pub fn set_size_elsewhere(&mut self, elsewhere: bool) {
+        self.size_elsewhere = elsewhere;
+    }
+
+    /// Tells the program that this view has the keyboard focus (the app's answer to [`FocusGained`]).
+    pub fn tell_focus(&self) {
+        self.io.focus(true);
+    }
+
+    /// Makes the listeners for the focus: gaining it is an event for the app ([`FocusGained`]), losing it is told to the
+    /// program ([`TerminalIo::focus`]). Done once, at the first frame, because it needs the window.
+    ///
+    /// The focus never takes the size of a program that another window uses. A window that is put behind another one
+    /// counts as losing it.
     ///
     /// # Parameters
     /// - `window`: the window the view is in.
@@ -1380,7 +1405,7 @@ impl TerminalView {
         let gained = window.on_focus_in(&self.focus, cx, {
             let this = this.clone();
             move |_, cx| {
-                let _ = this.update(cx, |view, _| view.io.focus(true));
+                let _ = this.update(cx, |_, cx| cx.emit(FocusGained));
             }
         });
         let lost = window.on_focus_out(&self.focus, cx, move |_, _, cx| {
@@ -2464,6 +2489,11 @@ impl TerminalView {
         if !self.vt.mouse_tracking() || mods.shift {
             return false;
         }
+        // A pointer that only passes over a terminal another window is using is not use of it here: the report would count
+        // as typing and take the size.
+        if button.is_none() && self.buttons_down.is_empty() && self.size_elsewhere {
+            return true;
+        }
         let Some(((x, y), size)) = self.mouse_at(pos) else {
             return false;
         };
@@ -2544,6 +2574,10 @@ impl TerminalView {
         let n = steps.y.unsigned_abs() as usize;
         if steps.x == 0 && n == 0 {
             return;
+        }
+        // Scrolling is use of the terminal in this window, as a click is: the screen is laid out for this window first.
+        if self.size_elsewhere {
+            self.take_size();
         }
         let up = steps.y > 0;
         if self.vt.mouse_tracking() {

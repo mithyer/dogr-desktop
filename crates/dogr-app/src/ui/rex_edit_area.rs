@@ -236,6 +236,7 @@ impl DogrApp {
             let _ = this.update(cx, |app, cx| match result {
                 Ok(new) => {
                     // The world that lists the new block chooses it, as for any terminal that was just started.
+                    app.made_here(&new, cx);
                     app.pending_select = Some((machine_key, new));
                     app.resolve_pending(cx);
                 }
@@ -322,6 +323,7 @@ impl DogrApp {
                     .await;
             let _ = this.update(cx, |app, cx| match result {
                 Ok(new) => {
+                    app.made_here(&new, cx);
                     app.pending_select = Some((machine, new));
                     app.resolve_pending(cx);
                 }
