@@ -604,78 +604,42 @@ impl RunningBuild<'static> {
     }
 }
 
-impl RunningBuild<'_> {
-    /// Whether this running binary was built cleanly from `offered_commit`.
-    fn matches_commit(&self, offered_commit: &str) -> bool {
-        crate::about::matches_commit(offered_commit, self.commit_full, self.commit_short)
-    }
-}
-
-/// Picks the newer candidate between a stable offer and a preview offer.
+/// Picks the newer candidate between a stable offer and a preview offer under SemVer pre-release ordering:
+/// `X.Y.Z-preview.N < X.Y.Z < (next)-preview.1`.
 ///
 /// # Parameters
 /// - `stable`: offer from the stable feed.
 /// - `preview`: offer from the preview feed.
 ///
 /// # Returns
-/// `(winner, same_version_preview_existed)` where `same_version_preview_existed` is `true` when both feeds share the
-/// same base `X.Y.Z` version (so a preview user can still graduate to the newer stable release of that same version).
-fn prefer_offer(stable: Offer, preview: Offer) -> (Offer, bool) {
+/// The preview offer only when its base `X.Y.Z` version is strictly higher than the stable offer's; otherwise the
+/// stable offer (for the same `X.Y.Z`, the stable release always beats any preview build).
+// TEST:app_update::tests[preview_and_stable_feeds_pick_the_newer_build_without_loops]
+fn prefer_offer(stable: Offer, preview: Offer) -> Offer {
     match (
         parse_version(&preview.version),
         parse_version(&stable.version),
     ) {
-        (Some(p), Some(s)) if p > s => (preview, false),
-        (Some(p), Some(s)) if s > p => (stable, false),
-        (Some(_), Some(_)) => {
-            if preview.commit == stable.commit {
-                return (stable, true);
-            }
-            // Same base version, different commits: prefer whichever was published more recently (preferring preview
-            // only when strictly newer than stable, or when stable carries no timestamp).
-            let preview_newer = match (&preview.published, &stable.published) {
-                (Some(p), Some(s)) => p > s,
-                (Some(_), None) => true,
-                _ => false,
-            };
-            if preview_newer {
-                (preview, true)
-            } else {
-                (stable, true)
-            }
-        }
-        _ => (stable, false),
+        (Some(p), Some(s)) if p > s => preview,
+        _ => stable,
     }
 }
 
-/// Tells whether a stable feed offer supersedes `running`, including graduating a running preview of `X.Y.Z`
-/// (`X.Y.Z-preview.N`) to the final stable `X.Y.Z` release.
+/// Tells whether `offer` strictly supersedes `running` under SemVer pre-release ordering:
+/// `X.Y.Z-preview.1 < X.Y.Z-preview.2 < X.Y.Z < (next)-preview.1`.
+///
+/// A running build without `preview_build` (a stable release or a local release build at `X.Y.Z`) is never downgraded
+/// to `X.Y.Z-preview.N` and never offered a reinstall of `X.Y.Z`. A running preview (`X.Y.Z-preview.N`) upgrades to
+/// higher preview builds (`M > N`), to the final stable `X.Y.Z`, or to any higher base version.
 ///
 /// # Parameters
-/// - `offer`: the parsed stable offer.
-/// - `running`: the running build's version, preview build number, and commit.
-fn stable_supersedes_running(offer: &Offer, running: RunningBuild<'_>) -> bool {
-    match (
-        parse_version(&offer.version),
-        parse_version(running.version),
-    ) {
-        (Some(offered), Some(current)) if offered > current => true,
-        (Some(offered), Some(current)) if offered == current => {
-            offer.preview_build.is_none() && running.preview_build.is_some()
-        }
-        _ => false,
-    }
-}
-
-/// Tells whether `offer` should be offered to `running` when preview updates are enabled.
+/// - `offer`: the winning offer from the stable or preview feed.
+/// - `running`: the running build's version and optional preview build number.
 ///
-/// # Parameters
-/// - `offer`: the winning offer from stable/preview comparison.
-/// - `same_version_preview`: whether a preview existed at `offer.version` (lets a legacy preview build without
-///   `DOGR_PREVIEW_BUILD` upgrade to the final stable build of the same `X.Y.Z` without downgrading an unrelated
-///   local build when no preview exists).
-/// - `running`: the running build's version, preview build number, and commit.
-fn offer_is_newer(offer: &Offer, same_version_preview: bool, running: RunningBuild<'_>) -> bool {
+/// # Returns
+/// `true` only when `offer` is strictly newer than `running`.
+// TEST:app_update::tests[preview_and_stable_feeds_pick_the_newer_build_without_loops]
+fn offer_is_newer(offer: &Offer, running: RunningBuild<'_>) -> bool {
     match (
         parse_version(&offer.version),
         parse_version(running.version),
@@ -683,18 +647,12 @@ fn offer_is_newer(offer: &Offer, same_version_preview: bool, running: RunningBui
         (Some(offered), Some(current)) if offered > current => true,
         (Some(offered), Some(current)) if offered < current => false,
         (Some(_), Some(_)) => match (offer.preview_build, running.preview_build) {
-            // A higher preview build of the same base version always supersedes an older preview; an equal build
-            // only offers when the source commit differs, preventing update loops.
-            (Some(offered_build), Some(running_build)) => {
-                offered_build > running_build
-                    || (offered_build == running_build && !running.matches_commit(&offer.commit))
-            }
-            // A stable release of the same base version always supersedes a running preview build.
+            // A higher preview build of the same base version supersedes an older preview; equal or lower does not.
+            (Some(offered_build), Some(running_build)) => offered_build > running_build,
+            // A stable release of the same base version strictly supersedes any running preview of that version.
             (None, Some(_)) => true,
-            // Builds without compiled preview metadata (local builds or older previews before DOGR_PREVIEW_BUILD)
-            // fall back to clean commit comparison when a preview exists at this base version.
-            (Some(_), None) => !running.matches_commit(&offer.commit),
-            (None, None) => same_version_preview && !running.matches_commit(&offer.commit),
+            // Stable (or local) X.Y.Z is already >= X.Y.Z-preview.N and >= X.Y.Z.
+            (Some(_), None) | (None, None) => false,
         },
         _ => false,
     }
@@ -705,7 +663,7 @@ fn offer_is_newer(offer: &Offer, same_version_preview: bool, running: RunningBui
 /// # Parameters
 /// - `stable`: parsed stable feed result.
 /// - `preview`: parsed preview feed result (`Ok(None)` when no preview feed exists yet, e.g. HTTP 404).
-/// - `running`: the running build's version, preview build number, and commit.
+/// - `running`: the running build's version and optional preview build number.
 ///
 /// # Returns
 /// [`Status::Available`] with the newer of the two feeds, [`Status::UpToDate`], or [`Status::Failed`].
@@ -717,29 +675,29 @@ pub fn decide_with_preview(
 ) -> Status {
     match (stable, preview) {
         (Ok(stable), Ok(Some(preview))) => {
-            let (winner, same_version_preview) = prefer_offer(stable, preview);
-            if offer_is_newer(&winner, same_version_preview, running) {
+            let winner = prefer_offer(stable, preview);
+            if offer_is_newer(&winner, running) {
                 Status::Available(Box::new(winner))
             } else {
                 Status::UpToDate
             }
         }
         (Ok(stable), Ok(None)) => {
-            if stable_supersedes_running(&stable, running) {
+            if offer_is_newer(&stable, running) {
                 Status::Available(Box::new(stable))
             } else {
                 Status::UpToDate
             }
         }
         (Ok(stable), Err(preview_problem)) => {
-            if stable_supersedes_running(&stable, running) {
+            if offer_is_newer(&stable, running) {
                 Status::Available(Box::new(stable))
             } else {
                 Status::Failed(preview_problem)
             }
         }
         (Err(stable_problem), Ok(Some(preview))) => {
-            if offer_is_newer(&preview, true, running) {
+            if offer_is_newer(&preview, running) {
                 Status::Available(Box::new(preview))
             } else {
                 Status::Failed(stable_problem)
@@ -757,16 +715,14 @@ pub fn decide_with_preview(
 /// # Parameters
 /// - `text`: the stable feed's text.
 /// - `target`: the name from [`target_name`].
-/// - `running`: the running build's version, preview build number, and commit.
+/// - `running`: the running build's version and optional preview build number.
 ///
 /// # Returns
 /// [`Status::Available`], [`Status::UpToDate`], or [`Status::Failed`].
 // TEST:app_update::tests[preview_and_stable_feeds_pick_the_newer_build_without_loops]
 pub fn decide_for(text: &str, target: &str, running: RunningBuild<'_>) -> Status {
     match parse_feed(text, target) {
-        Ok(offer) if stable_supersedes_running(&offer, running) => {
-            Status::Available(Box::new(offer))
-        }
+        Ok(offer) if offer_is_newer(&offer, running) => Status::Available(Box::new(offer)),
         Ok(_) => Status::UpToDate,
         Err(problem) => Status::Failed(problem),
     }
@@ -1425,6 +1381,16 @@ mod tests {
             "macos-arm64",
         )
         .unwrap();
+        let p47_2 = parse_preview_feed(
+            &preview_feed("0.4.7", 2, &c_p2, "2026-12-21T12:00:00Z"),
+            "macos-arm64",
+        )
+        .unwrap();
+        let p48_1 = parse_preview_feed(
+            &preview_feed("0.4.8", 1, &c_p2, "2026-12-23T10:00:00Z"),
+            "macos-arm64",
+        )
+        .unwrap();
         let s47 = parse_feed(
             &stable_feed_at("0.4.7", &c_stable_new, "2026-12-22T10:00:00Z"),
             "macos-arm64",
@@ -1449,24 +1415,42 @@ mod tests {
             }
         }
 
-        // Stable 0.4.6 user with preview enabled gets same-version 0.4.6-preview.1 published later.
+        // Strict SemVer: stable 0.4.6 is already newer than 0.4.6-preview.1, even if the preview has a later timestamp.
         assert_eq!(
             decide_with_preview(
                 Ok(s46.clone()),
                 Ok(Some(p46_1.clone())),
                 on("0.4.6", &c_stable)
             ),
-            Status::Available(Box::new(p46_1.clone()))
-        );
-        // Once running 0.4.6-preview.1, matching commit reports UpToDate (no update loop).
-        assert_eq!(
-            decide_with_preview(Ok(s46.clone()), Ok(Some(p46_1.clone())), on("0.4.6", &c_p1)),
             Status::UpToDate
         );
-        // Next preview 0.4.6-preview.2 on a new commit is offered.
+        // Running 0.4.7 (stable or local release build without preview_build) is strictly newer than 0.4.7-preview.2,
+        // even when the stable feed is still 0.4.6 and the commits differ.
         assert_eq!(
-            decide_with_preview(Ok(s46.clone()), Ok(Some(p46_2.clone())), on("0.4.6", &c_p1)),
-            Status::Available(Box::new(p46_2.clone()))
+            decide_with_preview(
+                Ok(s46.clone()),
+                Ok(Some(p47_2.clone())),
+                on("0.4.7", &c_local)
+            ),
+            Status::UpToDate
+        );
+        // Running 0.4.7 is also UpToDate against stable 0.4.7 on another commit, even when a 0.4.7 preview exists.
+        assert_eq!(
+            decide_with_preview(
+                Ok(s47.clone()),
+                Ok(Some(p47_2.clone())),
+                on("0.4.7", &c_local)
+            ),
+            Status::UpToDate
+        );
+        // Running 0.4.7 upgrades to a higher base-version preview (0.4.8-preview.1).
+        assert_eq!(
+            decide_with_preview(
+                Ok(s47.clone()),
+                Ok(Some(p48_1.clone())),
+                on("0.4.7", &c_stable_new)
+            ),
+            Status::Available(Box::new(p48_1))
         );
         // Missing preview feed (404 -> Ok(None)) falls back cleanly to stable without failing.
         assert_eq!(
@@ -1477,21 +1461,7 @@ mod tests {
             decide_with_preview(Ok(s47.clone()), Ok(None), on("0.4.6", &c_stable)),
             Status::Available(Box::new(s47.clone()))
         );
-        // Stable 0.4.7 published after 0.4.7-preview.1 wins: preview user upgrades to stable 0.4.7...
-        assert_eq!(
-            decide_with_preview(Ok(s47.clone()), Ok(Some(p47_1.clone())), on("0.4.7", &c_p1)),
-            Status::Available(Box::new(s47.clone()))
-        );
-        // ...and a user already on stable 0.4.7 is UpToDate (never downgrades back to preview.1).
-        assert_eq!(
-            decide_with_preview(
-                Ok(s47.clone()),
-                Ok(Some(p47_1.clone())),
-                on("0.4.7", &c_stable_new)
-            ),
-            Status::UpToDate
-        );
-        // Higher preview 0.4.7-preview.1 beats older stable 0.4.6.
+        // Higher preview 0.4.7-preview.1 beats older stable 0.4.6 for a user running 0.4.6.
         assert_eq!(
             decide_with_preview(
                 Ok(s46.clone()),
@@ -1512,7 +1482,7 @@ mod tests {
                 Err(Problem::Fetch("timeout".into())),
                 on("0.4.6", &c_stable)
             ),
-            Status::Available(Box::new(s47))
+            Status::Available(Box::new(s47.clone()))
         );
         // If preview fails and stable is already up to date, surface the preview error.
         assert_eq!(
@@ -1523,39 +1493,66 @@ mod tests {
             ),
             Status::Failed(Problem::TooNew)
         );
-        // Running build with compiled preview_build never downgrades to an older preview build...
+        // Running preview never downgrades to an older preview build...
         assert_eq!(
             decide_with_preview(
                 Ok(s46.clone()),
-                Ok(Some(p46_1.clone())),
-                on_preview("0.4.6", 2, &c_p2)
+                Ok(Some(p47_1.clone())),
+                on_preview("0.4.7", 2, &c_p2)
             ),
             Status::UpToDate
         );
-        // ...is UpToDate on the matching preview build + commit...
+        // ...is UpToDate on the same preview build number even if the commit differs (no update loop)...
         assert_eq!(
             decide_with_preview(
                 Ok(s46.clone()),
-                Ok(Some(p46_1.clone())),
-                on_preview("0.4.6", 1, &c_p1)
+                Ok(Some(p47_1.clone())),
+                on_preview("0.4.7", 1, &c_local)
             ),
             Status::UpToDate
         );
-        // ...upgrades from preview.1 to preview.2 even if built from the same commit...
+        // ...upgrades from preview.1 to preview.2 (same or different commit)...
+        assert_eq!(
+            decide_with_preview(
+                Ok(s46.clone()),
+                Ok(Some(p47_2.clone())),
+                on_preview("0.4.7", 1, &c_p1)
+            ),
+            Status::Available(Box::new(p47_2))
+        );
         let p46_2_same_commit = parse_preview_feed(
             &preview_feed("0.4.6", 2, &c_p1, "2026-12-21T12:00:00Z"),
             "macos-arm64",
         )
         .unwrap();
+        let s45 = parse_feed(
+            &stable_feed_at("0.4.5", &c_stable, "2026-12-20T01:00:00Z"),
+            "macos-arm64",
+        )
+        .unwrap();
         assert_eq!(
             decide_with_preview(
-                Ok(s46.clone()),
+                Ok(s45),
                 Ok(Some(p46_2_same_commit.clone())),
                 on_preview("0.4.6", 1, &c_p1)
             ),
             Status::Available(Box::new(p46_2_same_commit))
         );
-        // ...and graduates from 0.4.7-preview.1 to stable 0.4.7 even on the same commit or with preview turned off.
+        // ...and graduates from 0.4.7-preview.1 to stable 0.4.7 even when preview carries a later timestamp or same
+        // commit, and also when preview updates are switched off.
+        let p47_late = parse_preview_feed(
+            &preview_feed("0.4.7", 3, &c_p2, "2026-12-29T10:00:00Z"),
+            "macos-arm64",
+        )
+        .unwrap();
+        assert_eq!(
+            decide_with_preview(
+                Ok(s47.clone()),
+                Ok(Some(p47_late)),
+                on_preview("0.4.7", 1, &c_p1)
+            ),
+            Status::Available(Box::new(s47))
+        );
         let s47_same_commit = parse_feed(
             &stable_feed_at("0.4.7", &c_p1, "2026-12-22T10:00:00Z"),
             "macos-arm64",
@@ -1590,6 +1587,15 @@ mod tests {
                 on_preview("0.4.7", 1, &c_p1)
             ),
             Status::UpToDate
+        );
+        // Same-version preview never overrides an already-running stable build if stable feed failed.
+        assert_eq!(
+            decide_with_preview(
+                Err(Problem::Fetch("offline".into())),
+                Ok(Some(p46_2)),
+                on("0.4.6", &c_stable)
+            ),
+            Status::Failed(Problem::Fetch("offline".into()))
         );
     }
 
@@ -1744,14 +1750,14 @@ mod tests {
             check_channel(&stable_url, Some(&preview_url), "macos-arm64", running),
             Status::UpToDate
         );
-        // Once a preview file appears at the same base version with a new commit, check_channel offers it.
+        // Once a preview file appears for a higher base version (0.4.7-preview.1 > 0.4.6), check_channel offers it.
         std::fs::write(
             &preview_file,
-            preview_feed("0.4.6", 1, &c2, "2026-12-21T10:00:00Z"),
+            preview_feed("0.4.7", 1, &c2, "2026-12-21T10:00:00Z"),
         )
         .expect("write preview");
         match check_channel(&stable_url, Some(&preview_url), "macos-arm64", running) {
-            Status::Available(offer) => assert_eq!(offer.shown_version(), "0.4.6-preview.1"),
+            Status::Available(offer) => assert_eq!(offer.shown_version(), "0.4.7-preview.1"),
             other => panic!("expected preview offer, got {other:?}"),
         }
         std::fs::remove_dir_all(&dir).expect("remove");

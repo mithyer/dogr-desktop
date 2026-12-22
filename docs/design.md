@@ -1421,6 +1421,20 @@ Owner's request of 2026-12-21 (after `0.4.7-preview.1` shipped showing `Dogr 0.4
   - **Not verified live:** running the updated `.github/workflows/macos-publish.yml` on GitHub Actions (takes effect on the next preview release after pushing to `origin/main`).
 - **Rollback:** Revert the commit; already-published `0.4.7-preview.1` and its `preview/<target>.json` feeds remain untouched and valid.
 
+### Strict SemVer ordering for stable and preview updates (2026-12-22)
+
+Owner's report of 2026-12-22: a running `0.4.7` build (`preview_build: None`, such as a local release build or a future stable `0.4.7`) still prompted to update to `0.4.7-preview.x` when "Check for preview updates" was enabled. Previously `prefer_offer` broke same-`X.Y.Z` ties by `published` timestamp, and `offer_is_newer` kept a commit-inequality fallback for legacy unlabeled previews so a running `0.4.7` on another commit was offered `0.4.7-preview.N`.
+
+- **Strict SemVer rule (`crates/dogr-app/src/app_update.rs`):** Pre-release builds sort strictly below the matching final release (`X.Y.Z-preview.1 < X.Y.Z-preview.2 < X.Y.Z < (next)-preview.1`).
+  - `prefer_offer(stable, preview)` picks `preview` only when `preview.version > stable.version`; at the same or lower `X.Y.Z`, `stable` always wins without consulting `published`.
+  - `offer_is_newer(offer, running)` accepts a higher `X.Y.Z`, rejects a lower `X.Y.Z`, and at the same `X.Y.Z` offers an update only when both are previews with a strictly higher `preview_build` or when a running preview graduates to same-version stable (`(None, Some(_))`). A running non-preview build (`preview_build: None`, covering both stable releases and local `release-macos.py` builds) is never offered a same-version preview or same-version reinstall.
+  - Both `decide_for` (stable-only) and `decide_with_preview` (preview-enabled) share `offer_is_newer`; the redundant commit-matching fallback (`RunningBuild::matches_commit` and `stable_supersedes_running`) was removed.
+- **Tests:** `app_update::tests[preview_and_stable_feeds_pick_the_newer_build_without_loops, an_optional_feed_returns_none_when_missing]`.
+- **Verified (2026-12-22):**
+  - **Offline:** `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (1238 passed, 27 ignored), `python3 tools/check-english.py --worktree`.
+  - **Not verified live against GitHub:** the check host timed out reaching `raw.githubusercontent.com` (`curl` error 28), so live feed fetches from GitHub were not verified in this run; feed parsing and channel selection are covered offline via `file://` feeds in `app_update::tests`.
+- **Rollback:** Revert the commit in `crates/dogr-app/src/app_update.rs` and this subsection.
+
 ### Installing a newer Dogr: download, check, swap (2026-12-07)
 
 | Item | Decision |
