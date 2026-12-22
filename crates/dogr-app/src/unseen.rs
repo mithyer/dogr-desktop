@@ -118,6 +118,19 @@ fn record_of(target: &(ScopedMachineId, String)) -> String {
     record_key(&target.0, &target.1)
 }
 
+/// The pane the person is actively looking at now: the chosen pane when this window is in front, else `None`.
+///
+/// # Parameters
+/// - `window_active`: whether this window is currently the frontmost active window.
+/// - `selected`: the key of the pane chosen in this window, if any.
+///
+/// # Returns
+/// `selected` when `window_active` is `true`, otherwise `None`.
+// TEST:unseen[a_background_window_leaves_the_chosen_pane_marked]
+pub fn looking(window_active: bool, selected: Option<&str>) -> Option<&str> {
+    window_active.then_some(selected).flatten()
+}
+
 /// The marks, and what is known of every pane from the last time it was looked at, to see a change.
 ///
 /// The marks and the memory of each pane are kept by pane key; the records by record key ([`record_key`]), which differs
@@ -221,11 +234,12 @@ impl Unseen {
 
     /// Takes in a new picture of the world.
     ///
-    /// A pane is marked when its program goes from working to done or idle and the pane is not the one on the screen
-    /// (unless a `seen` record says somebody showed it since). A mark goes when the pane is chosen, when its program
-    /// works or waits again (a new turn), when a `seen` record shows that another window looked at the finish, and when
-    /// the pane is gone. Plain shells are never marked. A `base` record never ends a mark: it only says that a window
-    /// found the pane in that status, not that anybody looked at the finish.
+    /// A pane is marked when its program goes from working to done or idle (or when its count of ended turns rises on
+    /// a known pane whose short `working` state coalesced between updates) and the pane is not being looked at on the
+    /// active screen (unless a `seen` record says somebody showed it since). A mark goes when the pane is chosen, when
+    /// its program works or waits again (a new turn), when a `seen` record shows that another window looked at the
+    /// finish, and when the pane is gone. Plain shells are never marked. A `base` record never ends a mark: it only
+    /// says that a window found the pane in that status, not that anybody looked at the finish.
     ///
     /// A pane seen for the first time is marked when it is done and its records are older than its status (it finished
     /// after the last look of any window), and gets a `base` record when it has none, so that a window that starts later
@@ -234,11 +248,11 @@ impl Unseen {
     ///
     /// # Parameters
     /// - `machines`: every machine of the world.
-    /// - `selected`: the key of the pane that is on the screen, if any.
+    /// - `selected`: the key of the pane that is on the active screen, if any (see [`looking`]).
     ///
     /// # Returns
     /// `true` when the set of marks changed (the window must be drawn again).
-    // TEST:unseen[a_finished_turn_out_of_sight_is_marked, the_chosen_pane_is_never_marked, a_new_turn_clears_the_mark, a_pane_that_is_gone_is_forgotten, a_record_of_another_window_clears_the_mark, a_window_that_starts_later_marks_what_finished_since_the_record, a_first_look_leaves_a_record, a_pane_on_the_screen_leaves_a_record, a_missed_turn_does_not_hide_the_news_from_other_windows, a_machine_without_a_document_keeps_its_marks_to_itself, a_pane_that_blinks_out_keeps_its_pending_record, a_look_while_the_document_cannot_be_read_waits_for_it, the_first_look_waits_for_a_document_that_can_be_read, a_window_that_starts_later_does_not_mark_an_idle_agent, a_new_word_without_a_new_turn_is_not_news, a_look_writes_the_count_of_turns]
+    // TEST:unseen[a_finished_turn_out_of_sight_is_marked, the_chosen_pane_is_never_marked, a_new_turn_clears_the_mark, a_pane_that_is_gone_is_forgotten, a_record_of_another_window_clears_the_mark, a_window_that_starts_later_marks_what_finished_since_the_record, a_first_look_leaves_a_record, a_pane_on_the_screen_leaves_a_record, a_missed_turn_does_not_hide_the_news_from_other_windows, a_machine_without_a_document_keeps_its_marks_to_itself, a_pane_that_blinks_out_keeps_its_pending_record, a_look_while_the_document_cannot_be_read_waits_for_it, the_first_look_waits_for_a_document_that_can_be_read, a_window_that_starts_later_does_not_mark_an_idle_agent, a_new_word_without_a_new_turn_is_not_news, a_look_writes_the_count_of_turns, a_coalesced_turn_marks_by_its_turn_count, a_background_window_leaves_the_chosen_pane_marked]
     pub fn update(&mut self, machines: &[Machine], selected: Option<&str>) -> bool {
         let was = self.marked.clone();
         let mut present: HashSet<String> = HashSet::new();
@@ -275,6 +289,10 @@ impl Unseen {
                 present_records.insert(record.clone());
             }
             let previous = self.last.get(&key).map(|l| l.status);
+            let last_turn = self.last.get(&key).and_then(|l| l.turn);
+            // The core increments `turn` only when leaving `working`, so a higher count on a known pane proves a
+            // turn ended even when a short `working` state coalesced between updates.
+            let turn_ended = matches!((last_turn, facts.turn), (Some(was), Some(now)) if now > was);
             let judged = self.last.get(&key).is_some_and(|l| l.judged);
             // A `done` pane whose status time is newer than the newest record while its count of ended turns is the one
             // that record was made with: the program only changed its word since, or the core has sent the new time and
@@ -309,9 +327,11 @@ impl Unseen {
                         }
                     }
                     AgentStatus::Done | AgentStatus::Idle => {
-                        if previous == Some(AgentStatus::Working) {
-                            // The finish was seen here as it happened: news unless a window showed it already. A `base`
-                            // record of the same time does not count: it was written by a window that showed nothing.
+                        if previous == Some(AgentStatus::Working) || turn_ended {
+                            // The finish was seen here as it happened (or proved by the core's turn count when a
+                            // short working phase coalesced between updates): news unless a window showed it
+                            // already. A `base` record of the same time does not count: it was written by a window
+                            // that showed nothing.
                             if shown.is_none_or(|r| r < since) {
                                 self.marked.insert(key.clone(), since);
                             }
@@ -573,20 +593,26 @@ impl Unseen {
         self.marked.contains_key(key)
     }
 
-    /// The status a pane is drawn with: a finished turn that was seen rests as idle, as in the iOS app.
+    /// The status a pane is drawn with: an unseen finish (whether the program ended on `done` or `idle`) draws as
+    /// `Done`, while a finished turn that was seen rests as `Idle`, as in the iOS app.
     ///
     /// # Parameters
     /// - `pane`: the pane.
-    // TEST:unseen[a_finished_turn_that_was_seen_rests_as_idle]
+    ///
+    /// # Returns
+    /// The status to colour and animate the pane's dot with.
+    // TEST:unseen[a_finished_turn_that_was_seen_rests_as_idle, an_unseen_idle_finish_draws_as_done]
     pub fn shown_status(&self, pane: &Pane) -> AgentStatus {
         let facts = pane.facts();
-        if facts.agent != SHELL_AGENT
-            && facts.status == AgentStatus::Done
-            && !self.is_unseen(&pane.key())
-        {
-            AgentStatus::Idle
-        } else {
-            facts.status
+        if facts.agent == SHELL_AGENT {
+            return facts.status;
+        }
+        match facts.status {
+            AgentStatus::Done | AgentStatus::Idle if self.is_unseen(&pane.key()) => {
+                AgentStatus::Done
+            }
+            AgentStatus::Done => AgentStatus::Idle,
+            other => other,
         }
     }
 
@@ -619,7 +645,7 @@ mod tests {
     use dogr_shell::Machine;
     use std::collections::HashSet;
 
-    use super::{Level, Unseen};
+    use super::{Level, Unseen, looking};
     use crate::seen_share::{PRUNE_AFTER_MS, Shared, record_key};
 
     /// The key of a pane of these tests by its address.
@@ -1310,5 +1336,124 @@ mod tests {
         assert_eq!(job.prune_before, 4 * PRUNE_AFTER_MS);
         // A clock that has not got that far drops nothing.
         assert_eq!(unseen.jobs(&done, 1).pop().unwrap().prune_before, 0);
+    }
+
+    #[test]
+    fn an_unseen_idle_finish_draws_as_done() {
+        // An agent that finishes on `idle` instead of `done` is marked ready and its row dot draws as `Done`
+        // (matching machine cards and folded cards) until the person looks at it.
+        let mut unseen = Unseen::new();
+        let idle = world(&[("t1", "pi", AgentStatus::Idle)]);
+        let pane = &idle[0].workspaces[0].tabs[0].panes[0];
+        assert_eq!(unseen.shown_status(pane), AgentStatus::Idle);
+        assert_eq!(unseen.level(pane), Some(Level::Recent));
+        unseen.update(&world(&[("t1", "pi", AgentStatus::Working)]), None);
+        assert!(unseen.update(&idle, None));
+        assert!(unseen.is_unseen(&k("t1")));
+        assert_eq!(unseen.level(pane), Some(Level::Ready));
+        assert_eq!(unseen.shown_status(pane), AgentStatus::Done);
+        // Looking at it rests the dot back to idle.
+        assert!(unseen.see(&k("t1")));
+        assert_eq!(unseen.shown_status(pane), AgentStatus::Idle);
+        assert_eq!(unseen.level(pane), Some(Level::Recent));
+    }
+
+    #[test]
+    fn a_coalesced_turn_marks_by_its_turn_count() {
+        // A short turn whose `working` state coalesced between updates still increments `turn`: mark both `Done`
+        // and `Idle` finishes when no window showed them yet.
+        let mut unseen = Unseen::new();
+        unseen.set_shared(shared_turns(&[("t1", 100, 3)]));
+        unseen.update(
+            &world_turn(&[("t1", "pi", AgentStatus::Done, 100, 3)]),
+            None,
+        );
+        assert!(!unseen.is_unseen(&k("t1")));
+        let next_done = world_turn(&[("t1", "pi", AgentStatus::Done, 200, 4)]);
+        assert!(unseen.update(&next_done, None));
+        assert!(unseen.is_unseen(&k("t1")));
+        assert_eq!(
+            unseen.shown_status(&next_done[0].workspaces[0].tabs[0].panes[0]),
+            AgentStatus::Done
+        );
+        unseen.see(&k("t1"));
+        // Same when the coalesced turn finishes on `idle`, or when `status` arrives before `turn`.
+        let status_first = world_turn(&[("t1", "pi", AgentStatus::Idle, 300, 4)]);
+        assert!(!unseen.update(&status_first, None));
+        let turn_second = world_turn(&[("t1", "pi", AgentStatus::Idle, 300, 5)]);
+        assert!(unseen.update(&turn_second, None));
+        assert!(unseen.is_unseen(&k("t1")));
+        assert_eq!(
+            unseen.shown_status(&turn_second[0].workspaces[0].tabs[0].panes[0]),
+            AgentStatus::Done
+        );
+        // `Blocked -> Working -> Done` coalesced (turn rose while away from `working`).
+        unseen.update(
+            &world_turn(&[("t1", "pi", AgentStatus::Blocked, 350, 5)]),
+            None,
+        );
+        assert!(!unseen.is_unseen(&k("t1")));
+        assert!(unseen.update(
+            &world_turn(&[("t1", "pi", AgentStatus::Done, 400, 6)]),
+            None,
+        ));
+        assert!(unseen.is_unseen(&k("t1")));
+        // `Working -> Blocked -> Done` without a new working turn keeps the turn count it already had on `Blocked`,
+        // so leaving the question directly to `Done` is not falsely marked.
+        unseen.update(
+            &world_turn(&[("t1", "pi", AgentStatus::Working, 450, 6)]),
+            None,
+        );
+        unseen.update(
+            &world_turn(&[("t1", "pi", AgentStatus::Blocked, 460, 7)]),
+            None,
+        );
+        assert!(!unseen.update(
+            &world_turn(&[("t1", "pi", AgentStatus::Done, 470, 7)]),
+            None,
+        ));
+        assert!(!unseen.is_unseen(&k("t1")));
+        // A late `turn` event for a finish that was already looked at (same `since`) does not re-mark it.
+        unseen.update(
+            &world_turn(&[("t1", "pi", AgentStatus::Working, 500, 7)]),
+            None,
+        );
+        unseen.update(
+            &world_turn(&[("t1", "pi", AgentStatus::Done, 600, 7)]),
+            Some(&k("t1")),
+        );
+        assert!(!unseen.is_unseen(&k("t1")));
+        assert!(!unseen.update(
+            &world_turn(&[("t1", "pi", AgentStatus::Done, 600, 8)]),
+            None,
+        ));
+        assert!(!unseen.is_unseen(&k("t1")));
+    }
+
+    #[test]
+    fn a_background_window_leaves_the_chosen_pane_marked() {
+        let pane_key = k("t1");
+        assert_eq!(looking(true, Some(&pane_key)), Some(pane_key.as_str()));
+        assert_eq!(looking(false, Some(&pane_key)), None);
+        assert_eq!(looking(true, None), None);
+        // The person starts work while the window is in front, then switches to another app (`window_active == false`).
+        let mut unseen = Unseen::new();
+        unseen.set_shared(shared_turns(&[("t1", 50, 2)]));
+        let working = world_turn(&[("t1", "pi", AgentStatus::Working, 100, 2)]);
+        unseen.update(&working, looking(true, Some(&pane_key)));
+        for job in unseen.jobs(&working, 0) {
+            unseen.acknowledge(&job);
+        }
+        // The turn finishes while the window is in the background: it is marked and no `seen` record is queued.
+        let done = world_turn(&[("t1", "pi", AgentStatus::Done, 200, 3)]);
+        assert!(unseen.update(&done, looking(false, Some(&pane_key))));
+        assert!(unseen.is_unseen(&pane_key));
+        assert!(!unseen.has_pending());
+        // Bringing the window back clears the mark and queues the shared `seen` record with the new turn count.
+        assert!(unseen.see(&pane_key));
+        assert!(!unseen.is_unseen(&pane_key));
+        let job = unseen.jobs(&done, 0).pop().unwrap();
+        assert_eq!(job.seen.get("t1"), Some(&200));
+        assert_eq!(job.turns.get("t1"), Some(&(200, 3)));
     }
 }

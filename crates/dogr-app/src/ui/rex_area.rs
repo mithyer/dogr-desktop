@@ -133,18 +133,28 @@ impl DogrApp {
         self.rex_changed(cx);
     }
 
-    /// Starts watching the window: every time it comes to the front the connections that were lost are looked at
-    /// ([`DogrApp::rex_foreground`], and [`DogrApp::dgrn_foreground`] for the dogr-backend cores). Call it once, when the window is made.
+    /// Starts watching the window: tracks whether it is in front (so unseen marks and notifications pause looking
+    /// while the window is in the background, and clear shown panes when it comes back) and retries connections that
+    /// were lost meanwhile ([`DogrApp::rex_foreground`], and [`DogrApp::dgrn_foreground`] for the dogr-backend cores).
+    /// Call it once, when the window is made.
     ///
     /// # Parameters
     /// - `window`: the window to watch.
     /// - `cx`: the view context.
     pub fn watch_foreground(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.window_active = window.is_window_active();
         self._foreground = Some(cx.observe_window_activation(window, |app, window, cx| {
-            // The same callback runs when the window goes to the back; only the way to the front matters here.
-            if window.is_window_active() {
+            let active = window.is_window_active();
+            let changed = app.window_active != active;
+            app.window_active = active;
+            if active {
                 app.rex_foreground(cx);
                 app.dgrn_foreground(cx);
+            }
+            if changed {
+                // Redraw when focus changes so returning to the front clears shown panes (and starts their idle fade)
+                // and leaving the front stops treating the chosen pane as looked at.
+                cx.notify();
             }
         }));
     }

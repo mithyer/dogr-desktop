@@ -432,7 +432,8 @@ pub struct DogrApp {
     _git_timer: Option<Task<()>>,
     /// What the notification rules remember about each agent pane (see `ui/notify_area.rs`).
     tracker: crate::notify::Tracker,
-    /// Whether the window was the one in front at the last draw (the chosen pane is only "looked at" then).
+    /// Whether the window is currently the one in front (updated on activation events and on each frame). Both
+    /// local notifications and unseen-finish tracking treat the shown panes as looked at only while this is `true`.
     window_active: bool,
     /// The origin of the clock the notification rules count on (they only need a clock that goes forward).
     clock: std::time::Instant,
@@ -918,10 +919,9 @@ impl DogrApp {
         // The marks of the agents start from what the other windows recorded: what finished while this window was
         // closed is news, what a window already showed is not.
         app.take_in_seen();
-        app.unseen.update(
-            &app.model.world.machines,
-            app.model.selection.pane.as_deref(),
-        );
+        let looking =
+            crate::unseen::looking(app.window_active, app.model.selection.pane.as_deref());
+        app.unseen.update(&app.model.world.machines, looking);
         app.flush_seen(cx);
         app.start_layout_retry(cx);
         app.start_blink_timer(cx);
@@ -1052,15 +1052,15 @@ impl DogrApp {
         }
         // The pane of the last time comes back as soon as its machine is there; what the app picked is kept.
         self.settle_choice(cx);
-        // Which agent panes finished while nobody looked (the chosen pane is looked at), and what the other windows
-        // looked at (their records come with the documents, which `Update::Documents` brings through here too). This
-        // comes after the choice has settled, so the pane that is about to be on the screen is already the chosen one and
-        // is not marked, nor is a record of the previous choice left in the document.
+        // Which agent panes finished while nobody looked (the chosen pane counts as looked at only while this window
+        // is in front), and what the other windows looked at (their records come with the documents, which
+        // `Update::Documents` brings through here too). This comes after the choice has settled, so the pane that is
+        // about to be on the screen is already the chosen one and is not marked when in front, nor is a record of the
+        // previous choice left in the document.
         self.take_in_seen();
-        self.unseen.update(
-            &self.model.world.machines,
-            self.model.selection.pane.as_deref(),
-        );
+        let looking =
+            crate::unseen::looking(self.window_active, self.model.selection.pane.as_deref());
+        self.unseen.update(&self.model.world.machines, looking);
         self.flush_seen(cx);
         let alive: HashSet<String> = self.model.pane_keys().into_iter().collect();
         // A quick terminal is in no space, so the world's pane list does not hold it: its screen stays while it floats.
@@ -3277,7 +3277,8 @@ impl Render for DogrApp {
         self.viewport = window.viewport_size();
         // The cards and rows drawn below offer the branch bar of the one the pointer is on; this frame starts with none.
         *self.bar.borrow_mut() = None;
-        // The notification rules stay silent about the pane in front of the person; a window that is not in front is not looked at.
+        // Both the notification rules and the unseen marks treat the shown panes as looked at only while this window
+        // is in front; a window in the background is not looked at.
         self.window_active = window.is_window_active();
         // Give the chosen terminal the keyboard once it exists; while the add panel is open its inputs keep it, and
         // while a picture is shown big it keeps it.
@@ -3345,9 +3346,12 @@ impl Render for DogrApp {
                 self.focus_pending = true;
             }
         }
-        // A pane that is drawn counts as seen: a finished turn there is no longer news.
-        for address in self.shown_panes() {
-            self.unseen.see(&address);
+        // A pane that is drawn counts as seen only while this window is in front: a background window must not clear a
+        // finished turn before the person brings the window back.
+        if self.window_active {
+            for address in self.shown_panes() {
+                self.unseen.see(&address);
+            }
         }
         // What this window shows is offered to the other windows (nothing happens unless a record is new).
         self.flush_seen(cx);
