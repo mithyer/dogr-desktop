@@ -50,6 +50,10 @@ base64 = "0.22"
 # Reads the shared texts table (the iOS app's strings.csv) and tells the system language.
 csv = "1"
 sys-locale = "0.3"
+# Reads the Markdown of an agent's answer for the conversation panel, and the width of its characters in cells (the toolkit
+# already builds both crates).
+markdown = "1"
+unicode-width = "0.2"
 
 # A picture is fingerprinted when it arrives, on the thread that reads the terminal: even a debug build must not
 # crawl through megabytes at the speed of unoptimised code.

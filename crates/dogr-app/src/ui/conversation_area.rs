@@ -1,0 +1,418 @@
+//! The conversation panel's place in the window: the button that floats in the top right corner of a pane's screen, the
+//! panel that lies over the right side of that screen, its left edge that can be dragged, and which session file belongs
+//! to which pane.
+//! The panel itself is `conversation_panel.rs`. See `docs/design.md`, "Conversation panel".
+//!
+//! The panel lies over the terminal instead of taking room from it: a narrower terminal would make the agent draw its
+//! whole session anew. The last rows of the terminal stay free, because the agent's input box is there.
+// TEST:conversation_area::tests (the width rules); the button, the drag and the focus are checked in a real window (docs/design.md, "Conversation panel")
+use super::terminal_area::NoGhost;
+use super::*;
+use crate::conversation;
+use crate::conversation_panel::{ConversationPanel, PanelEvent};
+use crate::split::DIVIDER;
+use std::path::PathBuf;
+
+/// The rows at the bottom of the pane's screen that the panel leaves free: the agent's input box with its status line.
+const FREE_ROWS: f32 = 6.0;
+
+/// The fewest rows the panel keeps in a low pane; it then covers a part of the input box.
+const MIN_ROWS: f32 = 8.0;
+
+/// The fewest columns of text the panel is given while the pane has the room.
+const MIN_COLUMNS: f32 = 40.0;
+
+/// The width of a cell of the terminal font, as a part of the text size.
+const CELL_WIDTH: f32 = 0.6;
+
+/// The height of a cell of the terminal font, as a part of the text size. Close enough to keep rows free; the exact cell
+/// is only known to the terminal view.
+const CELL_HEIGHT: f32 = 1.32;
+
+/// The width in logical pixels of the strip over the panel's left edge that the pointer can grab.
+const EDGE_GRAB: f32 = 8.0;
+
+/// The side of the button in the corner of the screen, in pixels at 100 %.
+const BUTTON_SIDE: f32 = 26.0;
+
+/// The gap between the button and the top of the screen, in pixels at 100 %.
+const BUTTON_TOP: f32 = 6.0;
+
+/// The gap between the button and the right edge of the screen, in pixels at 100 %: the terminal's scroll bar is there
+/// and must stay free to grab.
+const BUTTON_RIGHT: f32 = 14.0;
+
+/// How opaque the button's ground is until the pointer is on it: the text under it shows through a little.
+const BUTTON_FILL: f32 = 0.8;
+
+/// The panel of one pane while it is open.
+pub(super) struct ConversationOpen {
+    /// The panel.
+    panel: Entity<ConversationPanel>,
+    /// Carries what the panel asks of the window.
+    _events: Subscription,
+}
+
+/// The left edge of a panel while the pointer carries it.
+#[derive(Clone)]
+struct EdgeDrag {
+    /// The pane whose panel it is.
+    address: String,
+}
+
+/// How wide the panel is drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PanelWidth {
+    /// This part of the pane's width.
+    Part(f32),
+    /// This many logical pixels: the part would leave too few columns.
+    Least(f32),
+    /// The whole pane, which is too narrow for anything else.
+    Whole,
+}
+
+/// Chooses how wide the panel is drawn.
+///
+/// # Parameters
+/// - `part`: the width the person chose, as a part of the pane's width.
+/// - `pane`: the pane's width in logical pixels, 0 when it is not known yet.
+/// - `font_size`: the terminal text size in points.
+///
+/// # Returns
+/// The width.
+// TEST:conversation_area::tests[a_panel_keeps_enough_columns]
+fn panel_width(part: f32, pane: f32, font_size: f32) -> PanelWidth {
+    let least = MIN_COLUMNS * CELL_WIDTH * font_size + 2.0 * PADDING;
+    if pane <= 0.0 || part * pane >= least {
+        PanelWidth::Part(part)
+    } else if pane > least {
+        PanelWidth::Least(least)
+    } else {
+        PanelWidth::Whole
+    }
+}
+
+impl DogrApp {
+    /// The folder of a pane whose conversation can be shown.
+    ///
+    /// # Parameters
+    /// - `address`: the pane.
+    ///
+    /// # Returns
+    /// The pane's working folder; `None` when it runs no agent whose sessions are known, when it is on another machine
+    /// (its files are not here), or when it has no folder.
+    fn conversation_folder(&self, address: &str) -> Option<PathBuf> {
+        let (machine, pane) = self.model.world.terminal(address)?;
+        let facts = pane.facts();
+        if !machine.is_on_this_computer() || !conversation::is_known(facts.agent) {
+            return None;
+        }
+        dogr_term::links::folder_of(facts.cwd, std::env::home_dir().as_deref())
+    }
+
+    /// The button in the top right corner of a pane's screen that opens its conversation panel. It floats over the
+    /// content; the open panel covers the corner and has its own close button.
+    ///
+    /// # Parameters
+    /// - `address`: the pane.
+    /// - `cx`: the view context (the hover hint and the click handler).
+    ///
+    /// # Returns
+    /// The button; `None` when the pane has no conversation to show (see [`DogrApp::conversation_folder`]) or the panel is
+    /// open.
+    pub(super) fn conversation_button(
+        &self,
+        address: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        if self.conversations.contains_key(address) {
+            return None;
+        }
+        self.conversation_folder(address)?;
+        let p = &self.palette;
+        let id = format!("pane-conversation-{address}");
+        let target = address.to_owned();
+        Some(
+            div()
+                .id(SharedString::from(id.clone()))
+                .absolute()
+                .top(self.ui(BUTTON_TOP))
+                .right(self.ui(BUTTON_RIGHT))
+                .size(self.ui(BUTTON_SIDE))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_md()
+                .border_1()
+                .border_color(p.border)
+                .bg(p.chrome.opacity(BUTTON_FILL))
+                .text_color(p.muted)
+                .hover(|s| s.bg(p.chrome).text_color(p.foreground))
+                .cursor_pointer()
+                // The terminal under the button must not take the press for a selection or a mouse report.
+                .occlude()
+                .tip(self, cx, id, t("desktop.conversation.title"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.open_conversation(&target, cx);
+                }))
+                .child(crate::icons::conversation_icon().size_4()),
+        )
+    }
+
+    /// Opens the conversation panel of a pane.
+    ///
+    /// # Parameters
+    /// - `address`: the pane.
+    /// - `cx`: the view context.
+    fn open_conversation(&mut self, address: &str, cx: &mut Context<Self>) {
+        let (Some(folder), Some(home)) = (self.conversation_folder(address), std::env::home_dir())
+        else {
+            return;
+        };
+        self.clear_hover(cx);
+        let known = self.conversation_files.get(address).cloned();
+        let (palette, theme) = (self.palette.clone(), self.terminal_theme.clone());
+        let font_size = self.settings.font_size;
+        let pane = address.to_owned();
+        // The events are heard from the first one on: the panel is made before the subscription, but it sends its events
+        // only when this turn is over.
+        let panel = cx.new(|cx| {
+            ConversationPanel::new(pane, home, folder, known, palette, theme, font_size, cx)
+        });
+        let pane = address.to_owned();
+        let events = cx.subscribe(&panel, move |this, _, event: &PanelEvent, cx| match event {
+            PanelEvent::Close => this.close_conversation(&pane, cx),
+            PanelEvent::Opened(path) => {
+                this.conversation_files.insert(pane.clone(), path.clone());
+            }
+            PanelEvent::Forgotten => {
+                this.conversation_files.remove(&pane);
+                // The terminal of the panel is gone, and the keyboard with it if it had it.
+                this.focus_pending = true;
+                cx.notify();
+            }
+            PanelEvent::Copied => this.show_copied(&pane, cx),
+        });
+        self.conversations.insert(
+            address.to_owned(),
+            ConversationOpen {
+                panel,
+                _events: events,
+            },
+        );
+        cx.notify();
+    }
+
+    /// Closes the conversation panel of a pane and gives the keyboard back to the chosen terminal. The session file stays
+    /// remembered for the pane.
+    ///
+    /// # Parameters
+    /// - `address`: the pane.
+    /// - `cx`: the view context.
+    fn close_conversation(&mut self, address: &str, cx: &mut Context<Self>) {
+        if self.conversations.remove(address).is_some() {
+            self.clear_hover(cx);
+            self.focus_pending = true;
+            cx.notify();
+        }
+    }
+
+    /// Keeps the open panels in step with their panes: whether the agent works, and which panes are gone. Writes the
+    /// width once its drag is over. Called every frame, and does nothing when no panel was ever opened.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    pub(super) fn sync_conversations(&mut self, cx: &mut Context<Self>) {
+        if self.conversation_dragged && !cx.has_active_drag() {
+            self.conversation_dragged = false;
+            self.save_settings();
+        }
+        if self.conversations.is_empty() && self.conversation_files.is_empty() {
+            return;
+        }
+        let alive: HashSet<String> = self
+            .model
+            .pane_keys()
+            .into_iter()
+            .chain(self.panes.keys().cloned())
+            .collect();
+        self.conversations
+            .retain(|address, _| alive.contains(address));
+        self.conversation_files
+            .retain(|address, _| alive.contains(address));
+        for (address, open) in &self.conversations {
+            let working = self
+                .model
+                .world
+                .terminal(address)
+                .is_some_and(|(_, pane)| pane.facts().status == AgentStatus::Working);
+            open.panel
+                .update(cx, |panel, cx| panel.set_working(working, cx));
+        }
+    }
+
+    /// Gives the open panels the window's colours after a change of theme.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    pub(super) fn theme_conversations(&self, cx: &mut Context<Self>) {
+        for open in self.conversations.values() {
+            let (palette, theme) = (self.palette.clone(), self.terminal_theme.clone());
+            open.panel
+                .update(cx, |panel, cx| panel.set_theme(palette, theme, cx));
+        }
+    }
+
+    /// Gives the open panels the terminal text size after a change.
+    ///
+    /// # Parameters
+    /// - `size`: points.
+    /// - `cx`: the view context.
+    pub(super) fn size_conversations(&self, size: f32, cx: &mut Context<Self>) {
+        for open in self.conversations.values() {
+            open.panel
+                .update(cx, |panel, cx| panel.set_font_size(size, cx));
+        }
+    }
+
+    /// The conversation panel of a pane, laid over the right side of its screen.
+    ///
+    /// # Parameters
+    /// - `address`: the pane.
+    /// - `cx`: the view context (the drag and the click handlers).
+    ///
+    /// # Returns
+    /// A box over the whole screen that takes no click outside the panel; `None` when the panel is closed.
+    pub(super) fn conversation_view(
+        &self,
+        address: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let open = self.conversations.get(address)?;
+        let p = &self.palette;
+        let font_size = self.settings.font_size;
+        let row = CELL_HEIGHT * font_size;
+        // The pane's line is as wide as its screen; the last frame noted where it was drawn.
+        let pane_width = self
+            .anchors
+            .borrow()
+            .get(&format!("pane-head:{address}"))
+            .map_or(0.0, |line| f32::from(line.size.width));
+        let width = panel_width(self.settings.conversation_width, pane_width, font_size);
+        let (chosen, dragged) = (address.to_owned(), address.to_owned());
+        let group = SharedString::from(format!("conversation-edge-{address}"));
+        // The strip lies inside the panel's left edge, so it never takes a click meant for the terminal beside it. A line
+        // in the accent colour shows that it can be dragged.
+        let edge = div()
+            .id(group.clone())
+            .group(group.clone())
+            .absolute()
+            .top_0()
+            .left_0()
+            .h_full()
+            .w(px(EDGE_GRAB))
+            .cursor_col_resize()
+            .on_drag(
+                EdgeDrag {
+                    address: address.to_owned(),
+                },
+                |_, _, _, cx| cx.new(|_| NoGhost),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .h_full()
+                    .w(px(DIVIDER))
+                    .group_hover(group, |s| s.bg(p.accent)),
+            );
+        let panel = div()
+            .id(SharedString::from(format!("conversation-{address}")))
+            .absolute()
+            .top_0()
+            .right_0()
+            .bottom(px(FREE_ROWS * row))
+            .min_h(px(MIN_ROWS * row))
+            .occlude()
+            .shadow_lg()
+            // The panel keeps the press from the pane's own box, so it chooses the pane itself.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                    if this.float_kind_of(&chosen) != Some(float_area::FloatKind::Quick)
+                        && this.model.selection.pane.as_deref() != Some(chosen.as_str())
+                    {
+                        this.model.select_pane(&chosen);
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(open.panel.clone())
+            .child(edge);
+        let panel = match width {
+            PanelWidth::Part(part) => panel.w(relative(part)),
+            PanelWidth::Least(least) => panel.w(px(least)),
+            PanelWidth::Whole => panel.w_full(),
+        };
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .on_drag_move(
+                    cx.listener(move |this, event: &DragMoveEvent<EdgeDrag>, _, cx| {
+                        // Every open panel hears every edge drag: only the one the edge belongs to answers.
+                        if event.drag(cx).address == dragged {
+                            this.drag_conversation(event.event.position, event.bounds, cx);
+                        }
+                    }),
+                )
+                .child(panel)
+                .into_any_element(),
+        )
+    }
+
+    /// Follows the pointer with the panel's left edge. The width is one setting for every panel.
+    ///
+    /// # Parameters
+    /// - `at`: where the pointer is, in window coordinates.
+    /// - `pane`: the bounds of the pane's screen.
+    /// - `cx`: the view context.
+    fn drag_conversation(
+        &mut self,
+        at: Point<Pixels>,
+        pane: Bounds<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if pane.size.width <= px(0.0) {
+            return;
+        }
+        let part = settings::clamp_conversation_width((pane.right() - at.x) / pane.size.width);
+        if (part - self.settings.conversation_width).abs() > f32::EPSILON {
+            self.settings.conversation_width = part;
+            // Written once the drag is over (see `sync_conversations`), not at every step of the pointer.
+            self.conversation_dragged = true;
+            cx.notify();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: the toolkit's glob import would put its own `test` attribute in place of the standard one.
+    use super::{PanelWidth, panel_width};
+
+    #[test]
+    fn a_panel_keeps_enough_columns() {
+        // 40 columns of 14 point text and the padding: 352 pixels.
+        assert_eq!(panel_width(0.5, 1000.0, 14.0), PanelWidth::Part(0.5));
+        assert!(matches!(
+            panel_width(0.45, 600.0, 14.0),
+            PanelWidth::Least(least) if (least - 352.0).abs() < 0.1
+        ));
+        assert_eq!(panel_width(0.45, 300.0, 14.0), PanelWidth::Whole);
+        // The pane has not been drawn yet: the chosen part is right in most panes.
+        assert_eq!(panel_width(0.45, 0.0, 14.0), PanelWidth::Part(0.45));
+    }
+}

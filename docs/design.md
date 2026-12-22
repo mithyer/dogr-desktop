@@ -2086,6 +2086,88 @@ dragged across the whole desktop window, resized from any edge or corner within 
 Remove the button and the shortcut (`ui/clipboard_area.rs`, its wiring in `ui.rs` and `ui/terminal_area.rs`); the data
 layer has no other users. Items already written stay in `~/.dogr/clipboard` on each machine and can be deleted by hand.
 
+## Conversation panel (owner's request and decisions, 2026-12-22)
+
+### Result
+
+A panel over the right side of a pane shows the conversation of the agent in it, drawn like a terminal: only the person's
+questions and the agent's final answers, without thinking, tool calls and remarks on the way. It opens from a button that
+floats in the top right corner of the pane's screen, and new questions and answers are added while it is open. **Step 1
+is built: pi on this computer.** Checked offline and in a real window on the check host (see "Verification").
+
+The panel is a native, read-only view of a file. It is not the reserved chat view (rule 9 of `AGENTS.md`): no web view, no
+Collie code, nothing can be sent from it.
+
+### Decisions of the owner (2026-12-22)
+
+| Point | Decision |
+|---|---|
+| D1 Where the words come from | pi's session file, `~/.pi/agent/sessions/--<folder>--/*.jsonl`, the same data as pi's `/tree`; the screen is not parsed. Only the branch that ends in the last entry of the file is shown |
+| D2 What is shown | Questions and final answers; an answer the person stopped, and an error that ended a turn, are marked. Remarks between tool calls are left out, so a long task shows only "Working..." until its answer is there |
+| D3 The button | In the top right corner of the pane's **content**, floating over it (first planned on the pane's top line; changed by the owner the same day). It is there only when the conversation can be shown (today: pi, on this computer); a shell or another agent has none. Its ground lets the text under it through a little, and it stays clear of the scroll bar. The open panel covers the corner and has its own close button |
+| D4 The panel | An overlay, 45 % of the pane's width at first, not a split: a narrower terminal would make pi draw its whole session again. The left edge can be dragged (one width for all panes, `conversationWidth` in `settings.json`); at least 40 columns, and a pane too narrow for that is covered whole. The lowest six rows stay free for pi's input box |
+| D5 The keyboard | Stays with the terminal when the panel opens; a click in the panel moves it there (select and copy work), Esc or the close button gives it back |
+| D6 Which session | One session in the pane's folder opens at once. Several give a list (name or first question, age) and the person chooses; the choice is remembered for the pane while the app runs, and the arrow in the panel's header goes back to the list. Nothing is guessed: two pi panes in one folder are common |
+
+### Steps
+
+| Step | What | State |
+|---|---|---|
+| 1 | The panel, pi on this computer, a list when a folder has several sessions | Built 2026-12-22 |
+| 2 | The exact session of a pane: pi reports `pi --session <id>` through OSC 7577 and dogr-backend keeps it; the core would have to give the id (never the whole command) to its clients, then dogr-shell and the desktop follow (three releases in the order of rule 14) | Not started |
+| 3 | Panes of another machine: filtered there and sent in pages, because a session file can be larger (199 MB seen) than what one `machine.exec` returns (8 MiB) | Not started |
+| 4 | Claude Code, then Codex: a reader for each, the panel stays the same | Not started |
+
+### Code
+
+| File | What it does |
+|---|---|
+| `crates/dogr-app/src/conversation.rs` | pi's session files as plain data: which agents are known, the sessions of a folder, and a `Reader` that takes in only what was added, follows the tree, and starts again when the file was replaced (11 tests) |
+| `crates/dogr-app/src/turn_text.rs` | A question or an answer as terminal text: Markdown (headings, lists, code, tables, quotes, links) with wrapping by cell width, so tables with Chinese text line up; control characters in the text are taken out first (11 tests) |
+| `crates/dogr-app/src/conversation_panel.rs` | The panel: list and conversation, one background task per session that looks at the file every second, a `TerminalView` without a program. New parts are appended; after a change of branch or of width everything is written again and the place scrolled to is kept (5 tests) |
+| `crates/dogr-app/src/ui/conversation_area.rs` | The button, the place of the panel, the dragged edge, and which file belongs to which pane (1 test) |
+
+`markdown` and `unicode-width` became direct dependencies; both were already built for the toolkit, so the set of
+packages and their features did not change.
+
+### Limits and risks
+
+- pi writes a message when it is complete, so an answer appears whole, not word by word.
+- Moving to another branch with `/tree` shows only after pi writes its next entry.
+- `/new`, `/resume` and `/fork` go on in another file: the panel keeps showing the old one until the person chooses the other in the list. Step 2 solves this.
+- Sessions kept elsewhere (`PI_CODING_AGENT_DIR`) are not found. The list holds the 30 sessions written last.
+- Only the first 40 lines of a long question are shown. A picture in a question is shown as `[Image]`.
+- The button hides a few characters of the first two rows, and the panel hides the right side of the terminal.
+- The height of the free rows is estimated from the text size, not read from the terminal.
+
+### Verification (2026-12-22)
+
+| Check | Where | Result |
+|---|---|---|
+| `cargo fmt`, `cargo clippy --workspace --all-targets`, `cargo test --workspace`, `check-credits` | offline | clean, all passed |
+| The window (macOS `x86_64` release build, scratch core, scratch home) with a **fake pi** (a small program that only draws a screen and reports a state) and **made-up session files**; no model was called | check host | see below |
+
+| Step in the window | Result |
+|---|---|
+| The button shows in the corner of the pane with pi, not in a shell's pane beside it, and is gone when pi ends | works |
+| Opening: newest turn at the bottom, input box free; heading, list, code, table, quote, link, Chinese text and an emoji | right |
+| Thinking, tool calls and remarks on the way | not shown |
+| A question and an answer added to the file while the panel is open, also while it is scrolled back | appear within the second; the scrolled place stays |
+| "Working..." while the agent reports that it works | shows and goes |
+| Dragging the edge; restart | the text is laid out anew; the width is kept |
+| A new entry on an older branch; the file written anew | only the new branch shows; the new content shows |
+| Two sessions in the folder: list, choice, close and open again | works; the choice is remembered |
+| A pane split in two, opened from the pane without the keyboard; a click in the panel, Esc, typing | the keyboard goes to the panel and back to the terminal |
+
+Not checked: a real pi session in the window, Windows and Linux, a floating pane, the copied text of a selection (only the
+selection itself was seen). Bold text does not look bold on the check host, in an ordinary terminal pane neither, so
+it is not a matter of the panel.
+
+### Rollback
+
+Remove `ui/conversation_area.rs` and its wiring in `ui.rs` and `ui/terminal_area.rs`, then the three modules above; nothing
+else uses them. The panel writes nothing except `conversationWidth` in `settings.json`, which an older version ignores.
+
 ## Feature comparison with the iOS app
 
 | Category | Feature | Version 1 |

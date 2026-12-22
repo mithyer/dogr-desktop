@@ -24,6 +24,9 @@ pub mod clip_store;
 pub mod clipboard;
 pub mod commands;
 pub mod community;
+/// The questions and final answers of a coding agent's session, read from its session file.
+pub mod conversation;
+pub mod conversation_panel;
 pub mod core_toast;
 pub mod dgrn_hosts;
 pub mod dgrn_link;
@@ -72,6 +75,8 @@ pub mod store;
 pub mod testing;
 pub mod theme_picker;
 pub mod tools;
+/// A conversation as text for a terminal screen (Markdown to styled lines).
+pub mod turn_text;
 pub mod ui;
 pub mod unseen;
 pub mod update_toast;

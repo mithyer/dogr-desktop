@@ -24,6 +24,9 @@ sys-locale.workspace = true
 async-channel.workspace = true
 # The regular expression of the find page: marks in the list of matches (find.rs); the search itself is in dogr-term.
 regex.workspace = true
+# The conversation panel: an answer's Markdown as terminal text (turn_text.rs).
+markdown.workspace = true
+unicode-width.workspace = true
 
 # The `dgrs` command line, carried by this program (dgrs_tool.rs). Windows has no `dgrs` link and a window program there cannot
 # print to a console, so it is left out.

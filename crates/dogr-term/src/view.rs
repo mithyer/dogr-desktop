@@ -1449,6 +1449,16 @@ impl TerminalView {
         }
     }
 
+    /// Whether everything that was fed is on the screen state: a long text is taken in over several turns (see
+    /// [`TerminalView::feed`]), and until then the number of rows is not the final one.
+    ///
+    /// # Returns
+    /// `true` when nothing waits in the backlog.
+    // TEST:backlog::tests; used by the conversation panel, checked in a real window
+    pub fn caught_up(&self) -> bool {
+        self.backlog.is_empty()
+    }
+
     /// One turn: feeds the screen from the backlog until the time budget is used, gives the credit back for what
     /// was fed and answers the program's queries.
     ///

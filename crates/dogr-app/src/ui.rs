@@ -80,6 +80,7 @@ mod clipboard_area;
 mod columns_area;
 mod commands_area;
 mod community_area;
+mod conversation_area;
 mod core_update_area;
 mod dgrn_area;
 mod drag_area;
@@ -516,6 +517,12 @@ pub struct DogrApp {
     /// Whether the clipboard panel should regain keyboard focus on the next frame (set when a picture preview opened
     /// from the clipboard closes, so clicking behind the modeless clipboard still focuses the terminal instead).
     clip_focus_pending: bool,
+    /// The open conversation panels, by pane address (see `ui/conversation_area.rs`).
+    conversations: HashMap<String, conversation_area::ConversationOpen>,
+    /// The session file last shown for each pane, by pane address: a panel that opens again shows it without asking.
+    conversation_files: HashMap<String, std::path::PathBuf>,
+    /// Whether the edge of a conversation panel was dragged and its width has not been saved yet.
+    conversation_dragged: bool,
     /// The pane that asked for the find page and has not got it yet (opened at the next frame, which has a window).
     find_pending: Option<String>,
     /// When the next look at `size_notes` is due and the wait that makes it: a difference shows its note only after
@@ -885,6 +892,9 @@ impl DogrApp {
             search: None,
             clip: None,
             clip_focus_pending: false,
+            conversations: HashMap::new(),
+            conversation_files: HashMap::new(),
+            conversation_dragged: false,
             find_pending: None,
             size_wake: None,
             window_seen: None,
@@ -1882,6 +1892,7 @@ impl DogrApp {
             open.panel
                 .update(cx, |panel, cx| panel.set_palette(palette, cx));
         }
+        self.theme_conversations(cx);
         if self.settings.theme != name {
             self.settings.theme = name.to_owned();
             self.save_settings();
@@ -1904,6 +1915,7 @@ impl DogrApp {
             pane.view
                 .update(cx, |view, cx| view.set_font_size(size, cx));
         }
+        self.size_conversations(size, cx);
         self.save_settings();
         cx.notify();
     }
@@ -3366,6 +3378,7 @@ impl Render for DogrApp {
         }
         // Keep the open modeless clipboard synced with the live viewport and chosen pane, and save finished drags.
         self.sync_clipboard(window, cx);
+        self.sync_conversations(cx);
         let columns = layout::columns(
             f32::from(window.viewport_size().width),
             self.side_widths,

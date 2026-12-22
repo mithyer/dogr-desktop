@@ -1751,6 +1751,9 @@ impl DogrApp {
                         .min_h_0()
                         .relative()
                         .child(screen)
+                        // Over the screen and under the notes: the button in the corner, or the panel it opened.
+                        .children(self.conversation_button(address, cx))
+                        .children(self.conversation_view(address, cx))
                         .children(copied)
                         .children(size_note)
                         .children(terminal.and_then(|terminal| terminal.problem.clone()).map(

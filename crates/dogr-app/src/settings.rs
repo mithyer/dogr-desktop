@@ -169,6 +169,12 @@ pub struct Settings {
         skip_serializing_if = "Option::is_none"
     )]
     pub clipboard_layout: Option<crate::clip_bounds::ClipLayout>,
+    /// How much of a pane's width the conversation panel takes, as a part of 1 (see `ui/conversation_area.rs`): one width
+    /// for every pane, changed by dragging the panel's left edge. A file from before the panel has no key and gets the
+    /// struct's default.
+    // TEST:settings::tests[a_conversation_width_is_kept_in_its_range, save_then_load_gives_the_same_settings]
+    #[serde(rename = "conversationWidth")]
+    pub conversation_width: f32,
     /// Which side columns the person folded away (the square buttons at the bottom of the dividers), so that the next
     /// start opens them folded again. The key is left out of the file while nothing is folded.
     #[serde(
@@ -224,6 +230,7 @@ impl Default for Settings {
             notify: crate::notify::Rules::default(),
             window_size: None,
             clipboard_layout: None,
+            conversation_width: DEFAULT_CONVERSATION_WIDTH,
             folded: crate::layout::Folded::None,
             core: None,
             update_check: true,
@@ -256,6 +263,27 @@ pub fn clamp_font_size(size: f32) -> f32 {
         return DEFAULT_FONT_SIZE;
     }
     size.round().clamp(MIN_FONT_SIZE, MAX_FONT_SIZE)
+}
+
+/// How much of a pane's width the conversation panel takes until the person drags its edge.
+pub const DEFAULT_CONVERSATION_WIDTH: f32 = 0.45;
+
+/// The smallest part of a pane's width the conversation panel can be dragged to.
+pub const MIN_CONVERSATION_WIDTH: f32 = 0.2;
+
+/// Brings the width of the conversation panel into the allowed range.
+///
+/// # Parameters
+/// - `part`: a part of the pane's width; NaN and infinity give the default.
+///
+/// # Returns
+/// A part from [`MIN_CONVERSATION_WIDTH`] to 1 (the whole pane).
+// TEST:settings::tests[a_conversation_width_is_kept_in_its_range]
+pub fn clamp_conversation_width(part: f32) -> f32 {
+    if !part.is_finite() {
+        return DEFAULT_CONVERSATION_WIDTH;
+    }
+    part.clamp(MIN_CONVERSATION_WIDTH, 1.0)
 }
 
 /// Brings an interface scale onto the allowed steps.
@@ -419,6 +447,7 @@ impl Settings {
         self.clipboard_layout = self
             .clipboard_layout
             .and_then(crate::clip_bounds::ClipLayout::valid);
+        self.conversation_width = clamp_conversation_width(self.conversation_width);
         self
     }
 
@@ -447,10 +476,11 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::{
-        DEFAULT_FONT_SIZE, DEFAULT_SESSION, DEFAULT_UI_SCALE, FILE, MAX_FONT_SIZE,
-        MAX_SESSION_NAME, MAX_UI_SCALE, MIN_FONT_SIZE, MIN_UI_SCALE, SYSTEM_LANGUAGE, SessionKind,
-        Settings, WindowSize, clamp_font_size, clamp_ui_scale, clean_session_name,
-        clean_worktree_parent, window_size_changed,
+        DEFAULT_CONVERSATION_WIDTH, DEFAULT_FONT_SIZE, DEFAULT_SESSION, DEFAULT_UI_SCALE, FILE,
+        MAX_FONT_SIZE, MAX_SESSION_NAME, MAX_UI_SCALE, MIN_CONVERSATION_WIDTH, MIN_FONT_SIZE,
+        MIN_UI_SCALE, SYSTEM_LANGUAGE, SessionKind, Settings, WindowSize, clamp_conversation_width,
+        clamp_font_size, clamp_ui_scale, clean_session_name, clean_worktree_parent,
+        window_size_changed,
     };
     use std::path::PathBuf;
 
@@ -655,6 +685,7 @@ mod tests {
                 height: 560.0,
                 list_width: Some(280.0),
             }),
+            conversation_width: 0.6,
             folded: crate::layout::Folded::Machines,
             core: Some("/opt/herdr/bin/herdr-core".to_owned()),
             // The opposite of the default, so the round trip proves the key is kept.
@@ -916,6 +947,25 @@ mod tests {
         assert_eq!(
             Settings::load(&scratch.0).settings.ui_scale,
             DEFAULT_UI_SCALE
+        );
+    }
+
+    #[test]
+    fn a_conversation_width_is_kept_in_its_range() {
+        let scratch = Scratch::new("conversation-width");
+        // An older file has no key: the default.
+        std::fs::write(scratch.0.join(FILE), r#"{"theme":"dogr"}"#).unwrap();
+        assert_eq!(
+            Settings::load(&scratch.0).settings.conversation_width,
+            DEFAULT_CONVERSATION_WIDTH
+        );
+        std::fs::write(scratch.0.join(FILE), r#"{"conversationWidth":7}"#).unwrap();
+        assert_eq!(Settings::load(&scratch.0).settings.conversation_width, 1.0);
+        assert_eq!(clamp_conversation_width(0.0), MIN_CONVERSATION_WIDTH);
+        assert_eq!(clamp_conversation_width(0.6), 0.6);
+        assert_eq!(
+            clamp_conversation_width(f32::NAN),
+            DEFAULT_CONVERSATION_WIDTH
         );
     }
 

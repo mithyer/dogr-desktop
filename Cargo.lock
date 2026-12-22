@@ -1447,10 +1447,12 @@ dependencies = [
  "dogr-theme",
  "find-msvc-tools",
  "gpui-kit",
+ "markdown",
  "regex",
  "serde",
  "serde_json",
  "sys-locale",
+ "unicode-width",
 ]
 
 [[package]]
