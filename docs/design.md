@@ -2036,6 +2036,17 @@ The owner then asked for a larger panel and a trash can on the delete button (20
 60 x 38; still at most 94 % of the window's width and 90 % of its height), its list column 20 rem (was 17), and the delete
 button of a row shows Lucide's `trash` (`icons::trash_icon`) instead of the toolkit's backspace-key `Delete`.
 
+On 2026-12-22 the owner asked to enlarge the clipboard area further and have "New" create a blank item directly without
+a "From system clipboard" menu: the backdrop container in `ui/clipboard_area.rs` now sizes directly to 94 % of the
+window's width and 92 % of its height (with `ClipPanel` filling 100 % of it rather than capping at a fixed 80 x 50 rem),
+the list column is 22 rem capped at 35 % of the panel width so the editor keeps most of the space, the editor textarea
+fills the full height of its container, and clicking "New" directly calls `Leave::New` -> `start_new` to open a blank
+draft (removing the popover menu and "From system clipboard" option; Cmd+V inside the editor still pastes text, files,
+and screenshots). Verified offline (`cargo fmt --check`, `cargo clippy --workspace --all-targets`, `cargo test --workspace`
+1226 passed) and in a real macOS window on the check host at both 1536 x 1096 and 900 x 620: the panel scales cleanly
+to 94 % x 92 % with full-height textarea, clicking "New" opens and focuses a blank draft immediately with no popup menu,
+and clicking "New" with unsaved text shows the "Unsaved changes" bar cleanly.
+
 ### Rollback
 
 Remove the button and the shortcut (`ui/clipboard_area.rs`, its wiring in `ui.rs` and `ui/terminal_area.rs`); the data

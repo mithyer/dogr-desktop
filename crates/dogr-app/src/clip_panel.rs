@@ -20,7 +20,6 @@ use gpui_kit::component::input::{
     InlineToken, InlineTokenContext, Input, InputContent, InputEvent, InputState, Textarea,
     TextareaState,
 };
-use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{Disableable, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -96,19 +95,10 @@ enum Leave {
     Close,
     /// Open another item.
     Open(String),
-    /// Start a new item.
-    New(Fresh),
+    /// Start a new blank item.
+    New,
     /// Show another machine's clipboard.
     Machine(usize),
-}
-
-/// How a new item starts.
-#[derive(Clone, Copy)]
-enum Fresh {
-    /// Empty.
-    Blank,
-    /// With what the system clipboard holds.
-    System,
 }
 
 /// The ways a save can go when the item changed elsewhere.
@@ -193,8 +183,6 @@ pub struct ClipPanel {
     conflict: bool,
     /// Whether a save, a pin or a copy is running (the buttons wait).
     busy: bool,
-    /// Whether the small "New" menu is open.
-    new_open: bool,
     /// The line at the foot.
     notice: Option<Notice>,
     /// The timer of the line at the foot.
@@ -268,7 +256,6 @@ impl ClipPanel {
             leave: None,
             conflict: false,
             busy: false,
-            new_open: false,
             notice: None,
             notice_timer: None,
             notice_serial: 0,
@@ -437,7 +424,7 @@ impl ClipPanel {
                 cx.emit(ClipEvent::Close);
             }
             Leave::Open(id) => self.open_item(&id, window, cx),
-            Leave::New(fresh) => self.start_new(fresh, window, cx),
+            Leave::New => self.start_new(window, cx),
             Leave::Machine(index) => {
                 self.finish_deleting();
                 self.current = index.min(self.machines.len().saturating_sub(1));
@@ -499,13 +486,12 @@ impl ClipPanel {
         self.text.update(cx, |state, cx| state.focus(window, cx));
     }
 
-    /// Starts a new item: empty, or with what the system clipboard holds.
+    /// Starts a new blank item and puts the keyboard in the text editor.
     ///
     /// # Parameters
-    /// - `fresh`: how it starts.
     /// - `window`: the window.
     /// - `cx`: the panel's context.
-    fn start_new(&mut self, fresh: Fresh, window: &mut Window, cx: &mut Context<Self>) {
+    fn start_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(listing) = self.listing() else {
             return;
         };
@@ -516,19 +502,6 @@ impl ClipPanel {
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.text
             .update(cx, |state, cx| state.set_value("", window, cx));
-        if let Fresh::System = fresh {
-            match cx.read_from_clipboard().map(|item| paste::read(&item)) {
-                Some(Clip::Text(text)) => {
-                    self.text
-                        .update(cx, |state, cx| state.set_value(text, window, cx));
-                    self.refresh_tokens(cx);
-                }
-                Some(Clip::Nothing) | None => {
-                    self.notify_line(t("clipboard.toast.noRead"), None, cx)
-                }
-                Some(clip) => self.attach_clip(clip, window, cx),
-            }
-        }
         self.text.update(cx, |state, cx| state.focus(window, cx));
     }
 
@@ -601,7 +574,7 @@ impl ClipPanel {
     /// - `cx`: the panel's context.
     fn attach_paths(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         if self.draft.is_none() {
-            self.start_new(Fresh::Blank, window, cx);
+            self.start_new(window, cx);
         }
         for path in paths {
             let original = path
@@ -638,7 +611,7 @@ impl ClipPanel {
             return;
         };
         if self.draft.is_none() {
-            self.start_new(Fresh::Blank, window, cx);
+            self.start_new(window, cx);
         }
         let limit = store.file_limit();
         let size = match &source {
@@ -1328,8 +1301,10 @@ impl ClipPanel {
     fn list_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette.clone();
         let mut column = v_flex()
-            // Wide enough for the five hover buttons beside a readable headline (owner's request 2026-12-21: a larger panel).
-            .w(rems(20.0))
+            // Wide enough for the five hover buttons beside a readable headline, capped on narrow windows so the editor
+            // keeps most of the panel.
+            .w(rems(22.0))
+            .max_w(relative(0.35))
             .flex_none()
             .h_full()
             .border_r_1()
@@ -1645,7 +1620,8 @@ impl ClipPanel {
         let click_panel = panel.clone();
         let paste_panel = panel.clone();
         let textarea = Textarea::new(&self.text)
-            .h_full()
+            .size_full()
+            .h(relative(1.0))
             .token(move |ctx: &InlineTokenContext, _, _| {
                 let name = ctx.token().id().to_string();
                 let waiting = pending_names.contains(&name);
@@ -1878,6 +1854,7 @@ impl ClipPanel {
             .child(
                 div()
                     .id("clip-text")
+                    .w_full()
                     .flex_1()
                     .min_h_0()
                     .rounded_md()
@@ -2008,60 +1985,17 @@ impl ClipPanel {
 impl Render for ClipPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette.clone();
-        let panel = cx.entity();
-        let new_panel = panel.clone();
         let can_new = self.listing().is_some();
-        let new_menu = Popover::new("clip-new-menu")
-            // The button sits at the panel's right edge: the menu grows to the left so it stays inside the panel.
-            .anchor(Anchor::TopRight)
-            .open(self.new_open && can_new)
-            .appearance(true)
-            .p_1()
-            .on_open_change(move |open, _, cx| {
-                let open = *open;
-                new_panel.update(cx, |panel, cx| {
-                    panel.new_open = open;
-                    cx.notify();
-                });
-            })
-            .trigger(
-                Button::new("clip-new")
-                    .outline()
-                    .small()
-                    .icon(IconName::Plus)
-                    .label(t("clipboard.new"))
-                    .disabled(!can_new),
-            )
-            .content(move |_, _, _| {
-                let (blank, system) = (panel.clone(), panel.clone());
-                v_flex()
-                    .gap_1()
-                    .w(rems(12.0))
-                    .child(
-                        Button::new("clip-new-blank")
-                            .ghost()
-                            .w_full()
-                            .label(t("clipboard.new.blank"))
-                            .on_click(move |_, window, cx| {
-                                blank.update(cx, |panel, cx| {
-                                    panel.new_open = false;
-                                    panel.request(Leave::New(Fresh::Blank), window, cx);
-                                });
-                            }),
-                    )
-                    .child(
-                        Button::new("clip-new-system")
-                            .ghost()
-                            .w_full()
-                            .label(t("clipboard.new.system"))
-                            .on_click(move |_, window, cx| {
-                                system.update(cx, |panel, cx| {
-                                    panel.new_open = false;
-                                    panel.request(Leave::New(Fresh::System), window, cx);
-                                });
-                            }),
-                    )
-            });
+        // Clicking New starts a blank item directly (owner's decision 2026-12-22: no "From system clipboard" menu).
+        let new_button = Button::new("clip-new")
+            .outline()
+            .small()
+            .icon(IconName::Plus)
+            .label(t("clipboard.new"))
+            .disabled(!can_new)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.request(Leave::New, window, cx);
+            }));
         let header = h_flex()
             .gap_2()
             .px_3()
@@ -2084,7 +2018,7 @@ impl Render for ClipPanel {
             )
             .children(self.machine_row(cx))
             .child(div().flex_1())
-            .child(new_menu)
+            .child(new_button)
             .child(
                 Button::new("clip-close")
                     .ghost()
@@ -2133,12 +2067,9 @@ impl Render for ClipPanel {
                     this.save(SaveMode::Normal, window, cx)
                 }),
             )
-            // A large working panel (owner's request 2026-12-21; it was 60 x 38 rem): the editor gets the room, and the
-            // limits keep it inside a small window.
-            .w(rems(80.0))
-            .max_w(relative(0.94))
-            .h(rems(50.0))
-            .max_h(relative(0.9))
+            // Fill the backdrop container (`ui/clipboard_area.rs`, 94% x 92% of the window) so the working area grows
+            // with large windows instead of stopping at a fixed rem box (owner's request 2026-12-22).
+            .size_full()
             .rounded_lg()
             .border_1()
             .border_color(p.border)

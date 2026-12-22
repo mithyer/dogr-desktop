@@ -249,6 +249,10 @@ impl DogrApp {
                 )
                 .child(
                     div()
+                        // Size directly against the full-window backdrop so percentage dimensions track both large
+                        // monitors and narrow windows while keeping a slim margin to click outside and close.
+                        .w(relative(0.94))
+                        .h(relative(0.92))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(panel),
                 )
