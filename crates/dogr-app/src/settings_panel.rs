@@ -663,14 +663,15 @@ impl SettingsPanel {
         .detach();
         let commander_pick = (Seat::Coder, String::new(), String::new());
         let (model_rows, level_rows) = model_and_level_choices(&state.commander);
-        let mut select = |rows: Vec<Choice>, value: &str| {
+        // Only the models get a search field: some logins offer hundreds of them.
+        let mut select = |rows: Vec<Choice>, value: &str, search: bool| {
             let at = position(&rows, value);
             let rows = gpui_kit::component::select::SearchableVec::new(rows);
-            cx.new(|cx| SelectState::new(rows, at, window, cx))
+            cx.new(|cx| SelectState::new(rows, at, window, cx).searchable(search))
         };
-        let commander_seats = select(seat_choices(), commander_pick.0.name());
-        let commander_models = select(model_rows, "");
-        let commander_levels = select(level_rows, "");
+        let commander_seats = select(seat_choices(), commander_pick.0.name(), false);
+        let commander_models = select(model_rows, "", true);
+        let commander_levels = select(level_rows, "", false);
         for (which, select) in [&commander_seats, &commander_models, &commander_levels]
             .into_iter()
             .enumerate()
@@ -1213,6 +1214,7 @@ impl SettingsPanel {
             .child(
                 Select::new(&self.commander_models)
                     .placeholder(t("pane.details.model"))
+                    .search_placeholder(t("desktop.settings.commander.search"))
                     .menu_max_h(px(320.0)),
             )
             .child(
