@@ -49,6 +49,8 @@ pub(super) enum RowIcon {
     Program(&'static Program),
     /// A plain line icon of the toolkit, drawn in the text colour.
     Plain(IconName),
+    /// The commander's picture, drawn in the text colour.
+    Commander,
 }
 
 /// What the open-worktree page knows about the repository's worktrees.
@@ -1128,6 +1130,7 @@ impl DogrApp {
                 program_icon(program, self.ui(f32::from(ROW_SIDE)), p.foreground)
             }
             RowIcon::Plain(name) => Icon::new(name).size_4().into_any_element(),
+            RowIcon::Commander => commander_icon().size_4().into_any_element(),
         });
         let row = h_flex()
             .id(id)
@@ -1371,7 +1374,15 @@ impl DogrApp {
             )
         };
         let mut starts = v_flex().gap_1p5().child(terminal);
-        match self.agents.known(machine) {
+        // A space has at most one commander, so it is no row among the agents (see below).
+        let (has_commander, known) = match self.agents.known(machine) {
+            Known::Ready(found) => {
+                let (commander, others) = commander::split_off(&found);
+                (commander, Known::Ready(others))
+            }
+            other => (false, other),
+        };
+        match known {
             Known::Loading => starts = starts.child(self.note(t("desktop.menu.loading")).px_0p5()),
             Known::Failed => {
                 starts = starts.child(self.note(t("manage.workspaceMenu.loadFailed")).px_0p5());
@@ -1402,6 +1413,37 @@ impl DogrApp {
                     ));
                 }
             }
+        }
+        // The commander that is there, else a start of one where the machine has `dgrm`. When two windows start one at the same
+        // moment, `dgrm` refuses the second and says so in its terminal.
+        if let Some(pane) = self.commander_of(machine, space).map(str::to_owned) {
+            starts = starts.child(self.menu_row(
+                "menu-commander",
+                Some(RowIcon::Commander),
+                t("desktop.menu.commander.open"),
+                true,
+                move |this, _, cx| {
+                    this.close_pop(cx);
+                    this.model.select_pane(&pane);
+                    this.focus_pending = true;
+                    this.ensure_attached(cx);
+                    cx.notify();
+                },
+                cx,
+            ));
+        } else if has_commander && !commander::is_worktree_space(space) {
+            let (machine, space) = (machine.to_owned(), space.to_owned());
+            starts = starts.child(self.menu_row(
+                "menu-commander",
+                Some(RowIcon::Commander),
+                t("desktop.menu.commander.start"),
+                true,
+                move |this, _, cx| {
+                    let argv = agents::launch_argv(agents::COMMANDER.run);
+                    this.start_in_space(&machine, &space, argv, cx);
+                },
+                cx,
+            ));
         }
         let ready = matches!(gate, Gate::Ready { .. });
         // The two rows open a page of their own, so each ends with a mark that says so (only while it can be opened).

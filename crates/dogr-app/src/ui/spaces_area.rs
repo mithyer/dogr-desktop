@@ -1054,6 +1054,15 @@ impl DogrApp {
                         name.link_if(chosen)
                     }),
             );
+        // An open card shows the commander in its pane row; a folded card has no rows, so its header carries the mark.
+        if !open && self.commander_of(&context.machine, &card.id).is_some() {
+            header = header.child(
+                h_flex()
+                    .h(self.ui(HEADER_LINE))
+                    .flex_none()
+                    .child(self.commander_mark()),
+            );
+        }
         // The plus adds a terminal, an agent or a worktree to that workspace. Every card has it, a worktree card too. It
         // is on screen only on the chosen card, on a card the pointer is on, and on the card whose plus menu is open (so
         // the menu's arrow keeps its button); it keeps its room when hidden, so nothing moves. On a worktree the menu's
@@ -1447,6 +1456,9 @@ impl DogrApp {
         };
         // Only an agent that is working blinks and only an idle one is dimmed; a failed one shows its red solid.
         let look = DotLook::of_status(row.status, row.failed);
+        // The commander of the space is marked, so that it is not taken for one of the agents it directs. A claim can stay
+        // behind when it was killed; the terminal is back at its shell then, which has no level.
+        let commander = row.level.is_some() && self.commanders.holds(&row.key);
         // The space's square mark (urgency list only) leads the first line (owner, 2026-12-19; it sat at the left of both
         // lines before, and a merged list stacked the machine's round mark over it: the machine is now the card's corner
         // tag). `None` means a row inside a card.
@@ -1482,10 +1494,15 @@ impl DogrApp {
                         format!("pane-title:{}", row.key),
                         row.title.clone(),
                         1,
-                        Some(t("desktop.hint.openPane")),
+                        Some(t(if commander {
+                            "desktop.hint.commander"
+                        } else {
+                            "desktop.hint.openPane"
+                        })),
                     )
                     .flex_1(),
                 )
+                .children(commander.then(|| self.commander_mark()))
                 .children(row.level.is_some().then(|| {
                     // Keyed by the pane, so that a dot that turns idle fades into the dim look (3 s) instead of
                     // jumping to it; every other change is instant (see `status_dot::DotFades`).
@@ -1670,6 +1687,28 @@ impl DogrApp {
             .rounded_sm()
             .border_1()
             .border_color(palette.accent)
+    }
+
+    /// The commander of a space, if one runs there now.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's key.
+    /// - `space`: the space's id.
+    ///
+    /// # Returns
+    /// The key of the commander's pane.
+    // TEST:commander::tests[a_claim_names_the_pane_of_its_space, a_claim_that_was_left_behind_does_not_count]
+    pub(super) fn commander_of(&self, machine: &str, space: &str) -> Option<&str> {
+        self.commanders.pane_of(self.model.machine(machine)?, space)
+    }
+
+    /// The small picture that marks a commander in its pane row and on its folded card.
+    fn commander_mark(&self) -> Div {
+        div().flex_none().child(
+            commander_icon()
+                .size(self.ui(13.0))
+                .text_color(self.palette.accent),
+        )
     }
 
     /// Finds a pane by its key, with the machine, space and tab that hold it.

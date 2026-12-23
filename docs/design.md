@@ -2317,6 +2317,23 @@ The improvements of 2026-12-23: `git revert` their commit; they store nothing. S
 The whole panel: remove `ui/conversation_area.rs` and its wiring in `ui.rs` and `ui/terminal_area.rs`, then the modules above; nothing
 else uses them. The panel writes nothing except `conversationWidth` in `settings.json`, which an older version ignores.
 
+## Commander (dogr-pi-commander in the window, 2026-12-23)
+
+[dogr-pi-commander](https://github.com/mithyer/dogr-pi-commander) is a pi that directs the other agents of one space and writes
+nothing itself. Its start command is `dgrm`; what it does and why is in the design page of that repository. This section is only
+about what the window shows.
+
+| Topic | How it works |
+|---|---|
+| Which space has one | `dgrm` writes the claims of all spaces of a machine into the core document `dogr-pi-commander` (`dogr_hc::feed::COMMANDER_DOCUMENT`), which the feed follows next to `dogr-workspaces` and `dogr-seen`. `commander.rs` reads it; the window never writes it, so `dgrm` alone decides who gets a space |
+| A claim that was left behind | A killed commander leaves its claim. A claim counts in the window only while its terminal is still in that space and runs an agent |
+| Card menu | "Start the Commander" where the machine has `dgrm`; "Go to the Commander" when the space has one, which chooses its pane. It is no row among the agents, because a space has at most one. Not offered in a space a commander made for a worktree (`<space>.w<number>`), where `dgrm` refuses to start |
+| Mark | A small accent picture (Lucide's `network`) after the title of the commander's pane row; a folded card has no rows and carries it in its header |
+| Another form of the document | Not read: the mark is missing then, and `dgrm` still refuses a second commander |
+| Tests | `commander::tests`, `icons[the_commander_picture_is_served]`, `agents::tests[the_found_programs_become_agents_in_table_order]` |
+| Not checked yet | The look in a real window |
+| Rollback | Revert the commit. The document left on a core is small and ignored by every Dogr that does not know it |
+
 ## Feature comparison with the iOS app
 
 | Category | Feature | Version 1 |

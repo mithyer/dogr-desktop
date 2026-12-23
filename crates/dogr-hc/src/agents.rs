@@ -142,6 +142,15 @@ pub const AGENTS: &[Agent] = &[
     },
 ];
 
+/// The start command of dogr-pi-commander (<https://github.com/mithyer/dogr-pi-commander>): a pi that directs the other
+/// agents of one space and writes nothing itself. It is not in [`AGENTS`], because a space has at most one: the menu shows
+/// it as a row of its own, which leads to the commander that is already there.
+pub const COMMANDER: Agent = Agent {
+    key: "commander",
+    name: "Commander",
+    run: &["dgrm"],
+};
+
 /// Runs a fixed script in the machine's own shell, with the arguments passed as arguments (never pasted into the
 /// script, so an argument can never be taken for a command).
 ///
@@ -243,11 +252,12 @@ pub fn parse_installed(result: &ExecResult) -> Result<HashSet<String>> {
 /// - `found`: the program names the check printed.
 ///
 /// # Returns
-/// The agents whose first word is among them, in the table's order.
+/// The agents whose first word is among them, in the table's order, and [`COMMANDER`] last when it is there.
 // TEST:agents::tests[the_found_programs_become_agents_in_table_order]
 pub fn installed_agents(found: &HashSet<String>) -> Vec<&'static Agent> {
     AGENTS
         .iter()
+        .chain([&COMMANDER])
         .filter(|a| a.run.first().is_some_and(|c| found.contains(*c)))
         .collect()
 }
@@ -259,10 +269,11 @@ pub fn installed_agents(found: &HashSet<String>) -> Vec<&'static Agent> {
 /// - `machine`: the machine to ask.
 ///
 /// # Returns
-/// The agents it has, or an error when the machine could not be asked or the check did not work.
+/// The agents it has (see [`installed_agents`]), or an error when the machine could not be asked or the check did not work.
 pub fn probe(terminals: &dyn Terminals, machine: &ScopedMachineId) -> Result<Vec<&'static Agent>> {
     let mut commands: Vec<String> = AGENTS
         .iter()
+        .chain([&COMMANDER])
         .filter_map(|a| a.run.first())
         .map(|c| (*c).to_owned())
         .collect();
@@ -533,11 +544,11 @@ mod tests {
 
     #[test]
     fn the_found_programs_become_agents_in_table_order() {
-        let found: HashSet<String> = ["kiro-cli", "claude", "agent", "unknown"]
+        let found: HashSet<String> = ["dgrm", "kiro-cli", "claude", "agent", "unknown"]
             .map(String::from)
             .into();
         let keys: Vec<&str> = installed_agents(&found).iter().map(|a| a.key).collect();
-        assert_eq!(keys, ["claude", "cursor", "kiro"]);
+        assert_eq!(keys, ["claude", "cursor", "kiro", "commander"]);
     }
 
     #[test]

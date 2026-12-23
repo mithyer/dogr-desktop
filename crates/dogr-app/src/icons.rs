@@ -60,6 +60,13 @@ const CLIP_PICTURES: [(&str, &str); 5] = [
     ("icons/trash.svg", include_str!("../assets/icons/trash.svg")),
 ];
 
+/// The asset path of the commander's picture (Lucide's `network`, see `NOTICE`): one box above that leads to two below, the
+/// mark of the agent that directs the others of its space. The toolkit's own icon set does not carry it.
+pub const COMMANDER_PATH: &str = "icons/network.svg";
+
+/// The text of the commander's picture.
+const COMMANDER_FILE: &str = include_str!("../assets/icons/network.svg");
+
 /// The asset path of the pencil picture (Lucide's `pencil`, see `NOTICE`): the "Rename" buttons of the small windows.
 /// The toolkit's own icon set does not carry it.
 pub const PENCIL_PATH: &str = "icons/pencil.svg";
@@ -385,7 +392,7 @@ impl AssetSource for Assets {
     ///   picture, [`FORK_PATH`] for the fork picture of a worktree card, [`SWAP_PATH`] for the swap picture, [`PENCIL_PATH`] for the pencil picture, [`CONVERSATION_PATH`] for the conversation picture, [`FLOAT_PATH`] for the
     ///   float picture, [`HELP_PATH`],
     ///   [`INFO_PATH`] and [`KEYBOARD_PATH`] for the three pictures of the hover hints, anything else is the toolkit's.
-    // TEST:icons[the_branch_picture_is_served, the_fork_picture_is_served, the_swap_picture_is_served, the_pencil_picture_is_served, the_conversation_picture_is_served, the_float_picture_is_served, the_hint_pictures_are_served, the_app_picture_is_served, the_qr_codes_are_served_with_a_size]
+    // TEST:icons[the_branch_picture_is_served, the_fork_picture_is_served, the_swap_picture_is_served, the_commander_picture_is_served, the_pencil_picture_is_served, the_conversation_picture_is_served, the_float_picture_is_served, the_hint_pictures_are_served, the_app_picture_is_served, the_qr_codes_are_served_with_a_size]
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
         if path == BRANCH_PATH {
             return Ok(Some(Cow::Borrowed(BRANCH_FILE.as_bytes())));
@@ -395,6 +402,9 @@ impl AssetSource for Assets {
         }
         if path == SWAP_PATH {
             return Ok(Some(Cow::Borrowed(SWAP_FILE.as_bytes())));
+        }
+        if path == COMMANDER_PATH {
+            return Ok(Some(Cow::Borrowed(COMMANDER_FILE.as_bytes())));
         }
         if path == PENCIL_PATH {
             return Ok(Some(Cow::Borrowed(PENCIL_FILE.as_bytes())));
@@ -554,6 +564,15 @@ pub fn picture_file_icon() -> Icon {
 /// as "erase a character", not "throw the item away").
 pub fn trash_icon() -> Icon {
     clip_icon(4)
+}
+
+/// The commander's picture (one box that leads to two), a one-colour line drawing that takes the text colour around it.
+///
+/// # Returns
+/// The icon; its size is chosen by whoever draws it.
+// TEST:icons[the_commander_picture_is_served]
+pub fn commander_icon() -> Icon {
+    Icon::empty().path(COMMANDER_PATH)
 }
 
 /// The pencil picture, a one-colour line drawing that takes the text colour of the button it sits in.
@@ -717,6 +736,14 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn the_commander_picture_is_served() {
+        use gpui_kit::AssetSource;
+        let served = super::Assets.load(super::COMMANDER_PATH).unwrap().unwrap();
+        let text = String::from_utf8(served.into_owned()).unwrap();
+        assert!(text.contains("<svg") && text.contains("currentColor"));
     }
 
     #[test]

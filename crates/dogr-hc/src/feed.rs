@@ -20,6 +20,11 @@ pub const DOCUMENT: &str = "dogr-workspaces";
 /// and would take a new field for a format it cannot use.
 pub const SEEN_DOCUMENT: &str = "dogr-seen";
 
+/// The name of the document in which dogr-pi-commander says which space of a machine has a commander, and in which terminal it
+/// runs. Its start command `dgrm` writes it; the window only reads it (`commander` in dogr-app). The name is the other
+/// project's (`CLAIMS` in its `src/scope.ts`).
+pub const COMMANDER_DOCUMENT: &str = "dogr-pi-commander";
+
 /// The label that names a terminal's space (herdr-app's own). The library reads it to put a terminal in a workspace; the
 /// window writes it onto the terminals it starts.
 pub const SPACE_LABEL: &str = "herdr.space";
@@ -98,7 +103,9 @@ impl Feed {
     ) -> Result<(Feed, World, DocumentSnapshot), Error> {
         let mut config = WatchConfig::new(id, epoch);
         config.unplaced_label = Some(FLOAT_LABEL.to_owned());
-        config.documents = vec![DOCUMENT.to_owned(), SEEN_DOCUMENT.to_owned()];
+        config.documents = [DOCUMENT, SEEN_DOCUMENT, COMMANDER_DOCUMENT]
+            .map(str::to_owned)
+            .to_vec();
         let watch = Arc::new(Watch::start(connection, config)?);
         let world = watch.world();
         let documents = watch.documents();
@@ -234,5 +241,6 @@ mod tests {
         assert_eq!(FLOAT_LABEL, "dogr.float");
         assert_eq!(DOCUMENT, "dogr-workspaces");
         assert_eq!(SEEN_DOCUMENT, "dogr-seen");
+        assert_eq!(COMMANDER_DOCUMENT, "dogr-pi-commander");
     }
 }

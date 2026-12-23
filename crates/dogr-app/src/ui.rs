@@ -20,10 +20,13 @@ use crate::agent_dots::{self, DotPlan, Level, MAX_ROWS};
 use crate::attached_io::{self, AttachedIo, Opened};
 use crate::backend;
 use crate::choice::ChoiceMemory;
+use crate::commander::{self, Commanders};
 use crate::dgrn_hosts::{self, FixedCore};
 use crate::dgrs_tool;
 use crate::i18n::{t, tf};
-use crate::icons::{ROW_SIDE, branch_icon, fork_icon, pencil_icon, program_icon, swap_icon};
+use crate::icons::{
+    ROW_SIDE, branch_icon, commander_icon, fork_icon, pencil_icon, program_icon, swap_icon,
+};
 use crate::identity;
 use crate::layout;
 use crate::missing::GoneBook;
@@ -419,6 +422,8 @@ pub struct DogrApp {
     anchors: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     /// Which agent panes finished while nobody looked (the "ready" level of the dots and the urgency list).
     unseen: Unseen,
+    /// Which spaces have a commander, read from the newest documents (see `commander`).
+    commanders: Commanders,
     /// The git facts of the folders on screen, by machine (refreshed by `_git_timer`).
     git: GitBook,
     /// Which worktree folders were found deleted (asked of the machine, see `missing`).
@@ -853,6 +858,7 @@ impl DogrApp {
             pop_focus: cx.focus_handle(),
             anchors: Rc::new(RefCell::new(HashMap::new())),
             unseen: Unseen::new(),
+            commanders: Commanders::default(),
             git: GitBook::new(),
             gone: GoneBook::new(),
             agents: AgentBook::new(),
@@ -923,6 +929,7 @@ impl DogrApp {
         let documents = app.all_documents().into_owned();
         app.store
             .receive_layouts(&with_cores, &documents, store::now_secs());
+        app.commanders = commander::read(&documents);
         // The folders the person gave to workspaces are laid over the first world, as over every later one.
         let first = app.with_hollow(with_cores);
         let first = app.with_folders(first);
@@ -999,6 +1006,7 @@ impl DogrApp {
         let documents = self.all_documents().into_owned();
         self.store
             .receive_layouts(&world, &documents, store::now_secs());
+        self.commanders = commander::read(&documents);
         // A main card that holds only worktrees has no terminal, so the core does not list it: it is put back first,
         // while the old world is still there to say what held worktrees (see `ui/hollow_area.rs`).
         let world = self.with_hollow(world);
