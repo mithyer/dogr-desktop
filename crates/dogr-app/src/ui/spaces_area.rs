@@ -1456,9 +1456,13 @@ impl DogrApp {
         };
         // Only an agent that is working blinks and only an idle one is dimmed; a failed one shows its red solid.
         let look = DotLook::of_status(row.status, row.failed);
-        // The commander of the space is marked, so that it is not taken for one of the agents it directs. A claim can stay
-        // behind when it was killed; the terminal is back at its shell then, which has no level.
-        let commander = row.level.is_some() && self.commanders.holds(&row.key);
+        // The commander of the space is marked, so that it is not taken for one of the agents it directs.
+        let commander = self
+            .model
+            .world
+            .machines
+            .iter()
+            .any(|machine| self.commanders.marks(machine, &row.key));
         // The space's square mark (urgency list only) leads the first line (owner, 2026-12-19; it sat at the left of both
         // lines before, and a merged list stacked the machine's round mark over it: the machine is now the card's corner
         // tag). `None` means a row inside a card.
@@ -1698,7 +1702,7 @@ impl DogrApp {
     /// # Returns
     /// The key of the commander's pane.
     // TEST:commander::tests[a_claim_names_the_pane_of_its_space, a_claim_that_was_left_behind_does_not_count]
-    pub(super) fn commander_of(&self, machine: &str, space: &str) -> Option<&str> {
+    pub(super) fn commander_of(&self, machine: &str, space: &str) -> Option<String> {
         self.commanders.pane_of(self.model.machine(machine)?, space)
     }
 

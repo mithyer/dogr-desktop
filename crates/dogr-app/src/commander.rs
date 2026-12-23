@@ -2,17 +2,17 @@
 //!
 //! The start command writes what it claims into one document per machine (`dogr_hc::feed::COMMANDER_DOCUMENT`), and this
 //! module reads it out of the watch's snapshot. The window never writes the document: `dgrm` alone decides who gets a space,
-//! also when two are started at the same moment. A claim can stay behind when the commander was killed, so a claim counts here
-//! only while its terminal still runs an agent.
+//! also when two are started at the same moment. A claim can stay behind when the commander was killed and something else
+//! can be started in the same terminal, so a claim counts here only while a pi runs there, started by `dgrm` as far as the
+//! core says what is in front.
 // TEST:commander::tests (this file)
-use crate::identity::{machine_key, pane_key_in};
+use crate::identity::{machine_key, pane_key};
 use crate::seen_share::local_address;
 use crate::world_view::{MachineView, PaneView};
 use dogr_hc::agents::{Agent, COMMANDER};
-use dogr_hc::facts::SHELL_AGENT;
 use dogr_hc::feed::COMMANDER_DOCUMENT;
-use dogr_shell::Machine;
 use dogr_shell::herdr::DocumentSnapshot;
+use dogr_shell::{Machine, Pane};
 use serde::Deserialize;
 use std::collections::HashMap;
 
@@ -38,18 +38,24 @@ struct Claim {
 /// The claims of all machines.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Commanders {
-    /// The key of the commander's pane, by the key of the machine and the id of the space.
-    panes: HashMap<(String, String), String>,
+    /// The terminal of the commander, as its own machine calls it ([`local_address`]), by the key of the machine and the id
+    /// of the space.
+    terminals: HashMap<(String, String), String>,
 }
 
 impl Commanders {
-    /// Whether a pane is named in a claim.
+    /// Whether a pane is the commander of the space it is in. A claim of another space does not mark it.
     ///
     /// # Parameters
-    /// - `pane`: the pane's key. The caller also makes sure that an agent runs in it (see the top of this file).
-    // TEST:commander::tests[a_claim_names_the_pane_of_its_space]
-    pub fn holds(&self, pane: &str) -> bool {
-        self.panes.values().any(|key| key == pane)
+    /// - `machine`: the machine as the world shows it now.
+    /// - `pane`: the pane's key.
+    // TEST:commander::tests[a_claim_names_the_pane_of_its_space, a_claim_does_not_mark_a_pane_of_another_space]
+    pub fn marks(&self, machine: &Machine, pane: &str) -> bool {
+        let key = machine.key();
+        self.terminals
+            .keys()
+            .filter(|(claimed, _)| *claimed == key)
+            .any(|(_, space)| self.pane_of(machine, space).as_deref() == Some(pane))
     }
 
     /// The commander of a space.
@@ -60,18 +66,36 @@ impl Commanders {
     ///
     /// # Returns
     /// The key of its pane; `None` when nobody claimed the space or when the claim was left behind (the terminal is gone, is in
-    /// another space, or is back at its shell).
-    // TEST:commander::tests[a_claim_names_the_pane_of_its_space, a_claim_that_was_left_behind_does_not_count]
-    pub fn pane_of(&self, machine: &Machine, space: &str) -> Option<&str> {
-        let key = self.panes.get(&(machine.key(), space.to_owned()))?;
+    /// another space, or runs something else now).
+    // TEST:commander::tests[a_claim_names_the_pane_of_its_space, a_claim_that_was_left_behind_does_not_count, a_terminal_of_another_machine_has_its_name_in_front, another_program_in_the_commanders_terminal_is_no_commander]
+    pub fn pane_of(&self, machine: &Machine, space: &str) -> Option<String> {
+        let terminal = self.terminals.get(&(machine.key(), space.to_owned()))?;
         machine
             .workspace(space)?
             .tabs
             .iter()
             .flat_map(|tab| &tab.panes)
-            .any(|pane| pane.key_is(key) && pane.facts().agent != SHELL_AGENT)
-            .then_some(key.as_str())
+            // The world puts the name of another machine in front of its addresses (`box/t2`), the claim holds the machine's
+            // own (`t2`), so both are compared without it.
+            .find(|pane| local_address(&pane.id.0.native) == terminal && runs_commander(pane))
+            .map(|pane| pane_key(&pane.id))
     }
+}
+
+/// Whether a commander can be what runs in a pane: a pi, and `dgrm` in front of the terminal where the core says what is.
+fn runs_commander(pane: &Pane) -> bool {
+    pane.facts().agent == "pi"
+        && pane.foreground.as_ref().is_none_or(|front| {
+            front.argv.is_empty() || front.argv.iter().any(|word| names_dgrm(word))
+        })
+}
+
+/// Whether a word of a command line is the start command of the commander, whichever folder it lies in.
+fn names_dgrm(word: &str) -> bool {
+    matches!(
+        word.rsplit(['/', '\\']).next(),
+        Some("dgrm" | "dgrm.js" | "dgrm.ts")
+    )
 }
 
 /// Reads every machine's claims out of the watch's snapshot.
@@ -84,7 +108,7 @@ impl Commanders {
 /// then, and `dgrm` still refuses a second commander by itself.
 // TEST:commander::tests[a_claim_names_the_pane_of_its_space, a_document_of_another_form_is_not_read]
 pub fn read(documents: &DocumentSnapshot) -> Commanders {
-    let mut panes = HashMap::new();
+    let mut terminals = HashMap::new();
     for entry in &documents.entries {
         if entry.name != COMMANDER_DOCUMENT {
             continue;
@@ -100,11 +124,11 @@ pub fn read(documents: &DocumentSnapshot) -> Commanders {
         }
         let machine = machine_key(&entry.machine);
         for (space, claim) in wire.spaces {
-            let pane = pane_key_in(&machine, local_address(&claim.terminal));
-            panes.insert((machine.clone(), space), pane);
+            let terminal = local_address(&claim.terminal).to_owned();
+            terminals.insert((machine.clone(), space), terminal);
         }
     }
-    Commanders { panes }
+    Commanders { terminals }
 }
 
 /// Whether a space was made by a commander for a worktree. `dgrm` refuses to start in such a space, so it is not offered there.
@@ -141,8 +165,8 @@ mod tests {
     use crate::testing as t;
     use dogr_hc::agents::AGENTS;
     use dogr_hc::facts::AgentStatus;
-    use dogr_shell::Document;
     use dogr_shell::herdr::WatchedDocument;
+    use dogr_shell::{Document, Foreground};
     use serde_json::{Value, json};
 
     /// A snapshot in which the machine `box` has this value in the document.
@@ -185,13 +209,22 @@ mod tests {
         let key = t::pane_key("box", "t2");
         assert_eq!(
             commanders.pane_of(&machine("pi"), "sp-1"),
-            Some(key.as_str())
+            Some(key.clone())
         );
         assert_eq!(commanders.pane_of(&machine("pi"), "sp-2"), None);
-        assert!(commanders.holds(&key));
-        assert!(!commanders.holds(&t::pane_key("box", "t3")));
+        assert!(commanders.marks(&machine("pi"), &key));
+        assert!(!commanders.marks(&machine("pi"), &t::pane_key("box", "t3")));
         // The same ids on another machine are other panes.
-        assert!(!commanders.holds(&t::pane_key("this", "t2")));
+        assert!(!commanders.marks(&machine("pi"), &t::pane_key("this", "t2")));
+    }
+
+    #[test]
+    fn a_claim_does_not_mark_a_pane_of_another_space() {
+        // `sp-1` was claimed by `t3`, which is in `sp-2` now.
+        let mut moved = claimed();
+        moved["spaces"]["sp-1"]["terminal"] = json!("t3");
+        let commanders = read(&snapshot(moved));
+        assert!(!commanders.marks(&machine("pi"), &t::pane_key("box", "t3")));
     }
 
     #[test]
@@ -213,6 +246,52 @@ mod tests {
         assert_eq!(read(&other), Commanders::default());
         other.entries[0].document = None;
         assert_eq!(read(&other), Commanders::default());
+    }
+
+    #[test]
+    fn a_terminal_of_another_machine_has_its_name_in_front() {
+        // The core of this computer calls a terminal of `box` `box/t2`; `dgrm` runs on `box` and wrote `t2`.
+        let pane = |id: &str, agent: &str| t::pane("box", id, agent, AgentStatus::Idle, "/w");
+        let remote = t::machine(
+            "box",
+            vec![t::space(
+                "sp-1",
+                "/w",
+                vec![t::tab(
+                    "a",
+                    vec![pane("box/t1", "shell"), pane("box/t2", "pi")],
+                )],
+            )],
+        );
+        let key = t::pane_key("box", "box/t2");
+        assert_eq!(
+            read(&snapshot(claimed())).pane_of(&remote, "sp-1"),
+            Some(key)
+        );
+    }
+
+    #[test]
+    fn another_program_in_the_commanders_terminal_is_no_commander() {
+        let commanders = read(&snapshot(claimed()));
+        assert_eq!(commanders.pane_of(&machine("claude"), "sp-1"), None);
+        // A pi is what `dgrm` runs, so the command line in front tells the commander from a pi the person started.
+        let found = |argv: &[&str]| {
+            let mut world = machine("pi");
+            world.workspaces[0].tabs[0].panes[1].foreground = Some(Foreground {
+                name: Some("node".to_owned()),
+                argv: argv.iter().map(|word| (*word).to_owned()).collect(),
+                cwd: None,
+                pid: None,
+            });
+            commanders.pane_of(&world, "sp-1").is_some()
+        };
+        assert!(!found(&["node", "/usr/bin/pi"]));
+        assert!(!found(&["node", "/w/dgrm/bin/pi"]));
+        assert!(found(&["node", "/opt/homebrew/bin/dgrm"]));
+        // The shell that started it can be in front instead, with the words of the command after its script.
+        assert!(found(&["sh", "-c", "\"$@\"; exec sh -i", "sh", "dgrm"]));
+        // A core that gives no command line.
+        assert!(found(&[]));
     }
 
     #[test]

@@ -1416,7 +1416,7 @@ impl DogrApp {
         }
         // The commander that is there, else a start of one where the machine has `dgrm`. When two windows start one at the same
         // moment, `dgrm` refuses the second and says so in its terminal.
-        if let Some(pane) = self.commander_of(machine, space).map(str::to_owned) {
+        if let Some(pane) = self.commander_of(machine, space) {
             starts = starts.child(self.menu_row(
                 "menu-commander",
                 Some(RowIcon::Commander),
