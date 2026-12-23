@@ -187,6 +187,11 @@ impl EventEmitter<FocusGained> for TerminalView {}
 pub struct FindChanged;
 impl EventEmitter<FindChanged> for TerminalView {}
 
+/// Sent when the person clicks a link the app put into the text for itself (see [`TerminalView::set_own_links`]): its whole
+/// address.
+pub struct OwnLinkClicked(pub String);
+impl EventEmitter<OwnLinkClicked> for TerminalView {}
+
 /// Why a search shows nothing although words are typed, besides "no match": the app says it in its own words.
 // TEST: none; checked in a real window against a scratch dogr-backend
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -584,6 +589,11 @@ pub struct TerminalView {
     link_folder: Option<PathBuf>,
     /// Whether the program runs on another machine: its paths name files over there, so only addresses open.
     link_remote: bool,
+    /// How the addresses of the app's own links begin; `None` while the text has none (see
+    /// [`TerminalView::set_own_links`]).
+    own_links: Option<&'static str>,
+    /// Whether the pointer is on one of them.
+    own_hover: bool,
     /// The small pictures beside the `read` lines of an agent that has read picture files (see [`crate::read_pictures`]);
     /// only the lines in sight have one.
     read_pictures: ReadPictures,
@@ -689,6 +699,8 @@ impl TerminalView {
             link_spans: Vec::new(),
             link_folder: None,
             link_remote: false,
+            own_links: None,
+            own_hover: false,
             read_pictures: ReadPictures::default(),
             read_source: None,
             read_folder: None,
@@ -1267,6 +1279,51 @@ impl TerminalView {
         self.link_folder = folder;
         self.link_remote = remote;
     }
+    /// Says that the text of this view has links of the app itself: a plain click on one sends [`OwnLinkClicked`] and
+    /// starts no selection. Only for text the app writes; a program must not be able to make such a link.
+    ///
+    /// # Parameters
+    /// - `prefix`: how their addresses (OSC 8) begin.
+    pub fn set_own_links(&mut self, prefix: &'static str) {
+        self.own_links = Some(prefix);
+    }
+
+    /// The address of the app's own link at a window position.
+    ///
+    /// # Parameters
+    /// - `position`: the pointer, in window pixels.
+    fn own_link_at(&self, position: Point<Pixels>) -> Option<String> {
+        let prefix = self.own_links?;
+        let (col, row) = self.cell_at(position)?;
+        let address = self.vt.marked_link(col, row)?;
+        address.starts_with(prefix).then_some(address)
+    }
+
+    /// Whether the program draws on the alternate screen, which has no scroll-back.
+    pub fn on_alt_screen(&self) -> bool {
+        self.live().alt_screen()
+    }
+
+    /// The text of the live screen, also while the far history is on show.
+    ///
+    /// # Parameters
+    /// - `all`: with the scroll-back; otherwise only the rows on show.
+    pub fn live_rows(&self, all: bool) -> Vec<String> {
+        self.live().rows_of_text(all)
+    }
+
+    /// Brings a row of the scroll-back to the top of the view, after leaving the far history.
+    ///
+    /// # Parameters
+    /// - `row`: the row, counted as in [`TerminalView::live_rows`] with the scroll-back.
+    /// - `cx`: the view context.
+    pub fn show_row(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.leave_history();
+        self.vt.scroll_to_row(row);
+        self.bar_touch(cx);
+        cx.notify();
+    }
+
     /// Whether a click at `pos` would go to the program: it tracks the mouse, Shift is not held and the pointer is on
     /// the screen. The window asks this before it opens its own menu on a right click, so that a program with a
     /// mouse logic of its own (a file manager that edits on a right click) keeps its right button.
@@ -1304,6 +1361,8 @@ impl TerminalView {
         let (link, spans) = found.unzip();
         self.link = link;
         self.link_spans = spans.unwrap_or_default();
+        // The app's own links are live without a key.
+        self.own_hover = self.pointer.and_then(|at| self.own_link_at(at)).is_some();
     }
     /// The link at a window position: a web address or a file that exists here, the text's own or one the program
     /// marked (OSC 8), and where it shows.
@@ -1316,21 +1375,7 @@ impl TerminalView {
     /// program's redraw, because the cells under the pointer are then not the ones on show).
     // TEST:vt::tests[links_follow_wrapped_lines, links_join_lines_a_program_broke], links::tests[a_path_opens_only_when_it_exists_here]; the pointer wiring is checked in a real window
     fn link_at(&self, position: Point<Pixels>) -> Option<(Target, Spans)> {
-        if self.frozen.is_some() {
-            return None;
-        }
-        let cell = self.metrics.as_ref()?.size;
-        let (x, y) = (
-            f32::from(position.x - self.origin.x),
-            f32::from(position.y - self.origin.y),
-        );
-        if x < 0.0 || y < 0.0 {
-            return None;
-        }
-        let (col, row) = (
-            (x / f32::from(cell.width)) as u16,
-            (y / f32::from(cell.height)) as u16,
-        );
+        let (col, row) = self.cell_at(position)?;
         let (folder, remote) = (self.link_folder.as_deref(), self.link_remote);
         let mut found = None;
         let hit = self.vt.link_at(col, row, |text, at, scan| {
@@ -1351,6 +1396,31 @@ impl TerminalView {
         let target = found.or_else(|| links::opens_here(&hit.target, folder, remote))?;
         Some((target, hit.spans))
     }
+    /// The cell under a window position.
+    ///
+    /// # Parameters
+    /// - `position`: the pointer, in window pixels.
+    ///
+    /// # Returns
+    /// Its column and row on show (they can lie beyond the last ones); `None` left of or above the screen, before the first
+    /// paint, and while an old picture waits for the program's redraw.
+    fn cell_at(&self, position: Point<Pixels>) -> Option<(u16, u16)> {
+        if self.frozen.is_some() {
+            return None;
+        }
+        let cell = self.metrics.as_ref()?.size;
+        let (x, y) = (
+            f32::from(position.x - self.origin.x),
+            f32::from(position.y - self.origin.y),
+        );
+        (x >= 0.0 && y >= 0.0).then(|| {
+            (
+                (x / f32::from(cell.width)) as u16,
+                (y / f32::from(cell.height)) as u16,
+            )
+        })
+    }
+
     /// The keyboard focus handle, to focus the view from outside.
     pub fn focus_handle(&self) -> &FocusHandle {
         &self.focus
@@ -2625,6 +2695,11 @@ impl TerminalView {
         if self.frozen.is_some() {
             return;
         }
+        // A link of the app itself: the app acts on it.
+        if let Some(address) = self.own_link_at(ev.position) {
+            cx.emit(OwnLinkClicked(address));
+            return;
+        }
         // The link key held over a link: the click opens it with the system's own program. It is neither a report to
         // the program nor the start of a selection (as in herdr-app).
         if link_key(&ev.modifiers, cfg!(target_os = "macos"))
@@ -2741,6 +2816,10 @@ impl TerminalView {
         // Links are live only while the link key is held: the screen is drawn again for the underline and the hand
         // pointer, and once more when the pointer leaves a link.
         if link_key(&ev.modifiers, cfg!(target_os = "macos")) || self.link.is_some() {
+            cx.notify();
+        }
+        // The app's own links need no key: only the hand pointer changes.
+        if self.own_link_at(ev.position).is_some() != self.own_hover {
             cx.notify();
         }
         // The pointer came onto the block of a `read` line, or left it, or went to another: the larger picture and the
@@ -3613,6 +3692,7 @@ impl Render for TerminalView {
         });
         // The hand pointer over a link that the link key made live, and over the block of a `read` line that has a picture.
         let over_link = self.link.is_some()
+            || self.own_hover
             || self
                 .read_pictures
                 .hover_key()

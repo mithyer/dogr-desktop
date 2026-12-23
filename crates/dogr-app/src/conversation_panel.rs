@@ -8,7 +8,11 @@
 //! Which file belongs to the pane is asked from the pane's backend again and again (`session_ask.rs`), so the panel goes
 //! along when the person starts or resumes another session. A backend that cannot tell leaves the panel to the folder:
 //! when it has one session that is opened, and when it has several the person chooses, because two agents may run in one
-//! folder and a guess would show the wrong conversation. Where the panel sits and what the window does with it is in
+//! folder and a guess would show the wrong conversation. Every opening shows the session of the moment; only the place it
+//! was scrolled to is kept, for as long as it is the same session.
+//!
+//! Every question and answer has a head line that can be clicked: the window then moves the agent's own screen there
+//! (`turn_jump.rs`). Where the panel sits and what the window does with it is in
 //! `ui/conversation_area.rs`. See `docs/design.md`, "Conversation panel".
 // TEST:conversation_panel::tests (the plain parts); the panel is checked in a real window (docs/design.md, "Conversation panel")
 use crate::conversation::{self, Block, Kind, Listed, Reader};
@@ -16,11 +20,11 @@ use crate::i18n::{t, tf};
 use crate::palette::Palette;
 use crate::session_ask::{Follower, Step, Told};
 use crate::status_dot::{DotLook, status_dot_fading};
-use crate::turn_text;
+use crate::turn_text::{self, Ground};
 use crate::workspaces::age_text;
 use dogr_term::fonts;
 use dogr_term::paint::GridFont;
-use dogr_term::view::{Copied, TerminalIo, TerminalView};
+use dogr_term::view::{Copied, OwnLinkClicked, TerminalIo, TerminalView};
 use dogr_term::vt::{Theme as TerminalTheme, Vt};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{IconName, Sizable, h_flex, v_flex};
@@ -57,20 +61,62 @@ const HIDE_CURSOR: &[u8] = b"\x1b[?25l";
 /// Empties the screen and its scroll-back before the text is written anew.
 const CLEAR: &[u8] = b"\x1b[0m\x1b[H\x1b[2J\x1b[3J";
 
+/// How the addresses of the head lines begin; the block's place in the conversation follows.
+const TURN_LINK: &str = "dogr-turn:";
+
+/// How much of the text colour is mixed into the page colour behind a question: enough to stand out on light and dark
+/// themes, and too little to make the text hard to read.
+const GROUND_MIX: f32 = 0.14;
+
 /// What the panel asks of the window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PanelEvent {
     /// The person closed the panel.
     Close,
-    /// This session file is on show because the person chose it or the folder has no other: the window remembers it for the
-    /// pane.
-    Opened(PathBuf),
-    /// The session the backend named is on show: a remembered choice is out of date.
-    Named,
-    /// The person went back to the list of sessions: the remembered file is not the right one any more.
-    Forgotten,
+    /// The person went back to the list of sessions: the panel's terminal is gone, and the keyboard with it if it had it.
+    Listed,
     /// A selection was copied to the clipboard.
     Copied,
+    /// The head line of a block was clicked: the conversation as it is on show, and the block's place in it.
+    Jump(Arc<Vec<Block>>, usize),
+}
+
+/// Where a panel was scrolled to when it was closed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Place {
+    /// The session file that was on show.
+    path: PathBuf,
+    /// The number of columns the text was laid out for.
+    cols: usize,
+    /// The first visible row.
+    row: usize,
+    /// The same as a part of the whole way (see [`place_of`]), for a panel of another width.
+    part: f64,
+}
+
+impl Place {
+    /// Where to scroll to in a text laid out for `cols` columns. With the same columns the row is right even when the
+    /// conversation has grown.
+    ///
+    /// # Parameters
+    /// - `cols`: the number of columns now.
+    // TEST:conversation_panel::tests[a_closed_panel_comes_back_to_its_row]
+    fn target(&self, cols: usize) -> Target {
+        if cols == self.cols {
+            Target::Row(self.row)
+        } else {
+            Target::Part(self.part)
+        }
+    }
+}
+
+/// Where the terminal is scrolled to after its text was written anew.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Target {
+    /// This row becomes the first visible one.
+    Row(usize),
+    /// This part of the way from the oldest row to the newest page.
+    Part(f64),
 }
 
 /// What the panel shows.
@@ -88,6 +134,10 @@ pub type Ask = Arc<dyn Fn() -> Told + Send + Sync>;
 
 /// The session on show.
 struct Follow {
+    /// The session file.
+    path: PathBuf,
+    /// The conversation as it is on the screen: a click on a head line names a block of it.
+    drawn: Arc<Vec<Block>>,
     /// The terminal its text is drawn in.
     screen: Screen,
     /// The session's name or first question; empty until it is known.
@@ -104,6 +154,8 @@ struct Screen {
     sizes: async_channel::Receiver<usize>,
     /// Passes the "copied" news of the terminal on.
     _copied: Subscription,
+    /// Hears the clicks on head lines.
+    _clicked: Subscription,
 }
 
 /// What the last look at a session file gave.
@@ -137,6 +189,10 @@ impl TerminalIo for NoProgram {
 
 /// The texts the layout needs, in the person's language.
 struct Words {
+    /// The head line of a question.
+    question: String,
+    /// The head line of an answer.
+    answer: String,
     /// The note under an answer the person stopped.
     stopped: String,
     /// The mark of a picture that was sent with a question.
@@ -147,32 +203,69 @@ impl Words {
     /// The texts in the language of the moment.
     fn now() -> Words {
         Words {
+            question: t("desktop.conversation.question").to_string(),
+            answer: t("desktop.conversation.answer").to_string(),
             stopped: t("chat.stopped").to_string(),
             picture: format!("[{}]", t("chat.image")),
         }
     }
 }
 
-/// Lays a part of the conversation out for the terminal: a line between two turns, the questions behind a prompt sign and
-/// the answers from their Markdown.
+/// What the layout depends on besides the text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Look {
+    /// The screen's width in cells.
+    width: usize,
+    /// The colour behind a question.
+    ground: Ground,
+}
+
+/// The colour behind a question for a theme: its page colour with a little of its text colour.
+///
+/// # Parameters
+/// - `theme`: the terminal's colours.
+// TEST:conversation_panel::tests[the_ground_lies_between_page_and_text]
+fn ground_of(theme: &TerminalTheme) -> Ground {
+    let mix = |page: u8, text: u8| {
+        (f32::from(page) + (f32::from(text) - f32::from(page)) * GROUND_MIX).round() as u8
+    };
+    let (page, text) = (theme.bg, theme.fg);
+    (
+        mix(page.0, text.0),
+        mix(page.1, text.1),
+        mix(page.2, text.2),
+    )
+}
+
+/// Lays a part of the conversation out for the terminal: over each block a head line that can be clicked, the questions on
+/// a ground of their own and the answers from their Markdown.
 ///
 /// # Parameters
 /// - `blocks`: the whole conversation.
 /// - `from`: the first block to write (the ones before it are on the screen already).
-/// - `width`: the screen's width in cells.
+/// - `look`: the width and the colour behind the questions.
 /// - `words`: the texts in the person's language.
 ///
 /// # Returns
 /// The bytes for the terminal.
-// TEST:conversation_panel::tests[a_line_divides_two_turns, a_later_part_continues_the_first, a_picture_is_named]
-fn layout(blocks: &[Block], from: usize, width: usize, words: &Words) -> Vec<u8> {
+// TEST:conversation_panel::tests[every_question_and_answer_has_a_head_line, a_later_part_continues_the_first, a_picture_is_named]
+fn layout(blocks: &[Block], from: usize, look: Look, words: &Words) -> Vec<u8> {
+    let Look { width, ground } = look;
     let mut bytes = Vec::new();
     for (at, block) in blocks.iter().enumerate().skip(from) {
+        let link = format!("{TURN_LINK}{at}");
+        // The note that an answer was stopped stands below the text of that answer, under one head line.
+        let goes_on = at > 0
+            && block.kind != Kind::Question
+            && blocks[at - 1].kind != Kind::Question
+            && blocks[at - 1].entry == block.entry;
+        if block.kind == Kind::Question {
+            bytes.extend(turn_text::head(&words.question, &link, Some(ground)));
+        } else if !goes_on {
+            bytes.extend(turn_text::head(&words.answer, &link, None));
+        }
         let part = match block.kind {
             Kind::Question => {
-                if at > 0 {
-                    bytes.extend(turn_text::divider(width));
-                }
                 let mut text = block.text.to_string();
                 for _ in 0..block.pictures {
                     if !text.is_empty() {
@@ -180,7 +273,7 @@ fn layout(blocks: &[Block], from: usize, width: usize, words: &Words) -> Vec<u8>
                     }
                     text.push_str(&words.picture);
                 }
-                turn_text::question(&text, width)
+                turn_text::question(&text, width, ground)
             }
             Kind::Answer => turn_text::answer(&block.text, width),
             Kind::Stopped => turn_text::stopped(&words.stopped, width),
@@ -237,8 +330,8 @@ pub struct ConversationPanel {
     font_size: f32,
     /// Whether the agent is working on an answer: the file gets it only when it is finished, so the panel says so.
     working: bool,
-    /// The session file the person chose for this pane before the panel was opened, if any.
-    known: Option<PathBuf>,
+    /// Where the pane's last panel was scrolled to, until the first session is on show.
+    start: Option<Place>,
     /// Turns the backend's answers into steps.
     follower: Follower,
     /// Names the connection that is asked; `None` while none can be.
@@ -258,7 +351,7 @@ impl ConversationPanel {
     /// - `address`: the pane's address.
     /// - `home`: the person's home folder.
     /// - `folder`: the pane's working folder, absolute.
-    /// - `known`: the session file the person chose for this pane before, if any.
+    /// - `start`: where the pane's last panel was scrolled to (see [`Self::place`]); it counts only for the same session.
     /// - `source`: the pane's backend, when it can tell the session (see [`Self::set_source`]).
     /// - `palette`, `theme`: the window's and the terminal's colours.
     /// - `font_size`: the terminal text size in points.
@@ -268,7 +361,7 @@ impl ConversationPanel {
         address: String,
         home: PathBuf,
         folder: PathBuf,
-        known: Option<PathBuf>,
+        start: Option<Place>,
         source: Option<(usize, Ask)>,
         palette: Palette,
         theme: TerminalTheme,
@@ -284,7 +377,7 @@ impl ConversationPanel {
             theme,
             font_size,
             working: false,
-            known,
+            start,
             follower: Follower::default(),
             source: None,
             _asking: None,
@@ -347,13 +440,11 @@ impl ConversationPanel {
     // TEST:session_ask::tests (the rules)
     fn hear(&mut self, told: Told, cx: &mut Context<Self>) {
         let step = self.follower.hear(told);
-        let known = || self.known.clone().filter(|path| path.is_file());
         match step {
             Step::Stay => {}
-            Step::Guess | Step::List => match known() {
-                Some(path) => self.follow_chosen(path, String::new(), cx),
-                None => self.look(step == Step::Guess, cx),
-            },
+            // An earlier choice is not used: the pane may show another session by now, and nobody can say so.
+            Step::Guess => self.look(true, cx),
+            Step::List => self.look(false, cx),
             Step::Fresh => {
                 // The person may have gone to the list meanwhile, which stays.
                 if let Stage::Follow(follow) = &mut self.stage {
@@ -363,11 +454,45 @@ impl ConversationPanel {
                     cx.notify();
                 }
             }
-            Step::Show(path) => {
-                self.known = None;
-                self.follow(path, String::new(), cx);
-                cx.emit(PanelEvent::Named);
-            }
+            Step::Show(path) => self.follow(path, String::new(), cx),
+        }
+    }
+
+    /// Where the panel is scrolled to, to be kept while it is closed.
+    ///
+    /// # Parameters
+    /// - `cx`: the application.
+    ///
+    /// # Returns
+    /// The place; `None` when the newest rows are on show, which a new panel shows anyway.
+    pub fn place(&self, cx: &App) -> Option<Place> {
+        let Stage::Follow(follow) = &self.stage else {
+            return self.start.clone();
+        };
+        if follow.state != FileState::Filled || follow.drawn.is_empty() {
+            return None;
+        }
+        let vt = &follow.screen.view.read(cx).vt;
+        let bar = vt.scrollbar();
+        place_of(bar.total, bar.offset, bar.len).map(|part| Place {
+            path: follow.path.clone(),
+            cols: usize::from(vt.cols),
+            row: bar.offset as usize,
+            part,
+        })
+    }
+
+    /// Takes a click on a head line: the window is asked to move the agent's screen there.
+    ///
+    /// # Parameters
+    /// - `address`: the head line's address.
+    /// - `cx`: the panel's context.
+    fn clicked(&self, address: &str, cx: &mut Context<Self>) {
+        let at = address
+            .strip_prefix(TURN_LINK)
+            .and_then(|at| at.parse().ok());
+        if let (Stage::Follow(follow), Some(at)) = (&self.stage, at) {
+            cx.emit(PanelEvent::Jump(Arc::clone(&follow.drawn), at));
         }
     }
 
@@ -435,7 +560,7 @@ impl ConversationPanel {
                     if open_single && found.len() == 1 {
                         let only = found.remove(0);
                         // This replaces the task that is running here: it ends at its next wait.
-                        panel.follow_chosen(only.path, only.title, cx);
+                        panel.follow(only.path, only.title, cx);
                         return;
                     }
                     panel.stage = Stage::Choose(found);
@@ -448,15 +573,6 @@ impl ConversationPanel {
             }
         }));
         cx.notify();
-    }
-
-    /// Shows a session that the backend did not name, and has the window remember it for the pane.
-    ///
-    /// # Parameters
-    /// - `path`, `title`, `cx`: see [`Self::follow`].
-    fn follow_chosen(&mut self, path: PathBuf, title: String, cx: &mut Context<Self>) {
-        self.follow(path.clone(), title, cx);
-        cx.emit(PanelEvent::Opened(path));
     }
 
     /// Shows a session and follows its file.
@@ -477,8 +593,13 @@ impl ConversationPanel {
         } else {
             usize::from(cols)
         };
-        self._task = Some(Self::read_on(path, screen.sizes.clone(), width, cx));
+        // The place belongs to the first session on show, or to none.
+        let start = self.start.take().filter(|place| place.path == path);
+        let sizes = screen.sizes.clone();
+        self._task = Some(Self::read_on(path.clone(), sizes, width, start, cx));
         self.stage = Stage::Follow(Follow {
+            path,
+            drawn: Arc::default(),
             screen,
             title,
             state: FileState::Loading,
@@ -504,14 +625,19 @@ impl ConversationPanel {
             view.set_theme(theme, cx);
             // A path in an answer opens like one in the pane itself.
             view.set_link_context(Some(folder), false);
+            view.set_own_links(TURN_LINK);
             view.feed(HIDE_CURSOR, cx);
             view
         });
         let copied = cx.subscribe(&view, |_, _, _: &Copied, cx| cx.emit(PanelEvent::Copied));
+        let clicked = cx.subscribe(&view, |panel, _, OwnLinkClicked(address), cx| {
+            panel.clicked(address, cx);
+        });
         Screen {
             view,
             sizes,
             _copied: copied,
+            _clicked: clicked,
         }
     }
 
@@ -522,19 +648,21 @@ impl ConversationPanel {
     /// - `path`: the session file.
     /// - `sizes`: the terminal's number of columns, after every change.
     /// - `width`: its number of columns now, 0 when it was not drawn yet.
+    /// - `start`: where to scroll to once the text is there; `None` for the newest rows.
     /// - `cx`: the panel's context.
     fn read_on(
         path: PathBuf,
         sizes: async_channel::Receiver<usize>,
         mut width: usize,
+        start: Option<Place>,
         cx: &mut Context<Self>,
     ) -> Task<()> {
         cx.spawn(async move |this, cx| {
             let mut reader = Reader::new(path);
-            // The conversation as the file has it, and as it is on the screen (with the width it was laid out for).
+            // The conversation as the file has it, and as it is on the screen (with the look it was laid out for).
             let mut blocks: Arc<Vec<Block>> = Arc::default();
             let mut drawn: Arc<Vec<Block>> = Arc::default();
-            let mut drawn_width = 0;
+            let mut drawn_look: Option<Look> = None;
             loop {
                 let (back, read) = cx
                     .background_executor()
@@ -559,34 +687,45 @@ impl ConversationPanel {
                     }
                 };
                 let first = blocks.first().map(|block| Arc::clone(&block.text));
-                if this
-                    .update(cx, |panel, cx| panel.took(state, first.as_deref(), cx))
-                    .is_err()
-                {
+                let Ok(ground) = this.update(cx, |panel, cx| {
+                    panel.took(state, first.as_deref(), cx);
+                    ground_of(&panel.theme)
+                }) else {
                     return;
-                }
-                if width > 0 && (width != drawn_width || blocks != drawn) {
-                    // The text goes on below what is there; everything is written anew for another width, or when the
-                    // session went back to an earlier point.
-                    let anew = width != drawn_width || !blocks.starts_with(&drawn);
+                };
+                let look = Look { width, ground };
+                if width > 0 && (drawn_look != Some(look) || blocks != drawn) {
+                    // The text goes on below what is there; everything is written anew for another width or theme, or
+                    // when the session went back to an earlier point.
+                    let anew = drawn_look != Some(look) || !blocks.starts_with(&drawn);
                     let from = if anew { 0 } else { drawn.len() };
                     let (part, words) = (Arc::clone(&blocks), Words::now());
                     let bytes = cx
                         .background_executor()
-                        .spawn(async move { layout(&part, from, width, &words) })
+                        .spawn(async move { layout(&part, from, look, &words) })
                         .await;
-                    let Ok(place) = this.update(cx, |panel, cx| panel.write(&bytes, anew, cx))
-                    else {
+                    let Ok(place) = this.update(cx, |panel, cx| {
+                        if let Stage::Follow(follow) = &mut panel.stage {
+                            follow.drawn = Arc::clone(&blocks);
+                        }
+                        panel.write(&bytes, anew, cx)
+                    }) else {
                         return;
                     };
-                    // The place in the text of another session means nothing in this one: start at the newest rows.
-                    let place = place.map(|place| if drawn_width == 0 { 1.0 } else { place });
+                    let target = if drawn_look.is_some() {
+                        place.map(Target::Part)
+                    } else {
+                        // The first text: where the last panel was left. The place in the text of another session means
+                        // nothing in this one: start at the newest rows.
+                        let left = start.as_ref().map(|start| start.target(width));
+                        left.or(place.map(|_| Target::Part(1.0)))
+                    };
                     drawn = Arc::clone(&blocks);
-                    drawn_width = width;
-                    if let Some(place) = place {
+                    drawn_look = Some(look);
+                    if let Some(target) = target {
                         // A long text is taken in over several turns; the row is only right once all of it is there.
                         while let Ok(false) =
-                            this.update(cx, |panel, cx| panel.scroll_to(place, cx))
+                            this.update(cx, |panel, cx| panel.scroll_to(target, cx))
                         {
                             cx.background_executor().timer(CATCH_UP).await;
                         }
@@ -602,7 +741,7 @@ impl ConversationPanel {
                         while let Ok(cols) = sizes.try_recv() {
                             width = cols;
                         }
-                        if width == drawn_width {
+                        if drawn_look.is_some_and(|look| look.width == width) {
                             // Only the height changed: a word from the "program" ends the terminal's wait for a redraw.
                             let _ = this.update(cx, |panel, cx| panel.write(&[], false, cx));
                         }
@@ -667,12 +806,12 @@ impl ConversationPanel {
     /// Scrolls the terminal back to a place in the new layout.
     ///
     /// # Parameters
-    /// - `place`: the answer of [`Self::write`].
+    /// - `target`: the place.
     /// - `cx`: the panel's context.
     ///
     /// # Returns
     /// `false` when the terminal has not taken in all of its text yet: ask again.
-    fn scroll_to(&mut self, place: f64, cx: &mut Context<Self>) -> bool {
+    fn scroll_to(&mut self, target: Target, cx: &mut Context<Self>) -> bool {
         let Stage::Follow(follow) = &self.stage else {
             return true;
         };
@@ -681,7 +820,10 @@ impl ConversationPanel {
                 return false;
             }
             let bar = view.vt.scrollbar();
-            view.vt.scroll_to_row(row_at(place, bar.total, bar.len));
+            view.vt.scroll_to_row(match target {
+                Target::Row(row) => row,
+                Target::Part(place) => row_at(place, bar.total, bar.len),
+            });
             cx.notify();
             true
         })
@@ -720,7 +862,7 @@ impl ConversationPanel {
                         .icon(IconName::ArrowLeft)
                         .tooltip(t("desktop.conversation.other"))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            cx.emit(PanelEvent::Forgotten);
+                            cx.emit(PanelEvent::Listed);
                             this.look(false, cx);
                         })),
                 )
@@ -792,7 +934,7 @@ impl ConversationPanel {
                 .cursor_pointer()
                 .hover(|s| s.bg(p.hover))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.follow_chosen(path.clone(), name.clone(), cx);
+                    this.follow(path.clone(), name.clone(), cx);
                 }))
                 .child(
                     div()
@@ -908,24 +1050,34 @@ impl Render for ConversationPanel {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: the toolkit's glob import would put its own `test` attribute in place of the standard one.
-    use super::{CLEAR, START, Words, layout, place_of, row_at};
+    use super::{CLEAR, Look, Place, START, Target, Words, ground_of, layout, place_of, row_at};
     use crate::conversation::{Block, Kind};
-    use dogr_term::vt::Vt;
+    use dogr_term::vt::{Rgb, Theme, Vt};
+    use std::path::PathBuf;
     use std::sync::Arc;
 
-    /// A block of a conversation.
+    /// A width of 40 cells and some ground.
+    const LOOK: Look = Look {
+        width: 40,
+        ground: (1, 2, 3),
+    };
+
+    /// A block of a conversation, each kind from an entry of its own.
     fn block(kind: Kind, text: &str, pictures: usize) -> Block {
         Block {
-            entry: Arc::from("1"),
+            entry: Arc::from(format!("{kind:?} {text}")),
             kind,
             text: Arc::from(text),
             pictures,
+            mark: None,
         }
     }
 
     /// Fixed words, so the tests do not depend on the language.
     fn words() -> Words {
         Words {
+            question: "Question".to_owned(),
+            answer: "Answer".to_owned(),
             stopped: "Stopped".to_owned(),
             picture: "[Image]".to_owned(),
         }
@@ -937,28 +1089,75 @@ mod tests {
         let mut out = String::new();
         let mut rest = text.chars();
         while let Some(c) = rest.next() {
-            if c == '\x1b' {
-                // Every sequence the layout writes ends with a letter.
-                rest.by_ref().find(|c| c.is_ascii_alphabetic());
-            } else {
+            if c != '\x1b' {
                 out.push(c);
+            } else if rest.next() == Some(']') {
+                // A link: up to its end (ESC and a backslash).
+                rest.by_ref().find(|c| *c == '\\');
+            } else {
+                // A look: up to its letter.
+                rest.by_ref().find(|c| c.is_ascii_alphabetic());
             }
         }
         out
     }
 
     #[test]
-    fn a_line_divides_two_turns() {
-        let blocks = [
+    fn every_question_and_answer_has_a_head_line() {
+        let mut blocks = [
             block(Kind::Question, "One", 0),
             block(Kind::Answer, "First", 0),
             block(Kind::Question, "Two", 0),
+            block(Kind::Answer, "Half", 0),
+            block(Kind::Stopped, "", 0),
+            block(Kind::Question, "Three", 0),
             block(Kind::Stopped, "", 0),
         ];
-        let text = plain(&layout(&blocks, 0, 40, &words()));
-        assert_eq!(text.matches(&"─".repeat(20)).count(), 2, "{text}");
-        assert!(text.starts_with("❯ One"), "{text}");
-        assert!(text.contains("Stopped"), "{text}");
+        // The stop of an answer that had begun belongs to that answer.
+        blocks[4].entry = Arc::clone(&blocks[3].entry);
+        let bytes = layout(&blocks, 0, LOOK, &words());
+        let text = plain(&bytes);
+        assert!(
+            text.starts_with("← Question\r\nOne\r\n\r\n← Answer\r\nFirst"),
+            "{text}"
+        );
+        assert_eq!(text.matches("← Question").count(), 3, "{text}");
+        assert_eq!(text.matches("← Answer").count(), 3, "{text}");
+        assert_eq!(text.matches("Stopped").count(), 2, "{text}");
+        // Each head line names its block.
+        let raw = String::from_utf8(bytes).unwrap();
+        for at in [0, 1, 2, 3, 5, 6] {
+            assert!(raw.contains(&format!("]8;;dogr-turn:{at}\x1b")), "{at}");
+        }
+    }
+
+    #[test]
+    fn the_ground_lies_between_page_and_text() {
+        let (page, text) = (Rgb(20, 24, 30), Rgb(220, 210, 200));
+        let theme = Theme {
+            fg: text,
+            bg: page,
+            cursor: text,
+            selection_bg: page,
+            palette16: [text; 16],
+            minimum_contrast: 1.0,
+        };
+        let ground = ground_of(&theme);
+        assert_ne!(ground, (page.0, page.1, page.2));
+        assert!((page.0.min(text.0)..=page.0.max(text.0)).contains(&ground.0));
+        assert!(page.0.abs_diff(ground.0) < text.0.abs_diff(ground.0));
+    }
+
+    #[test]
+    fn a_closed_panel_comes_back_to_its_row() {
+        let place = Place {
+            path: PathBuf::from("/s"),
+            cols: 40,
+            row: 12,
+            part: 0.5,
+        };
+        assert_eq!(place.target(40), Target::Row(12));
+        assert_eq!(place.target(60), Target::Part(0.5));
     }
 
     #[test]
@@ -969,9 +1168,9 @@ mod tests {
             block(Kind::Question, "Two", 0),
             block(Kind::Answer, "Second", 0),
         ];
-        let mut pieces = layout(&blocks[..2], 0, 40, &words());
-        pieces.extend(layout(&blocks, 2, 40, &words()));
-        assert_eq!(pieces, layout(&blocks, 0, 40, &words()));
+        let mut pieces = layout(&blocks[..2], 0, LOOK, &words());
+        pieces.extend(layout(&blocks, 2, LOOK, &words()));
+        assert_eq!(pieces, layout(&blocks, 0, LOOK, &words()));
     }
 
     #[test]
@@ -980,7 +1179,7 @@ mod tests {
             block(Kind::Question, "Look", 1),
             block(Kind::Question, "", 2),
         ];
-        let text = plain(&layout(&blocks, 0, 40, &words()));
+        let text = plain(&layout(&blocks, 0, LOOK, &words()));
         assert_eq!(text.matches("[Image]").count(), 3, "{text}");
     }
 
@@ -1006,11 +1205,11 @@ mod tests {
         let long: Vec<Block> = (0..30)
             .map(|n| block(Kind::Question, &format!("Question {n}"), 0))
             .collect();
-        vt.write(&layout(&long, 0, 40, &words()));
+        vt.write(&layout(&long, 0, LOOK, &words()));
         assert!(vt.scrollbar().total > 60);
         vt.write(CLEAR);
         let short = [block(Kind::Question, "One", 0)];
-        vt.write(&layout(&short, 0, 40, &words()));
+        vt.write(&layout(&short, 0, LOOK, &words()));
         assert_eq!(vt.scrollbar().total, 5);
     }
 }

@@ -70,7 +70,7 @@ const PANE_HEAD_FILL: f32 = 0.5;
 /// How long the "Copied" note stays at the bottom of a pane after text was copied.
 const COPIED_SHOW: Duration = Duration::from_millis(1600);
 /// How long a note about a refused paste stays: it is a sentence to read, so it stays longer than "Copied".
-const REFUSED_SHOW: Duration = Duration::from_millis(4000);
+pub(super) const REFUSED_SHOW: Duration = Duration::from_millis(4000);
 /// The longest the "Sending the file" note stays when no end of the sending is heard (it ends with the sending).
 const SENDING_SHOW: Duration = Duration::from_secs(90);
 /// The text key of the note that tells a file is being sent to another machine.
@@ -1122,7 +1122,7 @@ impl DogrApp {
     /// - `key`: the localisation key of the text.
     /// - `hold`: how long it stays.
     /// - `cx`: the view context (the wait runs on it).
-    fn show_note(
+    pub(super) fn show_note(
         &mut self,
         address: &str,
         key: &'static str,

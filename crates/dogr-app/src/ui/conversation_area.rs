@@ -9,10 +9,11 @@
 use super::terminal_area::NoGhost;
 use super::*;
 use crate::backend::Handle;
-use crate::conversation;
+use crate::conversation::{self, Block};
 use crate::conversation_panel::{Ask, ConversationPanel, PanelEvent};
 use crate::session_ask;
 use crate::split::DIVIDER;
+use crate::turn_jump::{self, Goal};
 use dogr_shell::live::Terminal;
 use std::path::PathBuf;
 
@@ -54,6 +55,8 @@ pub(super) struct ConversationOpen {
     panel: Entity<ConversationPanel>,
     /// Carries what the panel asks of the window.
     _events: Subscription,
+    /// Moves the pane's screen to a clicked question or answer; a new click ends the old way.
+    _jump: Option<Task<()>>,
 }
 
 /// The left edge of a panel while the pointer carries it.
@@ -204,7 +207,7 @@ impl DogrApp {
             return;
         };
         self.clear_hover(cx);
-        let known = self.conversation_files.get(address).cloned();
+        let start = self.conversation_places.get(address).cloned();
         let source = self
             .session_source(address)
             .map(|(key, handle, terminal)| (key, session_question(handle, terminal)));
@@ -215,44 +218,87 @@ impl DogrApp {
         // only when this turn is over.
         let panel = cx.new(|cx| {
             ConversationPanel::new(
-                pane, home, folder, known, source, palette, theme, font_size, cx,
+                pane, home, folder, start, source, palette, theme, font_size, cx,
             )
         });
         let pane = address.to_owned();
         let events = cx.subscribe(&panel, move |this, _, event: &PanelEvent, cx| match event {
             PanelEvent::Close => this.close_conversation(&pane, cx),
-            PanelEvent::Opened(path) => {
-                this.conversation_files.insert(pane.clone(), path.clone());
-            }
-            PanelEvent::Named => {
-                this.conversation_files.remove(&pane);
-            }
-            PanelEvent::Forgotten => {
-                this.conversation_files.remove(&pane);
-                // The terminal of the panel is gone, and the keyboard with it if it had it.
+            PanelEvent::Listed => {
                 this.focus_pending = true;
                 cx.notify();
             }
             PanelEvent::Copied => this.show_copied(&pane, cx),
+            PanelEvent::Jump(blocks, at) => {
+                this.jump_to_turn(&pane, Arc::clone(blocks), *at, cx);
+            }
         });
         self.conversations.insert(
             address.to_owned(),
             ConversationOpen {
                 panel,
                 _events: events,
+                _jump: None,
             },
         );
         cx.notify();
     }
 
-    /// Closes the conversation panel of a pane and gives the keyboard back to the chosen terminal. The session file stays
-    /// remembered for the pane.
+    /// Moves the pane's own screen to a question or an answer of its panel. The panel stays open, and the keyboard goes
+    /// back to the pane.
+    ///
+    /// # Parameters
+    /// - `address`: the pane.
+    /// - `blocks`: the conversation as the panel shows it.
+    /// - `at`: the clicked block's place in it.
+    /// - `cx`: the view context.
+    // TEST:turn_jump::tests (the rules); checked in a real window (docs/design.md, "Conversation panel")
+    fn jump_to_turn(
+        &mut self,
+        address: &str,
+        blocks: Arc<Vec<Block>>,
+        at: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = self.panes.get(address).map(|pane| pane.view.downgrade()) else {
+            return;
+        };
+        let pane = address.to_owned();
+        let jump = cx.spawn(async move |this, cx| {
+            let goal = cx
+                .background_executor()
+                .spawn(async move { Goal::of(&blocks, at) })
+                .await;
+            let reached = match goal {
+                Some(goal) => turn_jump::reach(&view, &goal, cx).await,
+                None => false,
+            };
+            if !reached {
+                let _ = this.update(cx, |app, cx| {
+                    let hold = terminal_area::REFUSED_SHOW;
+                    app.show_note(&pane, "desktop.conversation.notFound", hold, cx);
+                });
+            }
+        });
+        if let Some(open) = self.conversations.get_mut(address) {
+            open._jump = Some(jump);
+        }
+        self.focus_pending = true;
+        cx.notify();
+    }
+
+    /// Closes the conversation panel of a pane and gives the keyboard back to the chosen terminal. Where it was scrolled to
+    /// is kept for the next panel of the pane.
     ///
     /// # Parameters
     /// - `address`: the pane.
     /// - `cx`: the view context.
     fn close_conversation(&mut self, address: &str, cx: &mut Context<Self>) {
-        if self.conversations.remove(address).is_some() {
+        if let Some(open) = self.conversations.remove(address) {
+            match open.panel.read(cx).place(cx) {
+                Some(place) => self.conversation_places.insert(address.to_owned(), place),
+                None => self.conversation_places.remove(address),
+            };
             self.clear_hover(cx);
             self.focus_pending = true;
             cx.notify();
@@ -269,7 +315,7 @@ impl DogrApp {
             self.conversation_dragged = false;
             self.save_settings();
         }
-        if self.conversations.is_empty() && self.conversation_files.is_empty() {
+        if self.conversations.is_empty() && self.conversation_places.is_empty() {
             return;
         }
         let alive: HashSet<String> = self
@@ -280,7 +326,7 @@ impl DogrApp {
             .collect();
         self.conversations
             .retain(|address, _| alive.contains(address));
-        self.conversation_files
+        self.conversation_places
             .retain(|address, _| alive.contains(address));
         for (address, open) in &self.conversations {
             let working = self
@@ -335,7 +381,8 @@ impl DogrApp {
     /// - `cx`: the view context (the drag and the click handlers).
     ///
     /// # Returns
-    /// A box over the whole screen that takes no click outside the panel; `None` when the panel is closed.
+    /// A box over the whole screen; a click in it beside the panel closes the panel and goes on to the terminal. `None`
+    /// when the panel is closed.
     pub(super) fn conversation_view(
         &self,
         address: &str,
@@ -353,6 +400,7 @@ impl DogrApp {
             .map_or(0.0, |line| f32::from(line.size.width));
         let width = panel_width(self.settings.conversation_width, pane_width, font_size);
         let (chosen, dragged) = (address.to_owned(), address.to_owned());
+        let left = address.to_owned();
         let group = SharedString::from(format!("conversation-edge-{address}"));
         // The strip lies inside the panel's left edge, so it never takes a click meant for the terminal beside it. A line
         // in the accent colour shows that it can be dragged.
@@ -412,6 +460,14 @@ impl DogrApp {
             div()
                 .absolute()
                 .inset_0()
+                // The panel occludes this box, so only a press beside it comes here. It is not kept from the terminal: the
+                // click still starts a selection or reaches the program.
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                        this.close_conversation(&left, cx);
+                    }),
+                )
                 .on_drag_move(
                     cx.listener(move |this, event: &DragMoveEvent<EdgeDrag>, _, cx| {
                         // Every open panel hears every edge drag: only the one the edge belongs to answers.

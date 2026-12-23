@@ -81,6 +81,10 @@ pub struct Block {
     pub text: Arc<str>,
     /// How many pictures the person sent with a question (0 for everything else).
     pub pictures: usize,
+    /// Which of the messages that pi marks on its screen this one is, counted from the first one there (1); pi's keys go
+    /// from mark to mark. `None` when pi does not mark it (only pictures, a skill without words) or does not show it any
+    /// more (it was summed up by a compaction).
+    pub mark: Option<usize>,
 }
 
 /// What an entry of the session means for the conversation.
@@ -106,6 +110,10 @@ struct Entry {
     parent: Option<Arc<str>>,
     /// What it says, if anything.
     said: Option<Said>,
+    /// Whether pi marks it on its screen as the start of a message (see [`RawMessage::is_marked`]).
+    marked: bool,
+    /// For a compaction: the first entry pi still shows after it (the compaction itself when it kept none).
+    kept: Option<Arc<str>>,
 }
 
 /// A session file that is read piece by piece: the first [`Reader::poll`] reads all of it, the later ones only what was
@@ -212,12 +220,18 @@ impl Reader {
             Some(id) => (Arc::from(id), raw.parent.map(Arc::from)),
             None => (Arc::from(format!("line-{}", self.lines)), self.leaf.clone()),
         };
-        let said = match raw.message {
-            Some(message) if raw.kind == "message" => message.said(),
-            _ => None,
+        let kept = (raw.kind == "compaction")
+            .then(|| raw.first_kept.map_or_else(|| Arc::clone(&id), Arc::from));
+        let message = raw.message.filter(|_| raw.kind == "message");
+        let marked = message.as_ref().is_some_and(RawMessage::is_marked);
+        let entry = Entry {
+            parent,
+            said: message.and_then(RawMessage::said),
+            marked,
+            kept,
         };
         self.leaf = Some(Arc::clone(&id));
-        self.entries.insert(id, Entry { parent, said });
+        self.entries.insert(id, entry);
         true
     }
 
@@ -226,7 +240,7 @@ impl Reader {
     /// # Returns
     /// The blocks in the order they were said. As long as the session only grows, the blocks of an earlier call are the
     /// start of the list, except for an error that pi has got over since.
-    // TEST:conversation::tests[thinking_tools_and_notes_between_are_left_out, a_branch_that_was_left_is_not_shown, an_error_that_was_retried_is_gone]
+    // TEST:conversation::tests[thinking_tools_and_notes_between_are_left_out, a_branch_that_was_left_is_not_shown, an_error_that_was_retried_is_gone, marks_are_counted_as_pi_draws_them, a_compaction_takes_the_older_marks_away]
     pub fn blocks(&self) -> Vec<Block> {
         let mut way = Vec::new();
         let mut at = self.leaf.as_ref();
@@ -235,13 +249,29 @@ impl Reader {
             let Some((id, entry)) = at.and_then(|id| Some((id, self.entries.get(id)?))) else {
                 break;
             };
-            if let Some(said) = &entry.said {
-                way.push((id, said));
-            }
+            way.push((id, entry));
             at = entry.parent.as_ref();
         }
+        way.reverse();
+        // After a compaction pi draws its screen anew from the first entry it kept.
+        let shown = way
+            .iter()
+            .rposition(|(_, entry)| entry.kept.is_some())
+            .map_or(0, |last| {
+                let kept = way[last].1.kept.as_ref();
+                let first = way[..last].iter().position(|(id, _)| Some(*id) == kept);
+                first.unwrap_or(last)
+            });
+        let mut marks = 0;
         let mut blocks: Vec<Block> = Vec::new();
-        for (id, said) in way.into_iter().rev() {
+        for (at, (id, entry)) in way.into_iter().enumerate() {
+            let mark = (at >= shown && entry.marked).then(|| {
+                marks += 1;
+                marks
+            });
+            let Some(said) = &entry.said else {
+                continue;
+            };
             if !matches!(said, Said::Question(..))
                 && blocks.last().is_some_and(|b| b.kind == Kind::Failed)
             {
@@ -253,6 +283,7 @@ impl Reader {
                     kind,
                     text: Arc::clone(text),
                     pictures,
+                    mark,
                 });
             };
             match said {
@@ -293,6 +324,9 @@ struct RawEntry {
     /// The session's name in a `session_info` entry.
     #[serde(default)]
     name: Option<String>,
+    /// The first entry a `compaction` kept as it was.
+    #[serde(default, rename = "firstKeptEntryId")]
+    first_kept: Option<String>,
 }
 
 impl RawEntry {
@@ -320,6 +354,7 @@ impl RawEntry {
             message: None,
             cwd: text("cwd"),
             name: None,
+            first_kept: text("firstKeptEntryId"),
         })
     }
 }
@@ -342,6 +377,26 @@ struct RawMessage {
 }
 
 impl RawMessage {
+    /// Whether pi marks the message on its screen as the start of a semantic prompt, so that its "previous prompt" and "next
+    /// prompt" keys stop there: a message of the person with words, and a message of the agent that calls no tool and draws
+    /// at least one line (pi 1.11.0, `user-message.js` and `assistant-message.js`).
+    // TEST:conversation::tests[marks_are_counted_as_pi_draws_them]
+    fn is_marked(&self) -> bool {
+        let content = &self.content;
+        match self.role.as_str() {
+            // The text of a skill is a box of its own without a mark; the words after it are a message.
+            "user" => match skill_of(content.text.trim()) {
+                Some((_, words)) => !words.is_empty(),
+                None => !content.text.is_empty(),
+            },
+            "assistant" => {
+                let noted = matches!(self.stop.as_deref(), Some("aborted" | "error" | "length"));
+                !content.calls && (!content.text.is_empty() || content.thought || noted)
+            }
+            _ => false,
+        }
+    }
+
     /// What the message means for the conversation.
     ///
     /// # Returns
@@ -375,15 +430,22 @@ struct Content {
     text: String,
     /// How many pictures it has.
     pictures: usize,
+    /// Whether it has a thinking part with words in it.
+    thought: bool,
+    /// Whether it calls a tool.
+    calls: bool,
 }
 
-/// One part of a message's content. The thinking and the arguments of a tool call are skipped without being copied.
+/// One part of a message's content. The arguments of a tool call are skipped without being copied, and of the thinking
+/// only whether there is any is kept.
 #[derive(Default)]
 struct Part {
     /// The part's type (`text`, `image`, `thinking`, `toolCall`).
     kind: String,
     /// The text of a text part.
     text: String,
+    /// Whether it is a thinking part with words in it.
+    thought: bool,
 }
 
 impl<'de> Deserialize<'de> for Content {
@@ -398,7 +460,7 @@ impl<'de> Deserialize<'de> for Content {
             fn visit_str<E>(self, text: &str) -> Result<Content, E> {
                 Ok(Content {
                     text: text.to_owned(),
-                    pictures: 0,
+                    ..Content::default()
                 })
             }
             fn visit_unit<E>(self) -> Result<Content, E> {
@@ -415,6 +477,8 @@ impl<'de> Deserialize<'de> for Content {
                             content.text.push_str(&part.text);
                         }
                         "image" => content.pictures += 1,
+                        "thinking" => content.thought |= part.thought,
+                        "toolCall" => content.calls = true,
                         _ => {}
                     }
                 }
@@ -440,6 +504,10 @@ impl<'de> Deserialize<'de> for Part {
                     match key.as_str() {
                         "type" => part.kind = fields.next_value()?,
                         "text" => part.text = fields.next_value()?,
+                        "thinking" => {
+                            let words: Option<String> = fields.next_value()?;
+                            part.thought = words.is_some_and(|words| !words.trim().is_empty());
+                        }
                         _ => {
                             fields.next_value::<IgnoredAny>()?;
                         }
@@ -462,16 +530,24 @@ impl<'de> Deserialize<'de> for Part {
 /// The text to show.
 // TEST:conversation::tests[a_skill_is_shown_as_its_command]
 fn question_text(text: &str) -> String {
-    let command = || {
-        let (name, rest) = text.strip_prefix("<skill name=\"")?.split_once('"')?;
-        let (_, words) = rest.split_once("\n</skill>")?;
-        Some(
-            format!("/skill:{name} {}", words.trim())
-                .trim_end()
-                .to_owned(),
-        )
-    };
-    command().unwrap_or_else(|| text.to_owned())
+    match skill_of(text) {
+        Some((name, words)) => format!("/skill:{name} {words}").trim_end().to_owned(),
+        None => text.to_owned(),
+    }
+}
+
+/// Takes a message that starts a skill apart.
+///
+/// # Parameters
+/// - `text`: the text of the message in the session.
+///
+/// # Returns
+/// The skill's name and the person's own words after it (may be empty); `None` for a message without a skill.
+// TEST:conversation::tests[a_skill_is_shown_as_its_command]
+fn skill_of(text: &str) -> Option<(&str, &str)> {
+    let (name, rest) = text.strip_prefix("<skill name=\"")?.split_once('"')?;
+    let (_, words) = rest.split_once("\n</skill>")?;
+    Some((name, words.trim()))
 }
 
 /// A session of a folder, as the list to choose from shows it.
@@ -898,6 +974,75 @@ mod tests {
             "/skill:tdd fix it"
         );
         assert_eq!(question_text("<skill name"), "<skill name");
+    }
+
+    /// The marks of the blocks of a session file made of `lines`.
+    fn marks(name: &str, lines: &[String]) -> Vec<(String, Option<usize>)> {
+        let scratch = Scratch::new(name);
+        let path = scratch.0.join("a.jsonl");
+        std::fs::write(&path, lines.concat()).unwrap();
+        let mut reader = Reader::new(path);
+        reader.poll().unwrap();
+        let blocks = reader.blocks().into_iter();
+        blocks.map(|b| (b.text.to_string(), b.mark)).collect()
+    }
+
+    #[test]
+    fn marks_are_counted_as_pi_draws_them() {
+        let call = "\"content\":[{\"type\":\"text\",\"text\":\"Look\"},{\"type\":\"toolCall\",\"id\":\"c\"}],\"stopReason\":\"toolUse\"";
+        let picture = "\"content\":[{\"type\":\"image\",\"data\":\"\"}]";
+        let skill = "<skill name=\\\"tdd\\\" location=\\\"/x\\\">\\nLong\\n</skill>";
+        let lines = [
+            header("/p"),
+            user("1", "", "One"),
+            // A step with a tool has no mark, an error that was tried again keeps its own.
+            message("2", "1", "assistant", call),
+            agent("3", "2", "", "error"),
+            agent("4", "3", "First", "stop"),
+            message("5", "4", "user", picture),
+            user("6", "5", skill),
+            user("7", "6", &format!("{skill}\\n\\nfix")),
+        ];
+        let found = marks("marks", &lines);
+        let expected = [
+            ("One", Some(1)),
+            ("First", Some(3)),
+            ("", None),
+            ("/skill:tdd", None),
+            ("/skill:tdd fix", Some(4)),
+        ];
+        assert_eq!(found, expected.map(|(text, mark)| (text.to_owned(), mark)));
+    }
+
+    #[test]
+    fn a_compaction_takes_the_older_marks_away() {
+        let compaction = |kept: &str| {
+            format!(
+                "{{\"type\":\"compaction\",\"id\":\"c\",\"parentId\":\"4\",\"summary\":\"s\"{kept}}}\n"
+            )
+        };
+        let with = |kept: &str| {
+            [
+                header("/p"),
+                user("1", "", "One"),
+                agent("2", "1", "First", "stop"),
+                user("3", "2", "Two"),
+                agent("4", "3", "Second", "stop"),
+                compaction(kept),
+                user("5", "c", "Three"),
+            ]
+        };
+        let numbers = |found: Vec<(String, Option<usize>)>| {
+            found.into_iter().map(|(_, mark)| mark).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            numbers(marks("kept", &with(",\"firstKeptEntryId\":\"3\""))),
+            [None, None, Some(1), Some(2), Some(3)]
+        );
+        assert_eq!(
+            numbers(marks("kept-none", &with(""))),
+            [None, None, None, None, Some(1)]
+        );
     }
 
     #[test]

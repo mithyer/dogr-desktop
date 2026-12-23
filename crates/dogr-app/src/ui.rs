@@ -524,8 +524,8 @@ pub struct DogrApp {
     clip_focus_pending: bool,
     /// The open conversation panels, by pane address (see `ui/conversation_area.rs`).
     conversations: HashMap<String, conversation_area::ConversationOpen>,
-    /// The session file last shown for each pane, by pane address: a panel that opens again shows it without asking.
-    conversation_files: HashMap<String, std::path::PathBuf>,
+    /// Where the closed panel of a pane was scrolled to, by pane address; none while it stood at the newest rows.
+    conversation_places: HashMap<String, crate::conversation_panel::Place>,
     /// Whether the edge of a conversation panel was dragged and its width has not been saved yet.
     conversation_dragged: bool,
     /// The pane that asked for the find page and has not got it yet (opened at the next frame, which has a window).
@@ -899,7 +899,7 @@ impl DogrApp {
             clip: None,
             clip_focus_pending: false,
             conversations: HashMap::new(),
-            conversation_files: HashMap::new(),
+            conversation_places: HashMap::new(),
             conversation_dragged: false,
             find_pending: None,
             size_wake: None,

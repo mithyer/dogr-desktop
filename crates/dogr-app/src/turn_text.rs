@@ -1,5 +1,5 @@
-//! Turns what was said in a conversation into text for a terminal screen: a question behind a prompt sign, an answer's
-//! Markdown as styled lines. The conversation panel feeds the result to a read-only terminal view, so the text is
+//! Turns what was said in a conversation into text for a terminal screen: a question on a ground of its own, an answer's
+//! Markdown as styled lines, and over each a head line that can be clicked. The conversation panel feeds the result to a read-only terminal view, so the text is
 //! selected, copied and coloured like any other terminal text.
 //!
 //! Two rules keep it safe and useful:
@@ -8,7 +8,8 @@
 //! - Paragraphs are wrapped here, between words; the lines of a code block are not. The terminal wraps those itself and
 //!   remembers that it did, so a long command copied out of the panel is still one line.
 //!
-//! Colours are the sixteen of the theme, never literal ones.
+//! Colours are the sixteen of the theme, never literal ones; the ground of a question is mixed from the theme's page and
+//! text colours by the caller.
 // TEST:turn_text::tests
 use markdown::mdast::{AlignKind, List, Node, Table};
 use markdown::{ParseOptions, to_mdast};
@@ -27,6 +28,12 @@ const MIN_COLUMN: usize = 6;
 /// The most lines of one question that are shown; a pasted log should not push the answers away.
 const QUESTION_LINES: usize = 40;
 
+/// How many letters and digits of a message are enough to find it on a screen.
+const START_CHARS: usize = 24;
+
+/// The width a message is laid out for when only its first letters are wanted.
+const START_WIDTH: usize = 200;
+
 /// Theme colour 1 (red): an error.
 const RED: u8 = 1;
 /// Theme colour 2 (green): the lines of a code block.
@@ -35,7 +42,7 @@ const GREEN: u8 = 2;
 const YELLOW: u8 = 3;
 /// Theme colour 4 (blue): headings and links.
 const BLUE: u8 = 4;
-/// Theme colour 6 (cyan): the prompt sign of a question, and code inside a sentence.
+/// Theme colour 6 (cyan): the head line of a question, and code inside a sentence.
 const CYAN: u8 = 6;
 
 /// How a piece of text looks.
@@ -107,49 +114,56 @@ impl Span {
 /// One line of the screen.
 type Line = Vec<Span>;
 
-/// The line between two turns.
+/// The colour behind a question, as red, green and blue.
+pub type Ground = (u8, u8, u8);
+
+/// The first line of a question or an answer: an arrow and a word, both one link that the panel takes as its own.
 ///
 /// # Parameters
-/// - `width`: the screen's width in cells.
+/// - `text`: the word in the person's language.
+/// - `link`: the address a click on the line is recognised by.
+/// - `ground`: the colour behind it: a question's; `None` for an answer.
 ///
 /// # Returns
-/// The bytes for the terminal: the rule with an empty line after it.
-pub fn divider(width: usize) -> Vec<u8> {
-    emit(&[rule(width.max(MIN_WIDTH)), Line::new()])
+/// The bytes for the terminal: one line.
+// TEST:turn_text::tests[a_head_line_is_a_link]
+pub fn head(text: &str, link: &str, ground: Option<Ground>) -> Vec<u8> {
+    let style = Style {
+        bold: true,
+        ..Style::ink(if ground.is_some() { CYAN } else { BLUE })
+    };
+    let span = Span {
+        link: Some(Arc::from(link)),
+        ..Span::new(format!("← {}", clean(text)), style)
+    };
+    emit_on(&[vec![span]], ground)
 }
 
-/// A question, behind a prompt sign.
+/// A question, on its own ground over the whole width.
 ///
 /// # Parameters
 /// - `text`: the question as typed.
 /// - `width`: the screen's width in cells.
+/// - `ground`: the colour behind it.
 ///
 /// # Returns
-/// The bytes for the terminal, with an empty line at the end. Only the first [`QUESTION_LINES`] lines are written; the
-/// last line then says how many are missing (`… +12`).
-// TEST:turn_text::tests[a_question_has_a_prompt_sign, a_long_question_is_cut]
-pub fn question(text: &str, width: usize) -> Vec<u8> {
+/// The bytes for the terminal, with an empty line on the plain ground at the end. Only the first [`QUESTION_LINES`] lines
+/// are written; the last line then says how many are missing (`… +12`).
+// TEST:turn_text::tests[a_question_stands_on_its_ground, a_long_question_is_cut]
+pub fn question(text: &str, width: usize, ground: Ground) -> Vec<u8> {
     let bold = Style {
         bold: true,
         ..Style::default()
     };
-    let room = width.max(MIN_WIDTH) - 2;
-    let mut lines = wrap(&[Span::new(clean(text), bold)], room);
+    let mut lines = wrap(&[Span::new(clean(text), bold)], width.max(MIN_WIDTH));
     let left_out = lines.len().saturating_sub(QUESTION_LINES);
     if left_out > 0 {
         lines.truncate(QUESTION_LINES);
         lines.push(vec![Span::new(format!("… +{left_out}"), Style::DIM)]);
     }
-    let sign = Span::new(
-        "❯ ",
-        Style {
-            bold: true,
-            ..Style::ink(CYAN)
-        },
-    );
-    let mut lines = hang(sign, lines);
-    lines.push(Line::new());
-    emit(&lines)
+    let mut bytes = emit_on(&lines, Some(ground));
+    bytes.extend(emit(&[Line::new()]));
+    bytes
 }
 
 /// An answer, from its Markdown.
@@ -171,6 +185,42 @@ pub fn answer(text: &str, width: usize) -> Vec<u8> {
     };
     lines.push(Line::new());
     emit(&lines)
+}
+
+/// The first letters and digits of a message as a screen shows them, to find it there again: without the signs of
+/// Markdown, spaces and line ends, which every program draws in its own way.
+///
+/// # Parameters
+/// - `text`: the message as the panel has it.
+///
+/// # Returns
+/// At most [`START_CHARS`] characters; empty when the message has no letters.
+// TEST:turn_text::tests[the_start_of_a_message_has_only_its_letters]
+pub fn start_of(text: &str) -> String {
+    // The agent shows the words after a skill's command as the message.
+    let text = text
+        .strip_prefix("/skill:")
+        .and_then(|rest| rest.split_once(' '))
+        .map_or(text, |(_, words)| words);
+    let text = clean(text);
+    let letters = |lines: Vec<Line>| -> String {
+        let spans = lines.into_iter().flatten();
+        let text: String = spans.map(|span| span.text).collect();
+        text.chars().filter(|c| c.is_alphanumeric()).collect()
+    };
+    let mut start = String::new();
+    match to_mdast(&text, &ParseOptions::gfm()) {
+        Ok(Node::Root(root)) => {
+            for node in &root.children {
+                start.push_str(&letters(block(node, START_WIDTH, 0)));
+                if start.chars().count() >= START_CHARS {
+                    break;
+                }
+            }
+        }
+        _ => start = text.chars().filter(|c| c.is_alphanumeric()).collect(),
+    }
+    start.chars().take(START_CHARS).collect()
 }
 
 /// The note that the person stopped the agent.
@@ -220,18 +270,34 @@ fn clean(text: &str) -> String {
     out
 }
 
+/// Writes lines as terminal output on the plain ground (see [`emit_on`]).
+///
+/// # Parameters
+/// - `lines`: the lines.
+fn emit(lines: &[Line]) -> Vec<u8> {
+    emit_on(lines, None)
+}
+
 /// Writes lines as terminal output. This is the only place that writes escape sequences, and the last one that drops
 /// control characters: Markdown can name one without containing it (`&#27;`).
 ///
 /// # Parameters
 /// - `lines`: the lines.
+/// - `ground`: the colour behind them, over the whole width; `None` is the page.
 ///
 /// # Returns
 /// The bytes; every line ends with a line feed and starts with the plain look.
-// TEST:turn_text::tests[no_control_character_reaches_the_screen, a_web_link_can_be_opened]
-fn emit(lines: &[Line]) -> Vec<u8> {
+// TEST:turn_text::tests[no_control_character_reaches_the_screen, a_web_link_can_be_opened, a_question_stands_on_its_ground]
+fn emit_on(lines: &[Line], ground: Option<Ground>) -> Vec<u8> {
+    let ground = ground.map_or_else(String::new, |(r, g, b)| format!("\x1b[48;2;{r};{g};{b}m"));
     let mut out = String::new();
     for line in lines {
+        if !ground.is_empty() {
+            // The line is erased in the colour before its text is written, not filled with spaces after it: a copied line
+            // has no blanks at its end, and erasing behind a full line would take its last character away.
+            out.push_str(&ground);
+            out.push_str("\x1b[K");
+        }
         for span in line {
             let s = span.style;
             let on = [
@@ -259,7 +325,11 @@ fn emit(lines: &[Line]) -> Vec<u8> {
             }
             if !codes.is_empty() {
                 out.push_str("\x1b[0m");
+                out.push_str(&ground);
             }
+        }
+        if !ground.is_empty() {
+            out.push_str("\x1b[0m");
         }
         out.push_str("\r\n");
     }
@@ -873,20 +943,46 @@ mod tests {
         lines
     }
 
+    /// The ground of the questions in the tests.
+    const GROUND: Ground = (1, 2, 3);
+
     #[test]
-    fn a_question_has_a_prompt_sign() {
-        assert_eq!(
-            plain(&question("one two three four five\n# six", 18)),
-            ["❯ one two three", "  four five", "  # six", ""]
-        );
+    fn a_question_stands_on_its_ground() {
+        let bytes = question("one two three four five\n# six", 16, GROUND);
+        assert_eq!(plain(&bytes), ["one two three", "four five", "# six", ""]);
+        // Every line of it, and not the empty line after it.
+        let text = String::from_utf8(bytes).unwrap();
+        let lines: Vec<&str> = text.split("\r\n").collect();
+        for line in &lines[..3] {
+            assert!(line.starts_with("\x1b[48;2;1;2;3m\x1b[K"), "{line:?}");
+            assert!(line.ends_with("\x1b[0m"), "{line:?}");
+        }
+        assert_eq!(lines[3], "");
+    }
+
+    #[test]
+    fn a_head_line_is_a_link() {
+        let out = String::from_utf8(head("Question", "x:7", Some(GROUND))).unwrap();
+        assert!(out.contains("\x1b]8;;x:7\x1b\\← Question\x1b]8;;\x1b\\"));
+        assert_eq!(plain(out.as_bytes()), ["← Question"]);
+        assert_eq!(plain(&head("Answer", "x:8", None)), ["← Answer"]);
+    }
+
+    #[test]
+    fn the_start_of_a_message_has_only_its_letters() {
+        assert_eq!(start_of("## **Done**: `a_b`\n\nMore"), "DoneabMore");
+        assert_eq!(start_of("/skill:tdd fix it"), "fixit");
+        assert_eq!(start_of("继续，好吗？"), "继续好吗");
+        assert_eq!(start_of(&"ab ".repeat(40)).len(), START_CHARS);
+        assert_eq!(start_of("..."), "");
     }
 
     #[test]
     fn a_long_question_is_cut() {
         let text = vec!["x"; QUESTION_LINES + 12].join("\n");
-        let lines = plain(&question(&text, 40));
+        let lines = plain(&question(&text, 40, GROUND));
         assert_eq!(lines.len(), QUESTION_LINES + 2);
-        assert_eq!(lines[QUESTION_LINES], "  … +12");
+        assert_eq!(lines[QUESTION_LINES], "… +12");
     }
 
     #[test]
@@ -968,7 +1064,11 @@ mod tests {
     #[test]
     fn no_control_character_reaches_the_screen() {
         let text = "a\x1b]52;c;aGk=\x07b &#27;[2J \u{9b}2J\n\n```\n\x1b[31mred\n```";
-        for bytes in [answer(text, 40), question(text, 40), failed(text, 40)] {
+        for bytes in [
+            answer(text, 40),
+            question(text, 40, GROUND),
+            failed(text, 40),
+        ] {
             let out = String::from_utf8(bytes).unwrap();
             assert!(
                 !out.contains("\x1b]52") && !out.contains("\x1b[2J"),

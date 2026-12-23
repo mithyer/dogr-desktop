@@ -78,6 +78,8 @@ pub mod testing;
 pub mod theme_picker;
 pub mod tools;
 /// A conversation as text for a terminal screen (Markdown to styled lines).
+/// Moves an agent's own screen to a question or an answer that was clicked in the conversation panel.
+pub mod turn_jump;
 pub mod turn_text;
 pub mod ui;
 pub mod unseen;

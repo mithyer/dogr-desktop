@@ -2143,7 +2143,7 @@ reopening the panel restores that item directly:
 Remove the button and the shortcut (`ui/clipboard_area.rs`, its wiring in `ui.rs` and `ui/terminal_area.rs`); the data
 layer has no other users. Items already written stay in `~/.dogr/clipboard` on each machine and can be deleted by hand.
 
-## Conversation panel (owner's request and decisions, 2026-12-22)
+## Conversation panel (owner's request and decisions, 2026-12-22; improved 2026-12-23)
 
 ### Result
 
@@ -2166,7 +2166,33 @@ Collie code, nothing can be sent from it.
 | D3 The button | In the top right corner of the pane's **content**, floating over it (first planned on the pane's top line; changed by the owner the same day). It is there only when the conversation can be shown (today: pi, on this computer); a shell or another agent has none. Its ground lets the text under it through a little, and it stays clear of the scroll bar. The open panel covers the corner and has its own close button |
 | D4 The panel | An overlay, 45 % of the pane's width at first, not a split: a narrower terminal would make pi draw its whole session again. The left edge can be dragged (one width for all panes, `conversationWidth` in `settings.json`); at least 40 columns, and a pane too narrow for that is covered whole. The lowest six rows stay free for pi's input box |
 | D5 The keyboard | Stays with the terminal when the panel opens; a click in the panel moves it there (select and copy work), Esc or the close button gives it back |
-| D6 Which session | On a dogr-backend that can tell (step 2), the session the agent itself reports; see "Which session a pane shows". Otherwise one session in the pane's folder opens at once. Several give a list (name or first question, age) and the person chooses; the choice is remembered for the pane while the app runs, and the arrow in the panel's header goes back to the list. Nothing is guessed: two pi panes in one folder are common |
+| D6 Which session | On a dogr-backend that can tell (step 2), the session the agent itself reports; see "Which session a pane shows". Otherwise one session in the pane's folder opens at once. Several give a list (name or first question, age) and the person chooses; the arrow in the panel's header goes back to the list. Nothing is guessed: two pi panes in one folder are common. Since 2026-12-23 a choice is **not** remembered: every opening shows the session of the moment (D7) |
+
+### Improvements the owner asked for (2026-12-23)
+
+| Point | What was built |
+|---|---|
+| D7 Remember the scrolled place, not the session | Closing and opening comes back to the same row, for as long as the pane shows the same session file and the app runs (after a change of the panel's width: to the same part of the way). A panel closed at the newest rows opens at the newest rows. Another session starts at its newest rows |
+| D8 The name | "Conversation" is "Session" in the interface (the text the app already used for a session, in all twelve languages). The code keeps its names |
+| D9 A click beside the panel | A left click on the pane's content closes the panel. The click is not swallowed: it also starts a selection or goes to the program |
+| D10 Questions and answers told apart | Every question and answer begins with a head line, `← Question` or `← Answer`; a question has a ground of its own, 14 % of the theme's text colour mixed into its page colour, so it fits every theme. The rule between two turns and the `❯` sign are gone |
+| D11 Jump | A click on a head line (a hand pointer shows over it) moves the **pane** to that message; the panel stays open and the keyboard goes to the pane. See the next section |
+| D12 To the newest rows | While older rows are on show, the round button at the bottom centre goes to the newest ones. It is the terminal view's own button, so the panel had it from the start; it was only checked |
+
+### How a jump finds its place in pi
+
+pi draws in two ways, and the rules differ (`turn_jump.rs`):
+
+| pi's mode | What the jump does |
+|---|---|
+| Fullscreen (pi's default) | The text is in pi, not in the terminal's scroll-back, so pi has to move: the app sends pi's own keys, Ctrl+Home (top) and then Ctrl+Down (next prompt) as often as the message has marks before it. pi marks every question and every message of the agent that shows something and calls no tool; `conversation.rs` counts them the same way, also after a compaction, which takes the older messages off pi's screen |
+| Regular | The text is in the scroll-back: the row is looked for there, and the view goes to it. Nothing is sent to pi |
+
+The message is then recognised on the screen by its first 24 letters and digits (signs, spaces and line ends differ between the
+file and the screen). If it is not there, up to four pages down are tried (an answer stands below its thinking), then the
+marks beside the counted one (an extension of pi may draw a marked message of its own). If nothing helps, the pane stands at
+the counted mark and a note says "This place was not found on the agent's screen."; the same note, without any key sent,
+answers a click on a message that a compaction took off pi's screen.
 
 ### Steps
 
@@ -2191,7 +2217,7 @@ While the panel is open and its pane runs the agent, the app asks the core every
 | The core has no such method (herdr-core, Rex, an older dogr-backend) | The way of step 1 (D6) |
 | The agent ended | The app stops asking; the conversation stays readable until the panel is closed |
 
-Opening the panel again starts from the agent's own session, not from one chosen by hand before. The core is recognised by
+Opening the panel again never starts from a session chosen by hand before. The core is recognised by
 its list of methods, not by its version.
 
 ### Code
@@ -2199,10 +2225,12 @@ its list of methods, not by its version.
 | File | What it does |
 |---|---|
 | `crates/dogr-app/src/session_ask.rs` | Which session the agent of a pane is in: the question to the core (at most 5 seconds) and the rules above (5 tests) |
-| `crates/dogr-app/src/conversation.rs` | pi's session files as plain data: which agents are known, the sessions of a folder, and a `Reader` that takes in only what was added, follows the tree, and starts again when the file was replaced; also the file a reported session id stands for (13 tests) |
-| `crates/dogr-app/src/turn_text.rs` | A question or an answer as terminal text: Markdown (headings, lists, code, tables, quotes, links) with wrapping by cell width, so tables with Chinese text line up; control characters in the text are taken out first (11 tests) |
-| `crates/dogr-app/src/conversation_panel.rs` | The panel: list and conversation, one background task per session that looks at the file every second, a `TerminalView` without a program. New parts are appended; after a change of branch or of width everything is written again and the place scrolled to is kept (5 tests) |
-| `crates/dogr-app/src/ui/conversation_area.rs` | The button, the place of the panel, the dragged edge, and which file belongs to which pane (1 test) |
+| `crates/dogr-app/src/conversation.rs` | pi's session files as plain data: which agents are known, the sessions of a folder, and a `Reader` that takes in only what was added, follows the tree, and starts again when the file was replaced; also the file a reported session id stands for, and which messages pi marks on its screen (`Block::mark`) (16 tests) |
+| `crates/dogr-app/src/turn_text.rs` | A question or an answer as terminal text: Markdown (headings, lists, code, tables, quotes, links) with wrapping by cell width, so tables with Chinese text line up; control characters in the text are taken out first; the head lines, the ground of a question, and the first letters by which a message is recognised (13 tests) |
+| `crates/dogr-app/src/turn_jump.rs` | The jump: which keys, which row, and the waiting for pi to draw (4 tests) |
+| `crates/dogr-app/src/conversation_panel.rs` | The panel: list and conversation, one background task per session that looks at the file every second, a `TerminalView` without a program. New parts are appended; after a change of branch or of width everything is written again and the place scrolled to is kept (7 tests) |
+| `crates/dogr-app/src/ui/conversation_area.rs` | The button, the place of the panel, the dragged edge, the place a closed panel was scrolled to, and the wiring of a jump (1 test) |
+| `crates/dogr-term/src/view.rs`, `vt.rs` | `TerminalView::set_own_links`: links the app writes into its own text and hears the clicks on (`OwnLinkClicked`), only for a view whose text no program writes; `live_rows`, `show_row`, `on_alt_screen` for the jump |
 
 `markdown` and `unicode-width` became direct dependencies; both were already built for the toolkit, so the set of
 packages and their features did not change.
@@ -2215,6 +2243,10 @@ packages and their features did not change.
 - Sessions kept elsewhere (`PI_CODING_AGENT_DIR`) are found only through step 2 (pi reports the folder); the list does not have them. The list holds the 30 sessions written last.
 - Only the first 40 lines of a long question are shown. A picture in a question is shown as `[Image]`.
 - The button hides a few characters of the first two rows, and the panel hides the right side of the terminal.
+- A jump in fullscreen uses pi's default keys. A person who gave Ctrl+Home or Ctrl+Down another meaning in pi gets the note instead, or that other meaning.
+- In fullscreen the jump scrolls pi to its top first, so the screen moves twice for a moment. While pi draws a long session this can take up to half a second for each try.
+- In regular mode a message whose rows have left the scroll-back is not found.
+- On a core without step 2, a folder with several sessions shows the list at every opening, because the choice is not remembered any more.
 - The height of the free rows is estimated from the text size, not read from the terminal.
 
 ### Verification (2026-12-22)
@@ -2233,7 +2265,7 @@ packages and their features did not change.
 | "Working..." while the agent reports that it works | shows and goes |
 | Dragging the edge; restart | the text is laid out anew; the width is kept |
 | A new entry on an older branch; the file written anew | only the new branch shows; the new content shows |
-| Two sessions in the folder: list, choice, close and open again | works; the choice is remembered |
+| Two sessions in the folder: list, choice, close and open again | works; the choice was remembered (not any more since 2026-12-23) |
 | A pane split in two, opened from the pane without the keyboard; a click in the panel, Esc, typing | the keyboard goes to the panel and back to the terminal |
 
 Not checked: a real pi session in the window, Windows and Linux, a floating pane, the copied text of a selection (only the
@@ -2263,9 +2295,25 @@ corrected the same night; the corrections have not run on Windows or Linux yet:
 | Windows | `std::fs::canonicalize` answers with the long form (`\\?\C:\...`), which holds characters no folder name may have and which pi never writes. In the app this only meant that a folder reached through a link was not found by its resolved name; in the test the folder could not be made. | `conversation::short_form`, used for the list and by the tests; the made-up session header is written by the JSON library, because a Windows path has backslashes. |
 | Linux arm64 | `dogr-hc` `clipboard::tests[the_scripts_keep_an_item_on_the_machine]`: a script that refuses can end before the test has written its input (`BrokenPipe`), depending on timing. | The test's helper accepts that one error. |
 
+**The improvements of 2026-12-23** (check host, release build, scratch herdr-core, scratch home, the **real pi 1.11.0** started offline
+without a model on **made-up sessions** of 12 turns; nothing was sent to a model):
+
+| Step in the window | Result |
+|---|---|
+| Fullscreen: a click on a question; on an answer with 60 paragraphs of thinking above it | the question is at the top; the answer is on the screen |
+| One of three questions with the same words ("Go on") | the right one |
+| A session with a compaction: a kept question and answer; one from before the compaction | found; the note, and pi's screen does not move |
+| Regular mode: a question 7 turns back | its row is at the top |
+| A click on the pane's content; open again | closed; the same rows as before |
+| The round button | goes to the newest rows |
+| pi ended and started with another session in another folder | the first build still showed the old session, because the file was remembered per pane; that memory was removed, and the new build shows the new one |
+
+Offline: 1288 tests, all passed. Not checked: a jump while pi is working, on a dogr-backend, over a changed key binding, on Windows and Linux;
+the hand pointer (a screenshot does not show it); a dark theme.
+
 ### Rollback
 
-Step 2 alone: give `ConversationPanel::new` no source in `ui/conversation_area.rs`; the panel is then as in step 1.
+The improvements of 2026-12-23: `git revert` their commit; they store nothing. Step 2 alone: give `ConversationPanel::new` no source in `ui/conversation_area.rs`; the panel is then as in step 1.
 The whole panel: remove `ui/conversation_area.rs` and its wiring in `ui.rs` and `ui/terminal_area.rs`, then the modules above; nothing
 else uses them. The panel writes nothing except `conversationWidth` in `settings.json`, which an older version ignores.
 

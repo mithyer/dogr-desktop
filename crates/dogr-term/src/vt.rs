@@ -1424,6 +1424,26 @@ impl Vt {
         (unsafe { ghostty_terminal_grid_ref(self.term, p, &mut r) } == GHOSTTY_SUCCESS).then_some(r)
     }
 
+    /// DOGR: the address a program gave a viewport cell (OSC 8), without a look at the text.
+    ///
+    /// # Parameters
+    /// - `col`, `row`: the cell, counted from the top left of what is on show.
+    // TEST:vt::tests[a_marked_cell_names_its_address]
+    pub fn marked_link(&self, col: u16, row: u16) -> Option<String> {
+        hyperlink_uri(&self.grid_ref(GHOSTTY_POINT_TAG_VIEWPORT, col, u32::from(row))?)
+    }
+
+    /// DOGR: the text of rows without the blanks at their ends.
+    ///
+    /// # Parameters
+    /// - `all`: every row from the top of the scroll-back; otherwise only the ones on show.
+    // TEST:vt::tests[the_rows_on_show_and_all_rows_are_read]
+    pub fn rows_of_text(&self, all: bool) -> Vec<String> {
+        let bar = self.scrollbar();
+        let rows = if all { 0..bar.total } else { bar.offset..bar.offset + bar.len };
+        rows.map(|row| self.row_text(row as u32).unwrap_or_default()).collect()
+    }
+
     /// The link at a viewport cell: a link the program marked (OSC 8), or a
     /// URL or path in the text. Follows lines the terminal wrapped, also into
     /// rows scrolled out of view. Then tries the lines around joined, their
@@ -3801,6 +3821,26 @@ mod tests {
         assert_eq!(p.len(), 1, "{p:?}");
         assert_eq!(p[0].source, [0, 0, 2, 2]);
         assert_eq!((p[0].width, p[0].height, p[0].offset), (16, 16, [0, 4]));
+    }
+
+    #[test]
+    fn a_marked_cell_names_its_address() {
+        let mut vt = Vt::new(20, 4);
+        vt.write(b"a \x1b]8;;own:3\x1b\\head\x1b]8;;\x1b\\ b");
+        assert_eq!(vt.marked_link(2, 0).as_deref(), Some("own:3"));
+        assert_eq!(vt.marked_link(5, 0).as_deref(), Some("own:3"));
+        assert_eq!(vt.marked_link(6, 0), None);
+        assert_eq!(vt.marked_link(40, 9), None);
+    }
+
+    #[test]
+    fn the_rows_on_show_and_all_rows_are_read() {
+        let mut vt = Vt::new(10, 2);
+        vt.write(b"one\r\ntwo\r\nthree\r\nfour");
+        assert_eq!(vt.rows_of_text(true), ["one", "two", "three", "four"]);
+        assert_eq!(vt.rows_of_text(false), ["three", "four"]);
+        vt.scroll_to_row(1);
+        assert_eq!(vt.rows_of_text(false), ["two", "three"]);
     }
 
     #[test]
