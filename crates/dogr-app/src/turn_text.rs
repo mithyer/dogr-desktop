@@ -121,19 +121,19 @@ pub type Ground = (u8, u8, u8);
 ///
 /// # Parameters
 /// - `text`: the word in the person's language.
-/// - `link`: the address a click on the line is recognised by.
+/// - `link`: the address a click on the line is recognised by; `None` for a line that cannot be clicked yet.
 /// - `ground`: the colour behind it: a question's; `None` for an answer.
 ///
 /// # Returns
 /// The bytes for the terminal: one line.
 // TEST:turn_text::tests[a_head_line_is_a_link]
-pub fn head(text: &str, link: &str, ground: Option<Ground>) -> Vec<u8> {
+pub fn head(text: &str, link: Option<&str>, ground: Option<Ground>) -> Vec<u8> {
     let style = Style {
         bold: true,
         ..Style::ink(if ground.is_some() { CYAN } else { BLUE })
     };
     let span = Span {
-        link: Some(Arc::from(link)),
+        link: link.map(Arc::from),
         ..Span::new(format!("← {}", clean(text)), style)
     };
     emit_on(&[vec![span]], ground)
@@ -143,18 +143,18 @@ pub fn head(text: &str, link: &str, ground: Option<Ground>) -> Vec<u8> {
 ///
 /// # Parameters
 /// - `text`: the words in the person's language.
-/// - `link`: the address a click on the line is recognised by.
+/// - `link`: the address a click on the line is recognised by; `None` while the older turns are still on their way.
 ///
 /// # Returns
 /// The bytes for the terminal: the line and an empty one.
 // TEST:conversation_panel::tests[the_top_line_counts_the_older_questions]
-pub fn earlier(text: &str, link: &str) -> Vec<u8> {
+pub fn earlier(text: &str, link: Option<&str>) -> Vec<u8> {
     let style = Style {
-        underline: true,
+        underline: link.is_some(),
         ..Style::ink(BLUE)
     };
     let span = Span {
-        link: Some(Arc::from(link)),
+        link: link.map(Arc::from),
         ..Span::new(format!("↑ {}", clean(text)), style)
     };
     emit_on(&[vec![span], Line::new()], None)
@@ -983,10 +983,10 @@ mod tests {
 
     #[test]
     fn a_head_line_is_a_link() {
-        let out = String::from_utf8(head("Question", "x:7", Some(GROUND))).unwrap();
+        let out = String::from_utf8(head("Question", Some("x:7"), Some(GROUND))).unwrap();
         assert!(out.contains("\x1b]8;;x:7\x1b\\← Question\x1b]8;;\x1b\\"));
         assert_eq!(plain(out.as_bytes()), ["← Question"]);
-        assert_eq!(plain(&head("Answer", "x:8", None)), ["← Answer"]);
+        assert_eq!(plain(&head("Answer", Some("x:8"), None)), ["← Answer"]);
     }
 
     #[test]

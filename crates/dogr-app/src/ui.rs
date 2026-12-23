@@ -1112,6 +1112,9 @@ impl DogrApp {
             .collect();
         self.panes
             .retain(|address, _| alive.contains(address) || floating.contains(address));
+        // Also here, not only when a frame is drawn: the panel of a pane that is gone must stop reading its session even
+        // while the window is not being drawn.
+        self.sync_conversations(cx);
         self.ensure_attached(cx);
         cx.notify();
     }

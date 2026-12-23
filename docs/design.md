@@ -2192,7 +2192,8 @@ The owner chose pages (D13) over only raising the limit: the panel opens with a 
 when asked. The panel's own terminal now keeps up to 200,000 rows or 256 MiB (`Vt::set_scrollback`; memory is used only for
 rows that exist), else the pages asked for would be cut off again. The size of a page is only about right: rows the terminal
 wraps itself (long code lines) are not counted. A change of the panel's width or theme writes the loaded pages anew, not the
-whole conversation. Reading and parsing are unchanged: the file is still read whole.
+whole conversation. Reading and parsing are unchanged: a file on this computer is still read whole (for one on another
+machine see "The newest turns first").
 
 Checked in a real window on the check host (release build, herdr-core 0.1.23, a scripted program named `pi` and a made-up
 session of 120 turns, about 12,600 rows): the panel opened at the newest rows; the top line read "Show earlier questions
@@ -2252,7 +2253,7 @@ dogr-backend and dogr-shell and works only with dogr-backend.
 |---|---|
 | When the button shows | The pane runs pi, reports a working folder that is not written the Windows way (`C:\...`, `\\...`), and its core answers `machine.exec` |
 | Which session | The same rules as on this computer. The report is resolved on the machine; the list is made there (the newest 60 files of the folder are looked at, the 30 newest of this folder are offered) |
-| Fetching | The file is filtered on the machine and sent in parts of about 1 MiB of kept text; one part reads at most 64 MiB of the file. The panel says "Loading..." until the last part is there, because a conversation with parts missing would show a branch that is not the last one |
+| Fetching | The file is filtered on the machine and sent in parts of about 1 MiB of kept text; one part reads at most 64 MiB of the file. A file over 4 MiB shows its newest turns first, see "The newest turns first" |
 | Following | Every 2 seconds (1 on this computer), and only what was added is fetched; the list is made again every 10 seconds (3) |
 | A call that fails | What is on show stays, and it is asked again |
 | Links | Only addresses open: a path in an answer names a file on the other machine |
@@ -2270,6 +2271,31 @@ The programs need `sh`, `awk`, `dd`, `head`, `wc`, `tr`, `ls` and `date`. Skippi
 takes about 13 s to filter (three parts), most of it `awk` reading; a usual session (median 0.45 MB) is one part and takes
 a moment.
 
+#### The newest turns first (owner's choice, 2026-12-23)
+
+The first build of step 3 showed nothing until the whole file had come, with the reason that a conversation with parts
+missing would show a branch that is not the last one. **That reason was only true for parts fetched front to back.** The end
+of the file says which branch is the last one, and walking from its last entry towards the root gives the newest part of
+that branch.
+
+So the first look at a file over 4 MiB (`session_files::REACH`) reads its last 4 MiB and shows those turns, then the file is
+fetched from the start as before. When the last part is in, the turns fetched first are dropped and the page is filled up
+above what is on screen. Of 2810 real sessions 119 are over 4 MiB; in all of them the turns shown first are the end of the
+whole conversation (also with a cut at 64 KiB, which 2665 sessions are over; 280 of those had nothing to show yet, none at
+4 MiB). Paging on request only (nothing older is fetched until asked) was not chosen: the jump counts messages from the start
+of the session, so it needs all of it anyway.
+
+| Case | What happens |
+|---|---|
+| While older turns are on their way | The top line says `↑ Loading...`. Head lines are not links, because the place of a message in the session is not known yet, and the title is not taken from the turns on screen |
+| The reader is scrolled back when the rest arrives, also with a question added meanwhile | The text stays where it is (the place is counted from the end, plus the rows that arrived below) |
+| The panel was closed while scrolled back | It waits for the whole session and returns to that place; the newest turns are not shown first |
+| The panel is closed while older turns are on their way | The next opening starts at the newest rows |
+| The pane or the panel is closed, or another session is chosen, during a call | The task ends with it. The call that is running finishes on the machine (at most 20 seconds) and its answer is dropped; no other call is made |
+| A call fails | What is on screen stays, `↑ Loading...` too, and it is asked again |
+| The file is written anew and is shorter | Read again from the start, as before |
+| The width or theme changes, or the panel gets its size after the first turns came | Laid out at once, before the next part is asked for. A change **during** a part is drawn when that part returns |
+
 ### Code
 
 | File | What it does |
@@ -2278,8 +2304,8 @@ a moment.
 | `crates/dogr-app/src/conversation.rs` | pi's session files as plain data: which agents are known, the sessions of a folder, and a `Reader` that takes in only what was added, follows the tree, and starts again when the file was replaced; also the file a reported session id stands for, and which messages pi marks on its screen (`Block::mark`) (16 tests) |
 | `crates/dogr-app/src/turn_text.rs` | A question or an answer as terminal text: Markdown (headings, lists, code, tables, quotes, links) with wrapping by cell width, so tables with Chinese text line up; control characters in the text are taken out first; the head lines, the ground of a question, and the first letters by which a message is recognised (13 tests) |
 | `crates/dogr-app/src/turn_jump.rs` | The jump: which keys, which row, and the waiting for pi to draw (4 tests) |
-| `crates/dogr-app/src/session_files.rs` | Where a pane's sessions are: this computer, or its machine; the three programs that run there (a part of a file, the list, the reported session) and the reading of their answers (7 tests, and one over real sessions that is run by hand) |
-| `crates/dogr-app/src/conversation_panel.rs` | The panel: list and conversation, one background task per session that looks at the file every second (every 2 on another machine), a `TerminalView` without a program. New parts are appended; after a change of branch or of width everything is written again and the place scrolled to is kept (7 tests) |
+| `crates/dogr-app/src/session_files.rs` | Where a pane's sessions are: this computer, or its machine; the three programs that run there (a part of a file, the list, the reported session) and the reading of their answers (9 tests, and one over real sessions that is run by hand) |
+| `crates/dogr-app/src/conversation_panel.rs` | The panel: list and conversation, one background task per session that looks at the file every second (every 2 on another machine), a `TerminalView` without a program. New parts are appended; after a change of branch or of width everything is written again and the place scrolled to is kept (14 tests) |
 | `crates/dogr-app/src/ui/conversation_area.rs` | The button, the place of the panel, the dragged edge, the place a closed panel was scrolled to, and the wiring of a jump (1 test) |
 | `crates/dogr-term/src/view.rs`, `vt.rs` | `TerminalView::set_own_links`: links the app writes into its own text and hears the clicks on (`OwnLinkClicked`), only for a view whose text no program writes; `live_rows`, `show_row`, `on_alt_screen` for the jump |
 
@@ -2292,6 +2318,8 @@ packages and their features did not change.
 - A pane of a Windows machine has no panel: the programs need a Unix shell. On another machine a pi that keeps its
   sessions elsewhere (`PI_CODING_AGENT_DIR`) needs step 2, as on this one.
 - On another machine every look starts a program there, every 2 seconds, while the panel is open.
+- While the older turns of a long session on another machine are fetched, one program follows the other until the file is
+  through; a change of the panel's width in that time shows only when the running one returns.
 - Moving to another branch with `/tree` shows only after pi writes its next entry.
 - Without step 2's core, `/new`, `/resume` and `/fork` go on in another file: the panel keeps showing the old one until the person chooses the other in the list. With it the panel follows within about 2 seconds (about 4 to the empty panel after `/new`).
 - Sessions kept elsewhere (`PI_CODING_AGENT_DIR`) are found only through step 2 (pi reports the folder); the list does not have them. The list holds the 30 sessions written last.
@@ -2380,6 +2408,19 @@ output, 17 MB and 200 MB; no model was called):
 
 Offline: 1316 tests, all passed. Not checked: a Windows or Linux machine, a dogr-backend as the other machine, a real pi there,
 a connection that drops while the panel is open.
+
+**The newest turns first** (2026-12-23, the same setup, made-up sessions of 200 MB in 150 turns and 266 MB in 2400 turns):
+
+| Step in the window | Result |
+|---|---|
+| The 200 MB session opened | the newest turns within a few seconds (the first build of this showed an empty panel until the second part had come: it drew only after the next call, fixed the same day) |
+| Scrolled to the top of the turns shown first | `↑ Loading...`; when the rest arrived, the same text stayed in place with the question above it |
+| Closed there and opened again | "Loading...", then the same place |
+| The pane closed while the 266 MB session was on its way (about 20 of its 29 calls made, one a second) | the panel went with it; a sampler of processes on the machine saw no further call in the next 55 seconds |
+| A question added while scrolled back during the fetch | the text did not move; the question is below it |
+
+Offline: 1329 tests, all passed. Not checked: a connection that drops during the fetch in the window (only as a test of the
+reader).
 
 ### Rollback
 

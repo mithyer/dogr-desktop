@@ -138,6 +138,10 @@ pub struct Reader {
     there: Option<Arc<dyn Run>>,
     /// Whether the last look left a part of the file on the other machine.
     more: bool,
+    /// How many bytes at the end of a file over there are fetched first; 0 reads from the front only.
+    reach: u64,
+    /// The newest entries of a long file over there, read from its end and shown until the whole file is in.
+    newest: Option<Box<Reader>>,
 }
 
 impl Reader {
@@ -155,6 +159,8 @@ impl Reader {
             lines: 0,
             there: None,
             more: false,
+            reach: 0,
+            newest: None,
         }
     }
 
@@ -166,6 +172,7 @@ impl Reader {
     pub fn there(path: PathBuf, run: Arc<dyn Run>) -> Reader {
         Reader {
             there: Some(run),
+            reach: session_files::REACH,
             ..Reader::new(path)
         }
     }
@@ -174,6 +181,21 @@ impl Reader {
     /// is read in parts; until this is `false` the conversation is not the whole one.
     pub fn more(&self) -> bool {
         self.more
+    }
+
+    /// Whether [`Self::blocks`] gives only the newest turns: the end of a long file over there was fetched first and the
+    /// rest is still on its way.
+    pub fn partial(&self) -> bool {
+        self.newest.is_some()
+    }
+
+    /// Takes the first look at a file over there from its end, for tests with short files.
+    ///
+    /// # Parameters
+    /// - `reach`: how many bytes at the end are fetched first.
+    #[cfg(test)]
+    pub(crate) fn set_reach(&mut self, reach: u64) {
+        self.reach = reach;
     }
 
     /// The session file.
@@ -242,12 +264,27 @@ impl Reader {
         // After a failed call there is nothing to hurry for: the caller waits before it asks again.
         self.more = false;
         let path = self.path.to_string_lossy();
-        let piece =
-            session_files::piece(run, &path, self.offset, budget).map_err(io::Error::other)?;
+        // Nothing was taken in yet: look at the end first, which is what the person wants to see.
+        let first = self.offset == 0 && self.newest.is_none() && self.entries.is_empty();
+        let piece = if first && self.reach > 0 {
+            session_files::newest(run, &path, self.reach)
+        } else {
+            session_files::piece(run, &path, self.offset, budget)
+        }
+        .map_err(io::Error::other)?;
+        if first && self.reach > 0 && piece.size > self.reach {
+            // A long file: these entries stand on their own until the file is read from its front.
+            let mut newest = Reader::new(PathBuf::new());
+            newest.take_lines(&piece.lines);
+            self.newest = Some(Box::new(newest));
+            self.more = true;
+            return Ok(true);
+        }
         if piece.size < self.offset {
             // Written anew: read it again from its start.
             *self = Reader {
                 there: self.there.take(),
+                reach: self.reach,
                 ..Reader::new(std::mem::take(&mut self.path))
             };
             self.more = true;
@@ -256,11 +293,27 @@ impl Reader {
         self.offset += piece.used;
         // A line without its end is left over there; asking at once again would not bring it.
         self.more = piece.used > 0 && self.offset < piece.size;
-        let mut changed = false;
-        for line in piece.lines.split_inclusive(|byte| *byte == b'\n') {
-            changed |= self.take_line(line.strip_suffix(b"\n").unwrap_or(line));
+        let mut changed = self.take_lines(&piece.lines);
+        // The whole file is in: from now on the conversation is read from it.
+        if !self.more && self.newest.take().is_some() {
+            changed = true;
         }
         Ok(changed)
+    }
+
+    /// Takes in whole lines, each with its line end.
+    ///
+    /// # Parameters
+    /// - `lines`: the lines.
+    ///
+    /// # Returns
+    /// Whether one of them was an entry of the tree.
+    fn take_lines(&mut self, lines: &[u8]) -> bool {
+        let mut changed = false;
+        for line in lines.split_inclusive(|byte| *byte == b'\n') {
+            changed |= self.take_line(line.strip_suffix(b"\n").unwrap_or(line));
+        }
+        changed
     }
 
     /// Takes in one line of the file.
@@ -305,6 +358,14 @@ impl Reader {
     /// start of the list, except for an error that pi has got over since.
     // TEST:conversation::tests[thinking_tools_and_notes_between_are_left_out, a_branch_that_was_left_is_not_shown, an_error_that_was_retried_is_gone, marks_are_counted_as_pi_draws_them, a_compaction_takes_the_older_marks_away]
     pub fn blocks(&self) -> Vec<Block> {
+        if let Some(newest) = &self.newest {
+            // How many of pi's marks come before these turns is not known yet: no jump can be counted.
+            let mut blocks = newest.blocks();
+            for block in &mut blocks {
+                block.mark = None;
+            }
+            return blocks;
+        }
         let mut way = Vec::new();
         let mut at = self.leaf.as_ref();
         // At most as many steps as there are entries: in a damaged file they could point at each other in a ring.

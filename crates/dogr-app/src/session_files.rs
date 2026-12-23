@@ -27,6 +27,10 @@ const CALL_LIMIT: Duration = Duration::from_secs(20);
 /// one does not hold up the connection that carries the terminals.
 pub const PIECE: usize = 1 << 20;
 
+/// How many bytes at the end of a long session are fetched first, so that its newest turns are on show while the rest is on
+/// its way; a shorter session comes whole in that one call. What one call brings back stays under the 8 MiB an `exec` keeps.
+pub const REACH: u64 = 4 << 20;
+
 /// The longest path or folder that is sent (a longer text is no path anyone wrote).
 const MAX_TEXT: usize = 4096;
 
@@ -36,6 +40,10 @@ const NOT_THERE: i32 = 3;
 /// Prints the size of the session file `$1`, then its whole lines from byte `$2` on, filtered, up to about `$3` bytes of
 /// them, then `#` and how many bytes of the file those lines were. A line whose end is not written yet is left for the
 /// next call.
+///
+/// With a `$4` above 0 and a file that is longer than that, it starts near the end instead: `$4` bytes before it, after
+/// the first line end found there (the start of a line is not known before it). The bytes counted then are those from
+/// there, which the caller does not use.
 ///
 /// What the filter cuts, and what it keeps of it (checked against 2810 real sessions, 4.4 GB, which came down to 5.6 %
 /// without any difference in what the panel reads from them):
@@ -49,14 +57,17 @@ const PIECE_SCRIPT: &str = r##"f=$1
 size=$(wc -c < "$f") || exit 1
 size=$((size + 0))
 printf '%s\n' "$size"
-[ "$2" -lt "$size" ] || exit 0
+from=$2 skip=0
+# A first look at a long file starts one byte before its last $4: what is left of the line it lands in is dropped.
+if [ "$4" -gt 0 ] && [ "$size" -gt "$4" ]; then from=$((size - $4 - 1)) skip=1; fi
+[ "$from" -lt "$size" ] || exit 0
 # Past what was taken in before: whole blocks, then the rest in one read, both of which leave the file's position there.
 # (BSD `tail -c +N` copies one byte at a time: 18 s for 200 MB on an Intel Mac.)
 {
-  [ "$(($2 / 1048576))" -gt 0 ] && dd bs=1048576 count="$(($2 / 1048576))" >/dev/null 2>&1
-  [ "$(($2 % 1048576))" -gt 0 ] && dd bs="$(($2 % 1048576))" count=1 >/dev/null 2>&1
-  head -c "$((size - $2))"
-} < "$f" | LC_ALL=C awk -v avail="$((size - $2))" -v budget="$3" '
+  [ "$((from / 1048576))" -gt 0 ] && dd bs=1048576 count="$((from / 1048576))" >/dev/null 2>&1
+  [ "$((from % 1048576))" -gt 0 ] && dd bs="$((from % 1048576))" count=1 >/dev/null 2>&1
+  head -c "$((size - from))"
+} < "$f" | LC_ALL=C awk -v avail="$((size - from))" -v budget="$3" -v skip="$skip" '
 function slim(s,    top, rest, n, part, i, out, t) {
   top = substr(s, 1, 400)
   if (match(top, /^[{]"type":"message","id":"[^"\\]*","parentId":("[^"\\]*"|null),/)) {
@@ -96,6 +107,7 @@ function slim(s,    top, rest, n, part, i, out, t) {
   n = length($0) + 1
   if (used + n > avail) exit
   used += n
+  if (skip) { skip = 0; next }
   line = $0
   if (n > 300) line = slim(line)
   print line
@@ -302,9 +314,40 @@ pub struct Piece {
 /// The part; a file that is shorter than `offset` gives only its size.
 // TEST:session_files::tests[a_session_over_there_reads_like_one_here, a_line_being_written_waits]
 pub fn piece(run: &dyn Run, path: &str, offset: u64, budget: usize) -> Result<Piece, String> {
+    fetch(run, path, offset, budget as u64, 0)
+}
+
+/// Fetches the end of a session file: its newest whole lines.
+///
+/// # Parameters
+/// - `run`: the machine.
+/// - `path`: the file there.
+/// - `reach`: how many bytes at the end of the file to look at.
+///
+/// # Returns
+/// The part. A file of at most `reach` bytes comes whole, as the first part of it; of a longer one (`size > reach`) only
+/// `lines` mean something.
+// TEST:session_files::tests[a_long_session_shows_its_end_first]
+pub fn newest(run: &dyn Run, path: &str, reach: u64) -> Result<Piece, String> {
+    // The filter only shortens lines, so this budget never ends the part before the end of the file.
+    fetch(run, path, 0, reach.saturating_mul(2), reach)
+}
+
+/// Runs [`PIECE_SCRIPT`].
+///
+/// # Parameters
+/// - `run`, `path`: the machine and the file there.
+/// - `offset`, `budget`: as for [`piece`].
+/// - `reach`: 0, or as for [`newest`].
+fn fetch(run: &dyn Run, path: &str, offset: u64, budget: u64, reach: u64) -> Result<Piece, String> {
     let argv = argv(
         PIECE_SCRIPT,
-        &[path, &offset.to_string(), &budget.to_string()],
+        &[
+            path,
+            &offset.to_string(),
+            &budget.to_string(),
+            &reach.to_string(),
+        ],
     )?;
     let out = run.run(&argv)?.ok_or("no such file")?;
     piece_of(&out).ok_or_else(|| "the answer was damaged".to_owned())
@@ -610,7 +653,7 @@ mod tests {
     #[cfg(unix)]
     mod scripts {
         use super::super::*;
-        use crate::conversation::{Block, sessions_folder};
+        use crate::conversation::{Block, Kind, sessions_folder};
         use std::io::Write;
         use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -739,7 +782,9 @@ mod tests {
             let lines = session("/p", 5000);
             std::fs::write(&path, lines.concat()).unwrap();
             let run = Sh(scratch.0.clone());
+            // Front to back: a first look from the end would bring so short a file whole.
             let mut reader = Reader::there(path.clone(), Arc::new(Sh(scratch.0.clone())));
+            reader.set_reach(0);
             assert!(fetch(&mut reader, &run, 2000) > 2, "it came in parts");
             let expected = here(&path);
             assert_eq!(expected.len(), 5, "{expected:?}");
@@ -754,7 +799,124 @@ mod tests {
             // Parts that start beyond the first mebibyte are reached the other way.
             std::fs::write(&path, session("/p", 300_000).concat()).unwrap();
             let mut reader = Reader::there(path.clone(), Arc::new(Sh(scratch.0.clone())));
+            reader.set_reach(0);
             assert!(fetch(&mut reader, &run, 2000) > 2);
+            assert_eq!(reader.blocks(), here(&path));
+        }
+
+        /// A made-up session of `turns` questions and answers, one after the other; the lines after the header alternate.
+        fn turns(turns: usize) -> Vec<String> {
+            let mut lines = vec![session("/p", 1).swap_remove(0)];
+            let mut parent = String::new();
+            for turn in 0..turns {
+                let (question, answer) = (format!("q{turn}"), format!("a{turn}"));
+                lines.extend(exchange(&question, &parent, &answer, turn));
+                parent = answer;
+            }
+            lines
+        }
+
+        /// One question and its answer as pi writes them, after the entry `parent`.
+        fn exchange(question: &str, parent: &str, answer: &str, number: usize) -> [String; 2] {
+            [
+                message(
+                    question,
+                    parent,
+                    &format!("{{\"role\":\"user\",\"content\":\"Question {number}\"}}"),
+                ),
+                message(
+                    answer,
+                    question,
+                    &format!(
+                        "{{\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"Answer {number}\"}}],\"stopReason\":\"stop\"}}"
+                    ),
+                ),
+            ]
+        }
+
+        /// What was said, without the marks and pictures: what the newest turns and the whole must agree on.
+        fn said(blocks: &[Block]) -> Vec<(Arc<str>, Kind, Arc<str>)> {
+            blocks
+                .iter()
+                .map(|block| {
+                    (
+                        Arc::clone(&block.entry),
+                        block.kind,
+                        Arc::clone(&block.text),
+                    )
+                })
+                .collect()
+        }
+
+        #[test]
+        fn a_long_session_shows_its_end_first() {
+            let scratch = Scratch::new("tail");
+            let path = scratch.0.join("a.jsonl");
+            let run = Sh(scratch.0.clone());
+            let reader = |reach: u64| {
+                let mut reader = Reader::there(path.clone(), Arc::new(Sh(scratch.0.clone())));
+                reader.set_reach(reach);
+                reader
+            };
+            let mut lines = turns(40);
+            // The person went back to an early answer and asked anew: the turns after it are of a branch that was left.
+            lines.extend(exchange("back", "a2", "again", 99));
+            std::fs::write(&path, lines.concat()).unwrap();
+            let size = lines.concat().len() as u64;
+            let whole = here(&path);
+            assert_eq!(whole.len(), 8, "{whole:?}");
+
+            // Wherever the end is cut, what shows first is the end of the whole conversation.
+            let newest = lines[lines.len() - 2..].concat().len() as u64;
+            for reach in [1, 100, newest - 1, newest, newest + 1, 3000, size - 1, size] {
+                let mut reader = reader(reach);
+                assert!(reader.poll_there(&run, PIECE).unwrap());
+                if reach < size {
+                    assert!(reader.partial() && reader.more(), "{reach}");
+                    let first = reader.blocks();
+                    assert!(first.iter().all(|block| block.mark.is_none()));
+                    assert!(said(&whole).ends_with(&said(&first)), "{reach}: {first:?}");
+                    fetch(&mut reader, &run, PIECE);
+                }
+                assert!(!reader.partial() && !reader.more(), "{reach}");
+                assert_eq!(reader.blocks(), whole, "{reach}");
+            }
+            // A cut right at the start of a line keeps that line.
+            let mut exact = reader(newest);
+            exact.poll_there(&run, PIECE).unwrap();
+            assert_eq!(exact.blocks().len(), 2);
+
+            // A last line longer than what is looked at gives nothing to show yet.
+            let mut none = reader(10);
+            none.poll_there(&run, PIECE).unwrap();
+            assert!(none.partial() && none.blocks().is_empty());
+        }
+
+        #[test]
+        fn a_file_that_changes_while_its_front_is_fetched_is_read_as_it_is_then() {
+            let scratch = Scratch::new("changing");
+            let path = scratch.0.join("a.jsonl");
+            let run = Sh(scratch.0.clone());
+            std::fs::write(&path, turns(30).concat()).unwrap();
+            let mut reader = Reader::there(path.clone(), Arc::new(Sh(scratch.0.clone())));
+            reader.set_reach(500);
+            reader.poll_there(&run, 1000).unwrap();
+            reader.poll_there(&run, 1000).unwrap();
+            assert!(reader.partial() && reader.more());
+            let newest = reader.blocks();
+
+            // The file is gone (or the machine cannot be asked): what is on show stays.
+            let aside = scratch.0.join("aside");
+            std::fs::rename(&path, &aside).unwrap();
+            assert!(reader.poll_there(&run, 1000).is_err());
+            assert!(reader.partial() && !reader.more());
+            assert_eq!(reader.blocks(), newest);
+            std::fs::rename(&aside, &path).unwrap();
+
+            // Written anew and shorter than what was already taken in.
+            std::fs::write(&path, turns(1).concat()).unwrap();
+            fetch(&mut reader, &run, 1000);
+            assert!(!reader.partial());
             assert_eq!(reader.blocks(), here(&path));
         }
 
@@ -885,9 +1047,11 @@ mod tests {
             }
         }
 
-        /// Reads every session under `DOGR_SESSIONS_CHECK` both ways and says how many differ and how much would travel;
-        /// nothing of their text is printed. For a change of the filter or of pi's format:
+        /// Reads every session under `DOGR_SESSIONS_CHECK` both ways and says how many differ, how much would travel and
+        /// whether the newest turns shown first are the end of the whole; nothing of their text is printed. For a change of
+        /// the filter or of pi's format:
         /// `DOGR_SESSIONS_CHECK=~/.pi/agent/sessions cargo test --release -p dogr-app real_sessions -- --ignored --nocapture`.
+        /// `DOGR_REACH` tries another size of the end that is fetched first.
         #[test]
         #[ignore = "reads the person's own sessions"]
         fn real_sessions_read_the_same_both_ways() {
@@ -896,6 +1060,11 @@ mod tests {
             };
             let run = Counting(Sh(PathBuf::from(&root)), AtomicU64::new(0));
             let (mut files, mut differ, mut size, mut calls) = (0, 0, 0u64, 0);
+            let (mut ends, mut wrong_ends, mut empty_ends) = (0, 0, 0);
+            let reach = std::env::var("DOGR_REACH")
+                .ok()
+                .and_then(|reach| reach.parse().ok())
+                .unwrap_or(REACH);
             let mut left = vec![PathBuf::from(root)];
             while let Some(dir) = left.pop() {
                 for entry in std::fs::read_dir(dir).unwrap().flatten() {
@@ -908,20 +1077,36 @@ mod tests {
                         continue;
                     }
                     let mut reader = Reader::there(path.clone(), Arc::new(Sh(PathBuf::new())));
-                    calls += fetch(&mut reader, &run, PIECE);
+                    reader.set_reach(reach);
+                    reader.poll_there(&run, PIECE).unwrap();
+                    calls += 1;
+                    let first = reader.partial().then(|| said(&reader.blocks()));
+                    if reader.more() {
+                        calls += fetch(&mut reader, &run, PIECE);
+                    }
                     files += 1;
                     size += std::fs::metadata(&path).unwrap().len();
-                    if reader.blocks() != here(&path) {
+                    let whole = here(&path);
+                    if reader.blocks() != whole {
                         differ += 1;
                         println!("differs: {}", path.display());
+                    }
+                    if let Some(first) = first {
+                        ends += 1;
+                        empty_ends += usize::from(first.is_empty());
+                        if !said(&whole).ends_with(&first) {
+                            wrong_ends += 1;
+                            println!("the end differs: {}", path.display());
+                        }
                     }
                 }
             }
             let sent = run.1.load(Ordering::Relaxed);
             println!(
-                "{files} files, {size} bytes there, {sent} sent, {calls} calls, {differ} differ"
+                "{files} files, {size} bytes there, {sent} sent, {calls} calls, {differ} differ; {ends} shown from the \
+                 end first, {wrong_ends} of those wrong, {empty_ends} with nothing to show"
             );
-            assert_eq!(differ, 0);
+            assert_eq!((differ, wrong_ends), (0, 0));
         }
     }
 }

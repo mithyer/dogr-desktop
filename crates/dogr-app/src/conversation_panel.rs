@@ -183,6 +183,10 @@ struct Follow {
     title: String,
     /// What the last look at the file gave.
     state: FileState,
+    /// Whether only the newest turns are on the screen, because the rest of a long session is still on its way.
+    partial: bool,
+    /// Where the last panel was left, until that place is on the screen: closing before then keeps it.
+    kept: Option<Place>,
 }
 
 /// The terminal of the panel. It is kept when the panel goes along to another session, so the keyboard stays where it is.
@@ -238,6 +242,8 @@ struct Words {
     stopped: String,
     /// The mark of a picture that was sent with a question.
     picture: String,
+    /// The line on top while the older turns are on their way.
+    loading: String,
 }
 
 impl Words {
@@ -248,6 +254,7 @@ impl Words {
             answer: t("desktop.conversation.answer").to_string(),
             stopped: t("chat.stopped").to_string(),
             picture: format!("[{}]", t("chat.image")),
+            loading: t("common.loading").to_string(),
         }
     }
 }
@@ -259,6 +266,8 @@ struct Look {
     width: usize,
     /// The colour behind a question.
     ground: Ground,
+    /// Whether these are only the newest turns, read before the front of the session: nothing can be clicked yet.
+    partial: bool,
 }
 
 /// The colour behind a question for a theme: its page colour with a little of its text colour.
@@ -291,19 +300,28 @@ fn ground_of(theme: &TerminalTheme) -> Ground {
 /// The bytes for the terminal.
 // TEST:conversation_panel::tests[every_question_and_answer_has_a_head_line, a_later_part_continues_the_first, a_picture_is_named]
 fn layout(blocks: &[Block], from: usize, look: Look, words: &Words) -> Vec<u8> {
-    let Look { width, ground } = look;
+    let Look {
+        width,
+        ground,
+        partial,
+    } = look;
     let mut bytes = Vec::new();
     for (at, block) in blocks.iter().enumerate().skip(from) {
-        let link = format!("{TURN_LINK}{at}");
+        // While the front of the session is missing, a block's place in it is not known: its head line is no link.
+        let link = (!partial).then(|| format!("{TURN_LINK}{at}"));
         // The note that an answer was stopped stands below the text of that answer, under one head line.
         let goes_on = at > 0
             && block.kind != Kind::Question
             && blocks[at - 1].kind != Kind::Question
             && blocks[at - 1].entry == block.entry;
         if block.kind == Kind::Question {
-            bytes.extend(turn_text::head(&words.question, &link, Some(ground)));
+            bytes.extend(turn_text::head(
+                &words.question,
+                link.as_deref(),
+                Some(ground),
+            ));
         } else if !goes_on {
-            bytes.extend(turn_text::head(&words.answer, &link, None));
+            bytes.extend(turn_text::head(&words.answer, link.as_deref(), None));
         }
         let part = match block.kind {
             Kind::Question => {
@@ -328,6 +346,29 @@ fn layout(blocks: &[Block], from: usize, look: Look, words: &Words) -> Vec<u8> {
         bytes.extend(part);
     }
     bytes
+}
+
+/// How many rows the blocks after `last` take: what arrived below the screen while the front of a long session was being
+/// fetched.
+///
+/// # Parameters
+/// - `blocks`: the whole conversation.
+/// - `last`: the last block on the screen.
+/// - `look`, `words`: as for [`layout`].
+///
+/// # Returns
+/// The rows; 0 when `last` is not in `blocks` (the session went to another branch).
+// TEST:conversation_panel::tests[rows_that_arrive_below_are_counted]
+fn rows_after(blocks: &[Block], last: &Block, look: Look, words: &Words) -> usize {
+    blocks
+        .iter()
+        .rposition(|block| block.entry == last.entry && block.kind == last.kind)
+        .map_or(0, |at| {
+            layout(blocks, at + 1, look, words)
+                .iter()
+                .filter(|byte| **byte == b'\n')
+                .count()
+        })
 }
 
 /// Where a page of the conversation begins that ends before the block `end`: whole turns (a question and what follows
@@ -368,7 +409,7 @@ fn page_start(blocks: &[Block], end: usize, look: Look, words: &Words) -> usize 
 ///
 /// # Returns
 /// The block's place.
-// TEST:conversation_panel::tests[older_turns_stay_until_the_session_goes_back]
+// TEST:conversation_panel::tests[older_turns_stay_until_the_session_goes_back, older_turns_that_come_late_fill_the_page]
 fn first_shown(
     blocks: &[Block],
     drawn: &[Block],
@@ -382,16 +423,20 @@ fn first_shown(
     let first = if drawn.is_empty() {
         let page = newest();
         left.map_or(page, |left| left.min(page))
-    } else if drawn.get(first).is_some_and(|was| {
-        // Only which entry it is counts: a compaction changes the marks of old blocks, and the pages stay.
-        blocks
-            .get(first)
-            .is_some_and(|is| is.entry == was.entry && is.kind == was.kind)
-    }) {
-        first
     } else {
-        // The session went back to a point before what was on the screen.
-        newest()
+        // Only which entry it is counts: a compaction changes the marks of old blocks, and the pages stay.
+        let at = drawn.get(first).and_then(|was| {
+            blocks
+                .iter()
+                .position(|is| is.entry == was.entry && is.kind == was.kind)
+        });
+        match at {
+            Some(at) if at == first => first,
+            // Older turns came in above it (the newest were shown first): the page is filled up with them.
+            Some(at) => at.min(newest()),
+            // The session went back to a point before what was on the screen.
+            None => newest(),
+        }
     };
     if more {
         page_start(blocks, first, look, words)
@@ -401,7 +446,7 @@ fn first_shown(
 }
 
 /// The text for a screen that is written anew: the conversation from `first` on, and over it the line that asks for the
-/// older turns, when there are any.
+/// older turns, when there are any, or says that they are on their way.
 ///
 /// # Parameters
 /// - `blocks`: the whole conversation.
@@ -413,13 +458,16 @@ fn first_shown(
 // TEST:conversation_panel::tests[the_top_line_counts_the_older_questions]
 fn page(blocks: &[Block], first: usize, look: Look, words: &Words) -> Vec<u8> {
     let mut bytes = Vec::new();
-    if first > 0 {
+    if look.partial && !blocks.is_empty() {
+        bytes.extend(turn_text::earlier(&words.loading, None));
+    } else if first > 0 {
         let older = blocks[..first]
             .iter()
             .filter(|block| block.kind == Kind::Question)
             .count();
         let text = tf("desktop.conversation.earlier %lld", &[&older]);
-        bytes.extend(turn_text::earlier(&text, &format!("{TURN_LINK}{EARLIER}")));
+        let link = format!("{TURN_LINK}{EARLIER}");
+        bytes.extend(turn_text::earlier(&text, Some(&link)));
     }
     bytes.extend(layout(blocks, first, look, words));
     bytes
@@ -600,6 +648,7 @@ impl ConversationPanel {
                 if let Stage::Follow(follow) = &mut self.stage {
                     follow.title = String::new();
                     follow.state = FileState::Empty;
+                    follow.kept = None;
                     self._task = None;
                     cx.notify();
                 }
@@ -619,8 +668,9 @@ impl ConversationPanel {
         let Stage::Follow(follow) = &self.stage else {
             return self.start.clone();
         };
-        if follow.state != FileState::Filled || follow.drawn.is_empty() {
-            return None;
+        // A place in the newest turns alone means nothing in the whole text.
+        if follow.state != FileState::Filled || follow.drawn.is_empty() || follow.partial {
+            return follow.kept.clone();
         }
         let vt = &follow.screen.view.read(cx).vt;
         let bar = vt.scrollbar();
@@ -768,6 +818,7 @@ impl ConversationPanel {
             POLL
         };
         let reader = self.files.reader(path.clone());
+        let kept = start.clone();
         self._task = Some(Self::read_on(reader, pause, wakes, width, start, cx));
         self.stage = Stage::Follow(Follow {
             path,
@@ -776,6 +827,8 @@ impl ConversationPanel {
             screen,
             title,
             state: FileState::Loading,
+            partial: false,
+            kept,
         });
         cx.notify();
     }
@@ -835,7 +888,7 @@ impl ConversationPanel {
         pause: Duration,
         wakes: async_channel::Receiver<Wake>,
         mut width: usize,
-        start: Option<Place>,
+        mut start: Option<Place>,
         cx: &mut Context<Self>,
     ) -> Task<()> {
         cx.spawn(async move |this, cx| {
@@ -843,98 +896,143 @@ impl ConversationPanel {
             let mut unshown = false;
             // The conversation as the file has it, and as it is on the screen (with the look it was laid out for).
             let mut blocks: Arc<Vec<Block>> = Arc::default();
+            // Whether `blocks` are only the newest turns of a long session whose front is still on its way.
+            let mut partial = false;
             let mut drawn: Arc<Vec<Block>> = Arc::default();
             let mut drawn_look: Option<Look> = None;
             // The first block that is laid out, and whether the person asked for older ones.
             let mut first = 0;
             let mut more = false;
+            // How the last look at the file went.
+            let mut state = FileState::Loading;
+            // Whether this turn looks at the file. Not when the panel has just asked for another layout of what is there:
+            // that is not to wait for the next part from another machine.
+            let mut look_at_file = true;
             loop {
-                let (back, read, left) = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let changed = reader.poll();
-                        unshown |= matches!(changed, Ok(true));
-                        // A conversation with parts missing would show a branch that is not the last one.
-                        let news = (changed.is_ok() && unshown && !reader.more()).then(|| {
-                            unshown = false;
-                            reader.blocks()
-                        });
-                        (reader, changed.map(|_| news), unshown)
-                    })
-                    .await;
-                reader = back;
-                unshown = left;
-                let state = match read {
-                    // A call to another machine can fail for a moment: what is on show stays.
-                    Err(_) if blocks.is_empty() => FileState::Unreadable,
-                    Err(_) => FileState::Filled,
-                    Ok(news) => {
-                        if let Some(news) = news {
-                            blocks = Arc::new(news);
+                if look_at_file {
+                    // The newest turns alone are shown only to someone who has no place in the whole text to go back to.
+                    let early = start.is_none() && blocks.is_empty();
+                    let (back, read, left) = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let changed = reader.poll();
+                            unshown |= matches!(changed, Ok(true));
+                            // With parts missing, only the end of the file says which branch is the last one.
+                            let show = !reader.more() || (early && reader.partial());
+                            let news = (changed.is_ok() && unshown && show).then(|| {
+                                unshown = false;
+                                (reader.blocks(), reader.partial())
+                            });
+                            (reader, changed.map(|_| news), unshown)
+                        })
+                        .await;
+                    reader = back;
+                    unshown = left;
+                    state = match read {
+                        // A call to another machine can fail for a moment: what is on show stays.
+                        Err(_) if blocks.is_empty() => FileState::Unreadable,
+                        Err(_) => FileState::Filled,
+                        Ok(news) => {
+                            if let Some((news, newest_only)) = news {
+                                blocks = Arc::new(news);
+                                partial = newest_only;
+                            }
+                            if !blocks.is_empty() {
+                                FileState::Filled
+                            } else if reader.more() {
+                                FileState::Loading
+                            } else {
+                                FileState::Empty
+                            }
                         }
-                        if !blocks.is_empty() {
-                            FileState::Filled
-                        } else if reader.more() {
-                            FileState::Loading
-                        } else {
-                            FileState::Empty
-                        }
-                    }
-                };
-                let title = blocks.first().map(|block| Arc::clone(&block.text));
+                    };
+                }
+                // The first of the newest turns is not the first of the session.
+                let title = blocks
+                    .first()
+                    .filter(|_| !partial)
+                    .map(|block| Arc::clone(&block.text));
                 let Ok(ground) = this.update(cx, |panel, cx| {
                     panel.took(state, title.as_deref(), cx);
                     ground_of(&panel.theme)
                 }) else {
                     return;
                 };
-                let look = Look { width, ground };
+                let look = Look {
+                    width,
+                    ground,
+                    partial,
+                };
                 if width > 0 && (drawn_look != Some(look) || blocks != drawn || more) {
                     let asked = std::mem::take(&mut more);
+                    // The older turns of a long session came in above the newest ones that were shown.
+                    let filled = drawn_look.is_some_and(|was| was.partial && !partial);
                     // New text goes on below what is there. Everything is written anew for another width or theme, when
                     // older turns were asked for, or when the session went back to an earlier point.
                     let anew = asked
                         || drawn_look != Some(look)
                         || drawn.is_empty()
                         || !blocks.starts_with(&drawn);
-                    let left = start.as_ref().filter(|_| drawn_look.is_none());
+                    let left = start.as_ref().filter(|_| drawn.is_empty());
                     let (part, shown, words) =
                         (Arc::clone(&blocks), Arc::clone(&drawn), Words::now());
                     let left_first = left.map(|place| place.first);
-                    let (bytes, new_first) = cx
+                    let (bytes, new_first, added) = cx
                         .background_executor()
                         .spawn(async move {
                             if anew {
                                 let first = first_shown(
                                     &part, &shown, first, left_first, asked, look, &words,
                                 );
-                                (page(&part, first, look, &words), first)
+                                // Turns that came in below while the older ones were being fetched.
+                                let added = shown
+                                    .last()
+                                    .filter(|_| filled)
+                                    .map_or(0, |last| rows_after(&part, last, look, &words));
+                                (page(&part, first, look, &words), first, added)
                             } else {
-                                (layout(&part, shown.len(), look, &words), first)
+                                (layout(&part, shown.len(), look, &words), first, 0)
                             }
                         })
                         .await;
                     first = new_first;
                     // Older turns above must not move what the person looks at: the place is counted from the end.
-                    let keep_end = asked && drawn_look == Some(look);
+                    let keep_end = filled || (asked && drawn_look == Some(look));
                     let Ok((place, from_end)) = this.update(cx, |panel, cx| {
                         let mut from_end = None;
                         if let Stage::Follow(follow) = &mut panel.stage {
                             follow.drawn = Arc::clone(&blocks);
                             follow.first = first;
+                            follow.partial = partial;
+                            if !blocks.is_empty() {
+                                follow.kept = None;
+                            }
                             let bar = follow.screen.view.read(cx).vt.scrollbar();
-                            from_end = keep_end.then(|| (bar.total - bar.offset) as usize);
+                            from_end = keep_end.then(|| {
+                                let below = (bar.total - bar.offset) as usize;
+                                // A screen that follows the newest rows goes on following them; one that is scrolled
+                                // back keeps its text, above whatever arrived meanwhile.
+                                if below > bar.len as usize {
+                                    below + added
+                                } else {
+                                    below
+                                }
+                            });
                         }
                         (panel.write(&bytes, anew, cx), from_end)
                     }) else {
                         return;
                     };
-                    let target = if drawn_look.is_some() {
+                    let target = if !drawn.is_empty() {
                         from_end.map(Target::FromEnd).or(place.map(Target::Part))
                     } else {
                         // The first text: where the last panel was left. The place in the text of another session means
                         // nothing in this one: start at the newest rows.
                         let left = start.as_ref().map(|start| start.target(width));
+                        // The place is used once, by the first text that there is.
+                        if !blocks.is_empty() {
+                            start = None;
+                        }
                         left.or(place.map(|_| Target::Part(1.0)))
                     };
                     drawn = Arc::clone(&blocks);
@@ -948,8 +1046,9 @@ impl ConversationPanel {
                         }
                     }
                 }
-                // While parts are missing the next one is fetched at once; what woke the task is taken first.
-                let woken = if reader.more() {
+                // While parts are missing the next one is fetched at once; what woke the task is taken first. Text that waits
+                // for the panel to tell its width is drawn before that: the width comes with the first frame.
+                let woken = if reader.more() && (width > 0 || blocks.is_empty()) {
                     wakes.try_recv().ok().map(Ok).ok_or(())
                 } else {
                     wakes
@@ -958,8 +1057,11 @@ impl ConversationPanel {
                         .await
                         .map_err(drop)
                 };
+                look_at_file = true;
                 match woken {
                     Ok(Ok(wake)) => {
+                        // What was asked for is laid out first.
+                        look_at_file = false;
                         let mut cols = None;
                         for wake in std::iter::once(wake)
                             .chain(std::iter::from_fn(|| wakes.try_recv().ok()))
@@ -1287,8 +1389,8 @@ impl Render for ConversationPanel {
 mod tests {
     // Not `super::*`: the toolkit's glob import would put its own `test` attribute in place of the standard one.
     use super::{
-        CLEAR, KEPT_BYTES, KEPT_ROWS, Look, PAGE_ROWS, Place, START, Target, Words, first_shown,
-        ground_of, layout, page, page_start, place_of, row_at,
+        CLEAR, KEPT_BYTES, KEPT_ROWS, Look, PAGE_ROWS, Place, START, TURN_LINK, Target, Words,
+        first_shown, ground_of, layout, page, page_start, place_of, row_at, rows_after,
     };
     use crate::conversation::{Block, Kind};
     use dogr_term::vt::{Rgb, Theme, Vt};
@@ -1299,6 +1401,7 @@ mod tests {
     const LOOK: Look = Look {
         width: 40,
         ground: (1, 2, 3),
+        partial: false,
     };
 
     /// A block of a conversation, each kind from an entry of its own.
@@ -1319,6 +1422,7 @@ mod tests {
             answer: "Answer".to_owned(),
             stopped: "Stopped".to_owned(),
             picture: "[Image]".to_owned(),
+            loading: "Loading...".to_owned(),
         }
     }
 
@@ -1490,6 +1594,51 @@ mod tests {
         ];
         assert_eq!(page_start(&huge, 3, LOOK, &words()), 1);
         assert_eq!(page_start(&[], 0, LOOK, &words()), 0);
+    }
+
+    #[test]
+    fn older_turns_that_come_late_fill_the_page() {
+        let whole = long(60);
+        let newest = page_start(&whole, whole.len(), LOOK, &words());
+        let filled =
+            |from: usize| first_shown(&whole, &whole[from..], 0, None, false, LOOK, &words());
+        // Only two turns had come from the end of the file: the page is filled up above them.
+        assert_eq!(filled(whole.len() - 4), newest);
+        // More than a page had come: all of it stays.
+        assert_eq!(filled(newest - 4), newest - 4);
+    }
+
+    #[test]
+    fn the_newest_turns_alone_offer_nothing_to_click() {
+        let blocks = long(3);
+        let look = Look {
+            partial: true,
+            ..LOOK
+        };
+        let bytes = page(&blocks, 0, look, &words());
+        assert!(plain(&bytes).starts_with("↑ Loading..."));
+        assert!(!String::from_utf8(bytes).unwrap().contains(TURN_LINK));
+        // With the whole session the same lines are links.
+        let whole = String::from_utf8(page(&blocks, 0, LOOK, &words())).unwrap();
+        assert!(whole.contains(TURN_LINK));
+        assert!(page(&[], 0, look, &words()).is_empty());
+    }
+
+    #[test]
+    fn rows_that_arrive_below_are_counted() {
+        let blocks = long(5);
+        let before = &blocks[..6];
+        let grown =
+            rows(&layout(&blocks, 0, LOOK, &words())) - rows(&layout(before, 0, LOOK, &words()));
+        assert_eq!(rows_after(&blocks, &before[5], LOOK, &words()), grown);
+        assert_eq!(rows_after(&blocks, &blocks[9], LOOK, &words()), 0);
+        // A block that is gone (another branch) counts as nothing new.
+        let gone = block(Kind::Question, "gone", 0);
+        let gone = Block {
+            entry: "elsewhere".into(),
+            ..gone
+        };
+        assert_eq!(rows_after(&blocks, &gone, LOOK, &words()), 0);
     }
 
     #[test]
