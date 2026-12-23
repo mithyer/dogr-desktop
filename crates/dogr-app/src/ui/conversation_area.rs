@@ -12,6 +12,7 @@ use crate::backend::Handle;
 use crate::conversation::{self, Block};
 use crate::conversation_panel::{Ask, ConversationPanel, PanelEvent};
 use crate::session_ask;
+use crate::session_files::{self, Files, OnMachine};
 use crate::split::DIVIDER;
 use crate::turn_jump::{self, Goal};
 use dogr_shell::live::Terminal;
@@ -103,27 +104,53 @@ fn panel_width(part: f32, pane: f32, font_size: f32) -> PanelWidth {
 /// # Parameters
 /// - `handle`: the pane's connection.
 /// - `terminal`: the pane, as its backend addresses it.
-fn session_question(handle: Handle, terminal: Terminal) -> Ask {
-    let home = std::env::home_dir().unwrap_or_default();
-    Arc::new(move || session_ask::ask(&handle, &terminal, &home))
+/// - `files`: where the pane's session files are.
+fn session_question(handle: Handle, terminal: Terminal, files: Files) -> Ask {
+    Arc::new(move || session_ask::ask(&handle, &terminal, &files))
 }
 
 impl DogrApp {
-    /// The folder of a pane whose conversation can be shown.
+    /// Where the sessions of a pane's agent are, and the folder they belong to.
     ///
     /// # Parameters
     /// - `address`: the pane.
     ///
     /// # Returns
-    /// The pane's working folder; `None` when it runs no agent whose sessions are known, when it is on another machine
-    /// (its files are not here), or when it has no folder.
-    fn conversation_folder(&self, address: &str) -> Option<PathBuf> {
+    /// This computer's files, or the pane's machine when it can run programs for the window; `None` when the pane runs
+    /// no agent whose sessions are known, has no folder, or is on a machine that cannot be asked (no `exec`, Windows).
+    fn conversation_files(&self, address: &str) -> Option<(Files, PathBuf)> {
         let (machine, pane) = self.model.world.terminal(address)?;
         let facts = pane.facts();
-        if !machine.is_on_this_computer() || !conversation::is_known(facts.agent) {
+        if !conversation::is_known(facts.agent) {
             return None;
         }
-        dogr_term::links::folder_of(facts.cwd, std::env::home_dir().as_deref())
+        if machine.is_on_this_computer() {
+            let home = std::env::home_dir()?;
+            let folder = dogr_term::links::folder_of(facts.cwd, Some(&home))?;
+            return Some((Files::Here(home), folder));
+        }
+        let folder = facts.cwd.trim();
+        if folder.is_empty() || session_files::is_windows_path(folder) {
+            return None;
+        }
+        let folder = PathBuf::from(folder);
+        let id = machine.id.clone();
+        let handle = self.pane_handle(address)?;
+        if !dogr_hc::exec::can_exec(handle.as_ref()) {
+            return None;
+        }
+        let run = Arc::new(OnMachine::new(handle, id));
+        Some((Files::there(run), folder))
+    }
+
+    /// The connection of a pane.
+    ///
+    /// # Parameters
+    /// - `address`: the pane.
+    fn pane_handle(&self, address: &str) -> Option<Handle> {
+        let pane = identity::parse_pane_key(address)?;
+        let (handle, _) = self.handles.terminal(&self.model.world, &pane)?;
+        Some(handle)
     }
 
     /// The connection that can tell which session a pane shows, and the pane as its backend addresses it.
@@ -154,7 +181,7 @@ impl DogrApp {
     /// - `cx`: the view context (the hover hint and the click handler).
     ///
     /// # Returns
-    /// The button; `None` when the pane has no conversation to show (see [`DogrApp::conversation_folder`]) or the panel is
+    /// The button; `None` when the pane has no conversation to show (see [`DogrApp::conversation_files`]) or the panel is
     /// open.
     pub(super) fn conversation_button(
         &self,
@@ -164,7 +191,7 @@ impl DogrApp {
         if self.conversations.contains_key(address) {
             return None;
         }
-        self.conversation_folder(address)?;
+        self.conversation_files(address)?;
         let p = &self.palette;
         let id = format!("pane-conversation-{address}");
         let target = address.to_owned();
@@ -202,15 +229,14 @@ impl DogrApp {
     /// - `address`: the pane.
     /// - `cx`: the view context.
     fn open_conversation(&mut self, address: &str, cx: &mut Context<Self>) {
-        let (Some(folder), Some(home)) = (self.conversation_folder(address), std::env::home_dir())
-        else {
+        let Some((files, folder)) = self.conversation_files(address) else {
             return;
         };
         self.clear_hover(cx);
         let start = self.conversation_places.get(address).cloned();
-        let source = self
-            .session_source(address)
-            .map(|(key, handle, terminal)| (key, session_question(handle, terminal)));
+        let source = self.session_source(address).map(|(key, handle, terminal)| {
+            (key, session_question(handle, terminal, files.clone()))
+        });
         let (palette, theme) = (self.palette.clone(), self.terminal_theme.clone());
         let font_size = self.settings.font_size;
         let pane = address.to_owned();
@@ -218,7 +244,7 @@ impl DogrApp {
         // only when this turn is over.
         let panel = cx.new(|cx| {
             ConversationPanel::new(
-                pane, home, folder, start, source, palette, theme, font_size, cx,
+                pane, files, folder, start, source, palette, theme, font_size, cx,
             )
         });
         let pane = address.to_owned();
@@ -335,14 +361,19 @@ impl DogrApp {
                 .terminal(address)
                 .is_some_and(|(_, pane)| pane.facts().status == AgentStatus::Working);
             let source = self.session_source(address);
+            let handle = self.pane_handle(address);
             open.panel.update(cx, |panel, cx| {
                 panel.set_working(working, cx);
+                if let Some(handle) = handle {
+                    panel.renew(handle);
+                }
+                let files = panel.files().clone();
                 panel.set_source(
                     source.as_ref().map(|(key, ..)| *key),
                     || {
                         let (_, handle, terminal) =
                             source.expect("a key is made only from a found source");
-                        session_question(handle, terminal)
+                        session_question(handle, terminal, files)
                     },
                     cx,
                 );

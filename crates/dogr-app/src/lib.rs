@@ -67,6 +67,8 @@ pub mod seen_share;
 pub mod session;
 /// Which session of its agent a pane shows, asked from the pane's backend.
 pub mod session_ask;
+/// Where the session files of a pane are: this computer, or the pane's machine.
+pub mod session_files;
 pub mod settings;
 pub mod settings_panel;
 pub mod setup;

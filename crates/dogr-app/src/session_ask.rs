@@ -10,6 +10,7 @@
 // TEST:session_ask::tests (this file)
 use crate::backend::Handle;
 use crate::conversation;
+use crate::session_files::Files;
 use dogr_shell::commands::Terminals;
 use dogr_shell::live::Terminal;
 use dogr_shell::{CallOptions, Capability, Error, ResumeArgs};
@@ -44,23 +45,23 @@ pub fn can_ask(terminals: &dyn Terminals) -> bool {
 /// # Parameters
 /// - `handle`: the pane's connection.
 /// - `terminal`: the pane, as its backend addresses it.
-/// - `home`: the person's home folder, where the agent keeps its sessions.
-pub fn ask(handle: &Handle, terminal: &Terminal, home: &Path) -> Told {
+/// - `files`: where the pane's session files are.
+pub fn ask(handle: &Handle, terminal: &Terminal, files: &Files) -> Told {
     let answer = handle.resume_args(
         terminal,
         &conversation::SESSION_ARGS,
         CallOptions::with_timeout(LIMIT),
     );
-    told_of(answer, home)
+    told_of(answer, files)
 }
 
 /// Reads the backend's answer.
 ///
 /// # Parameters
 /// - `answer`: the answer.
-/// - `home`: the person's home folder.
+/// - `files`: where the pane's session files are.
 // TEST:session_ask::tests[an_answer_names_the_file_or_says_why_not]
-fn told_of(answer: Result<Option<ResumeArgs>, Error>, home: &Path) -> Told {
+fn told_of(answer: Result<Option<ResumeArgs>, Error>, files: &Files) -> Told {
     let args = match answer {
         Err(_) => return Told::Unknown,
         Ok(None) => return Told::Nothing,
@@ -71,7 +72,8 @@ fn told_of(answer: Result<Option<ResumeArgs>, Error>, home: &Path) -> Told {
     if !program.is_some_and(|name| conversation::is_known(&name.to_string_lossy())) {
         return Told::Unknown;
     }
-    conversation::reported_file(home, args.cwd.as_deref().map(Path::new), &args.values)
+    files
+        .reported(args.cwd.as_deref(), &args.values)
         .map_or(Told::Unknown, Told::File)
 }
 
@@ -141,9 +143,10 @@ impl Follower {
 #[cfg(test)]
 mod tests {
     use super::{Follower, Step, Told, told_of};
+    use crate::session_files::Files;
     use dogr_shell::{Error, ErrorKind, ResumeArgs};
     use std::collections::BTreeMap;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     /// The answer that names a session file.
     fn file(name: &str) -> Told {
@@ -162,7 +165,8 @@ mod tests {
             cwd: Some("/work/app".to_owned()),
             values: BTreeMap::from([("--session".to_owned(), id.to_owned())]),
         };
-        let told = |answer| told_of(answer, &home);
+        let files = Files::Here(home.clone());
+        let told = |answer| told_of(answer, &files);
         assert_eq!(
             told(Ok(Some(args("pi", "made-up-id")))),
             Told::File(path.clone())
@@ -176,7 +180,7 @@ mod tests {
         assert_eq!(told(Ok(Some(args("pi", "gone")))), Told::Unknown);
         assert_eq!(told(Ok(None)), Told::Nothing);
         let failed = Error::new(ErrorKind::Timeout, "no answer");
-        assert_eq!(told_of(Err(failed), Path::new("/")), Told::Unknown);
+        assert_eq!(told(Err(failed)), Told::Unknown);
         std::fs::remove_dir_all(&home).unwrap();
     }
 

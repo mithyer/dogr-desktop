@@ -7,8 +7,10 @@
 //! stands now. The conversation is therefore the way from that entry back to the root, not the file from top to bottom.
 //!
 //! Everything here is plain data and file reading; the drawing is in `turn_text.rs` and the panel in
-//! `conversation_panel.rs`. See `docs/design.md`, "Conversation panel".
+//! `conversation_panel.rs`. A session on another machine is fetched by `session_files.rs`. See `docs/design.md`,
+//! "Conversation panel".
 // TEST:conversation::tests
+use crate::session_files::{self, Run};
 use serde::Deserialize;
 use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use std::collections::{BTreeMap, HashMap};
@@ -132,6 +134,10 @@ pub struct Reader {
     leaf: Option<Arc<str>>,
     /// How many lines were taken in: names an entry of an old file that has no id.
     lines: u64,
+    /// The machine the file is on, `None` for this computer.
+    there: Option<Arc<dyn Run>>,
+    /// Whether the last look left a part of the file on the other machine.
+    more: bool,
 }
 
 impl Reader {
@@ -147,7 +153,27 @@ impl Reader {
             entries: HashMap::new(),
             leaf: None,
             lines: 0,
+            there: None,
+            more: false,
         }
+    }
+
+    /// A reader of a session file on another machine, fetched in parts (see [`session_files::piece`]).
+    ///
+    /// # Parameters
+    /// - `path`: the session file over there.
+    /// - `run`: the machine.
+    pub fn there(path: PathBuf, run: Arc<dyn Run>) -> Reader {
+        Reader {
+            there: Some(run),
+            ..Reader::new(path)
+        }
+    }
+
+    /// Whether the last [`Self::poll`] left a part of the file that the next one fetches. Only a file of another machine
+    /// is read in parts; until this is `false` the conversation is not the whole one.
+    pub fn more(&self) -> bool {
+        self.more
     }
 
     /// The session file.
@@ -164,6 +190,9 @@ impl Reader {
     /// Whether the session has new entries; an error when the file cannot be read.
     // TEST:conversation::tests[only_what_was_appended_is_read, a_half_written_line_waits_for_its_end, a_shorter_file_is_read_anew]
     pub fn poll(&mut self) -> io::Result<bool> {
+        if let Some(run) = self.there.clone() {
+            return self.poll_there(run.as_ref(), session_files::PIECE);
+        }
         let mut file = File::open(&self.path)?;
         let length = file.metadata()?.len();
         let mut changed = false;
@@ -196,6 +225,40 @@ impl Reader {
                 rest = &rest[end + 1..];
             }
             self.partial.extend_from_slice(rest);
+        }
+        Ok(changed)
+    }
+
+    /// Fetches the next part of a file of another machine and takes it in.
+    ///
+    /// # Parameters
+    /// - `run`: the machine.
+    /// - `budget`: about how many bytes of filtered lines to bring.
+    ///
+    /// # Returns
+    /// As [`Self::poll`].
+    // TEST:session_files::tests[a_session_over_there_reads_like_one_here, a_line_being_written_waits]
+    pub(crate) fn poll_there(&mut self, run: &dyn Run, budget: usize) -> io::Result<bool> {
+        // After a failed call there is nothing to hurry for: the caller waits before it asks again.
+        self.more = false;
+        let path = self.path.to_string_lossy();
+        let piece =
+            session_files::piece(run, &path, self.offset, budget).map_err(io::Error::other)?;
+        if piece.size < self.offset {
+            // Written anew: read it again from its start.
+            *self = Reader {
+                there: self.there.take(),
+                ..Reader::new(std::mem::take(&mut self.path))
+            };
+            self.more = true;
+            return Ok(true);
+        }
+        self.offset += piece.used;
+        // A line without its end is left over there; asking at once again would not bring it.
+        self.more = piece.used > 0 && self.offset < piece.size;
+        let mut changed = false;
+        for line in piece.lines.split_inclusive(|byte| *byte == b'\n') {
+            changed |= self.take_line(line.strip_suffix(b"\n").unwrap_or(line));
         }
         Ok(changed)
     }
@@ -700,7 +763,17 @@ pub fn sessions(home: &Path, folder: &Path) -> Vec<Listed> {
 /// The folder of its header, and its name or first question on one line (empty when neither is in the first
 /// [`TITLE_REACH`] bytes); `None` when the file cannot be read or does not start with a session header.
 fn head_of(path: &Path) -> Option<(Option<String>, String)> {
-    let mut lines = BufReader::new(File::open(path).ok()?.take(TITLE_REACH));
+    head_from(BufReader::new(File::open(path).ok()?.take(TITLE_REACH)))
+}
+
+/// What [`head_of`] reads, from the lines of the start of a session.
+///
+/// # Parameters
+/// - `lines`: the lines, the header first.
+///
+/// # Returns
+/// As [`head_of`].
+pub(crate) fn head_from(mut lines: impl BufRead) -> Option<(Option<String>, String)> {
     let mut line = Vec::new();
     lines.read_until(b'\n', &mut line).ok()?;
     let header = RawEntry::of(&line).filter(|entry| entry.kind == "session")?;

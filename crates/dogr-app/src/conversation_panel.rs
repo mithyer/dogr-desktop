@@ -18,10 +18,12 @@
 //! (`turn_jump.rs`). Where the panel sits and what the window does with it is in
 //! `ui/conversation_area.rs`. See `docs/design.md`, "Conversation panel".
 // TEST:conversation_panel::tests (the plain parts); the panel is checked in a real window (docs/design.md, "Conversation panel")
+use crate::backend::Handle;
 use crate::conversation::{self, Block, Kind, Listed, Reader};
 use crate::i18n::{t, tf};
 use crate::palette::Palette;
 use crate::session_ask::{Follower, Step, Told};
+use crate::session_files::Files;
 use crate::status_dot::{DotLook, status_dot_fading};
 use crate::turn_text::{self, Ground};
 use crate::workspaces::age_text;
@@ -43,6 +45,10 @@ const POLL: Duration = Duration::from_secs(1);
 
 /// How often the list of sessions is made again while it is on show (a new session, the ages).
 const LIST_POLL: Duration = Duration::from_secs(3);
+
+/// The same two for a session on another machine, where every look starts a program over there.
+const REMOTE_POLL: Duration = Duration::from_secs(2);
+const REMOTE_LIST_POLL: Duration = Duration::from_secs(10);
 
 /// How often the pane's backend is asked which session the pane shows. One small call on the open connection.
 const ASK_POLL: Duration = Duration::from_secs(2);
@@ -154,6 +160,8 @@ enum Stage {
     Looking,
     /// The sessions to choose from; empty when the folder has none yet.
     Choose(Vec<Listed>),
+    /// The pane's machine could not be asked for them (it is asked again).
+    Unreachable,
     /// One session.
     Follow(Follow),
 }
@@ -444,9 +452,9 @@ fn row_at(place: f64, total: u64, len: u64) -> usize {
 pub struct ConversationPanel {
     /// The pane's address: its status dot fades in step with the pane's other dots.
     address: String,
-    /// The person's home folder, where the agent keeps its sessions.
-    home: PathBuf,
-    /// The pane's working folder.
+    /// Where the agent's sessions are: this computer, or the pane's machine.
+    files: Files,
+    /// The pane's working folder (on another machine as the core reports it).
     folder: PathBuf,
     /// What is on show.
     stage: Stage,
@@ -477,8 +485,8 @@ impl ConversationPanel {
     ///
     /// # Parameters
     /// - `address`: the pane's address.
-    /// - `home`: the person's home folder.
-    /// - `folder`: the pane's working folder, absolute.
+    /// - `files`: where the pane's session files are.
+    /// - `folder`: the pane's working folder (absolute on this computer).
     /// - `start`: where the pane's last panel was scrolled to (see [`Self::place`]); it counts only for the same session.
     /// - `source`: the pane's backend, when it can tell the session (see [`Self::set_source`]).
     /// - `palette`, `theme`: the window's and the terminal's colours.
@@ -487,7 +495,7 @@ impl ConversationPanel {
     #[allow(clippy::too_many_arguments)] // Every one is a plain fact of the window; a struct would only rename them.
     pub fn new(
         address: String,
-        home: PathBuf,
+        files: Files,
         folder: PathBuf,
         start: Option<Place>,
         source: Option<(usize, Ask)>,
@@ -498,7 +506,7 @@ impl ConversationPanel {
     ) -> Self {
         let mut panel = ConversationPanel {
             address,
-            home,
+            files,
             folder,
             stage: Stage::Looking,
             palette,
@@ -531,6 +539,20 @@ impl ConversationPanel {
         if self.source != key {
             self.listen(key.map(|key| (key, ask())), cx);
         }
+    }
+
+    /// Where the panel's sessions are.
+    pub fn files(&self) -> &Files {
+        &self.files
+    }
+
+    /// Goes on over the pane's connection of the moment; only a panel of another machine has a use for it. Called at
+    /// every frame.
+    ///
+    /// # Parameters
+    /// - `handle`: the pane's connection.
+    pub fn renew(&self, handle: Handle) {
+        self.files.renew(handle);
     }
 
     /// Asks a backend from now on, or nobody.
@@ -681,29 +703,39 @@ impl ConversationPanel {
         self.stage = Stage::Looking;
         self._task = Some(cx.spawn(async move |this, cx| {
             loop {
-                let Ok((home, folder)) =
-                    this.read_with(cx, |panel, _| (panel.home.clone(), panel.folder.clone()))
+                let Ok((files, folder)) =
+                    this.read_with(cx, |panel, _| (panel.files.clone(), panel.folder.clone()))
                 else {
                     return;
                 };
-                let mut found = cx
+                let pause = if files.is_remote() {
+                    REMOTE_LIST_POLL
+                } else {
+                    LIST_POLL
+                };
+                let found = cx
                     .background_executor()
-                    .spawn(async move { conversation::sessions(&home, &folder) })
+                    .spawn(async move { files.list(&folder) })
                     .await;
                 let shown = this.update(cx, |panel, cx| {
-                    if open_single && found.len() == 1 {
-                        let only = found.remove(0);
-                        // This replaces the task that is running here: it ends at its next wait.
-                        panel.follow(only.path, only.title, cx);
-                        return;
+                    match found {
+                        Ok(mut found) if open_single && found.len() == 1 => {
+                            let only = found.remove(0);
+                            // This replaces the task that is running here: it ends at its next wait.
+                            panel.follow(only.path, only.title, cx);
+                            return;
+                        }
+                        Ok(found) => panel.stage = Stage::Choose(found),
+                        // A list that was there stays through a call that failed.
+                        Err(_) if matches!(panel.stage, Stage::Choose(_)) => {}
+                        Err(_) => panel.stage = Stage::Unreachable,
                     }
-                    panel.stage = Stage::Choose(found);
                     cx.notify();
                 });
                 if shown.is_err() {
                     return;
                 }
-                cx.background_executor().timer(LIST_POLL).await;
+                cx.background_executor().timer(pause).await;
             }
         }));
         cx.notify();
@@ -730,7 +762,13 @@ impl ConversationPanel {
         // The place belongs to the first session on show, or to none.
         let start = self.start.take().filter(|place| place.path == path);
         let wakes = screen.wakes.clone();
-        self._task = Some(Self::read_on(path.clone(), wakes, width, start, cx));
+        let pause = if self.files.is_remote() {
+            REMOTE_POLL
+        } else {
+            POLL
+        };
+        let reader = self.files.reader(path.clone());
+        self._task = Some(Self::read_on(reader, pause, wakes, width, start, cx));
         self.stage = Stage::Follow(Follow {
             path,
             drawn: Arc::default(),
@@ -754,7 +792,9 @@ impl ConversationPanel {
             size: self.font_size,
         };
         let theme = self.theme.clone();
-        let folder = self.folder.clone();
+        // A path in an answer of another machine names a file over there: only addresses open then.
+        let remote = self.files.is_remote();
+        let folder = (!remote).then(|| self.folder.clone());
         let view = cx.new(|cx| {
             let io: Rc<dyn TerminalIo> = Rc::new(NoProgram { wake });
             let mut vt = Vt::new(START.0, START.1);
@@ -762,7 +802,7 @@ impl ConversationPanel {
             let mut view = TerminalView::new(vt, io, font, PADDING, cx);
             view.set_theme(theme, cx);
             // A path in an answer opens like one in the pane itself.
-            view.set_link_context(Some(folder), false);
+            view.set_link_context(folder, remote);
             view.set_own_links(TURN_LINK);
             view.feed(HIDE_CURSOR, cx);
             view
@@ -784,20 +824,23 @@ impl ConversationPanel {
     /// the terminal's width. One task does both, so a layout for an old width can never land after a newer one.
     ///
     /// # Parameters
-    /// - `path`: the session file.
+    /// - `reader`: reads the session file.
+    /// - `pause`: how long between two looks at it.
     /// - `wakes`: the terminal's number of columns after every change, and the asking for older turns.
     /// - `width`: its number of columns now, 0 when it was not drawn yet.
     /// - `start`: where to scroll to once the text is there; `None` for the newest rows.
     /// - `cx`: the panel's context.
     fn read_on(
-        path: PathBuf,
+        mut reader: Reader,
+        pause: Duration,
         wakes: async_channel::Receiver<Wake>,
         mut width: usize,
         start: Option<Place>,
         cx: &mut Context<Self>,
     ) -> Task<()> {
         cx.spawn(async move |this, cx| {
-            let mut reader = Reader::new(path);
+            // Entries that came in while parts of the file were still missing.
+            let mut unshown = false;
             // The conversation as the file has it, and as it is on the screen (with the look it was laid out for).
             let mut blocks: Arc<Vec<Block>> = Arc::default();
             let mut drawn: Arc<Vec<Block>> = Arc::default();
@@ -806,25 +849,35 @@ impl ConversationPanel {
             let mut first = 0;
             let mut more = false;
             loop {
-                let (back, read) = cx
+                let (back, read, left) = cx
                     .background_executor()
                     .spawn(async move {
-                        let read = reader.poll();
-                        let news = matches!(read, Ok(true)).then(|| reader.blocks());
-                        (reader, read.map(|_| news))
+                        let changed = reader.poll();
+                        unshown |= matches!(changed, Ok(true));
+                        // A conversation with parts missing would show a branch that is not the last one.
+                        let news = (changed.is_ok() && unshown && !reader.more()).then(|| {
+                            unshown = false;
+                            reader.blocks()
+                        });
+                        (reader, changed.map(|_| news), unshown)
                     })
                     .await;
                 reader = back;
+                unshown = left;
                 let state = match read {
-                    Err(_) => FileState::Unreadable,
+                    // A call to another machine can fail for a moment: what is on show stays.
+                    Err(_) if blocks.is_empty() => FileState::Unreadable,
+                    Err(_) => FileState::Filled,
                     Ok(news) => {
                         if let Some(news) = news {
                             blocks = Arc::new(news);
                         }
-                        if blocks.is_empty() {
-                            FileState::Empty
-                        } else {
+                        if !blocks.is_empty() {
                             FileState::Filled
+                        } else if reader.more() {
+                            FileState::Loading
+                        } else {
+                            FileState::Empty
                         }
                     }
                 };
@@ -895,11 +948,17 @@ impl ConversationPanel {
                         }
                     }
                 }
-                match wakes
-                    .recv()
-                    .with_timeout(POLL, cx.background_executor())
-                    .await
-                {
+                // While parts are missing the next one is fetched at once; what woke the task is taken first.
+                let woken = if reader.more() {
+                    wakes.try_recv().ok().map(Ok).ok_or(())
+                } else {
+                    wakes
+                        .recv()
+                        .with_timeout(pause, cx.background_executor())
+                        .await
+                        .map_err(drop)
+                };
+                match woken {
                     Ok(Ok(wake)) => {
                         let mut cols = None;
                         for wake in std::iter::once(wake)
@@ -921,7 +980,7 @@ impl ConversationPanel {
                     }
                     // The terminal is gone, and the panel's stage with it.
                     Ok(Err(_)) => return,
-                    Err(_) => {}
+                    Err(()) => {}
                 }
             }
         })
@@ -1159,6 +1218,9 @@ impl Render for ConversationPanel {
         let body = match &self.stage {
             Stage::Looking => self.sentence(t("common.loading")).into_any_element(),
             Stage::Choose(found) => self.list(found, cx),
+            Stage::Unreachable => self
+                .sentence(t("desktop.conversation.unreadable"))
+                .into_any_element(),
             Stage::Follow(follow) => {
                 let hint = match follow.state {
                     FileState::Filled => None,
