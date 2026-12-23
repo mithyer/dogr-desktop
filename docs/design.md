@@ -2178,6 +2178,27 @@ Collie code, nothing can be sent from it.
 | D10 Questions and answers told apart | Every question and answer begins with a head line, `← Question` or `← Answer`; a question has a ground of its own, 14 % of the theme's text colour mixed into its page colour, so it fits every theme. The rule between two turns and the `❯` sign are gone |
 | D11 Jump | A click on a head line (a hand pointer shows over it) moves the **pane** to that message; the panel stays open and the keyboard goes to the pane. See the next section |
 | D12 To the newest rows | While older rows are on show, the round button at the bottom centre goes to the newest ones. It is the terminal view's own button, so the panel had it from the start; it was only checked |
+| D13 Older turns on request | Only the newest turns are laid out at first: whole turns (a question and what follows it) until they fill about 2000 rows. A line on top, `↑ Show earlier questions (N)`, adds the page before; what was on screen stays where it was. A closed panel comes back with the pages it had. See "Long sessions" |
+
+### Long sessions
+
+Checked 2026-12-23: the whole file is read and parsed at once, and later looks read only what was appended. That is fast
+enough (release build, Apple M3: 198.8 MB of session in 199 ms, keeping 439 KB of text; 43 ms to lay it out). What did not work
+was the terminal: it kept the 10,000 rows of scroll-back that a program's terminal keeps, so the oldest questions of a long
+session were silently gone (a text of 20,379 rows kept about 9,700). Of 2,809 local sessions the median was 0.45 MB and the
+90th percentile 1.86 MB, so this hits only the long ones.
+
+The owner chose pages (D13) over only raising the limit: the panel opens with a bounded amount of text, and rows are added
+when asked. The panel's own terminal now keeps up to 200,000 rows or 256 MiB (`Vt::set_scrollback`; memory is used only for
+rows that exist), else the pages asked for would be cut off again. The size of a page is only about right: rows the terminal
+wraps itself (long code lines) are not counted. A change of the panel's width or theme writes the loaded pages anew, not the
+whole conversation. Reading and parsing are unchanged: the file is still read whole.
+
+Checked in a real window on the check host (release build, herdr-core 0.1.23, a scripted program named `pi` and a made-up
+session of 120 turns, about 12,600 rows): the panel opened at the newest rows; the top line read "Show earlier questions
+(101)"; a click added a page and left the text where it was; seven clicks reached question 1 and the line was gone; closing and
+opening came back to the same place; a question appended to the file showed at the end without moving the reader; a wider panel
+kept the loaded pages.
 
 ### How a jump finds its place in pi
 

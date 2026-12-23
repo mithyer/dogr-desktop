@@ -11,6 +11,9 @@
 //! folder and a guess would show the wrong conversation. Every opening shows the session of the moment; only the place it
 //! was scrolled to is kept, for as long as it is the same session.
 //!
+//! Only the newest turns are laid out at first (about [`PAGE_ROWS`] rows). A line on top asks for the older ones, a
+//! page at a time, so a long session neither fills the terminal at once nor loses its beginning.
+//!
 //! Every question and answer has a head line that can be clicked: the window then moves the agent's own screen there
 //! (`turn_jump.rs`). Where the panel sits and what the window does with it is in
 //! `ui/conversation_area.rs`. See `docs/design.md`, "Conversation panel".
@@ -64,6 +67,19 @@ const CLEAR: &[u8] = b"\x1b[0m\x1b[H\x1b[2J\x1b[3J";
 /// How the addresses of the head lines begin; the block's place in the conversation follows.
 const TURN_LINK: &str = "dogr-turn:";
 
+/// What follows [`TURN_LINK`] in the address of the line that asks for older turns.
+const EARLIER: &str = "earlier";
+
+/// About how many rows of the conversation are laid out at first, and how many more each click on the top line adds.
+const PAGE_ROWS: usize = 2000;
+
+/// How many rows of scroll-back the panel's terminal keeps. A terminal of a program keeps 10,000, which would cut off the
+/// beginning of a long session once all of it was asked for. Memory is only used for rows that are there.
+const KEPT_ROWS: usize = 200_000;
+
+/// The most memory those rows may take.
+const KEPT_BYTES: usize = 256 << 20;
+
 /// How much of the text colour is mixed into the page colour behind a question: enough to stand out on light and dark
 /// themes, and too little to make the text hard to read.
 const GROUND_MIX: f32 = 0.14;
@@ -88,6 +104,8 @@ pub struct Place {
     path: PathBuf,
     /// The number of columns the text was laid out for.
     cols: usize,
+    /// The first block that was laid out: the older turns that were asked for come back with the panel.
+    first: usize,
     /// The first visible row.
     row: usize,
     /// The same as a part of the whole way (see [`place_of`]), for a panel of another width.
@@ -117,6 +135,17 @@ enum Target {
     Row(usize),
     /// This part of the way from the oldest row to the newest page.
     Part(f64),
+    /// The row that stands this many rows before the end becomes the first visible one: older turns were written above.
+    FromEnd(usize),
+}
+
+/// What wakes the task that follows a session before its next look at the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wake {
+    /// The terminal has this number of columns now.
+    Cols(usize),
+    /// The person asked for older turns.
+    Earlier,
 }
 
 /// What the panel shows.
@@ -138,6 +167,8 @@ struct Follow {
     path: PathBuf,
     /// The conversation as it is on the screen: a click on a head line names a block of it.
     drawn: Arc<Vec<Block>>,
+    /// The first block of it that is laid out; the older ones wait for a click on the top line.
+    first: usize,
     /// The terminal its text is drawn in.
     screen: Screen,
     /// The session's name or first question; empty until it is known.
@@ -150,8 +181,10 @@ struct Follow {
 struct Screen {
     /// The terminal.
     view: Entity<TerminalView>,
-    /// Its number of columns, after every new size.
-    sizes: async_channel::Receiver<usize>,
+    /// Its new sizes, and the person's asking for older turns.
+    wakes: async_channel::Receiver<Wake>,
+    /// Sends to `wakes`.
+    tell: async_channel::Sender<Wake>,
     /// Passes the "copied" news of the terminal on.
     _copied: Subscription,
     /// Hears the clicks on head lines.
@@ -174,7 +207,7 @@ enum FileState {
 /// The panel's side of a terminal that no program is behind: typing goes nowhere, and only the width is of interest.
 struct NoProgram {
     /// Takes the number of columns after every new size.
-    sizes: async_channel::Sender<usize>,
+    wake: async_channel::Sender<Wake>,
 }
 
 impl TerminalIo for NoProgram {
@@ -183,7 +216,7 @@ impl TerminalIo for NoProgram {
     fn credit(&self, _n: usize) {}
     fn resize(&self, cols: u16, _rows: u16) {
         // The receiver is gone only when the panel is closing.
-        let _ = self.sizes.try_send(usize::from(cols));
+        let _ = self.wake.try_send(Wake::Cols(usize::from(cols)));
     }
 }
 
@@ -286,6 +319,101 @@ fn layout(blocks: &[Block], from: usize, look: Look, words: &Words) -> Vec<u8> {
         };
         bytes.extend(part);
     }
+    bytes
+}
+
+/// Where a page of the conversation begins that ends before the block `end`: whole turns (a question and what follows
+/// it), the newest first, until they fill [`PAGE_ROWS`] rows. At least one turn, however long it is.
+///
+/// # Parameters
+/// - `blocks`: the whole conversation.
+/// - `end`: the block after the page; the length of `blocks` for the newest page.
+/// - `look`, `words`: as for [`layout`], which tells how many rows a turn takes.
+///
+/// # Returns
+/// The page's first block; 0 when everything before `end` fits.
+// TEST:conversation_panel::tests[a_page_is_whole_turns]
+fn page_start(blocks: &[Block], end: usize, look: Look, words: &Words) -> usize {
+    let (mut start, mut rows) = (end, 0);
+    while start > 0 && rows < PAGE_ROWS {
+        let turn = blocks[..start]
+            .iter()
+            .rposition(|block| block.kind == Kind::Question)
+            .unwrap_or(0);
+        // Rows the terminal wraps itself (long code lines) are not counted: the size of a page is only about right.
+        let text = layout(&blocks[..start], turn, look, words);
+        rows += text.iter().filter(|byte| **byte == b'\n').count();
+        start = turn;
+    }
+    start
+}
+
+/// The first block to lay out when the text is written anew.
+///
+/// # Parameters
+/// - `blocks`: the conversation now.
+/// - `drawn`: the conversation on the screen; empty when there is none.
+/// - `first`: its first block that is laid out.
+/// - `left`: the first block the pane's last panel had laid out, when the screen is empty.
+/// - `more`: whether the person asked for older turns.
+/// - `look`, `words`: as for [`layout`].
+///
+/// # Returns
+/// The block's place.
+// TEST:conversation_panel::tests[older_turns_stay_until_the_session_goes_back]
+fn first_shown(
+    blocks: &[Block],
+    drawn: &[Block],
+    first: usize,
+    left: Option<usize>,
+    more: bool,
+    look: Look,
+    words: &Words,
+) -> usize {
+    let newest = || page_start(blocks, blocks.len(), look, words);
+    let first = if drawn.is_empty() {
+        let page = newest();
+        left.map_or(page, |left| left.min(page))
+    } else if drawn.get(first).is_some_and(|was| {
+        // Only which entry it is counts: a compaction changes the marks of old blocks, and the pages stay.
+        blocks
+            .get(first)
+            .is_some_and(|is| is.entry == was.entry && is.kind == was.kind)
+    }) {
+        first
+    } else {
+        // The session went back to a point before what was on the screen.
+        newest()
+    };
+    if more {
+        page_start(blocks, first, look, words)
+    } else {
+        first
+    }
+}
+
+/// The text for a screen that is written anew: the conversation from `first` on, and over it the line that asks for the
+/// older turns, when there are any.
+///
+/// # Parameters
+/// - `blocks`: the whole conversation.
+/// - `first`: the first block to write.
+/// - `look`, `words`: as for [`layout`].
+///
+/// # Returns
+/// The bytes for the terminal.
+// TEST:conversation_panel::tests[the_top_line_counts_the_older_questions]
+fn page(blocks: &[Block], first: usize, look: Look, words: &Words) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    if first > 0 {
+        let older = blocks[..first]
+            .iter()
+            .filter(|block| block.kind == Kind::Question)
+            .count();
+        let text = tf("desktop.conversation.earlier %lld", &[&older]);
+        bytes.extend(turn_text::earlier(&text, &format!("{TURN_LINK}{EARLIER}")));
+    }
+    bytes.extend(layout(blocks, first, look, words));
     bytes
 }
 
@@ -477,21 +605,27 @@ impl ConversationPanel {
         place_of(bar.total, bar.offset, bar.len).map(|part| Place {
             path: follow.path.clone(),
             cols: usize::from(vt.cols),
+            first: follow.first,
             row: bar.offset as usize,
             part,
         })
     }
 
-    /// Takes a click on a head line: the window is asked to move the agent's screen there.
+    /// Takes a click on a line of the panel's own: on a head line the window is asked to move the agent's screen there, on
+    /// the top line older turns are laid out.
     ///
     /// # Parameters
-    /// - `address`: the head line's address.
+    /// - `address`: the line's address.
     /// - `cx`: the panel's context.
     fn clicked(&self, address: &str, cx: &mut Context<Self>) {
-        let at = address
-            .strip_prefix(TURN_LINK)
-            .and_then(|at| at.parse().ok());
-        if let (Stage::Follow(follow), Some(at)) = (&self.stage, at) {
+        let (Stage::Follow(follow), Some(rest)) = (&self.stage, address.strip_prefix(TURN_LINK))
+        else {
+            return;
+        };
+        if rest == EARLIER {
+            // The receiver is gone only when the panel is closing.
+            let _ = follow.screen.tell.try_send(Wake::Earlier);
+        } else if let Ok(at) = rest.parse() {
             cx.emit(PanelEvent::Jump(Arc::clone(&follow.drawn), at));
         }
     }
@@ -595,11 +729,12 @@ impl ConversationPanel {
         };
         // The place belongs to the first session on show, or to none.
         let start = self.start.take().filter(|place| place.path == path);
-        let sizes = screen.sizes.clone();
-        self._task = Some(Self::read_on(path.clone(), sizes, width, start, cx));
+        let wakes = screen.wakes.clone();
+        self._task = Some(Self::read_on(path.clone(), wakes, width, start, cx));
         self.stage = Stage::Follow(Follow {
             path,
             drawn: Arc::default(),
+            first: 0,
             screen,
             title,
             state: FileState::Loading,
@@ -612,7 +747,8 @@ impl ConversationPanel {
     /// # Parameters
     /// - `cx`: the panel's context.
     fn new_screen(&self, cx: &mut Context<Self>) -> Screen {
-        let (tell, sizes) = async_channel::unbounded();
+        let (tell, wakes) = async_channel::unbounded();
+        let wake = tell.clone();
         let font = GridFont {
             family: fonts::FAMILY,
             size: self.font_size,
@@ -620,8 +756,10 @@ impl ConversationPanel {
         let theme = self.theme.clone();
         let folder = self.folder.clone();
         let view = cx.new(|cx| {
-            let io: Rc<dyn TerminalIo> = Rc::new(NoProgram { sizes: tell });
-            let mut view = TerminalView::new(Vt::new(START.0, START.1), io, font, PADDING, cx);
+            let io: Rc<dyn TerminalIo> = Rc::new(NoProgram { wake });
+            let mut vt = Vt::new(START.0, START.1);
+            vt.set_scrollback(KEPT_ROWS, KEPT_BYTES);
+            let mut view = TerminalView::new(vt, io, font, PADDING, cx);
             view.set_theme(theme, cx);
             // A path in an answer opens like one in the pane itself.
             view.set_link_context(Some(folder), false);
@@ -635,7 +773,8 @@ impl ConversationPanel {
         });
         Screen {
             view,
-            sizes,
+            wakes,
+            tell,
             _copied: copied,
             _clicked: clicked,
         }
@@ -646,13 +785,13 @@ impl ConversationPanel {
     ///
     /// # Parameters
     /// - `path`: the session file.
-    /// - `sizes`: the terminal's number of columns, after every change.
+    /// - `wakes`: the terminal's number of columns after every change, and the asking for older turns.
     /// - `width`: its number of columns now, 0 when it was not drawn yet.
     /// - `start`: where to scroll to once the text is there; `None` for the newest rows.
     /// - `cx`: the panel's context.
     fn read_on(
         path: PathBuf,
-        sizes: async_channel::Receiver<usize>,
+        wakes: async_channel::Receiver<Wake>,
         mut width: usize,
         start: Option<Place>,
         cx: &mut Context<Self>,
@@ -663,6 +802,9 @@ impl ConversationPanel {
             let mut blocks: Arc<Vec<Block>> = Arc::default();
             let mut drawn: Arc<Vec<Block>> = Arc::default();
             let mut drawn_look: Option<Look> = None;
+            // The first block that is laid out, and whether the person asked for older ones.
+            let mut first = 0;
+            let mut more = false;
             loop {
                 let (back, read) = cx
                     .background_executor()
@@ -686,34 +828,56 @@ impl ConversationPanel {
                         }
                     }
                 };
-                let first = blocks.first().map(|block| Arc::clone(&block.text));
+                let title = blocks.first().map(|block| Arc::clone(&block.text));
                 let Ok(ground) = this.update(cx, |panel, cx| {
-                    panel.took(state, first.as_deref(), cx);
+                    panel.took(state, title.as_deref(), cx);
                     ground_of(&panel.theme)
                 }) else {
                     return;
                 };
                 let look = Look { width, ground };
-                if width > 0 && (drawn_look != Some(look) || blocks != drawn) {
-                    // The text goes on below what is there; everything is written anew for another width or theme, or
-                    // when the session went back to an earlier point.
-                    let anew = drawn_look != Some(look) || !blocks.starts_with(&drawn);
-                    let from = if anew { 0 } else { drawn.len() };
-                    let (part, words) = (Arc::clone(&blocks), Words::now());
-                    let bytes = cx
+                if width > 0 && (drawn_look != Some(look) || blocks != drawn || more) {
+                    let asked = std::mem::take(&mut more);
+                    // New text goes on below what is there. Everything is written anew for another width or theme, when
+                    // older turns were asked for, or when the session went back to an earlier point.
+                    let anew = asked
+                        || drawn_look != Some(look)
+                        || drawn.is_empty()
+                        || !blocks.starts_with(&drawn);
+                    let left = start.as_ref().filter(|_| drawn_look.is_none());
+                    let (part, shown, words) =
+                        (Arc::clone(&blocks), Arc::clone(&drawn), Words::now());
+                    let left_first = left.map(|place| place.first);
+                    let (bytes, new_first) = cx
                         .background_executor()
-                        .spawn(async move { layout(&part, from, look, &words) })
+                        .spawn(async move {
+                            if anew {
+                                let first = first_shown(
+                                    &part, &shown, first, left_first, asked, look, &words,
+                                );
+                                (page(&part, first, look, &words), first)
+                            } else {
+                                (layout(&part, shown.len(), look, &words), first)
+                            }
+                        })
                         .await;
-                    let Ok(place) = this.update(cx, |panel, cx| {
+                    first = new_first;
+                    // Older turns above must not move what the person looks at: the place is counted from the end.
+                    let keep_end = asked && drawn_look == Some(look);
+                    let Ok((place, from_end)) = this.update(cx, |panel, cx| {
+                        let mut from_end = None;
                         if let Stage::Follow(follow) = &mut panel.stage {
                             follow.drawn = Arc::clone(&blocks);
+                            follow.first = first;
+                            let bar = follow.screen.view.read(cx).vt.scrollbar();
+                            from_end = keep_end.then(|| (bar.total - bar.offset) as usize);
                         }
-                        panel.write(&bytes, anew, cx)
+                        (panel.write(&bytes, anew, cx), from_end)
                     }) else {
                         return;
                     };
                     let target = if drawn_look.is_some() {
-                        place.map(Target::Part)
+                        from_end.map(Target::FromEnd).or(place.map(Target::Part))
                     } else {
                         // The first text: where the last panel was left. The place in the text of another session means
                         // nothing in this one: start at the newest rows.
@@ -731,19 +895,28 @@ impl ConversationPanel {
                         }
                     }
                 }
-                match sizes
+                match wakes
                     .recv()
                     .with_timeout(POLL, cx.background_executor())
                     .await
                 {
-                    Ok(Ok(cols)) => {
-                        width = cols;
-                        while let Ok(cols) = sizes.try_recv() {
-                            width = cols;
+                    Ok(Ok(wake)) => {
+                        let mut cols = None;
+                        for wake in std::iter::once(wake)
+                            .chain(std::iter::from_fn(|| wakes.try_recv().ok()))
+                        {
+                            match wake {
+                                Wake::Cols(now) => cols = Some(now),
+                                Wake::Earlier => more = true,
+                            }
                         }
-                        if drawn_look.is_some_and(|look| look.width == width) {
-                            // Only the height changed: a word from the "program" ends the terminal's wait for a redraw.
-                            let _ = this.update(cx, |panel, cx| panel.write(&[], false, cx));
+                        if let Some(cols) = cols {
+                            width = cols;
+                            if drawn_look.is_some_and(|look| look.width == width) {
+                                // Only the height changed: a word from the "program" ends the terminal's wait for a
+                                // redraw.
+                                let _ = this.update(cx, |panel, cx| panel.write(&[], false, cx));
+                            }
                         }
                     }
                     // The terminal is gone, and the panel's stage with it.
@@ -823,6 +996,7 @@ impl ConversationPanel {
             view.vt.scroll_to_row(match target {
                 Target::Row(row) => row,
                 Target::Part(place) => row_at(place, bar.total, bar.len),
+                Target::FromEnd(rows) => (bar.total as usize).saturating_sub(rows),
             });
             cx.notify();
             true
@@ -1050,7 +1224,10 @@ impl Render for ConversationPanel {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: the toolkit's glob import would put its own `test` attribute in place of the standard one.
-    use super::{CLEAR, Look, Place, START, Target, Words, ground_of, layout, place_of, row_at};
+    use super::{
+        CLEAR, KEPT_BYTES, KEPT_ROWS, Look, PAGE_ROWS, Place, START, Target, Words, first_shown,
+        ground_of, layout, page, page_start, place_of, row_at,
+    };
     use crate::conversation::{Block, Kind};
     use dogr_term::vt::{Rgb, Theme, Vt};
     use std::path::PathBuf;
@@ -1153,6 +1330,7 @@ mod tests {
         let place = Place {
             path: PathBuf::from("/s"),
             cols: 40,
+            first: 0,
             row: 12,
             part: 0.5,
         };
@@ -1211,5 +1389,99 @@ mod tests {
         let short = [block(Kind::Question, "One", 0)];
         vt.write(&layout(&short, 0, LOOK, &words()));
         assert_eq!(vt.scrollbar().total, 5);
+    }
+
+    /// `turns` questions, each with an answer of 100 rows (and its head lines and spaces around them).
+    fn long(turns: usize) -> Vec<Block> {
+        let answer = "- item\n".repeat(100);
+        (0..turns)
+            .flat_map(|n| {
+                [
+                    block(Kind::Question, &format!("Question {n}"), 0),
+                    block(Kind::Answer, &format!("Answer {n}\n\n{answer}"), 0),
+                ]
+            })
+            .collect()
+    }
+
+    /// How many rows a text for the terminal has.
+    fn rows(bytes: &[u8]) -> usize {
+        bytes.iter().filter(|byte| **byte == b'\n').count()
+    }
+
+    #[test]
+    fn a_page_is_whole_turns() {
+        let blocks = long(60);
+        let start = page_start(&blocks, blocks.len(), LOOK, &words());
+        assert_eq!(blocks[start].kind, Kind::Question);
+        // Full, and not more than one turn over.
+        assert!(rows(&layout(&blocks, start, LOOK, &words())) >= PAGE_ROWS);
+        assert!(rows(&layout(&blocks, start + 2, LOOK, &words())) < PAGE_ROWS);
+        // The page before it ends where this one begins.
+        assert!(page_start(&blocks, start, LOOK, &words()) < start);
+        // Everything fits: from the beginning. And a turn longer than a page is taken whole.
+        assert_eq!(page_start(&long(3), 6, LOOK, &words()), 0);
+        let huge = [
+            block(Kind::Question, "Short", 0),
+            block(Kind::Question, "Long", 0),
+            block(Kind::Answer, &"- item\n".repeat(PAGE_ROWS * 2), 0),
+        ];
+        assert_eq!(page_start(&huge, 3, LOOK, &words()), 1);
+        assert_eq!(page_start(&[], 0, LOOK, &words()), 0);
+    }
+
+    #[test]
+    fn older_turns_stay_until_the_session_goes_back() {
+        let blocks = long(60);
+        let newest = page_start(&blocks, blocks.len(), LOOK, &words());
+        let older = page_start(&blocks, newest, LOOK, &words());
+        let shown = |drawn: &[Block], first, left, more| {
+            first_shown(&blocks, drawn, first, left, more, LOOK, &words())
+        };
+        // An empty screen: the newest page, or where the last panel had got to.
+        assert_eq!(shown(&[], 0, None, false), newest);
+        assert_eq!(shown(&[], 0, Some(older), false), older);
+        assert_eq!(shown(&[], 0, Some(blocks.len()), false), newest);
+        // What was asked for stays when the text is written anew, and a click adds the page before.
+        assert_eq!(shown(&blocks, older, None, false), older);
+        assert_eq!(shown(&blocks, newest, None, true), older);
+        assert_eq!(shown(&blocks, 0, None, true), 0);
+        // A compaction changes the marks of old blocks, not which ones they are.
+        let mut compacted = blocks.clone();
+        compacted[older].mark = Some(9);
+        assert_eq!(
+            first_shown(&compacted, &blocks, older, None, false, LOOK, &words()),
+            older
+        );
+        // Another branch from a point before the first block shown: the newest page again.
+        let mut branch = blocks.clone();
+        branch[newest] = block(Kind::Question, "Elsewhere", 0);
+        assert_eq!(shown(&branch, newest, None, false), newest);
+    }
+
+    #[test]
+    fn the_top_line_counts_the_older_questions() {
+        let blocks = long(3);
+        let text = plain(&page(&blocks, 4, LOOK, &words()));
+        assert!(text.starts_with("↑ "), "{text}");
+        assert!(text.lines().next().unwrap().contains('2'), "{text}");
+        let raw = String::from_utf8(page(&blocks, 4, LOOK, &words())).unwrap();
+        assert!(raw.contains("]8;;dogr-turn:earlier\x1b"));
+        // With nothing older there is no such line.
+        assert_eq!(
+            page(&blocks, 0, LOOK, &words()),
+            layout(&blocks, 0, LOOK, &words())
+        );
+    }
+
+    #[test]
+    fn the_panels_terminal_keeps_a_long_text() {
+        let mut vt = Vt::new(START.0, START.1);
+        vt.set_scrollback(KEPT_ROWS, KEPT_BYTES);
+        vt.resize(80, 40, 8, 16);
+        for row in 0..30_000 {
+            vt.write(format!("row {row} {}\r\n", "x".repeat(60)).as_bytes());
+        }
+        assert!(vt.scrollbar().total >= 30_000);
     }
 }

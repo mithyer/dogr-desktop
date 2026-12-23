@@ -139,6 +139,27 @@ pub fn head(text: &str, link: &str, ground: Option<Ground>) -> Vec<u8> {
     emit_on(&[vec![span]], ground)
 }
 
+/// The line on top of a conversation of which only the newest turns are shown: a click on it asks for older ones.
+///
+/// # Parameters
+/// - `text`: the words in the person's language.
+/// - `link`: the address a click on the line is recognised by.
+///
+/// # Returns
+/// The bytes for the terminal: the line and an empty one.
+// TEST:conversation_panel::tests[the_top_line_counts_the_older_questions]
+pub fn earlier(text: &str, link: &str) -> Vec<u8> {
+    let style = Style {
+        underline: true,
+        ..Style::ink(BLUE)
+    };
+    let span = Span {
+        link: Some(Arc::from(link)),
+        ..Span::new(format!("↑ {}", clean(text)), style)
+    };
+    emit_on(&[vec![span], Line::new()], None)
+}
+
 /// A question, on its own ground over the whole width.
 ///
 /// # Parameters

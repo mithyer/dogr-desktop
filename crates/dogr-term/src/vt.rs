@@ -837,6 +837,20 @@ const SCROLLBACK_MAX_BYTES: usize = 10_000_000;
 const SUBPIXEL: f32 = 64.0;
 
 impl Vt {
+    /// DOGR: changes how much scroll-back is kept, for a text the app writes itself and wants whole. Memory is only used
+    /// for rows that are there.
+    ///
+    /// # Parameters
+    /// - `lines`: the most rows.
+    /// - `bytes`: the most memory for them.
+    // TEST:dogr-app conversation_panel::tests[the_panels_terminal_keeps_a_long_text]
+    pub fn set_scrollback(&mut self, lines: usize, bytes: usize) {
+        unsafe {
+            ok(ghostty_terminal_set(self.term, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &bytes as *const _ as *const c_void), "scrollback_max_bytes");
+            ok(ghostty_terminal_set(self.term, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES, &lines as *const _ as *const c_void), "scrollback_max_lines");
+        }
+    }
+
     pub fn new(cols: u16, rows: u16) -> Vt {
         unsafe {
             let mut term = std::ptr::null_mut();
