@@ -148,7 +148,8 @@ pub fn is_worktree_space(space: &str) -> bool {
 /// - `found`: what the check found.
 ///
 /// # Returns
-/// Whether the commander is among them, and the others in their order.
+/// Whether a commander can be started (the check found `dgrm`, and pi, which `dgrm` is made of and directs), and the other
+/// agents in their order.
 // TEST:commander::tests[the_commander_is_no_row_among_the_agents]
 pub fn split_off<'a>(found: &[&'a Agent]) -> (bool, Vec<&'a Agent>) {
     let others: Vec<_> = found
@@ -156,7 +157,8 @@ pub fn split_off<'a>(found: &[&'a Agent]) -> (bool, Vec<&'a Agent>) {
         .copied()
         .filter(|agent| agent.key != COMMANDER.key)
         .collect();
-    (others.len() < found.len(), others)
+    let startable = others.len() < found.len() && others.iter().any(|agent| agent.key == "pi");
+    (startable, others)
 }
 
 #[cfg(test)]
@@ -305,9 +307,15 @@ mod tests {
     #[test]
     fn the_commander_is_no_row_among_the_agents() {
         assert_eq!(
-            split_off(&[&AGENTS[1], &COMMANDER]),
-            (true, vec![&AGENTS[1]])
+            split_off(&[&AGENTS[2], &COMMANDER]),
+            (true, vec![&AGENTS[2]])
         );
         assert_eq!(split_off(&[&AGENTS[0]]), (false, vec![&AGENTS[0]]));
+        // `dgrm` directs agents of pi and is one itself: without pi it cannot run, so nothing offers it.
+        assert_eq!(split_off(&[&COMMANDER]), (false, vec![]));
+        assert_eq!(
+            split_off(&[&AGENTS[0], &COMMANDER]),
+            (false, vec![&AGENTS[0]])
+        );
     }
 }
