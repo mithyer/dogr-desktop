@@ -15,8 +15,8 @@ use crate::app_install::{Install, Problem as InstallProblem, Step as InstallStep
 use crate::app_update::{Problem as AppProblem, Status as AppUpdate};
 use crate::backends::{Current, Row};
 use crate::commander_settings::{
-    Change, CommanderPage, CommanderSettings, Found, Limit, ModelChoice, Seat, raised, with_model,
-    without,
+    Change, CommanderPage, CommanderSettings, Found, Limit, ModelChoice,
+    Problem as CommanderProblem, Seat, raised, with_model, without,
 };
 use crate::dgrs_tool::{self, LinkState};
 use crate::i18n::{LANGUAGES, t, tf};
@@ -30,7 +30,7 @@ use crate::settings::{
 use crate::setup::Failure;
 use crate::theme_picker::{ThemePicker, ThemePickerEvent};
 use crate::version_note::{self, ServerNote};
-use dogr_shell::BackendKind;
+use dogr_shell::{BackendKind, ScopedMachineId};
 use dogr_theme::catalog::Problem;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -392,6 +392,22 @@ fn seat_choices() -> Vec<Choice> {
             title: seat_label(*seat),
         })
         .collect()
+}
+
+/// What the commander's page says when the settings could not be read or changed.
+///
+/// # Parameters
+/// - `why`: what went wrong.
+/// - `machine`: the machine's name.
+fn problem_text(why: &CommanderProblem, machine: &str) -> SharedString {
+    let key = match why {
+        // In the words of the program or its shell.
+        CommanderProblem::Said(text) => return SharedString::from(text.clone()),
+        CommanderProblem::TimedOut => "desktop.settings.commander.timedOut",
+        CommanderProblem::Silent => "desktop.settings.commander.silent",
+        CommanderProblem::Unreadable => "desktop.settings.commander.unreadable",
+    };
+    tf(key, &[&machine])
 }
 
 /// The name of a seat on the page.
@@ -868,6 +884,23 @@ impl SettingsPanel {
         cx.notify();
     }
 
+    /// Asks for the commander's settings again when the page shows them and they are not those of the machine that can be
+    /// asked now: another one was chosen, or one connected or was lost. The window that handles the question reads them.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine that can be asked now.
+    /// - `cx`: the panel's context.
+    // TEST:checked in a real window
+    pub fn follow_commander_machine(
+        &mut self,
+        machine: Option<&ScopedMachineId>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tab == SettingsTab::Commander && self.state.commander.id.as_ref() != machine {
+            cx.emit(SettingsEvent::ReadCommander);
+        }
+    }
+
     /// Shows where Full Disk Access stands, without a new state of everything else: the reports of the cores change on a
     /// timer that has no window to hand over. The backend the person picked stays picked.
     ///
@@ -1097,14 +1130,14 @@ impl SettingsPanel {
                     div()
                         .text_xs()
                         .text_color(self.palette.blocked)
-                        .child(SharedString::from(why.clone())),
+                        .child(problem_text(why, machine)),
                 )
                 .child(
                     Button::new("commander-retry")
                         .label(t("problem.retry"))
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ReadCommander))),
                 ),
-            Found::Ready(found) => self.commander_controls(found, page.saving, cx),
+            Found::Ready(found) => self.commander_controls(machine, found, page.saving, cx),
         };
         v_flex()
             .gap_4()
@@ -1116,11 +1149,13 @@ impl SettingsPanel {
     /// machine answers.
     ///
     /// # Parameters
+    /// - `machine`: the machine's name.
     /// - `found`: the settings of the machine.
     /// - `saving`: a change is on its way, so the controls wait.
     /// - `cx`: the panel's context.
     fn commander_controls(
         &self,
+        machine: &str,
         found: &CommanderSettings,
         saving: bool,
         cx: &mut Context<Self>,
@@ -1144,6 +1179,21 @@ impl SettingsPanel {
                 }))
         };
         let mut page = v_flex().gap_4();
+        // Without a list nothing can be added, so the page says why; the reason is in the words of pi.
+        if found.models.is_empty() {
+            let mut none = v_flex()
+                .gap_1()
+                .child(self.hint(tf("desktop.settings.commander.noModels", &[&machine])));
+            if let Some(why) = &found.models_problem {
+                none = none.child(
+                    div()
+                        .text_xs()
+                        .text_color(self.palette.blocked)
+                        .child(SharedString::from(why.clone())),
+                );
+            }
+            page = page.child(none);
+        }
         for seat in Seat::ALL {
             let choices = found.roles.of(seat);
             let mut group = v_flex().gap_1().child(self.heading(seat_label(seat)));

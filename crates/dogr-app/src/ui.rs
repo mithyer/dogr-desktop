@@ -1040,6 +1040,13 @@ impl DogrApp {
             (gone, self.model.selection.machine.clone(), order)
         });
         self.model.apply(world);
+        // The settings page of the commander follows the chosen machine.
+        if let Some(panel) = self.settings_panel.clone() {
+            let machine = self.commander_machine().map(|m| m.id.clone());
+            panel.update(cx, |panel, cx| {
+                panel.follow_commander_machine(machine.as_ref(), cx);
+            });
+        }
         if let Some((gone, machine, order)) = before
             && self.model.selection.pane.is_none()
             && self.model.selection.machine == machine

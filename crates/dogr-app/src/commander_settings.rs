@@ -17,7 +17,7 @@ const SCHEMA: &str = "dogr-pi-commander.settings/1";
 /// How long `dgrm settings` may take: it asks pi for its models, which starts pi once.
 const LIMIT: Duration = Duration::from_secs(40);
 
-/// The exit status of a shell that did not find the program.
+/// The exit status of a shell that did not find a program. A `dgrm` that is there ends with it too, when `node` is not found.
 const NOT_FOUND: i32 = 127;
 
 /// Whose models can be set, in the order of the page: the commander itself and the roles of its agents.
@@ -164,6 +164,9 @@ pub struct CommanderSettings {
     pub levels: Vec<String>,
     /// The models to choose from; empty when pi could not be asked.
     pub models: Vec<String>,
+    /// Why pi gave no list, in the words of pi or of the system; an older `dgrm` does not say.
+    #[serde(default, rename = "modelsProblem")]
+    pub models_problem: Option<String>,
 }
 
 /// One change the person made.
@@ -187,6 +190,19 @@ impl Change {
     }
 }
 
+/// Why the settings could not be read or changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Problem {
+    /// What the program, its shell or the library said; shown as it is.
+    Said(String),
+    /// The program ran out of time.
+    TimedOut,
+    /// The program failed without a word.
+    Silent,
+    /// The program answered in a form this Dogr does not know.
+    Unreadable,
+}
+
 /// What the page knows about the settings of a machine.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Found {
@@ -196,7 +212,7 @@ pub enum Found {
     /// The machine has no `dgrm`.
     Missing,
     /// The question or the change did not work, with the reason.
-    Failed(String),
+    Failed(Problem),
     /// The settings.
     Ready(CommanderSettings),
 }
@@ -204,12 +220,77 @@ pub enum Found {
 /// What the settings page shows about the commander.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CommanderPage {
-    /// The name of the machine the settings belong to; `None` when no machine is chosen that can run a program for the window.
+    /// The machine the settings belong to; `None` when no connected machine is chosen that can run a program for the window.
+    pub id: Option<ScopedMachineId>,
+    /// Its name, as the page shows it. Two machines can have the same one.
     pub machine: Option<String>,
     /// Its settings.
     pub found: Found,
     /// A change is on its way; the controls wait for it, because the next change starts from its result.
     pub saving: bool,
+    /// The number of the latest question. Only its answer is taken.
+    request: u64,
+}
+
+impl CommanderPage {
+    /// Gets the page ready for a question to the chosen machine.
+    ///
+    /// # Parameters
+    /// - `chosen`: the machine that can be asked, with its name; `None` when there is none.
+    /// - `change`: what the person changed; `None` only reads.
+    ///
+    /// # Returns
+    /// The number of the question, which its answer has to bring back, and the change to send: a change belongs to the machine
+    /// the page shows, so for another one only its settings are read. `None` when nothing is to be asked: there is no machine,
+    /// or a change to it is still on its way.
+    // TEST:commander_settings::tests[a_change_waits_for_the_one_before_it, only_the_answer_to_the_latest_question_counts]
+    pub fn begin(
+        &mut self,
+        chosen: Option<(ScopedMachineId, String)>,
+        change: Option<Change>,
+    ) -> Option<(u64, Option<Change>)> {
+        let same = chosen
+            .as_ref()
+            .is_some_and(|(id, _)| self.id.as_ref() == Some(id));
+        if same && self.saving {
+            return None;
+        }
+        let request = self.request + 1;
+        let Some((id, title)) = chosen else {
+            *self = CommanderPage {
+                request,
+                ..CommanderPage::default()
+            };
+            return None;
+        };
+        let change = change.filter(|_| same);
+        if change.is_none() {
+            self.found = Found::Waiting;
+        }
+        self.id = Some(id);
+        self.machine = Some(title);
+        self.saving = change.is_some();
+        self.request = request;
+        Some((request, change))
+    }
+
+    /// Takes the answer to a question.
+    ///
+    /// # Parameters
+    /// - `request`: the number of the question.
+    /// - `found`: the answer.
+    ///
+    /// # Returns
+    /// Whether it was taken; `false` when another question was asked meanwhile.
+    // TEST:commander_settings::tests[only_the_answer_to_the_latest_question_counts]
+    pub fn answer(&mut self, request: u64, found: Found) -> bool {
+        let latest = request == self.request;
+        if latest {
+            self.found = found;
+            self.saving = false;
+        }
+        latest
+    }
 }
 
 /// The list of a seat with one more model at its end. A model that is there already only gets the new thinking level, because the
@@ -259,7 +340,7 @@ pub fn raised(choices: &[ModelChoice], at: usize) -> Vec<ModelChoice> {
 ///
 /// # Returns
 /// What the page shows from now on.
-// TEST:commander_settings::tests[an_answer_is_read_behind_a_greeting, a_missing_program_is_not_a_failure]
+// TEST:commander_settings::tests[an_answer_is_read_behind_a_greeting, a_missing_program_is_not_a_failure, a_shell_that_lacks_node_has_dgrm]
 pub fn ask(terminals: &dyn Terminals, machine: &ScopedMachineId, change: Option<&Change>) -> Found {
     let result = match change {
         None => exec(
@@ -277,33 +358,54 @@ pub fn ask(terminals: &dyn Terminals, machine: &ScopedMachineId, change: Option<
             LIMIT,
         ),
     };
-    result.map_or_else(|why| Found::Failed(why.to_string()), |done| read(&done))
+    result.map_or_else(
+        |why| Found::Failed(Problem::Said(why.to_string())),
+        |done| read(&done),
+    )
 }
 
 /// Turns the end of `dgrm settings` into what the page shows.
 fn read(done: &ExecResult) -> Found {
-    if done.code == Some(NOT_FOUND) {
+    // A shell that cannot find a program names it, so a missing `node` is told from a missing `dgrm`.
+    let said = last_line(&done.stderr);
+    if done.code == Some(NOT_FOUND) && (said.is_empty() || said.contains("dgrm")) {
         return Found::Missing;
     }
     parse(done).map_or_else(Found::Failed, Found::Ready)
 }
 
+/// The last line of a text. What a program says about its end stands there; a shell profile may have complained before it.
+fn last_line(text: &str) -> &str {
+    text.trim().lines().last().unwrap_or_default()
+}
+
 /// Finds the settings in what the program printed.
-fn parse(done: &ExecResult) -> Result<CommanderSettings, String> {
-    if !done.success() {
-        // The last line is the program's own; a shell profile may have complained before it.
-        let why = done.stderr.trim().lines().last().unwrap_or_default();
-        return Err(if why.is_empty() { "dgrm settings" } else { why }.to_owned());
+fn parse(done: &ExecResult) -> Result<CommanderSettings, Problem> {
+    if done.timed_out {
+        return Err(Problem::TimedOut);
     }
-    // A greeting of the shell may stand before the answer, which is one line.
+    if !done.success() {
+        let said = last_line(&done.stderr);
+        return Err(match said {
+            "" => Problem::Silent,
+            _ => Problem::Said(said.to_owned()),
+        });
+    }
+    // A greeting of the shell may stand before the answer, which is one line, and the shell may write on after it.
     let found = done
         .stdout
         .lines()
         .rev()
-        .find_map(|line| serde_json::from_str::<CommanderSettings>(&line[line.find('{')?..]).ok())
-        .ok_or("dgrm settings: no answer this Dogr can read")?;
+        .find_map(|line| {
+            let answer = &line[line.find(r#"{"schema""#)?..];
+            serde_json::Deserializer::from_str(answer)
+                .into_iter::<CommanderSettings>()
+                .next()?
+                .ok()
+        })
+        .ok_or(Problem::Unreadable)?;
     if found.schema != SCHEMA {
-        return Err(format!("dgrm settings: {}", found.schema));
+        return Err(Problem::Unreadable);
     }
     Ok(found)
 }
@@ -350,6 +452,7 @@ mod tests {
         assert!(found.roles.of(Seat::Commander).is_empty());
         assert_eq!(Limit::ALL.map(|limit| found.limits.of(limit)), [3, 3, 30]);
         assert_eq!(found.models, ["a/one:x", "b/two"]);
+        assert_eq!(found.models_problem, None);
     }
 
     #[test]
@@ -358,14 +461,72 @@ mod tests {
             read(&done(127, "", "zsh: command not found: dgrm")),
             Found::Missing
         );
+        assert_eq!(read(&done(127, "", "")), Found::Missing);
+    }
+
+    #[test]
+    fn a_failure_says_what_is_known_about_it() {
         let refused = read(&done(1, "", "profile: noise\ndgrm: the change: no\n"));
-        assert_eq!(refused, Found::Failed("dgrm: the change: no".to_owned()));
+        let said = |text: &str| Found::Failed(Problem::Said(text.to_owned()));
+        assert_eq!(refused, said("dgrm: the change: no"));
+        assert_eq!(read(&done(1, "", "")), Found::Failed(Problem::Silent));
+        let late = ExecResult {
+            timed_out: true,
+            ..ExecResult::default()
+        };
+        assert_eq!(read(&late), Found::Failed(Problem::TimedOut));
         for text in ["", "hello", &ANSWER.replace("settings/1", "settings/2")] {
-            assert!(
-                matches!(read(&done(0, text, "")), Found::Failed(_)),
-                "{text}"
-            );
+            let found = read(&done(0, text, ""));
+            assert_eq!(found, Found::Failed(Problem::Unreadable), "{text}");
         }
+    }
+
+    #[test]
+    fn a_shell_that_lacks_node_has_dgrm() {
+        let lacks_node = done(127, "", "env: node: No such file or directory\n");
+        assert_ne!(read(&lacks_node), Found::Missing);
+    }
+
+    #[test]
+    fn what_a_shell_writes_after_the_answer_is_left_alone() {
+        let tail = format!("{ANSWER}\u{1b}]0;title\u{7}me@box $ \n");
+        assert!(matches!(read(&done(0, &tail, "")), Found::Ready(_)));
+    }
+
+    /// A machine as the page is told about it.
+    fn chosen(name: &str) -> Option<(ScopedMachineId, String)> {
+        Some((crate::testing::machine_id(name), "box".to_owned()))
+    }
+
+    #[test]
+    fn a_change_waits_for_the_one_before_it() {
+        let change = || Some(Change::Limit(Limit::Agents, 2));
+        let mut page = CommanderPage::default();
+        // Nothing is shown yet, so there is nothing the change could belong to.
+        assert!(matches!(page.begin(chosen("a"), change()), Some((_, None))));
+        let (request, sent) = page.begin(chosen("a"), change()).unwrap();
+        assert_eq!((sent, page.saving), (change(), true));
+        assert_eq!(page.begin(chosen("a"), None), None);
+        assert!(page.answer(request, Found::Missing));
+        assert!(!page.saving);
+    }
+
+    #[test]
+    fn only_the_answer_to_the_latest_question_counts() {
+        let mut page = CommanderPage::default();
+        page.begin(chosen("a"), None);
+        let (change, _) = page
+            .begin(chosen("a"), Some(Change::Limit(Limit::Agents, 2)))
+            .unwrap();
+        // Another machine is chosen while the change is on its way, one with the same name.
+        let (read, sent) = page.begin(chosen("b"), None).unwrap();
+        assert_eq!((sent, page.saving), (None, false));
+        assert!(!page.answer(change, Found::Missing));
+        assert_eq!(page.found, Found::Waiting);
+        // Then none is left to ask, and no answer counts any more.
+        assert_eq!(page.begin(None, None), None);
+        assert!(!page.answer(read, Found::Missing));
+        assert_eq!((page.id, page.machine), (None, None));
     }
 
     #[test]
