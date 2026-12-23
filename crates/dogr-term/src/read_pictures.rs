@@ -30,7 +30,7 @@ use crate::pictures::Decoded;
 use crate::vt::{Cell, Frame, Rgb};
 // Named imports, not a glob: the engine's glob also brings its own `test` attribute, which would replace `#[test]`.
 use gpui_kit::{Bounds, Pixels, Point, RenderImage, Size, point, px, size};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Cursor;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -39,8 +39,16 @@ use std::time::{Duration, Instant};
 /// density; a bigger copy would only cost memory.
 pub const THUMB_SIDE: u32 = 384;
 
-/// How many lines on one screen get a picture; the lowest ones win (they are the newest).
-pub const MAX_PER_SCREEN: usize = 8;
+/// Safety cap on how many `read` lines on one screen get a picture; the lowest ones win (they are the newest).
+/// Normal windows fit far fewer lines because each block is at least two rows tall, so all visible `read` lines are
+/// kept while degenerate huge screens stay bounded.
+// TEST:read_pictures::tests[find_anchors_keeps_more_than_eight_lines_up_to_the_screen_cap]
+pub const MAX_PER_SCREEN: usize = 64;
+
+/// How many thumbnail reads may run at once per terminal view, so a screen full of `read` lines (especially on a
+/// remote machine over `machine.exec`) loads smoothly without flooding the connection or thread pool.
+// TEST:read_pictures::tests[concurrent_loads_are_capped_newest_first_and_drain_on_arrival, a_departed_load_still_unblocks_queued_lines]
+pub const MAX_CONCURRENT_LOADS: usize = 4;
 
 /// The fewest columns of free room a picture needs (less is a smudge, not a picture).
 const MIN_COLS: usize = 4;
@@ -454,6 +462,8 @@ pub fn place_hover(
 
 /// The state of one line's picture.
 enum Slot {
+    /// Waiting in [`ReadPictures::queue`] for a concurrency slot to open up.
+    Queued,
     /// The file is being read and decoded.
     Loading,
     /// The copy is ready.
@@ -508,6 +518,11 @@ pub enum BigStep {
 pub struct ReadPictures {
     /// One slot for each line in sight, and none for any other.
     slots: HashMap<Key, Slot>,
+    /// Keys with a background thumbnail read currently running (including ones that scrolled out while reading), used
+    /// to cap concurrent reads at [`MAX_CONCURRENT_LOADS`] and avoid duplicating a read if a line scrolls right back.
+    in_flight: HashSet<Key>,
+    /// Visible queued keys in load priority order (hovered line first, then lowest / newest lines first).
+    queue: VecDeque<Key>,
     /// The line the pointer rests on, with its larger picture; at most one.
     hover: Option<Hover>,
     /// Uploads that are no longer shown: the window drops them from its atlas ([`ReadPictures::take_gone`]).
@@ -518,13 +533,14 @@ pub struct ReadPictures {
 pub struct Prepared {
     /// The pictures to paint over the text.
     pub drawn: Vec<DrawnImage>,
-    /// The files to read now: new lines in sight. Each is answered with [`ReadPictures::arrive`].
+    /// The files to read now: up to [`MAX_CONCURRENT_LOADS`] concurrent reads across the view, ordered newest-first
+    /// (with the hovered line prioritized first). Each is answered with [`ReadPictures::arrive`].
     pub to_load: Vec<Key>,
 }
 
 impl ReadPictures {
     /// Brings the pictures in line with the lines that are in sight: a line that is gone loses its picture at once, a
-    /// new line gets a slot and is reported for loading, a ready one is placed.
+    /// new line is queued or started up to [`MAX_CONCURRENT_LOADS`], and a ready one is placed.
     ///
     /// # Parameters
     /// - `anchors`: the lines in sight (from [`find_anchors`]; none when the feature is off).
@@ -534,8 +550,8 @@ impl ReadPictures {
     /// - `scale`: device pixels per logical pixel.
     ///
     /// # Returns
-    /// The pictures to paint, and the files to load.
-    // TEST:read_pictures::tests[only_the_lines_in_sight_keep_a_picture, a_picture_that_arrives_after_its_line_left_is_thrown_away, a_failed_line_is_not_tried_again_while_it_stays]
+    /// The pictures to paint, and the files to start loading now.
+    // TEST:read_pictures::tests[only_the_lines_in_sight_keep_a_picture, a_picture_that_arrives_after_its_line_left_is_thrown_away, a_failed_line_is_not_tried_again_while_it_stays, concurrent_loads_are_capped_newest_first_and_drain_on_arrival, a_line_that_scrolls_away_and_back_reuses_its_in_flight_load, a_hovered_queued_line_jumps_to_the_front_of_the_load_queue]
     pub fn prepare(
         &mut self,
         anchors: &[Anchor],
@@ -548,11 +564,12 @@ impl ReadPictures {
             .iter()
             .map(|a| (folder.map(str::to_owned), a.path.clone()))
             .collect();
+        let visible: HashSet<&Key> = keys.iter().collect();
         // Whatever is not in sight any more goes now: the pixels and the upload.
         let leaving: Vec<Key> = self
             .slots
             .keys()
-            .filter(|k| !keys.contains(k))
+            .filter(|k| !visible.contains(k))
             .cloned()
             .collect();
         for key in leaving {
@@ -561,38 +578,87 @@ impl ReadPictures {
             }
         }
         let mut drawn = Vec::new();
-        let mut to_load = Vec::new();
-        for (anchor, key) in anchors.iter().zip(keys) {
-            match self.slots.get(&key) {
-                None => {
-                    // Without a source there is nobody to ask: no slot, no picture.
-                    if source.is_some() {
-                        self.slots.insert(key.clone(), Slot::Loading);
-                        to_load.push(key);
-                    }
+        for (anchor, key) in anchors.iter().zip(keys.iter()) {
+            if let Some(Slot::Ready { image, fetched }) = self.slots.get(key) {
+                // The larger picture of the line the pointer rests on takes the small one's place.
+                if self
+                    .hover
+                    .as_ref()
+                    .is_some_and(|h| &h.key == key && matches!(h.big, Big::Ready(_)))
+                {
+                    continue;
                 }
-                Some(Slot::Ready { image, fetched }) => {
-                    // The larger picture of the line the pointer rests on takes the small one's place.
-                    if self
-                        .hover
-                        .as_ref()
-                        .is_some_and(|h| h.key == key && matches!(h.big, Big::Ready(_)))
-                    {
-                        continue;
-                    }
-                    drawn.push(DrawnImage {
-                        below: false,
-                        bounds: place(anchor, fetched.size, cell, scale),
-                        image: image.clone(),
-                        image_id: 0,
-                        stored: None,
-                        fetched: Some(fetched.clone()),
-                    });
-                }
-                Some(Slot::Loading | Slot::Failed) => {}
+                drawn.push(DrawnImage {
+                    below: false,
+                    bounds: place(anchor, fetched.size, cell, scale),
+                    image: image.clone(),
+                    image_id: 0,
+                    stored: None,
+                    fetched: Some(fetched.clone()),
+                });
             }
         }
+        // Rebuild the waiting queue in priority order: hovered line first (if visible), then lowest (newest) lines.
+        self.queue.clear();
+        if source.is_some() {
+            let mut seen = HashSet::new();
+            let hovered = self
+                .hover
+                .as_ref()
+                .map(|h| &h.key)
+                .filter(|k| visible.contains(k))
+                .cloned();
+            for key in hovered.into_iter().chain(keys.into_iter().rev()) {
+                if !seen.insert(key.clone()) {
+                    continue;
+                }
+                match self.slots.get(&key) {
+                    Some(Slot::Ready { .. } | Slot::Loading | Slot::Failed) => {}
+                    None if self.in_flight.contains(&key) => {
+                        // A read from before the line scrolled off is still running: reattach instead of spawning a
+                        // duplicate read.
+                        self.slots.insert(key, Slot::Loading);
+                    }
+                    None | Some(Slot::Queued) => {
+                        self.slots.insert(key.clone(), Slot::Queued);
+                        self.queue.push_back(key);
+                    }
+                }
+            }
+        } else {
+            // Without a source there is nobody to ask: drop any queued placeholders so nothing waits forever.
+            self.slots.retain(|_, slot| !matches!(slot, Slot::Queued));
+        }
+        let to_load = self.next_loads();
         Prepared { drawn, to_load }
+    }
+
+    /// Promotes queued visible lines into active loads up to [`MAX_CONCURRENT_LOADS`].
+    ///
+    /// Call this right after [`ReadPictures::arrive`] so a finished read (including one whose line already scrolled
+    /// away) immediately starts the next waiting line without waiting for another paint frame.
+    ///
+    /// # Returns
+    /// The keys to start reading now, in priority order.
+    // TEST:read_pictures::tests[concurrent_loads_are_capped_newest_first_and_drain_on_arrival, a_departed_load_still_unblocks_queued_lines, a_hovered_queued_line_jumps_to_the_front_of_the_load_queue]
+    pub fn next_loads(&mut self) -> Vec<Key> {
+        let mut started = Vec::new();
+        while self.in_flight.len() < MAX_CONCURRENT_LOADS {
+            let Some(key) = self.queue.pop_front() else {
+                break;
+            };
+            if !matches!(self.slots.get(&key), Some(Slot::Queued)) {
+                continue;
+            }
+            if !self.in_flight.insert(key.clone()) {
+                // Already running from an earlier frame: reattach without starting a second read.
+                self.slots.insert(key, Slot::Loading);
+                continue;
+            }
+            self.slots.insert(key.clone(), Slot::Loading);
+            started.push(key);
+        }
+        started
     }
 
     /// Takes in the answer of a load.
@@ -605,13 +671,15 @@ impl ReadPictures {
     /// # Returns
     /// `true` when the line is still in sight and the screen has to be painted again; an answer for a line that left is
     /// thrown away and returns `false`.
-    // TEST:read_pictures::tests[a_picture_that_arrives_after_its_line_left_is_thrown_away]
+    // TEST:read_pictures::tests[a_picture_that_arrives_after_its_line_left_is_thrown_away, a_departed_load_still_unblocks_queued_lines]
     pub fn arrive(
         &mut self,
         key: &Key,
         source: Arc<dyn PictureSource>,
         result: Result<(Decoded, (u32, u32)), String>,
     ) -> bool {
+        // Free the concurrency slot even if the line scrolled off before the read returned.
+        self.in_flight.remove(key);
         let Some(slot) = self.slots.get_mut(key) else {
             return false;
         };
@@ -1493,5 +1561,143 @@ mod tests {
             found[0].path,
             "../app-ios/Herdogr/Design/dogr-head/p3-original-head.png"
         );
+    }
+
+    /// Builds a screen holding `count` stacked `read` blocks (`img-00.png` .. `img-<n>.png`).
+    fn many_lines(count: usize) -> Vec<Anchor> {
+        let rows = (count * 3 + 2) as u16;
+        let text: String = (0..count)
+            .map(|i| block(&format!("img-{i:02}.png"), 60))
+            .collect();
+        find_anchors(&screen(60, rows, &text))
+    }
+
+    #[test]
+    fn find_anchors_keeps_more_than_eight_lines_up_to_the_screen_cap() {
+        // A screen with 13 `read` blocks keeps all 13 (previously clipped to the lowest 8).
+        let thirteen = many_lines(13);
+        assert_eq!(thirteen.len(), 13);
+        assert_eq!(thirteen[0].path, "img-00.png");
+        assert_eq!(thirteen[12].path, "img-12.png");
+        // Above MAX_PER_SCREEN, only the lowest (newest) MAX_PER_SCREEN blocks are kept.
+        let over = many_lines(MAX_PER_SCREEN + 6);
+        assert_eq!(over.len(), MAX_PER_SCREEN);
+        assert_eq!(over[0].path, "img-06.png");
+        assert_eq!(
+            over[MAX_PER_SCREEN - 1].path,
+            format!("img-{:02}.png", MAX_PER_SCREEN + 5)
+        );
+    }
+
+    #[test]
+    fn concurrent_loads_are_capped_newest_first_and_drain_on_arrival() {
+        let anchors = many_lines(10);
+        let source: Arc<dyn PictureSource> = fake(Ok(png(80, 40)));
+        let mut cache = ReadPictures::default();
+        // First frame starts only MAX_CONCURRENT_LOADS reads, ordered from the bottom (newest) upwards.
+        let first = cache.prepare(&anchors, Some(&source), Some("/w"), cell(), 1.0);
+        assert!(first.drawn.is_empty());
+        let expected_first: Vec<Key> = (10 - MAX_CONCURRENT_LOADS..10)
+            .rev()
+            .map(|i| (Some("/w".to_owned()), format!("img-{i:02}.png")))
+            .collect();
+        assert_eq!(first.to_load, expected_first);
+        // Painting again while all slots are busy starts nothing extra.
+        assert!(
+            cache
+                .prepare(&anchors, Some(&source), Some("/w"), cell(), 1.0)
+                .to_load
+                .is_empty()
+        );
+        // Draining arrivals pumps the remaining queued lines one slot at a time until all 10 are ready.
+        let mut pending: VecDeque<Key> = first.to_load.into_iter().collect();
+        let mut started_order = Vec::new();
+        while let Some(key) = pending.pop_front() {
+            started_order.push(key.1.clone());
+            let result = load_thumb(source.as_ref(), &key);
+            assert!(cache.arrive(&key, source.clone(), result));
+            let next = cache.next_loads();
+            assert!(next.len() <= 1, "each arrival frees at most one slot");
+            pending.extend(next);
+        }
+        let expected_all: Vec<String> = (0..10).rev().map(|i| format!("img-{i:02}.png")).collect();
+        assert_eq!(started_order, expected_all);
+        let shown = cache.prepare(&anchors, Some(&source), Some("/w"), cell(), 1.0);
+        assert_eq!(shown.drawn.len(), 10);
+        assert!(shown.to_load.is_empty());
+    }
+
+    #[test]
+    fn a_departed_load_still_unblocks_queued_lines() {
+        let anchors = many_lines(6);
+        let source: Arc<dyn PictureSource> = fake(Ok(png(80, 40)));
+        let mut cache = ReadPictures::default();
+        // Lines 5, 4, 3, 2 start loading; lines 1 and 0 stay queued.
+        let first = cache.prepare(&anchors, Some(&source), None, cell(), 1.0);
+        assert_eq!(first.to_load.len(), MAX_CONCURRENT_LOADS);
+        // Scroll up so the four in-flight lines leave the screen while lines 0 and 1 remain visible.
+        let remaining = &anchors[..2];
+        let after_scroll = cache.prepare(remaining, Some(&source), None, cell(), 1.0);
+        assert!(
+            after_scroll.to_load.is_empty(),
+            "in-flight count is still at the cap until a running load finishes"
+        );
+        // A departed load finishes: no repaint for the gone line, yet its concurrency slot immediately unblocks line 1.
+        let departed = &first.to_load[0];
+        let result = load_thumb(source.as_ref(), departed);
+        assert!(!cache.arrive(departed, source.clone(), result));
+        let promoted = cache.next_loads();
+        assert_eq!(promoted, vec![(None, "img-01.png".to_owned())]);
+    }
+
+    #[test]
+    fn a_line_that_scrolls_away_and_back_reuses_its_in_flight_load() {
+        let (anchors, _) = one_line();
+        let source: Arc<dyn PictureSource> = fake(Ok(png(80, 40)));
+        let mut cache = ReadPictures::default();
+        let key = cache
+            .prepare(&anchors, Some(&source), None, cell(), 1.0)
+            .to_load[0]
+            .clone();
+        // Scroll off, then back before the read returns.
+        cache.prepare(&[], Some(&source), None, cell(), 1.0);
+        let back = cache.prepare(&anchors, Some(&source), None, cell(), 1.0);
+        assert!(
+            back.to_load.is_empty(),
+            "must reattach to the already-running read instead of duplicating it"
+        );
+        // When the original read arrives, the line becomes ready and draws normally.
+        let result = load_thumb(source.as_ref(), &key);
+        assert!(cache.arrive(&key, source.clone(), result));
+        assert_eq!(
+            cache
+                .prepare(&anchors, Some(&source), None, cell(), 1.0)
+                .drawn
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_hovered_queued_line_jumps_to_the_front_of_the_load_queue() {
+        let anchors = many_lines(8);
+        let source: Arc<dyn PictureSource> = fake(Ok(png(80, 40)));
+        let mut cache = ReadPictures::default();
+        // Lines 7, 6, 5, 4 start; lines 3, 2, 1, 0 are queued.
+        let first = cache.prepare(&anchors, Some(&source), None, cell(), 1.0);
+        // Hover the oldest queued line (line 0) and repaint.
+        let hovered = (None, "img-00.png".to_owned());
+        cache.point_at(Some(hovered.clone()), Instant::now());
+        assert!(
+            cache
+                .prepare(&anchors, Some(&source), None, cell(), 1.0)
+                .to_load
+                .is_empty()
+        );
+        // As soon as one in-flight read returns, the hovered line starts next.
+        let done = &first.to_load[0];
+        let result = load_thumb(source.as_ref(), done);
+        assert!(cache.arrive(done, source.clone(), result));
+        assert_eq!(cache.next_loads(), vec![hovered]);
     }
 }

@@ -1192,12 +1192,13 @@ impl TerminalView {
     }
 
     /// Starts reading the file of a `read` line off the screen's thread; the answer is kept if the line is still in sight
-    /// when it comes, and thrown away otherwise.
+    /// when it comes, and thrown away otherwise. Finishing a read also drains the next queued line up to
+    /// [`read_pictures::MAX_CONCURRENT_LOADS`].
     ///
     /// # Parameters
     /// - `key`: the line's folder and path.
     /// - `cx`: the view context.
-    // TEST:read_pictures::tests[a_picture_that_arrives_after_its_line_left_is_thrown_away]
+    // TEST:read_pictures::tests[a_picture_that_arrives_after_its_line_left_is_thrown_away, concurrent_loads_are_capped_newest_first_and_drain_on_arrival, a_departed_load_still_unblocks_queued_lines]
     fn load_read_picture(&mut self, key: read_pictures::Key, cx: &mut Context<Self>) {
         let Some(source) = self.read_source.clone() else {
             return;
@@ -1211,6 +1212,12 @@ impl TerminalView {
             let _ = this.update(cx, |this, cx| {
                 if this.read_pictures.arrive(&key, source, result) {
                     cx.notify();
+                }
+                // Even if the finished line scrolled away, freeing its concurrency slot may unblock queued lines.
+                if this.read_source.is_some() {
+                    for next in this.read_pictures.next_loads() {
+                        this.load_read_picture(next, cx);
+                    }
                 }
             });
         })
