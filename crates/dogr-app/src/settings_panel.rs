@@ -14,6 +14,10 @@ use crate::access_toast::{self, DiskRow};
 use crate::app_install::{Install, Problem as InstallProblem, Step as InstallStep};
 use crate::app_update::{Problem as AppProblem, Status as AppUpdate};
 use crate::backends::{Current, Row};
+use crate::commander_settings::{
+    Change, CommanderPage, CommanderSettings, Found, Limit, ModelChoice, Seat, raised, with_model,
+    without,
+};
 use crate::dgrs_tool::{self, LinkState};
 use crate::i18n::{LANGUAGES, t, tf};
 use crate::notify::{self, Field, Rules};
@@ -61,6 +65,10 @@ pub enum SettingsEvent {
     WorktreeParent(String),
     /// The person asked to read the themes folder again.
     ReloadThemes,
+    /// The person opened the commander's page or asked to read its settings again.
+    ReadCommander,
+    /// The person changed the settings of the commander.
+    ChangeCommander(Change),
     /// The person asked to install a backend that is not on this computer (a button of the backends table). The window
     /// downloads and checks it, then looks again ([`crate::backends`]).
     InstallBackend(BackendKind),
@@ -111,6 +119,8 @@ pub struct PanelState {
     pub disk: Vec<DiskRow>,
     /// The backend the section's drop-down starts on: the one of the machine chosen in the window.
     pub disk_default: BackendKind,
+    /// The settings of the commander of the chosen machine.
+    pub commander: CommanderPage,
     /// What the app knows about a newer Dogr (`crate::app_update`); `None` on a system that has no update file, where
     /// the section is left out.
     pub app_update: Option<AppUpdate>,
@@ -152,17 +162,20 @@ pub enum SettingsTab {
     /// Which herdr-core to use, the table of backends (recommended and current version, install), updates of herdr-core,
     /// whether macOS gives each backend Full Disk Access (a drop-down picks the backend), and the `dgrs` command.
     Backends,
+    /// The models and limits of the commander and its agents on the chosen machine.
+    Commander,
     /// Updates of Dogr itself and where the settings file is.
     About,
 }
 
 impl SettingsTab {
     /// Every page, in the order of the tab bar.
-    pub const ALL: [SettingsTab; 5] = [
+    pub const ALL: [SettingsTab; 6] = [
         SettingsTab::General,
         SettingsTab::Terminal,
         SettingsTab::Notifications,
         SettingsTab::Backends,
+        SettingsTab::Commander,
         SettingsTab::About,
     ];
 
@@ -177,6 +190,7 @@ impl SettingsTab {
             SettingsTab::Terminal => "desktop.settings.tab.terminal",
             SettingsTab::Notifications => "desktop.settings.tab.notifications",
             SettingsTab::Backends => "desktop.settings.tab.backends",
+            SettingsTab::Commander => "desktop.settings.tab.commander",
             SettingsTab::About => "desktop.settings.tab.about",
         }
     }
@@ -369,6 +383,45 @@ fn disk_choices() -> Vec<Choice> {
         .collect()
 }
 
+/// The rows of the drop-down that says for whom a model is added.
+fn seat_choices() -> Vec<Choice> {
+    Seat::ALL
+        .iter()
+        .map(|seat| Choice {
+            value: seat.name().into(),
+            title: seat_label(*seat),
+        })
+        .collect()
+}
+
+/// The name of a seat on the page.
+fn seat_label(seat: Seat) -> SharedString {
+    t(match seat {
+        Seat::Commander => "desktop.settings.commander.role.commander",
+        Seat::Planner => "desktop.settings.commander.role.planner",
+        Seat::Coder => "desktop.settings.commander.role.coder",
+        Seat::Debugger => "desktop.settings.commander.role.debugger",
+    })
+}
+
+/// The rows of the drop-downs with the models and with the thinking levels; the first level is pi's own default. Models and
+/// levels are names of pi and shown as they are.
+fn model_and_level_choices(page: &CommanderPage) -> (Vec<Choice>, Vec<Choice>) {
+    let row = |name: &String| Choice {
+        value: name.clone().into(),
+        title: name.clone().into(),
+    };
+    let mut levels = vec![Choice {
+        value: "".into(),
+        title: t("desktop.settings.commander.defaultThinking"),
+    }];
+    let Found::Ready(found) = &page.found else {
+        return (Vec::new(), levels);
+    };
+    levels.extend(found.levels.iter().map(row));
+    (found.models.iter().map(row).collect(), levels)
+}
+
 /// The position of a value among rows.
 ///
 /// # Parameters
@@ -506,6 +559,14 @@ pub struct SettingsPanel {
     disk_pick: BackendKind,
     /// The field for the default parent folder of new worktrees (empty means the built-in place).
     worktree_parent: Entity<InputState>,
+    /// The drop-downs of the line that adds a model on the commander's page: for whom, which model, which thinking level.
+    commander_seats: Entity<SelectState<gpui_kit::component::select::SearchableVec<Choice>>>,
+    /// See [`SettingsPanel::commander_seats`].
+    commander_models: Entity<SelectState<gpui_kit::component::select::SearchableVec<Choice>>>,
+    /// See [`SettingsPanel::commander_seats`].
+    commander_levels: Entity<SelectState<gpui_kit::component::select::SearchableVec<Choice>>>,
+    /// What is chosen in the three drop-downs: the seat, the model (empty: none yet) and the level (empty: pi's default).
+    commander_pick: (Seat, String, String),
     /// What is at the person's link to the `dgrs` command ([`dgrs_tool`]), looked at when the panel opens, whenever it is
     /// shown again and after each change of the link.
     dgrs: LinkState,
@@ -600,6 +661,44 @@ impl SettingsPanel {
             },
         )
         .detach();
+        let commander_pick = (Seat::Coder, String::new(), String::new());
+        let (model_rows, level_rows) = model_and_level_choices(&state.commander);
+        let mut select = |rows: Vec<Choice>, value: &str| {
+            let at = position(&rows, value);
+            let rows = gpui_kit::component::select::SearchableVec::new(rows);
+            cx.new(|cx| SelectState::new(rows, at, window, cx))
+        };
+        let commander_seats = select(seat_choices(), commander_pick.0.name());
+        let commander_models = select(model_rows, "");
+        let commander_levels = select(level_rows, "");
+        for (which, select) in [&commander_seats, &commander_models, &commander_levels]
+            .into_iter()
+            .enumerate()
+        {
+            cx.subscribe_in(
+                select,
+                window,
+                move |this,
+                      _,
+                      event: &SelectEvent<gpui_kit::component::select::SearchableVec<Choice>>,
+                      _,
+                      cx| {
+                    let SelectEvent::Confirm(Some(value)) = event else {
+                        return;
+                    };
+                    match which {
+                        0 => {
+                            let chosen = Seat::ALL.into_iter().find(|s| s.name() == value.as_ref());
+                            this.commander_pick.0 = chosen.unwrap_or(Seat::Coder);
+                        }
+                        1 => this.commander_pick.1 = value.to_string(),
+                        _ => this.commander_pick.2 = value.to_string(),
+                    }
+                    cx.notify();
+                },
+            )
+            .detach();
+        }
         let worktree_parent = cx.new(|cx| {
             let mut input = InputState::new(window, cx)
                 .placeholder(SharedString::from(dogr_hc::worktree::DEFAULT_PARENTS));
@@ -628,6 +727,10 @@ impl SettingsPanel {
             disk_kinds,
             disk_pick,
             worktree_parent,
+            commander_seats,
+            commander_models,
+            commander_levels,
+            commander_pick,
             dgrs: look_at_dgrs(),
             dgrs_failure: None,
             tab: SettingsTab::default(),
@@ -718,6 +821,28 @@ impl SettingsPanel {
             );
             select.set_selected_index(language_at, window, cx);
         });
+        // The same for the drop-downs of the commander's page, whose rows also come from the machine. A model that is not
+        // offered any more is not chosen any more.
+        let (model_rows, level_rows) = model_and_level_choices(&state.commander);
+        if position(&model_rows, &self.commander_pick.1).is_none() {
+            self.commander_pick.1.clear();
+        }
+        if position(&level_rows, &self.commander_pick.2).is_none() {
+            self.commander_pick.2.clear();
+        }
+        let (seat, model, level) = self.commander_pick.clone();
+        for (select, rows, value) in [
+            (&self.commander_seats, seat_choices(), seat.name()),
+            (&self.commander_models, model_rows, model.as_str()),
+            (&self.commander_levels, level_rows, level.as_str()),
+        ] {
+            let at = position(&rows, value);
+            select.update(cx, |select, cx| {
+                let rows = gpui_kit::component::select::SearchableVec::new(rows);
+                select.set_items(rows, window, cx);
+                select.set_selected_index(at, window, cx);
+            });
+        }
         // The worktree folder field follows the saved text, but never while the person is typing in it.
         let typing = self
             .worktree_parent
@@ -949,6 +1074,207 @@ impl SettingsPanel {
             Some(label) => switch.label(label),
             None => switch,
         }
+    }
+
+    /// The commander's page: the models of every role, the line that adds one, and the limits.
+    ///
+    /// # Parameters
+    /// - `page`: what is known about the chosen machine.
+    /// - `cx`: the panel's context.
+    // TEST:commander_settings::tests (the rules); the look is checked in a real window
+    fn commander_page(&self, page: &CommanderPage, cx: &mut Context<Self>) -> Div {
+        let Some(machine) = &page.machine else {
+            return self.hint(t("desktop.settings.commander.noMachine"));
+        };
+        let body = match &page.found {
+            Found::Waiting => self.hint(t("common.loading")),
+            Found::Missing => self.hint(tf("desktop.settings.commander.missing", &[machine])),
+            Found::Failed(why) => v_flex()
+                .gap_2()
+                .items_start()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(self.palette.blocked)
+                        .child(SharedString::from(why.clone())),
+                )
+                .child(
+                    Button::new("commander-retry")
+                        .label(t("problem.retry"))
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ReadCommander))),
+                ),
+            Found::Ready(found) => self.commander_controls(found, page.saving, cx),
+        };
+        v_flex()
+            .gap_4()
+            .child(self.hint(tf("desktop.settings.commander.hint", &[machine])))
+            .child(body)
+    }
+
+    /// The controls of the commander's page. Every press sends the whole new list of a role, and the page shows what the
+    /// machine answers.
+    ///
+    /// # Parameters
+    /// - `found`: the settings of the machine.
+    /// - `saving`: a change is on its way, so the controls wait.
+    /// - `cx`: the panel's context.
+    fn commander_controls(
+        &self,
+        found: &CommanderSettings,
+        saving: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        // A button that sends a list of models.
+        let send = |id: String,
+                    icon: IconName,
+                    off: bool,
+                    seat: Seat,
+                    next: Vec<ModelChoice>,
+                    cx: &mut Context<Self>| {
+            Button::new(SharedString::from(id))
+                .icon(icon)
+                .small()
+                .disabled(off || saving)
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(SettingsEvent::ChangeCommander(Change::Models(
+                        seat,
+                        next.clone(),
+                    )));
+                }))
+        };
+        let mut page = v_flex().gap_4();
+        for seat in Seat::ALL {
+            let choices = found.roles.of(seat);
+            let mut group = v_flex().gap_1().child(self.heading(seat_label(seat)));
+            if choices.is_empty() {
+                group = group.child(self.hint(t(if seat == Seat::Commander {
+                    "desktop.settings.commander.unset.commander"
+                } else {
+                    "desktop.settings.commander.unset.role"
+                })));
+            }
+            for (at, choice) in choices.iter().enumerate() {
+                let id = |what: &str| format!("commander-{}-{at}-{what}", seat.name());
+                // Without a list nothing can be said about a single model.
+                let unknown = !found.models.is_empty() && !found.models.contains(&choice.model);
+                let level = choice.thinking.clone().unwrap_or_default();
+                group = group.child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .text_sm()
+                        .child(self.hint(SharedString::from(format!("{}.", at + 1))))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(self.palette.foreground)
+                                .child(SharedString::from(choice.model.clone())),
+                        )
+                        .children(unknown.then(|| {
+                            div()
+                                .text_xs()
+                                .text_color(self.palette.blocked)
+                                .child(t("desktop.settings.commander.unknownModel"))
+                        }))
+                        .child(self.hint(SharedString::from(level)))
+                        .child(send(
+                            id("up"),
+                            IconName::ArrowUp,
+                            at == 0,
+                            seat,
+                            raised(choices, at),
+                            cx,
+                        ))
+                        .child(send(
+                            id("remove"),
+                            IconName::Close,
+                            false,
+                            seat,
+                            without(choices, at),
+                            cx,
+                        )),
+                );
+            }
+            page = page.child(group);
+        }
+        let (seat, model, level) = self.commander_pick.clone();
+        let added = with_model(
+            found.roles.of(seat),
+            ModelChoice {
+                model: model.clone(),
+                thinking: (!level.is_empty()).then_some(level),
+            },
+        );
+        let add = v_flex()
+            .gap_2()
+            .child(self.heading(t("desktop.settings.commander.add")))
+            .child(
+                Select::new(&self.commander_models)
+                    .placeholder(t("pane.details.model"))
+                    .menu_max_h(px(320.0)),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().flex_1().child(Select::new(&self.commander_seats)))
+                    .child(div().flex_1().child(Select::new(&self.commander_levels)))
+                    .child(
+                        Button::new("commander-add")
+                            .label(t("common.add"))
+                            .disabled(model.is_empty() || saving)
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                let change = Change::Models(seat, added.clone());
+                                cx.emit(SettingsEvent::ChangeCommander(change));
+                            })),
+                    ),
+            );
+        let mut limits = v_flex()
+            .gap_2()
+            .child(self.heading(t("desktop.settings.commander.limits")));
+        for limit in Limit::ALL {
+            let now = found.limits.of(limit);
+            let button = |icon: IconName, up: bool, cx: &mut Context<Self>| {
+                let next = limit.step(now, up);
+                Button::new(SharedString::from(format!(
+                    "commander-{}-{up}",
+                    limit.name()
+                )))
+                .icon(icon)
+                .disabled(next.is_none() || saving)
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    if let Some(next) = next {
+                        cx.emit(SettingsEvent::ChangeCommander(Change::Limit(limit, next)));
+                    }
+                }))
+            };
+            let label = t(match limit {
+                Limit::Agents => "desktop.settings.commander.limit.agents",
+                Limit::Rounds => "desktop.settings.commander.limit.rounds",
+                Limit::Minutes => "desktop.settings.commander.limit.minutes",
+            });
+            limits = limits.child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .gap_2()
+                    .text_sm()
+                    .child(div().flex_1().text_color(self.palette.muted).child(label))
+                    .child(button(IconName::Minus, false, cx))
+                    .child(
+                        div()
+                            .min_w(px(40.0))
+                            .flex()
+                            .justify_center()
+                            .text_color(self.palette.foreground)
+                            .child(SharedString::from(now.to_string())),
+                    )
+                    .child(button(IconName::Plus, true, cx)),
+            );
+        }
+        page.child(add).child(limits)
     }
 
     /// A line with a name on the left and, on the right, a number with a minus and a plus.
@@ -1731,6 +2057,9 @@ impl Render for SettingsPanel {
                 .flatten()
                 .map(IntoElement::into_any_element)
                 .collect(),
+            SettingsTab::Commander => {
+                vec![self.commander_page(&state.commander, cx).into_any_element()]
+            }
             SettingsTab::About => [updates, config_dir]
                 .into_iter()
                 .flatten()
@@ -1788,6 +2117,10 @@ impl Render for SettingsPanel {
                     .on_click(cx.listener(|this, at: &usize, _, cx| {
                         if let Some(chosen) = SettingsTab::ALL.get(*at) {
                             this.tab = *chosen;
+                            // Asking starts pi on the machine once, so it waits until somebody wants to see the page.
+                            if *chosen == SettingsTab::Commander {
+                                cx.emit(SettingsEvent::ReadCommander);
+                            }
                             cx.notify();
                         }
                     }))

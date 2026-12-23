@@ -2329,8 +2329,9 @@ about what the window shows.
 | A claim that was left behind | A killed commander leaves its claim. A claim counts in the window only while its terminal is still in that space and runs an agent |
 | Card menu | "Start the Commander" where the machine has `dgrm`; "Go to the Commander" when the space has one, which chooses its pane. It is no row among the agents, because a space has at most one. Not offered in a space a commander made for a worktree (`<space>.w<number>`), where `dgrm` refuses to start |
 | Mark | A small accent picture (Lucide's `network`) after the title of the commander's pane row; a folded card has no rows and carries it in its header |
+| Settings page | The tab "Commander" shows the models of the commander, planner, coder and debugger on the chosen machine, in the order they are tried, and the three limits. `commander_settings.rs` runs `dgrm settings` there and sends a change as the input of `dgrm settings set`, both in the login shell like the start of an agent; the window never reads or writes the file. A change replaces the whole list of one role. The machine is asked when the tab is opened, because that starts pi once |
 | Another form of the document | Not read: the mark is missing then, and `dgrm` still refuses a second commander |
-| Tests | `commander::tests`, `icons[the_commander_picture_is_served]`, `agents::tests[the_found_programs_become_agents_in_table_order]` |
+| Tests | `commander::tests`, `commander_settings::tests`, `icons[the_commander_picture_is_served]`, `agents::tests[the_found_programs_become_agents_in_table_order, a_program_runs_once_with_its_input_and_its_exit_status]` |
 | Not checked yet | The look in a real window |
 | Rollback | Revert the commit. The document left on a core is small and ignored by every Dogr that does not know it |
 

@@ -218,6 +218,19 @@ pub fn launch_argv(run: &[&str]) -> Vec<String> {
     )
 }
 
+/// The command that runs a program of the person once, found on the `PATH` of the machine's login shell, and ends with it.
+///
+/// # Parameters
+/// - `run`: the program and its arguments.
+///
+/// # Returns
+/// The argument list for `machine.exec`. The shell's profiles may print something before the program does.
+// TEST:agents::tests[a_program_runs_once_with_its_input_and_its_exit_status]
+pub fn once_argv(run: &[&str]) -> Vec<String> {
+    let args: Vec<String> = run.iter().map(|s| (*s).to_owned()).collect();
+    in_shell("\"$@\"", "command $argv[2..]", "\"$@\"", &args)
+}
+
 /// Reads the answer of the check.
 ///
 /// # Parameters
@@ -591,5 +604,24 @@ mod tests {
             book.begin("a", t0),
             "a forgotten machine can be asked again"
         );
+    }
+
+    #[test]
+    fn a_program_runs_once_with_its_input_and_its_exit_status() {
+        use std::io::Write as _;
+        let argv = super::once_argv(&["sh", "-c", "cat; echo \"$1\"; exit 3", "x", "a 'b' $HOME"]);
+        let mut child = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .env("SHELL", "/bin/sh")
+            .env("HOME", "/nowhere")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(b"in\n").unwrap();
+        let done = child.wait_with_output().unwrap();
+        assert_eq!(done.status.code(), Some(3));
+        assert!(String::from_utf8_lossy(&done.stdout).ends_with("in\na 'b' $HOME\n"));
     }
 }

@@ -23,6 +23,7 @@ pub mod clip_store;
 /// The clipboard panel's items as plain data (names, paths, order, limits).
 pub mod clipboard;
 pub mod commander;
+pub mod commander_settings;
 pub mod commands;
 pub mod community;
 /// The questions and final answers of a coding agent's session, read from its session file.
