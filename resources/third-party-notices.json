@@ -4,13 +4,13 @@
   "inputs": {
     "cargo_lock_sha256": "0612da1bd810b292b523ec15a780998fdf7091840c69c2e71c1f7d03bf134ebf",
     "workspace_manifests_sha256": "9790a257f1115f9f11e101ac473b2f12a6fb9a90662402e06b505136836c1e2a",
-    "bundled_assets_sha256": "7da55afe2adad1b09719d41dd62bb8083c4eeddf3d8128ac2dfacbecbd7eec80",
+    "bundled_assets_sha256": "5e4b2084798167ead071d5b412a7bf95032ae2539f845a151a1b7933389a34e7",
     "cargo_config_sha256": "751317d4751f0fa8399cad1afc6543b0d25b2ac93e818d7be7042f8b9b121546",
     "rust_toolchain_sha256": "f6b3ecf8066489799f79e1dc65d1557711f12d744d61a90191d7cf56577f21c5",
     "ghostty_build_sha256": "16e4225c44e1ff03613fc58b49d5d5232b55111451e72c68aea5c97dbc40cb4b",
     "zig_installer_sha256": "432f7e22b5a379085d1e3d6b432c80ed8a2abd6c49c52fd3df0beb108cb2b590",
     "ghostty_gitlink": "58deb5fb92503433c9da25047f9e7932b0ef1a2c",
-    "notice_sha256": "0d5de54d6fc4657f7b84a6ed0584e0a279b7449ca056d339b63799e0537e8f39",
+    "notice_sha256": "de6d0a30ce5af874c62b6cee4f6c95e7cae0bb312993d1deb2913458e5e8c4ba",
     "theme_license_sha256": "5b8f9c6b48ce052df0682131e86ba994dfb1965a9041b88358cb411285d18bb9",
     "font_license_sha256": "30f0c136e3c88e422d0791acd97238870f9054a9729bc34cf2ff0d4ed8cac4ad"
   },
