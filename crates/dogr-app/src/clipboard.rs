@@ -514,7 +514,8 @@ pub struct Draft {
     pub base_text: String,
     /// Every attachment known: the saved ones and those added since, in the order they came.
     pub files: Vec<FileMeta>,
-    /// The attachments written since the last save (a discard removes them again).
+    /// The attachments in the item's folder that the saved item may not name: written since the last save, or no longer
+    /// named by its text. Leaving the item removes them.
     pub added: Vec<String>,
     /// The attachments on their way (their names are taken, their paths show as waiting).
     pub pending: Vec<String>,
@@ -525,7 +526,7 @@ pub struct Draft {
 pub struct SavePlan {
     /// The item to write.
     pub item: Item,
-    /// The attachments to remove from the item's folder afterwards.
+    /// The attachments the item no longer names (to be removed from its folder when the item is left).
     pub remove: Vec<String>,
 }
 
@@ -675,13 +676,22 @@ impl Draft {
     ///
     /// # Parameters
     /// - `item`: the item that was written.
-    pub fn saved_as(&mut self, item: &Item) {
+    /// - `unnamed`: the attachments it no longer names that are still in its folder. They stay known, so that their paths
+    ///   are found again when an undo brings them back.
+    pub fn saved_as(&mut self, item: &Item, unnamed: &[String]) {
+        let aside: Vec<FileMeta> = self
+            .files
+            .iter()
+            .filter(|file| unnamed.contains(&file.name))
+            .cloned()
+            .collect();
         self.id = item.id.clone();
         self.saved = true;
         self.base = item.meta.clone();
         self.base_text = item.text.clone();
         self.files = item.meta.files.clone();
-        self.added.clear();
+        self.files.extend(aside);
+        self.added = unnamed.to_vec();
     }
 
     /// The attachments a discard removes: those written since the last save that the saved item does not name.
@@ -1003,9 +1013,11 @@ mod tests {
         assert!(draft.conflicts(Some(&later)));
         assert!(draft.conflicts(None));
         assert!(!Draft::new("11111111").conflicts(None));
-        draft.saved_as(&plan.item);
+        draft.saved_as(&plan.item, &plan.remove);
         assert!(!draft.is_dirty("New", "text"));
-        assert!(draft.added.is_empty());
+        // What the item no longer names goes when it is left, and until then keeps its name taken.
+        assert_eq!(draft.leftovers(), ["b.png", "d.png"]);
+        assert!(draft.taken().contains(&"b.png".to_owned()));
         // A new item gets its creation time now.
         let fresh = Draft::new("11111111").finish("", "x", &[], 70, None);
         assert_eq!((fresh.item.meta.created, fresh.item.meta.updated), (70, 70));

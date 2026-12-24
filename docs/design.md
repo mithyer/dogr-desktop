@@ -2022,7 +2022,7 @@ this computer and one ssh machine (see "Verification"); not yet checked on Windo
 | Point | Decision |
 |---|---|
 | D1 Where an item is kept | On the machine it belongs to: `~/.dogr/clipboard/<8 hex id>/` with `text.txt`, `item.json` (title, pin, times, the attachments) and `files/`. This computer's cores share one clipboard; another machine is reached through `machine.exec` |
-| D2 Saving | By hand (Save / Discard); removing an attachment's files waits for Save, and Discard removes only the files added since the item was opened |
+| D2 Saving | By itself (owner, 2026-12-24; before: Save and Discard buttons), see "Saving by itself" below. An attachment file that no text names is removed when the item is left, not at each write |
 | D3 Attachments in the text | The text is the one truth: an attachment belongs to the item exactly while its full path is in the text. The path shows as one underlined token, deleted whole; a click on it opens a picture in the big preview (the same as a terminal picture), another file with the system's program (a file of another machine is first copied to a temporary file) |
 | D4 Paste into a pane | Offered only when the chosen pane runs on the item's machine (the paths in the text are that machine's paths); it is sent as a paste (bracketed when the program asked for it) |
 | D5 File limits | 25 MB on this computer, 8 MB on another machine (the backend's limit for the input of one `machine.exec`) |
@@ -2031,10 +2031,10 @@ this computer and one ssh machine (see "Verification"); not yet checked on Windo
 The panel is drawn for a desktop: a list on the left (search, pinned first, then newest; a row's buttons show on hover:
 paste, copy, pin, duplicate, delete (a trash can); a row names an attachment by its file name, not by its path) and the open item on
 the right (title, the text with its path tokens, the chips of
-the attachments with a remove button, a `+` that adds files, and a drop target). "Copy" copies the plain text with the
-paths. Adding a file from this computer to an item of another machine uploads it there (a waiting token shows until it
-has arrived). An item changed elsewhere since it was opened is not overwritten silently: Save asks whether to overwrite
-or save as a new item.
+the attachments with a remove button, a `+` that adds files, and a drop target). The editor has no Copy and no Save
+button (owner, 2026-12-24); a list row's copy button copies the plain text with the paths. Adding a file from this computer to an item of another machine uploads it there (a waiting token shows until it
+has arrived). An item changed elsewhere since it was opened is not overwritten silently: the next write asks whether to
+discard, overwrite or save as a new item.
 
 ### Code
 
@@ -2043,14 +2043,14 @@ or save as a new item.
 | `crates/dogr-app/src/clipboard.rs` | The items as plain data: names, path text (`<root>/<id>/files/<name>`, quoted where needed), the scan for path tokens, order, pruning, the draft and its save plan, the conflict check, ages (16 tests) |
 | `crates/dogr-app/src/clip_store.rs` | One `Store` for both places: this computer's disk, or `dogr_hc::clipboard` for another machine; folders are made private (`0700`) (2 tests) |
 | `crates/dogr-hc/src/clipboard.rs` | The fixed `sh` scripts run through `machine.exec`: every name and path is an argument (`$1`, `$2`, ...) and checked again by the script, so nothing typed or pasted is taken for a command; file bytes go in on standard input (`exec_with_input` in `exec.rs`) |
-| `crates/dogr-app/src/clip_panel.rs` | The panel (list, editor, tokens, attachments, conflict and unsaved questions, delete with undo) |
+| `crates/dogr-app/src/clip_panel.rs` | The panel (list, editor, tokens, attachments, saving by itself, the conflict and failed-save questions, delete with undo) (1 test) |
 | `crates/dogr-app/src/ui/clipboard_area.rs` | The button, the shortcut, the backdrop, the machines it offers and the window's side of its events (big picture, paste, close) |
 
 ### Limits and risks
 
 - A machine without `sh` (a Windows machine reached over SSH) has no clipboard: its listing fails and the panel says so.
 - Pictures are recognised by their file name only; a file that is not a picture opens with the system's program.
-- Two windows can change one item at the same time; the second Save then asks (see above). Nothing merges texts.
+- Two windows can change one item at the same time; the second write then asks (see above). Nothing merges texts.
 - The items stay on disk until they are deleted or pruned (50 items). Nothing in them is ever sent to Dogr's own
   servers.
 
@@ -2148,6 +2148,21 @@ reopening the panel restores that item directly:
   and saw the first item highlighted and open in the editor, clicked `+ New` and closed without saving and confirmed
   reopening still restored the first item, and restarted the app process and confirmed reopening still restored the
   first item. Multi-machine switching and remote slow-load focus retention were verified by code review only.
+
+### Saving by itself (2026-12-24)
+
+| Point | Built |
+| --- | --- |
+| When | 800 ms after the last change of the title or the text, at the save key, before a step away (close, another item, New, another machine, Paste into pane), and when the panel is dropped or the app quits (waited for at most 2 s) |
+| What is not written | A new item that holds nothing; an item with a file still on its way (written when it arrives); an item changed elsewhere, until the person answers |
+| Questions | Only when something is in the way: changed elsewhere (Discard, Overwrite, Save as new), a failed write (Save again; Discard when stepping away), a file still on its way while stepping away (Discard). The "Unsaved changes" question, the "Saved" line and the Discard button are gone |
+| Attachment files | A write no longer removes them: a path that is cut and brought back by an undo still has its file. They go when the item is left, and never one that the saved item names (`forget`, test `unnamed_files_stay_until_the_item_is_left`) |
+| Risks | A crash, or a write that outlasts the 2 s at quit, can lose the last 800 ms of typing or leave unnamed files in the item's folder (they go with the item). An emptied item is saved empty; undo in the field brings the words back while it is open |
+
+Checked in a real window on the check host (release build, scratch session): the editor shows no Copy and no Save button;
+typed text was in the item's `text.txt` about 0.8 s after the last key; closing the window inside that wait wrote the last
+letter; Paste into pane put the whole text at the prompt and closed the panel. Attachment files and another machine's
+clipboard were not tried in a window (attachments are covered by the offline test).
 
 ### Rollback
 

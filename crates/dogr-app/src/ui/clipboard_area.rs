@@ -272,7 +272,11 @@ impl DogrApp {
                     let text = text.clone();
                     view.update(cx, |view, cx| view.paste_text(&text, cx));
                 }
-                self.close_clipboard(cx);
+                // The panel closes itself once what was typed is written.
+                if let Some(open) = &self.clip {
+                    open.panel
+                        .update(cx, |panel, cx| panel.request_close(window, cx));
+                }
             }
             ClipEvent::MoveStart(start) => self.start_clip_drag(*start, window),
             ClipEvent::ResetBounds => self.reset_clip_bounds(window, cx),

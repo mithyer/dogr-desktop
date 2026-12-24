@@ -4,8 +4,9 @@
 //!
 //! The text is the one truth: an attachment is in the item exactly while its path is in the text. A path shows as one
 //! underlined token (deleted whole, a click opens the file), derived from the text after every change; the chips under
-//! the text list the same files. Files are written at once (the text needs their paths), and the files no text names
-//! any more are removed at Save, or at Discard for the ones added since. See `docs/design.md`, "Clipboard".
+//! the text list the same files. Files are written at once (the text needs their paths). There is no Save button: the
+//! item is written a moment after the last change. The files no text names any more stay on disk until the item is left,
+//! so that an undo can bring their paths back. See `docs/design.md`, "Clipboard".
 //!
 //! Every text is a key of the shared table; the words a person typed are data.
 // TEST: the plain parts are in clipboard.rs and clip_store.rs; the panel is checked in a real window (docs/design.md, "Clipboard")
@@ -26,6 +27,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::mpsc;
 use std::time::Duration;
 
 /// The key context of the panel (its Esc and save keys).
@@ -39,6 +41,12 @@ const DIVIDER_GRAB: f32 = 9.0;
 
 /// Width in logical pixels of the accent line shown when hovering the list/editor divider.
 const DIVIDER_LINE: f32 = 2.0;
+
+/// How long after the last change the open item is written, in milliseconds.
+const AUTOSAVE_MS: u64 = 800;
+
+/// The longest a quit or a dropped panel waits for the last write (another machine may not answer).
+const FLUSH_WAIT: Duration = Duration::from_secs(2);
 
 /// Drag payload emitted when the person drags the clipboard header to move the floating panel inside the main window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,7 +134,7 @@ enum Listed {
     Failed,
 }
 
-/// What a step away from the open item is going to: kept while the person answers "Unsaved changes".
+/// What a step away from the open item is going to: kept until what is typed has been written.
 #[derive(Clone)]
 enum Leave {
     /// Close the panel.
@@ -151,6 +159,8 @@ enum SaveMode {
 }
 
 /// What a save ended with.
+// One value per save, moved once: a box would buy nothing.
+#[allow(clippy::large_enum_variant)]
 enum Saved {
     /// Written; the item as written, the list after it, and the new text when the paths moved to a new item.
     Done {
@@ -160,6 +170,8 @@ enum Saved {
         listing: Option<Listing>,
         /// The text to show when it changed (a save as a new item names the files in the new folder).
         text: Option<String>,
+        /// The attachments the item no longer names that are still in its folder (removed when the item is left).
+        unnamed: Vec<String>,
     },
     /// The item changed elsewhere since it was opened: nothing was written.
     Conflict,
@@ -217,11 +229,15 @@ pub struct ClipPanel {
     text: Entity<TextareaState>,
     /// The open item; `None` when none is open.
     draft: Option<Draft>,
-    /// A step away that waits for the answer to "Unsaved changes".
+    /// A step away that waits for the item to be written (or for the answer to a question about that).
     leave: Option<Leave>,
     /// Whether the last save found a change made elsewhere (the bar asks what to do).
     conflict: bool,
-    /// Whether a save, a pin or a copy is running (the buttons wait).
+    /// Whether the last save failed (the bar offers to try again).
+    save_failed: bool,
+    /// The wait after the last change before the item is written; a newer change replaces it.
+    save_timer: Option<Task<()>>,
+    /// Whether a save, a pin or a copy is running (another one waits).
     busy: bool,
     /// The line at the foot.
     notice: Option<Notice>,
@@ -286,16 +302,18 @@ impl ClipPanel {
             }
         })
         .detach();
-        cx.subscribe_in(&title, window, |_, _, event: &InputEvent, _, cx| {
+        cx.subscribe_in(&title, window, |this, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::Change) {
+                this.schedule_save(window, cx);
                 cx.notify();
             }
         })
         .detach();
         // The tokens follow the text: every change finds the paths again (an undo, a paste, a typed letter).
-        cx.subscribe_in(&text, window, |this, _, event: &InputEvent, _, cx| {
+        cx.subscribe_in(&text, window, |this, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::Change) {
                 this.refresh_tokens(cx);
+                this.schedule_save(window, cx);
                 cx.notify();
             }
         })
@@ -317,6 +335,8 @@ impl ClipPanel {
             draft: None,
             leave: None,
             conflict: false,
+            save_failed: false,
+            save_timer: None,
             busy: false,
             notice: None,
             notice_timer: None,
@@ -330,6 +350,13 @@ impl ClipPanel {
             pending_restore,
         };
         panel.reload(cx);
+        // The last words typed are written when the panel goes away, or the app quits, before the wait is over.
+        cx.on_app_quit(|this, cx| {
+            this.flush(cx);
+            async {}
+        })
+        .detach();
+        cx.on_release(|this, cx| this.flush(cx)).detach();
         panel
     }
 
@@ -520,22 +547,73 @@ impl ClipPanel {
         draft.is_dirty(&title, &text) || !draft.pending.is_empty()
     }
 
-    /// Steps away from the open item: at once when it has no changes, else after the person answers.
+    /// Steps away from the open item: at once when nothing is left to write, else as soon as it is written.
     ///
     /// # Parameters
     /// - `leave`: where to.
     /// - `window`: the window.
     /// - `cx`: the panel's context.
     fn request(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
+        self.leave = Some(leave);
+        self.proceed(window, cx);
+    }
+
+    /// Takes the waiting step once the open item is written. Whatever holds it up (a running save or list change, a file
+    /// on its way, a question) calls this again when it ends.
+    ///
+    /// # Parameters
+    /// - `window`: the window.
+    /// - `cx`: the panel's context.
+    fn proceed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.leave.is_none() {
             return;
         }
-        if self.is_dirty(cx) {
-            self.leave = Some(leave);
+        if self.busy || self.conflict || self.uploading() {
             cx.notify();
             return;
         }
-        self.go(leave, window, cx);
+        if self.is_dirty(cx) {
+            self.save(SaveMode::Normal, window, cx);
+            cx.notify();
+            return;
+        }
+        if let Some(leave) = self.leave.take() {
+            self.go(leave, window, cx);
+        }
+    }
+
+    /// Whether a file of the open item is still on its way.
+    fn uploading(&self) -> bool {
+        self.draft.as_ref().is_some_and(|d| !d.pending.is_empty())
+    }
+
+    /// Whether the panel is showing a question about the open item.
+    fn asking(&self) -> bool {
+        self.conflict || self.save_failed || (self.leave.is_some() && self.uploading())
+    }
+
+    /// Gives up what is not written: goes where the person asked to, or reads the item again as it is on the machine.
+    ///
+    /// # Parameters
+    /// - `window`: the window.
+    /// - `cx`: the panel's context.
+    fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.leave.take() {
+            Some(leave) => self.go(leave, window, cx),
+            None => {
+                let id = self
+                    .draft
+                    .as_ref()
+                    .filter(|d| d.saved)
+                    .map(|d| d.id.clone());
+                self.drop_draft(window, cx);
+                // Opened again by the draw that follows the new list.
+                self.pending_restore = id;
+                self.listed = Listed::Loading;
+            }
+        }
+        self.reload(cx);
+        cx.notify();
     }
 
     /// Steps away from the open item without asking (its changes are dropped).
@@ -546,7 +624,6 @@ impl ClipPanel {
     /// - `cx`: the panel's context.
     fn go(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
         self.leave = None;
-        self.conflict = false;
         self.drop_draft(window, cx);
         match leave {
             Leave::Close => {
@@ -584,6 +661,10 @@ impl ClipPanel {
     /// - `window`: the window.
     /// - `cx`: the panel's context.
     fn drop_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Questions and waits belong to the item that goes.
+        self.conflict = false;
+        self.save_failed = false;
+        self.save_timer = None;
         let Some(draft) = self.draft.take() else {
             return;
         };
@@ -892,6 +973,8 @@ impl ClipPanel {
             }
         }
         self.refresh_tokens(cx);
+        self.schedule_save(window, cx);
+        self.proceed(window, cx);
         cx.notify();
     }
 
@@ -1000,7 +1083,27 @@ impl ClipPanel {
         .detach();
     }
 
-    /// Saves the open item (the save key, the Save button, Save in the "Unsaved changes" bar).
+    /// Writes the open item once nothing has changed for [`AUTOSAVE_MS`].
+    ///
+    /// # Parameters
+    /// - `window`: the window.
+    /// - `cx`: the panel's context.
+    fn schedule_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_timer = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(AUTOSAVE_MS))
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                // A change made elsewhere waits for the person's answer.
+                if !this.conflict && this.is_dirty(cx) {
+                    this.save(SaveMode::Normal, window, cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// Saves the open item: after the wait, at the save key, before a step away, and for the answers to a question.
     ///
     /// # Parameters
     /// - `mode`: what to do about a change made elsewhere.
@@ -1010,9 +1113,7 @@ impl ClipPanel {
         if self.busy {
             return;
         }
-        let (Some(draft), Some(store), Some(listing)) =
-            (self.draft.clone(), self.store(), self.listing())
-        else {
+        let Some(draft) = self.draft.clone() else {
             return;
         };
         if !draft.pending.is_empty() {
@@ -1020,21 +1121,21 @@ impl ClipPanel {
         }
         let title = self.title.read(cx).value().to_string();
         let text = self.text.read(cx).value().to_string();
-        // An item that was never saved and holds nothing is dropped, as on the phone.
+        // An item that was never saved and holds nothing is not written, as on the phone.
         if !draft.saved && title.trim().is_empty() && text.trim().is_empty() {
-            let leave = self.leave.take();
-            self.drop_draft(window, cx);
-            self.notify_line(t("clipboard.toast.discarded"), None, cx);
-            if let Some(leave) = leave {
-                self.go(leave, window, cx);
-            }
             return;
         }
+        let (Some(store), Some(listing)) = (self.store(), self.listing()) else {
+            self.save_failed = true;
+            cx.notify();
+            return;
+        };
         let (root, style) = (listing.root.clone(), listing.style);
         let taken: Vec<String> = listing.items.iter().map(|i| i.id.clone()).collect();
         let named = self.named(cx);
         self.busy = true;
         self.conflict = false;
+        let id = draft.id.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -1044,7 +1145,7 @@ impl ClipPanel {
                     )
                 })
                 .await;
-            this.update_in(cx, |this, window, cx| this.saved(result, window, cx))
+            this.update_in(cx, |this, window, cx| this.saved(&id, result, window, cx))
                 .ok();
         })
         .detach();
@@ -1054,51 +1155,103 @@ impl ClipPanel {
     /// Takes in the end of a save.
     ///
     /// # Parameters
+    /// - `id`: the item that was being written.
     /// - `result`: what the save did.
     /// - `window`: the window.
     /// - `cx`: the panel's context.
     fn saved(
         &mut self,
+        id: &str,
         result: Result<Saved, String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.busy = false;
+        // The item may have been deleted while it was written.
+        let open = self.draft.as_ref().is_some_and(|d| d.id == id);
         match result {
             Ok(Saved::Done {
                 item,
                 listing,
                 text,
+                unnamed,
             }) => {
-                if let Some(draft) = self.draft.as_mut() {
-                    if text.is_some() {
-                        *draft = Draft::open(&item);
-                    } else {
-                        draft.saved_as(&item);
-                    }
-                }
-                if let Some(text) = text {
-                    self.text
-                        .update(cx, |state, cx| state.set_value(text, window, cx));
-                }
                 if let Some(listing) = listing {
                     self.listed = Listed::Ready(listing);
                 }
-                self.pending_restore = None;
-                self.remember_selected(Some(item.id.clone()), cx);
-                self.refresh_tokens(cx);
-                self.notify_line(t("clipboard.editor.saved"), None, cx);
-                if let Some(leave) = self.leave.take() {
-                    self.go(leave, window, cx);
+                if open {
+                    self.save_failed = false;
+                    if let Some(draft) = self.draft.as_mut() {
+                        if text.is_some() {
+                            *draft = Draft::open(&item);
+                        } else {
+                            draft.saved_as(&item, &unnamed);
+                        }
+                    }
+                    // Only a save as a new item changes the text and the paths. Otherwise the field is left alone:
+                    // this can run while an input method is composing in it.
+                    if let Some(text) = text {
+                        self.text
+                            .update(cx, |state, cx| state.set_value(text, window, cx));
+                        self.refresh_tokens(cx);
+                    }
+                    self.pending_restore = None;
+                    self.remember_selected(Some(item.id.clone()), cx);
+                    // What was typed while this save ran is written after another wait.
+                    self.schedule_save(window, cx);
                 }
             }
-            Ok(Saved::Conflict) => self.conflict = true,
-            Err(_) => {
-                self.leave = None;
-                self.notify_line(t("clipboard.editor.saveFailed"), None, cx);
-            }
+            Ok(Saved::Conflict) => self.conflict = open,
+            Err(_) => self.save_failed = open,
+        }
+        // After a failure the step away waits for the answer in the bar.
+        if !self.save_failed {
+            self.proceed(window, cx);
         }
         cx.notify();
+    }
+
+    /// Writes what is not saved yet and tidies the item's folder, without any UI: the panel is being dropped or the app
+    /// is quitting. Waits at most [`FLUSH_WAIT`].
+    ///
+    /// # Parameters
+    /// - `cx`: the app (the fields are read).
+    fn flush(&mut self, cx: &App) {
+        // A change made elsewhere is not written over without an answer.
+        let dirty = !self.conflict && self.is_dirty(cx);
+        let title = self.title.read(cx).value().to_string();
+        let text = self.text.read(cx).value().to_string();
+        let named = self.named(cx);
+        let Some(mut draft) = self.draft.take() else {
+            return;
+        };
+        let (Some(store), Some(listing)) = (self.store(), self.listing()) else {
+            return;
+        };
+        let (root, style) = (listing.root.clone(), listing.style);
+        let taken: Vec<String> = listing.items.iter().map(|i| i.id.clone()).collect();
+        // A save still running has moved the details on: that is this panel's own change, not another window's.
+        let mode = if self.busy {
+            SaveMode::Overwrite
+        } else {
+            SaveMode::Normal
+        };
+        let (done, wait) = mpsc::channel();
+        std::thread::spawn(move || {
+            if dirty
+                && let Ok(Saved::Done { item, unnamed, .. }) = write_item(
+                    &store, &root, style, &draft, &title, &text, &named, &taken, mode,
+                )
+            {
+                draft.saved_as(&item, &unnamed);
+            }
+            let leftovers = draft.leftovers();
+            if !draft.saved || !leftovers.is_empty() {
+                forget(&store, &root, &draft.id, &leftovers);
+            }
+            let _ = done.send(());
+        });
+        let _ = wait.recv_timeout(FLUSH_WAIT);
     }
 
     /// Runs a change of the list in the background (pin, duplicate) and shows the list it leaves.
@@ -1111,6 +1264,7 @@ impl ClipPanel {
         &mut self,
         done: Option<SharedString>,
         job: impl FnOnce(&Store, &str, PathStyle) -> Result<Listing, String> + Send + 'static,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.busy {
@@ -1124,25 +1278,27 @@ impl ClipPanel {
         };
         self.busy = true;
         let generation = self.generation;
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move { job(&store, &root, style) })
                 .await;
-            this.update(cx, |this, cx| {
+            this.update_in(cx, |this, window, cx| {
                 this.busy = false;
-                if this.generation != generation {
-                    return;
-                }
-                match result {
-                    Ok(listing) => {
-                        this.listed = Listed::Ready(listing);
-                        if let Some(done) = done {
-                            this.notify_line(done, None, cx);
+                if this.generation == generation {
+                    match result {
+                        Ok(listing) => {
+                            this.listed = Listed::Ready(listing);
+                            if let Some(done) = done {
+                                this.notify_line(done, None, cx);
+                            }
                         }
+                        Err(_) => this.notify_line(t("desktop.clipboard.failed"), None, cx),
                     }
-                    Err(_) => this.notify_line(t("desktop.clipboard.failed"), None, cx),
                 }
+                // What waited for this change.
+                this.schedule_save(window, cx);
+                this.proceed(window, cx);
                 cx.notify();
             })
             .ok();
@@ -1155,7 +1311,7 @@ impl ClipPanel {
     /// # Parameters
     /// - `item`: the item.
     /// - `cx`: the panel's context.
-    fn toggle_pin(&mut self, item: &Item, cx: &mut Context<Self>) {
+    fn toggle_pin(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
         let (id, fallback) = (item.id.clone(), item.meta.clone());
         self.change_list(
             None,
@@ -1165,6 +1321,7 @@ impl ClipPanel {
                 store.save_meta(&id, &meta)?;
                 store.list()
             },
+            window,
             cx,
         );
     }
@@ -1174,7 +1331,7 @@ impl ClipPanel {
     /// # Parameters
     /// - `item`: the item.
     /// - `cx`: the panel's context.
-    fn duplicate(&mut self, item: &Item, cx: &mut Context<Self>) {
+    fn duplicate(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
         let item = item.clone();
         let taken: Vec<String> = self
             .listing()
@@ -1203,6 +1360,7 @@ impl ClipPanel {
                     _ => store.list(),
                 }
             },
+            window,
             cx,
         );
     }
@@ -1320,20 +1478,27 @@ impl ClipPanel {
     }
 }
 
-/// Removes files an item no longer needs; when the item is not saved on the machine, its whole folder.
+/// Removes files an item no longer needs; when the item is not saved on the machine, its whole folder. A file the saved
+/// item names stays (an undo brought its path back, or another window kept it).
 ///
 /// # Parameters
 /// - `store`: the clipboard.
 /// - `root`: the clipboard's folder.
 /// - `id`: the item.
 /// - `names`: the files.
+// TEST:clip_panel::tests[unnamed_files_stay_until_the_item_is_left]
 fn forget(store: &Store, root: &str, id: &str, names: &[String]) {
     match store.meta(root, id) {
         Ok(None) => {
             let _ = store.remove_item(id);
         }
-        Ok(Some(_)) => {
-            let _ = store.remove_files(id, names);
+        Ok(Some(meta)) => {
+            let gone: Vec<String> = names
+                .iter()
+                .filter(|name| !meta.files.iter().any(|file| file.name == **name))
+                .cloned()
+                .collect();
+            let _ = store.remove_files(id, &gone);
         }
         Err(_) => {}
     }
@@ -1347,7 +1512,8 @@ fn seed() -> u64 {
 }
 
 /// Writes an item (runs in the background): checks for a change made elsewhere, writes the text and the details,
-/// removes the files the text no longer names, and drops the oldest unpinned items over the limit.
+/// reports the files the text no longer names (they are removed when the item is left, see [`forget`]), and drops the
+/// oldest unpinned items over the limit.
 ///
 /// # Parameters
 /// - `store`: the clipboard.
@@ -1376,7 +1542,7 @@ fn write_item(
 ) -> Result<Saved, String> {
     let on_disk = store.meta(root, &draft.id)?;
     let now = clipboard::now_ms();
-    let (item, remove, new_text) = match mode {
+    let (item, unnamed, new_text) = match mode {
         SaveMode::Normal if draft.conflicts(on_disk.as_ref()) => return Ok(Saved::Conflict),
         SaveMode::AsNew => {
             // The files move to the new item's folder, so the text must name them there.
@@ -1397,7 +1563,7 @@ fn write_item(
             let plan = fresh.finish(title, &moved, named, now, None);
             // The old item keeps what was saved; the files added for this text are not its own.
             if draft.saved && on_disk.is_some() {
-                let _ = store.remove_files(&draft.id, &draft.leftovers());
+                forget(store, root, &draft.id, &draft.leftovers());
             }
             (plan.item, Vec::new(), Some(moved))
         }
@@ -1407,7 +1573,6 @@ fn write_item(
         }
     };
     store.save(&item)?;
-    let _ = store.remove_files(&item.id, &remove);
     let listing = store.list().ok().map(|mut listing| {
         let gone = clipboard::prune(&listing.items, &item.id);
         for id in &gone {
@@ -1420,6 +1585,7 @@ fn write_item(
         item,
         listing,
         text: new_text,
+        unnamed,
     })
 }
 
@@ -1664,7 +1830,9 @@ impl ClipPanel {
                     } else {
                         "clipboard.card.pin"
                     }))
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_pin(&pin, cx))),
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.toggle_pin(&pin, window, cx)),
+                    ),
             )
             .child(
                 Button::new(SharedString::from(format!("clip-dup-{i}")))
@@ -1672,7 +1840,9 @@ impl ClipPanel {
                     .xsmall()
                     .icon(IconName::Plus)
                     .tooltip(t("clipboard.card.duplicate"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.duplicate(&dup, cx))),
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.duplicate(&dup, window, cx)),
+                    ),
             )
             .child(
                 Button::new(SharedString::from(format!("clip-del-{i}")))
@@ -1784,7 +1954,6 @@ impl ClipPanel {
                 .child(div().text_sm().text_color(p.muted).child(t(key)))
                 .into_any_element();
         };
-        let dirty = self.is_dirty(cx);
         let waiting = !draft.pending.is_empty();
         let text_value = self.text.read(cx).value();
         let characters = text_value.chars().count();
@@ -1961,62 +2130,24 @@ impl ClipPanel {
                         .child(t("desktop.clipboard.dropHint")),
                 )
             });
-        let text_for_copy = text_value.to_string();
         let text_for_paste = text_value.to_string();
         let can_paste = self.can_paste();
-        let head =
-            h_flex()
-                .gap_2()
-                .items_center()
-                .child(div().flex_1().min_w_0().child(Input::new(&self.title)))
-                .child(
-                    Button::new("clip-copy")
-                        .outline()
-                        .small()
-                        .icon(IconName::Copy)
-                        .label(t("common.copy"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.copy_text(text_for_copy.clone(), cx)
-                        })),
-                )
-                .child(
-                    Button::new("clip-paste")
-                        .outline()
-                        .small()
-                        .icon(IconName::ArrowRight)
-                        .label(t("desktop.clipboard.paste"))
-                        .disabled(!can_paste || waiting)
-                        .when(!can_paste, |b| b.tooltip(t("desktop.clipboard.pasteOther")))
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(ClipEvent::Paste(text_for_paste.clone()))
-                        })),
-                )
-                .when(dirty && draft.saved, |row| {
-                    row.child(
-                        Button::new("clip-discard")
-                            .ghost()
-                            .small()
-                            .label(t("clipboard.editor.discard"))
-                            .disabled(self.busy)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if let Some(draft) = this.draft.as_ref() {
-                                    let id = draft.id.clone();
-                                    this.go(Leave::Open(id), window, cx);
-                                }
-                            })),
-                    )
-                })
-                .child(
-                    Button::new("clip-save")
-                        .primary()
-                        .small()
-                        .label(t("clipboard.editor.save"))
-                        .loading(self.busy)
-                        .disabled(!dirty || waiting || self.busy)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.save(SaveMode::Normal, window, cx)
-                        })),
-                );
+        let head = h_flex()
+            .gap_2()
+            .items_center()
+            .child(div().flex_1().min_w_0().child(Input::new(&self.title)))
+            .child(
+                Button::new("clip-paste")
+                    .outline()
+                    .small()
+                    .icon(IconName::ArrowRight)
+                    .label(t("desktop.clipboard.paste"))
+                    .disabled(!can_paste || waiting)
+                    .when(!can_paste, |b| b.tooltip(t("desktop.clipboard.pasteOther")))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(ClipEvent::Paste(text_for_paste.clone()))
+                    })),
+            );
         v_flex()
             .flex_1()
             .min_w_0()
@@ -2048,14 +2179,17 @@ impl ClipPanel {
             .into_any_element()
     }
 
-    /// The bar that asks a question about the open item: unsaved changes before stepping away, or a change made
-    /// elsewhere before a save.
+    /// The bar that asks a question about the open item: a change made elsewhere, a save that failed, or a file still on
+    /// its way while the person steps away.
     ///
     /// # Parameters
     /// - `cx`: the panel's context.
+    ///
+    /// # Returns
+    /// The bar, or `None` when there is nothing to ask.
     fn question_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let p = self.palette.clone();
-        let bar = |title: SharedString, message: Option<SharedString>| {
+        let bar = |title: SharedString| {
             h_flex()
                 .gap_2()
                 .px_3()
@@ -2066,82 +2200,64 @@ impl ClipPanel {
                 .border_color(p.blocked)
                 .bg(p.raised)
                 .child(
-                    v_flex()
+                    div()
                         .flex_1()
                         .min_w_0()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(p.foreground)
-                                .child(title),
-                        )
-                        .children(message.map(|m| div().text_xs().text_color(p.muted).child(m))),
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.foreground)
+                        .child(title),
                 )
         };
-        if self.conflict {
-            return Some(
-                bar(t("desktop.clipboard.conflict"), None)
-                    .child(
-                        Button::new("clip-overwrite")
-                            .outline()
-                            .small()
-                            .label(t("desktop.clipboard.overwrite"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.save(SaveMode::Overwrite, window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("clip-save-new")
-                            .primary()
-                            .small()
-                            .label(t("desktop.clipboard.saveAsNew"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.save(SaveMode::AsNew, window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("clip-conflict-cancel")
-                            .ghost()
-                            .small()
-                            .label(t("common.cancel"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.conflict = false;
-                                this.leave = None;
-                                cx.notify();
-                            })),
-                    )
-                    .into_any_element(),
-            );
-        }
-        self.leave.as_ref()?;
-        Some(
-            bar(
-                t("clipboard.editor.unsaved.title"),
-                Some(t("clipboard.editor.unsaved.message")),
-            )
-            .child(
-                Button::new("clip-leave-discard")
-                    .outline()
-                    .small()
-                    .label(t("clipboard.editor.discard"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if let Some(leave) = this.leave.take() {
-                            this.go(leave, window, cx);
-                        }
-                    })),
-            )
-            .child(
-                Button::new("clip-leave-save")
-                    .primary()
-                    .small()
-                    .label(t("clipboard.editor.save"))
-                    .disabled(self.draft.as_ref().is_some_and(|d| !d.pending.is_empty()))
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.save(SaveMode::Normal, window, cx)),
-                    ),
-            )
-            .child(
+        let leaving = self.leave.is_some();
+        let discard = || {
+            Button::new("clip-discard")
+                .outline()
+                .small()
+                .label(t("clipboard.editor.discard"))
+                .on_click(cx.listener(|this, _, window, cx| this.discard(window, cx)))
+        };
+        let row = if self.conflict {
+            bar(t("desktop.clipboard.conflict"))
+                .child(discard())
+                .child(
+                    Button::new("clip-overwrite")
+                        .outline()
+                        .small()
+                        .label(t("desktop.clipboard.overwrite"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.save(SaveMode::Overwrite, window, cx)
+                        })),
+                )
+                .child(
+                    Button::new("clip-save-new")
+                        .primary()
+                        .small()
+                        .label(t("desktop.clipboard.saveAsNew"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.save(SaveMode::AsNew, window, cx)
+                        })),
+                )
+        } else if self.save_failed {
+            bar(t("clipboard.editor.saveFailed"))
+                .when(leaving, |row| row.child(discard()))
+                .child(
+                    Button::new("clip-retry")
+                        .primary()
+                        .small()
+                        .label(t("clipboard.editor.save"))
+                        .loading(self.busy)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.save(SaveMode::Normal, window, cx)
+                        })),
+                )
+        } else if leaving && self.uploading() {
+            bar(t("desktop.clipboard.uploading")).child(discard())
+        } else {
+            return None;
+        };
+        Some(row.when(leaving, |row| {
+            row.child(
                 Button::new("clip-leave-cancel")
                     .ghost()
                     .small()
@@ -2151,9 +2267,9 @@ impl ClipPanel {
                         cx.notify();
                     })),
             )
-            .into_any_element(),
-        )
+        }))
     }
+
     /// The draggable vertical divider laid over the boundary between the item list and the editor. Double-clicking it
     /// resets the list column back to [`clip_bounds::DEFAULT_LIST_WIDTH`].
     ///
@@ -2339,20 +2455,22 @@ impl Render for ClipPanel {
                 cx.listener(|this, _, window, cx| this.focus(window, cx)),
             )
             .on_action(cx.listener(|this, _: &CloseClipboard, window, cx| {
-                if this.leave.is_some() || this.conflict {
+                if this.asking() {
                     // The first Esc only takes the question away.
                     this.leave = None;
                     this.conflict = false;
+                    this.save_failed = false;
                     cx.notify();
                 } else {
                     this.request_close(window, cx);
                 }
             }))
-            .on_action(
-                cx.listener(|this, _: &SaveClip, window, cx| {
-                    this.save(SaveMode::Normal, window, cx)
-                }),
-            )
+            .on_action(cx.listener(|this, _: &SaveClip, window, cx| {
+                // The save key writes now instead of after the wait.
+                if this.is_dirty(cx) {
+                    this.save(SaveMode::Normal, window, cx);
+                }
+            }))
             .size_full()
             .rounded_lg()
             .border_1()
@@ -2386,5 +2504,68 @@ impl Render for ClipPanel {
                     .child(self.split_divider(list_width, cx)),
             )
             .children(notice)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Named one by one: the parent's `gpui_kit::*` carries a `test` attribute of its own.
+    use super::{PathStyle, SaveMode, Saved, Store, forget, write_item};
+    use crate::clip_store::file_meta;
+    use crate::clipboard::Draft;
+
+    /// A save keeps the files the text no longer names, so that an undo can bring their paths back; leaving the item
+    /// removes them, but never one that the saved item names.
+    #[test]
+    fn unnamed_files_stay_until_the_item_is_left() {
+        let scratch = std::env::temp_dir().join(format!("dogr-clip-leave-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        // Two folders down, as in real use: the store makes its parent private.
+        let root = scratch.join(".dogr").join("clipboard");
+        let store = Store::Local { root: root.clone() };
+        let folder = root.to_string_lossy().into_owned();
+        let style = PathStyle::Unix;
+        let mut draft = Draft::new("0a1b2c3d");
+        store.add_bytes(&draft.id, "a.txt", b"a").expect("add");
+        draft.arrived(file_meta("a.txt", "a.txt", 1));
+        let named = vec!["a.txt".to_owned()];
+        let attached = root.join("0a1b2c3d").join("files").join("a.txt");
+        let write = |draft: &Draft, text: &str, named: &[String]| {
+            let saved = write_item(
+                &store,
+                &folder,
+                style,
+                draft,
+                "",
+                text,
+                named,
+                &[],
+                SaveMode::Normal,
+            );
+            match saved.expect("save") {
+                Saved::Done { item, unnamed, .. } => (item, unnamed),
+                Saved::Conflict => panic!("conflict"),
+            }
+        };
+        let (item, unnamed) = write(&draft, "with", &named);
+        draft.saved_as(&item, &unnamed);
+        // The path is cut: the file stays, and the draft still knows it.
+        let (item, unnamed) = write(&draft, "without", &[]);
+        draft.saved_as(&item, &unnamed);
+        assert!(item.meta.files.is_empty());
+        assert!(attached.exists());
+        assert_eq!(draft.taken(), ["a.txt"]);
+        // The path comes back (an undo), and the file is named again: leaving removes nothing.
+        let (item, unnamed) = write(&draft, "with", &named);
+        draft.saved_as(&item, &unnamed);
+        assert_eq!(item.meta.files.len(), 1);
+        forget(&store, &folder, &draft.id, &["a.txt".to_owned()]);
+        assert!(attached.exists());
+        // Cut again and leave: the file goes.
+        let (item, unnamed) = write(&draft, "without", &[]);
+        draft.saved_as(&item, &unnamed);
+        forget(&store, &folder, &draft.id, &draft.leftovers());
+        assert!(!attached.exists());
+        let _ = std::fs::remove_dir_all(&scratch);
     }
 }
