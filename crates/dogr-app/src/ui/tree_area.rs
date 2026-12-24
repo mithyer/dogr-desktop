@@ -5,8 +5,8 @@
 //! of what is chosen. It runs in the card's own left padding, so what a card holds is indented by a few pixels only. Every
 //! open card has that indent, chosen or not, so nothing moves sideways when the choice changes.
 //!
-//! A worktree's card has the same line. The dot its parent's line ends at is where the worktree's own line starts, so
-//! the two read as one tree; this needs the worktree card's left padding to equal a first-level card's (8).
+//! A worktree's card has the same line. The dot its parent's line ends at is where the worktree's own line starts (which
+//! then draws no dot of its own), so the two read as one tree; this needs the worktree card's left padding to equal a first-level card's (8).
 //!
 //! The line is made of pieces, one per item of the card's column, so no layout has to be measured: an item above the
 //! chosen one draws a piece that passes it, the chosen one draws the corner. Where it ends is decided by
@@ -70,12 +70,14 @@ impl DogrApp {
     ///
     /// # Parameters
     /// - `middle`: how far under the header's top the dot sits, at 100 %.
-    pub(super) fn trunk_start(&self, middle: f32) -> Div {
+    /// - `dot`: whether to draw the dot. `false` for a worktree's card that its parent's line ends at: that line's end dot
+    ///   is already there, and two dots in one place land a pixel apart after rounding and look like a blot.
+    pub(super) fn trunk_start(&self, middle: f32, dot: bool) -> Div {
         let radius = self.ui(DOT / 2.0);
         self.trunk_piece()
             .top(self.ui(middle))
             .bottom_0()
-            .child(self.trunk_dot().left(px(LINE / 2.0) - radius).top(-radius))
+            .children(dot.then(|| self.trunk_dot().left(px(LINE / 2.0) - radius).top(-radius)))
     }
 
     /// The corner into the chosen pane row. The row's first line draws it (and must be `relative`), so it turns at the

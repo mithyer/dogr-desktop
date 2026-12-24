@@ -1152,7 +1152,11 @@ impl DogrApp {
             }
         };
         if line_end.is_some() {
-            header = header.relative().child(self.trunk_start(HEADER_LINE / 2.0));
+            // At a chosen worktree's title the parent's line already ends with a dot.
+            let own_dot = !(card.nested && chosen);
+            header = header
+                .relative()
+                .child(self.trunk_start(HEADER_LINE / 2.0, own_dot));
         }
         let mut column = column.child(header);
         // The subtitle of a folded card is the name of the pane that was chosen last in it, in place of the git line (nothing
