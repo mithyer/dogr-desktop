@@ -1701,13 +1701,13 @@ Owner's report of 2026-12-22: a running `0.4.7` build (`preview_build: None`, su
 
 ### The chosen pane is joined to its card's title by a line (2026-12-24)
 
-| Point | Built |
+| Point | Built | `ui/tree_area.rs`: the line runs in the card's left padding (4 px left of its content), so what a card holds is indented by 4 px only. It starts at a 5 px dot left of the title, and the corner carries the dot it ends at, in the middle of a row's left padding. A worktree's card has a left padding of 8 (top, right and bottom stay 4), so the dot its parent's line ends at is exactly where its own line starts. Each item of the card's column draws its own piece (passing, corner, or none), so no layout is measured; the corner into a pane row is placed against the row's first line, so it turns there for one- and two-line rows. `workspaces::Card::line_end` (test `the_line_of_a_card_ends_at_what_is_chosen_in_it`) says where the line ends. `selection_ring` and `card_ring` are gone |
 | --- | --- |
-| What the owner asked | In the tree: no box around the chosen second-level thing, a line from the card's title to it instead (down, then right), folded or not; one continuous line, two pieces only for a worktree. In the urgency list: only the outer box |
+| What the owner asked | In the tree: no box around the chosen second-level thing, a line from the card's title to it instead (down, then right), folded or not; one continuous line, two pieces only for a worktree. In the urgency list: only the outer box. Later the same day: start the line at a small dot left of the title, end it at a small dot, and give the second level more width; worktrees the same way |
 | Built | `ui/tree_area.rs` (new): a card's column is a gutter plus content, and each item draws its own piece of the line (passing, corner, or none), so no layout is measured; the corner into a pane row is placed against the row's first line, so it turns there for one- and two-line rows. `workspaces::Card::line_end` (test `the_line_of_a_card_ends_at_what_is_chosen_in_it`) says where the line ends. `selection_ring` and `card_ring` are gone |
-| Cost | Rows lose 14 px of width, rows in a worktree 28 px: titles are cut a little earlier in a narrow column |
-| Checked in a real window | Release build on the check host, scratch core: a repository with two tabs and an open worktree, the line to the first and second tab (one piece, past the branch line and the divider) with the fold switch off and on, to a pane in the worktree (two pieces), and the urgency list's single box. The first build left a hole beside the branch line when the first row was chosen; fixed and looked at again with the second row, the first row's case is covered by the test |
-| Not checked | The merged list of a group, a dark theme, other interface scales, a card title of two lines |
+| Cost | Rows lose 4 px of width and rows in a worktree 12 px (the first form, a 14 px gutter beside the padding, cost 14 and 28) |
+| Checked in a real window | Release build on the check host, scratch core, the form with the dots: a repository with one tab and a new worktree, the line to the first-level row (past the branch line) and to a row in the worktree (the two lines meet in one dot); rows with two lines |
+| Not checked | Two tabs (the line past the divider) in the form with the dots, the fold switch on (one-line rows), the merged list of a group, a dark theme, other interface scales, a card title of two lines |
 
 ### Links and file paths in the terminal (2026-12-03)
 

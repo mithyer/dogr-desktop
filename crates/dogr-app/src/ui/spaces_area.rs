@@ -1133,7 +1133,7 @@ impl DogrApp {
             column = column.child(div().h(self.ui(TAG_SPACER)));
         }
         // The chosen thing inside the card is joined to the card's title by a line that replaces an outline around it (see
-        // `tree_area`): it starts under the title's mark and passes the items above the chosen one.
+        // `tree_area`): it starts at a dot left of the title and passes the items above the chosen one.
         let line_end = open
             .then(|| {
                 card.line_end(
@@ -1152,11 +1152,7 @@ impl DogrApp {
             }
         };
         if line_end.is_some() {
-            // Under the mark: the letter's square is 18 wide in a 22 high line, the fork picture of a worktree 16.
-            let mark = if card.nested { 16.0 } else { 18.0 };
-            header = header
-                .relative()
-                .child(self.trunk_start((HEADER_LINE + mark) / 2.0));
+            header = header.relative().child(self.trunk_start(HEADER_LINE / 2.0));
         }
         let mut column = column.child(header);
         // The subtitle of a folded card is the name of the pane that was chosen last in it, in place of the git line (nothing
@@ -1461,7 +1457,8 @@ impl DogrApp {
         // hovered while the pointer is on the worktree; the drag of a card is not affected (it reads the pointer's
         // position, not the hover).
         if card.nested {
-            outer.p_1().rounded_sm().occlude().into_any_element()
+            // The left padding is a first-level card's: the card's own line runs in it (see `tree_area`).
+            outer.p_1().pl_2().rounded_sm().occlude().into_any_element()
         } else {
             outer.into_any_element()
         }

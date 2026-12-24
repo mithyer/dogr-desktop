@@ -1,8 +1,12 @@
 //! The connector line of the workspace column's tree.
 //!
-//! The chosen thing inside a card (a pane row, or a worktree's card) is not outlined: one line goes down from under the
-//! mark in the card's title and turns right into it (owner, 2026-12-24). It runs in a gutter left of everything a card
-//! holds. Every open card has the gutter, chosen or not, so nothing moves sideways when the choice changes.
+//! The chosen thing inside a card (a pane row, or a worktree's card) is not outlined: a line joins it to the card's title
+//! (owner, 2026-12-24). It starts at a small dot left of the title, goes down, turns right and ends at a small dot in front
+//! of what is chosen. It runs in the card's own left padding, so what a card holds is indented by a few pixels only. Every
+//! open card has that indent, chosen or not, so nothing moves sideways when the choice changes.
+//!
+//! A worktree's card has the same line. The dot its parent's line ends at is where the worktree's own line starts, so
+//! the two read as one tree; this needs the worktree card's left padding to equal a first-level card's (8).
 //!
 //! The line is made of pieces, one per item of the card's column, so no layout has to be measured: an item above the
 //! chosen one draws a piece that passes it, the chosen one draws the corner. Where it ends is decided by
@@ -12,20 +16,23 @@
 use super::*;
 use gpui_kit::relative;
 
-/// The width of the gutter left of what a card holds, at 100 %.
-const GUTTER: f32 = 14.0;
-/// Where the line runs, from the card's content edge: the middle of the 18 wide mark in a card's title.
-const TRUNK_X: f32 = 9.0;
+/// How far what a card holds is indented, at 100 %.
+const GUTTER: f32 = 4.0;
+/// Where the line goes down, from the card's content edge, at 100 %: negative, so in the card's left padding.
+const TRUNK_X: f32 = -4.0;
 /// The thickness of the line, not scaled: the thickness of the outline it replaced.
 const LINE: f32 = 2.0;
-/// How far the arm of the corner reaches past the gutter, into the padding of what it points at.
-const REACH: f32 = 3.0;
+/// The width of the dots at both ends of the line, at 100 %.
+const DOT: f32 = 5.0;
 /// The space between the items of a card's column (`gap_1`), which a piece of the line has to cross.
 const GAP: f32 = 4.0;
 /// The padding of a pane row inside a card (`px_2`), left of its first line.
 const ROW_PAD_X: f32 = 8.0;
 /// The padding of a pane row inside a card (`py_1`), above its first line.
 const ROW_PAD_Y: f32 = 4.0;
+/// Where the line ends, from the card's content edge: the middle of a row's left padding. In a worktree's card it is
+/// also where that card's own line starts (indent 4, left padding 8, less the 4 of `TRUNK_X`).
+const END_X: f32 = GUTTER + ROW_PAD_X / 2.0;
 
 /// What one item of a card's column does with the line.
 #[derive(Clone, Copy)]
@@ -49,17 +56,26 @@ impl DogrApp {
         match trunk {
             Trunk::Off => lane,
             Trunk::Pass => lane.child(self.trunk_piece().top(-self.ui(GAP)).bottom_0()),
-            Trunk::Elbow(y) => lane.child(self.corner(0.0).top(-self.ui(GAP)).h(self.ui(GAP + y))),
+            // The box ends half a line below `y`, so that the middle of its arm is at `y`.
+            Trunk::Elbow(y) => lane.child(
+                self.corner(0.0)
+                    .top(-self.ui(GAP))
+                    .h(self.ui(GAP + y) + px(LINE / 2.0)),
+            ),
         }
     }
 
-    /// The first piece of the line, under the mark of a card's title, down to the bottom of the header (which must be
-    /// `relative`).
+    /// The first piece of the line: the dot left of a card's title and the way down from it to the bottom of the header
+    /// (which must be `relative`).
     ///
     /// # Parameters
-    /// - `below`: how far under the header's top the mark ends, at 100 %.
-    pub(super) fn trunk_start(&self, below: f32) -> Div {
-        self.trunk_piece().top(self.ui(below)).bottom_0()
+    /// - `middle`: how far under the header's top the dot sits, at 100 %.
+    pub(super) fn trunk_start(&self, middle: f32) -> Div {
+        let radius = self.ui(DOT / 2.0);
+        self.trunk_piece()
+            .top(self.ui(middle))
+            .bottom_0()
+            .child(self.trunk_dot().left(px(LINE / 2.0) - radius).top(-radius))
     }
 
     /// The corner into the chosen pane row. The row's first line draws it (and must be `relative`), so it turns at the
@@ -68,6 +84,16 @@ impl DogrApp {
         self.corner(GUTTER + ROW_PAD_X)
             .top(-self.ui(ROW_PAD_Y + GAP))
             .bottom(relative(0.5))
+            .mb(-px(LINE / 2.0))
+    }
+
+    /// A dot at an end of the line. The caller places it.
+    fn trunk_dot(&self) -> Div {
+        div()
+            .absolute()
+            .size(self.ui(DOT))
+            .rounded_full()
+            .bg(self.palette.accent)
     }
 
     /// A straight piece of the line. The caller sets its top and bottom.
@@ -79,18 +105,25 @@ impl DogrApp {
             .bg(self.palette.accent)
     }
 
-    /// The corner of the line: down, then right. The caller sets its top and its height.
+    /// The corner of the line: down, then right, with the dot it ends at. The caller sets its top and its height.
     ///
     /// # Parameters
     /// - `origin`: how far right of the card's content edge the element that holds the corner starts, at 100 %.
     fn corner(&self, origin: f32) -> Div {
+        let radius = self.ui(DOT / 2.0);
         div()
             .absolute()
             .left(self.ui(TRUNK_X - origin) - px(LINE / 2.0))
-            .w(self.ui(GUTTER + REACH - TRUNK_X) + px(LINE / 2.0))
+            .w(self.ui(END_X - TRUNK_X) + px(LINE / 2.0))
             .border_l_2()
             .border_b_2()
             .border_color(self.palette.accent)
             .rounded_bl(self.ui(4.0))
+            // Placed inside the borders, so half a line lower than the box's inner bottom is the middle of the arm.
+            .child(
+                self.trunk_dot()
+                    .right(-radius)
+                    .bottom(-radius - px(LINE / 2.0)),
+            )
     }
 }
