@@ -2,14 +2,14 @@
   "schema": 1,
   "target": "linux-arm64",
   "version": "0.4.7",
-  "tag": "v0.4.7-preview.4",
-  "commit": "59fbd175d2fb8e97b8977da8b154275387df2f0f",
-  "published": "2026-12-23T03:42:29Z",
-  "preview_build": 4,
-  "display_version": "0.4.7-preview.4",
+  "tag": "v0.4.7-preview.5",
+  "commit": "310e87fe5f12495a0f794ff4e75de8c548c17ecd",
+  "published": "2026-12-24T08:00:55Z",
+  "preview_build": 5,
+  "display_version": "0.4.7-preview.5",
   "tar_gz": {
-    "name": "Dogr-0.4.7-preview.4-59fbd175d2fb-linux-arm64.tar.gz",
-    "size": 28156908,
-    "sha256": "c00cf3e7ab20c5a77813b934b451c792d039b494def206b6260e4fb4c4aa0f1d"
+    "name": "Dogr-0.4.7-preview.5-310e87fe5f12-linux-arm64.tar.gz",
+    "size": 28265264,
+    "sha256": "d0ac800771b1f74352ff4672c77f7e1a4bdf0a00876dfb76dc978b28cd59aa6d"
   }
 }
