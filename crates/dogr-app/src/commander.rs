@@ -24,7 +24,7 @@ const SCHEMA: &str = "dogr-pi-commander.claims/1";
 const SETUP_NAME: &str = "dogr-commander-setup";
 
 /// The commit of dogr-pi-commander whose `install.sh` installs `dgrm` on a computer that has none.
-const DGRM_COMMIT: &str = "c0a333cacb4dbca602f20478e296edec2d28d4b5";
+const DGRM_COMMIT: &str = "a17eb005777bef0c7f8fb096b63923d5d38602c1";
 
 /// Says what a commander needs and this computer lacks, installs it after a yes, and becomes `dgrm`.
 const SETUP: &str = include_str!("../../../resources/commander-setup.sh");
