@@ -13,7 +13,7 @@ use crate::reorder::Container;
 use crate::status_dot::{DOT_SIDE, DotLook};
 use crate::store::Mode;
 use dogr_hc::facts::SHELL_AGENT;
-use dogr_hc::git;
+use dogr_hc::{git, programs};
 use dogr_shell::{LinkState, Machine, Tab, Workspace};
 use gpui_kit::base::SelectableText;
 use std::time::{Duration, Instant};
@@ -49,6 +49,28 @@ const ROW_MARK: f32 = 14.0;
 
 /// How strong the card or row of a machine that cannot be reached is drawn (its last facts, faded).
 const AWAY_OPACITY: f32 = 0.5;
+
+/// How much of the accent lies behind the box of a commander inside a card.
+const COMMANDER_TINT: f32 = 0.10;
+
+/// The same while the pointer is on it.
+const COMMANDER_HOVER: f32 = 0.16;
+
+/// The same when it is the chosen pane.
+const COMMANDER_CHOSEN: f32 = 0.24;
+
+/// How strong the outline of that box is; the chosen one has the full accent.
+const COMMANDER_EDGE: f32 = 0.45;
+
+/// The side of the commander's badge inside a card, at 100 %: as high as the two lines beside it.
+const BADGE_SIDE: f32 = 30.0;
+
+/// The side of pi's picture in front of the dots of the agents a commander directs, at 100 %.
+const DIRECTED_ICON: f32 = 12.0;
+
+/// The height of the second line of a commander's box at 100 %: that of a line of its text, so that the box is as high with
+/// dots in it as with words.
+const COMMANDER_LINE: f32 = 19.5;
 
 /// How faded the card of a worktree whose folder was deleted outside Dogr is drawn (grey, but still readable).
 const MISSING_OPACITY: f32 = 0.55;
@@ -635,15 +657,8 @@ impl DogrApp {
                     .map(|r| {
                         // The second line is the branch alone, as in a row of a tree card (owner, 2026-12-19): the space
                         // is told by its mark at the start of the first line.
-                        self.pane_row(
-                            &r.row,
-                            Some((r.slot, r.initial.as_str())),
-                            r.row.branch.clone(),
-                            None,
-                            true,
-                            cx,
-                        )
-                        .into_any_element()
+                        self.pane_row(&r.row, Some((r.slot, r.initial.as_str())), None, true, cx)
+                            .into_any_element()
                     })
                     .collect();
                 self.urgency_list(items, cx)
@@ -1303,14 +1318,7 @@ impl DogrApp {
                             .iter()
                             .enumerate()
                             .map(|(j, r)| {
-                                let row = self.pane_row(
-                                    r,
-                                    None,
-                                    r.branch.clone(),
-                                    None,
-                                    !context.fold,
-                                    cx,
-                                );
+                                let row = self.pane_row(r, None, None, !context.fold, cx);
                                 let row = match &group_slot {
                                     Some(slot) => self.reorder_source(row, slot),
                                     None => row,
@@ -1477,11 +1485,12 @@ impl DogrApp {
     /// in a bubble at its right instead (`DogrApp::branch_bar`, owner 2026-12-08). A row of the urgency list always has
     /// both lines, and its second line looks the same as a card row's (owner, 2026-12-19).
     ///
+    /// The commander of a space is no such row inside its card but a box of its own ([`Self::commander_lines`]).
+    ///
     /// # Parameters
     /// - `row`: the pane.
     /// - `mark`: the workspace's colour slot and letter, shown at the start of the first line in the urgency list; `None`
     ///   in a card.
-    /// - `second`: the text of the second line (the branch; `NO_BRANCH` and a blank text get no branch picture).
     /// - `tag`: the machine of the row in the merged list of a group; `None` otherwise. The row's card then carries the
     ///   machine's tag in its top-left corner and its content starts under the tag.
     /// - `full`: whether a row inside a card shows its second line (the header's fold switch is off: every card is open
@@ -1492,7 +1501,6 @@ impl DogrApp {
         &self,
         row: &PaneRow,
         mark: Option<(usize, &str)>,
-        second: String,
         tag: Option<RowTag>,
         full: bool,
         cx: &mut Context<Self>,
@@ -1529,51 +1537,69 @@ impl DogrApp {
         let in_card = space_mark.is_none();
         let hover_state = in_card && !full;
         let hot = !hover_state;
+        // Inside its card the commander is a box of its own look, not one more row among the agents it directs.
+        let console = commander && in_card;
+        let title = match commander::given_title(&row.title, &row.folder) {
+            None if commander => t("desktop.commander.switch"),
+            _ => row.title.clone().into(),
+        };
         // Two lines. The first: the space's mark (urgency list only), the program's picture, the title, and the status dot
         // at the right end (only an agent has a status; a plain shell row has no dot). The second: the text starts at the
         // row's left edge (under the first picture) and the time sits at the right end, under the dot.
-        let mut text = v_flex().flex_1().min_w_0().child(
-            h_flex()
-                // The corner of the card's line is placed against this line, to turn at its middle.
-                .relative()
-                .gap_2()
-                .items_center()
-                .children((in_card && chosen).then(|| self.row_corner()))
-                .children(space_mark)
-                .child(div().flex_none().child(program_icon(
-                    row.program,
-                    self.ui(f32::from(ROW_SIDE)),
-                    p.foreground,
-                )))
-                .child(
-                    self.clipped(
-                        cx,
-                        format!("pane-title:{}", row.key),
-                        row.title.clone(),
-                        1,
-                        Some(t(if commander {
-                            "desktop.hint.commander"
-                        } else {
-                            "desktop.hint.openPane"
-                        })),
-                    )
-                    .flex_1(),
-                )
-                .children(commander.then(|| self.commander_mark()))
-                .children(row.level.is_some().then(|| {
-                    // Keyed by the pane, so that a dot that turns idle fades into the dim look (3 s) instead of
-                    // jumping to it; every other change is instant (see `status_dot::DotFades`).
-                    div()
-                        .flex_none()
-                        .child(crate::status_dot::status_dot_fading(&row.key, dot, look))
-                })),
-        );
-        if hot {
-            // The branch has its picture in front (a card row: owner, 2026-12-08; the urgency list: owner, 2026-12-19); the
-            // "~" of a folder that is not a repository and a blank text have none.
-            let picture = !second.trim().is_empty() && second.trim() != workspaces::NO_BRANCH;
-            let line =
+        let text = if console {
+            self.commander_lines(row, title, chosen, cx)
+        } else {
+            let second = row.branch.clone();
+            let mut text = v_flex().flex_1().min_w_0().child(
                 h_flex()
+                    // The corner of the card's line is placed against this line, to turn at its middle.
+                    .relative()
+                    .gap_2()
+                    .items_center()
+                    .children((in_card && chosen).then(|| self.row_corner()))
+                    .children(space_mark)
+                    // The commander has its own picture: for the core it is only the shell that `dgrm` was started from.
+                    .child(if commander {
+                        self.commander_mark()
+                    } else {
+                        div().flex_none().child(program_icon(
+                            row.program,
+                            self.ui(f32::from(ROW_SIDE)),
+                            p.foreground,
+                        ))
+                    })
+                    .child(
+                        self.clipped(
+                            cx,
+                            format!("pane-title:{}", row.key),
+                            title,
+                            1,
+                            Some(t(if commander {
+                                "desktop.hint.commander"
+                            } else {
+                                "desktop.hint.openPane"
+                            })),
+                        )
+                        .flex_1()
+                        .font_weight(if commander {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::NORMAL
+                        }),
+                    )
+                    .children(row.level.is_some().then(|| {
+                        // Keyed by the pane, so that a dot that turns idle fades into the dim look (3 s) instead of
+                        // jumping to it; every other change is instant (see `status_dot::DotFades`).
+                        div()
+                            .flex_none()
+                            .child(crate::status_dot::status_dot_fading(&row.key, dot, look))
+                    })),
+            );
+            if hot {
+                // The branch has its picture in front (a card row: owner, 2026-12-08; the urgency list: owner, 2026-12-19); the
+                // "~" of a folder that is not a repository and a blank text have none.
+                let picture = !second.trim().is_empty() && second.trim() != workspaces::NO_BRANCH;
+                let line = h_flex()
                     .gap_2()
                     .items_center()
                     .child(
@@ -1604,12 +1630,19 @@ impl DogrApp {
                             .clone()
                             .map(|age| div().flex_none().text_xs().text_color(p.dim).child(age)),
                     );
-            text = text.child(line);
-        }
+                text = text.child(line);
+            }
+            text
+        };
+        let hover = if console {
+            p.accent.opacity(COMMANDER_HOVER)
+        } else {
+            p.hover
+        };
         let row_box = h_flex()
             .id(SharedString::from(format!("pane-{}", row.key)))
             .relative()
-            .hover(|s| s.bg(p.hover))
+            .hover(move |s| s.bg(hover))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.model.select_pane(&address);
@@ -1680,6 +1713,19 @@ impl DogrApp {
                 })
                 .child(column)
                 .children(tag.as_ref().map(|t| self.corner_tag(t.machine, cx)))
+        } else if console {
+            self.commander_box(row_box)
+                .border_color(if chosen {
+                    p.accent
+                } else {
+                    p.accent.opacity(COMMANDER_EDGE)
+                })
+                .bg(p.accent.opacity(if chosen {
+                    COMMANDER_CHOSEN
+                } else {
+                    COMMANDER_TINT
+                }))
+                .child(text)
         } else {
             // A row inside a card stays clear unless chosen, so the card's ground shows.
             row_box
@@ -1743,27 +1789,49 @@ impl DogrApp {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = &self.palette;
-        let hover = p.hover;
+        let hover = p.accent.opacity(COMMANDER_HOVER);
         let id = SharedString::from(format!("commander-stopped-{machine}-{space}"));
         let (machine, space) = (machine.to_owned(), space.to_owned());
-        h_flex()
-            .id(id)
-            .mx_1()
-            .px_1()
-            .py_0p5()
-            .gap_1p5()
-            .rounded_sm()
+        // The box of the running commander, empty: a dashed outline, no ground and a pale badge.
+        self.commander_box(h_flex().id(id))
+            .border_dashed()
+            .border_color(p.accent.opacity(COMMANDER_EDGE))
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
-            .child(self.commander_mark().opacity(0.5))
-            // The sentence is longer than a card is wide in most languages, so it wraps.
+            .child(self.commander_badge().opacity(0.45))
             .child(
-                div()
+                v_flex()
                     .flex_1()
                     .min_w_0()
-                    .text_xs()
-                    .text_color(p.muted)
-                    .child(t("desktop.commander.stopped")),
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.muted)
+                            .truncate()
+                            .child(t("desktop.commander.switch")),
+                    )
+                    .child(
+                        h_flex()
+                            .min_h(self.ui(COMMANDER_LINE))
+                            .items_center()
+                            .gap_1p5()
+                            // A click anywhere on the box starts it; the picture says so. It stands where the running commander
+                            // has pi's picture, because beside the title it would take the room of the word in a narrow column.
+                            .child(
+                                Icon::new(IconName::Play)
+                                    .size(self.ui(DIRECTED_ICON))
+                                    .flex_none()
+                                    .text_color(p.accent),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(p.muted)
+                                    .child(t("desktop.commander.stopped")),
+                            ),
+                    ),
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
@@ -1771,9 +1839,124 @@ impl DogrApp {
             }))
     }
 
-    /// The small picture that marks a commander in its pane row and on its folded card.
-    fn commander_mark(&self) -> Div {
-        div().flex_none().child(commander_icon(self.ui(13.0)))
+    /// Gives a row the measures of a commander's box inside a card, running or not. The caller colours it.
+    ///
+    /// # Parameters
+    /// - `row`: the element.
+    fn commander_box(&self, row: Stateful<Div>) -> Stateful<Div> {
+        // The outline is taken off the padding of a pane row, so that the corner of the card's line, which is placed by that
+        // padding (`row_corner`), still meets the line.
+        let edge = px(1.0);
+        row.items_center()
+            .px(self.ui(8.0) - edge)
+            .py(self.ui(4.0) - edge)
+            .gap_2()
+            .border_1()
+            .rounded_md()
+    }
+
+    /// The badge of the commander inside a card: its picture on a solid square in the accent colour.
+    fn commander_badge(&self) -> Div {
+        let p = &self.palette;
+        div()
+            .size(self.ui(BADGE_SIDE))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(self.ui(BADGE_SIDE * 0.24))
+            .bg(p.accent)
+            .child(commander_icon(
+                self.ui(BADGE_SIDE * 0.66),
+                p.accent_foreground,
+            ))
+    }
+
+    /// What the box of a running commander holds: its badge, its title, and under the title how the pi agents it directs are
+    /// doing, behind pi's picture: it directs nothing else, and not a pi the user started either. The branch is left out: the card's own header has it, and the commander changes no files.
+    ///
+    /// # Parameters
+    /// - `row`: the commander's pane.
+    /// - `title`: its title.
+    /// - `chosen`: whether it is the chosen pane, which the card's line ends at.
+    /// - `cx`: the view context.
+    fn commander_lines(
+        &self,
+        row: &PaneRow,
+        title: SharedString,
+        chosen: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = &self.palette;
+        let directs = self
+            .find_pane(&row.key)
+            .map(|(machine, space, _, _)| {
+                commander::directed(machine, space.space_id(), &self.unseen)
+            })
+            .unwrap_or_default();
+        // The room of a card less the box around the dots, the badge beside them and pi's picture in front of them.
+        let per_row = self.dots_in_row(
+            self.column_px.1 - 1.0,
+            32.0 + 20.0 + BADGE_SIDE + 8.0 + DIRECTED_ICON + 6.0,
+        );
+        let ground = p.accent.opacity(if chosen {
+            COMMANDER_CHOSEN
+        } else {
+            COMMANDER_TINT
+        });
+        // One row of dots, then counts: the box keeps its height however many agents there are.
+        let agents = self
+            .levels_view(&directs, per_row, 1, &[p.chrome, p.popover, ground])
+            .unwrap_or_else(|| {
+                div()
+                    .text_xs()
+                    .text_color(p.muted)
+                    .child(t("desktop.commander.noAgents"))
+                    .into_any_element()
+            });
+        h_flex()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .gap_2()
+            .items_center()
+            .children(chosen.then(|| self.row_corner()))
+            .child(self.commander_badge())
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        self.clipped(
+                            cx,
+                            format!("pane-title:{}", row.key),
+                            title,
+                            1,
+                            Some(t("desktop.hint.commander")),
+                        )
+                        .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(
+                        h_flex()
+                            .min_h(self.ui(COMMANDER_LINE))
+                            .items_center()
+                            .gap_1p5()
+                            .children(
+                                programs::program_for("pi").map(|pi| {
+                                    program_icon(pi, self.ui(DIRECTED_ICON), p.foreground)
+                                }),
+                            )
+                            .child(agents),
+                    ),
+            )
+    }
+
+    /// The small picture of the commander: in the urgency list, on a folded card and next to the switch of the create page.
+    pub(super) fn commander_mark(&self) -> Div {
+        div().flex_none().child(commander_icon(
+            self.ui(f32::from(ROW_SIDE)),
+            self.palette.accent,
+        ))
     }
 
     /// Finds a pane by its key, with the machine, space and tab that hold it.

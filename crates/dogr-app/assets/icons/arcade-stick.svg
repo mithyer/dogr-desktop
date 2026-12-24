@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+<!-- Our own drawing: the stick of an arcade machine, pushed to one side, on its panel with a button. -->
+<circle cx="8" cy="6" r="4" fill="currentColor" stroke="none"/>
+<path d="M8.8 9 10.5 15"/>
+<path d="M17 15v-2.5"/>
+<rect x="2.5" y="15" width="19" height="6" rx="2"/>
+</svg>

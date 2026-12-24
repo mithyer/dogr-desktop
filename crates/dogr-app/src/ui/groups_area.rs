@@ -1044,7 +1044,6 @@ impl DogrApp {
                             self.pane_row(
                                 &r.row.row,
                                 Some((r.row.slot, r.row.initial.as_str())),
-                                r.row.row.branch.clone(),
                                 Some(RowTag {
                                     machine,
                                     away: r.away,

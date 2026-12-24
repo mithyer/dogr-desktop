@@ -50,7 +50,7 @@ pub(super) enum RowIcon {
     Program(&'static Program),
     /// A plain line icon of the toolkit, drawn in the text colour.
     Plain(IconName),
-    /// The commander's picture (the dog's head), in its own colours.
+    /// The commander's picture (an arcade stick), drawn in the accent colour.
     Commander,
 }
 
@@ -880,7 +880,7 @@ impl DogrApp {
                             div()
                                 .flex_none()
                                 .opacity(if allowed { 1.0 } else { 0.5 })
-                                .child(commander_icon(self.ui(f32::from(ROW_SIDE)))),
+                                .child(self.commander_mark()),
                         )
                         .child(
                             Switch::new("new-space-commander")
@@ -1358,7 +1358,7 @@ impl DogrApp {
                 program_icon(program, self.ui(f32::from(ROW_SIDE)), p.foreground)
             }
             RowIcon::Plain(name) => Icon::new(name).size_4().into_any_element(),
-            RowIcon::Commander => commander_icon(self.ui(f32::from(ROW_SIDE))),
+            RowIcon::Commander => commander_icon(self.ui(f32::from(ROW_SIDE)), p.accent),
         });
         let row = h_flex()
             .id(id)

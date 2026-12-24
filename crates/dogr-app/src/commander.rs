@@ -6,8 +6,11 @@
 //! can be started in the same terminal, so a claim counts here only while `dgrm` is in front there, or, where the core does
 //! not say what is in front, while a pi runs there.
 // TEST:commander::tests (this file)
+use crate::agent_dots::Level;
 use crate::identity::{machine_key, pane_key};
 use crate::seen_share::local_address;
+use crate::unseen::Unseen;
+use crate::workspaces::folder_tail;
 use crate::world_view::{MachineView, PaneView};
 use dogr_hc::agents::{self, Agent, COMMANDER};
 use dogr_hc::feed::COMMANDER_DOCUMENT;
@@ -18,6 +21,10 @@ use std::collections::HashMap;
 
 /// The form of the document this Dogr can read (`SCHEMA` in `src/claim.ts` of dogr-pi-commander).
 const SCHEMA: &str = "dogr-pi-commander.claims/1";
+
+/// The label on every terminal a commander starts; its value is the id of the commander's space (`DIRECTED_LABEL` in
+/// `src/world.ts` of dogr-pi-commander).
+const DIRECTED_LABEL: &str = "dogr.commander";
 
 /// The name the setup script runs under: a terminal whose command line holds it has a commander on its way, or running (the
 /// script becomes `dgrm`, and the shell around it keeps its command line).
@@ -198,6 +205,43 @@ pub fn is_worktree_space(space: &str) -> bool {
     })
 }
 
+/// How the agents a commander directs are doing. It directs only the pi agents it started itself, in its space or in a worktree
+/// of it, and each of their terminals carries its label; any other agent of the space it can only look at.
+///
+/// # Parameters
+/// - `machine`: the machine as the world shows it now.
+/// - `space`: the id of the commander's space.
+/// - `unseen`: which finished turns nobody has looked at.
+///
+/// # Returns
+/// One level per agent, in the order the panes are listed.
+// TEST:commander::tests[a_commander_directs_only_what_has_its_label]
+pub fn directed(machine: &Machine, space: &str, unseen: &Unseen) -> Vec<Level> {
+    machine
+        .panes()
+        .filter(|pane| {
+            pane.labels
+                .get(DIRECTED_LABEL)
+                .is_some_and(|home| home == space)
+        })
+        .filter_map(|pane| unseen.level(pane))
+        .collect()
+}
+
+/// The title of a commander's row when it says more than the folder. For the core the commander is a shell, and a shell without
+/// a name is called after its folder, which is no name for a commander.
+///
+/// # Parameters
+/// - `title`: the title of its row.
+/// - `folder`: the folder it is in.
+///
+/// # Returns
+/// The title, or `None` when it is only the folder's.
+// TEST:commander::tests[only_a_given_name_replaces_the_commanders_own]
+pub fn given_title<'a>(title: &'a str, folder: &str) -> Option<&'a str> {
+    (title != "shell" && title != folder_tail(folder)).then_some(title)
+}
+
 /// Takes the commander out of the agents a machine can start: a space has at most one, so it has rows of its own.
 ///
 /// # Parameters
@@ -308,6 +352,51 @@ mod tests {
                 t::space("sp-2", "/w", vec![t::tab("b", vec![pane("t3", "pi")])]),
             ],
         )
+    }
+
+    #[test]
+    fn a_commander_directs_only_what_has_its_label() {
+        let labelled = |id: &str, home: &str| {
+            let mut pane = t::pane("box", id, "pi", AgentStatus::Working, "/w");
+            pane.labels
+                .insert(DIRECTED_LABEL.to_owned(), home.to_owned());
+            pane
+        };
+        let own = |id: &str, agent: &str| t::pane("box", id, agent, AgentStatus::Working, "/w");
+        let machine = t::machine(
+            "box",
+            vec![
+                // The user's own agents, a pi too, are not directed.
+                t::space(
+                    "sp-1",
+                    "/w",
+                    vec![t::tab(
+                        "a",
+                        vec![own("t1", "claude"), own("t2", "pi"), labelled("t3", "sp-1")],
+                    )],
+                ),
+                // One in a worktree of the space, and one of another commander.
+                t::space(
+                    "sp-1.w1",
+                    "/w1",
+                    vec![t::tab("b", vec![labelled("t4", "sp-1")])],
+                ),
+                t::space(
+                    "sp-2",
+                    "/v",
+                    vec![t::tab("c", vec![labelled("t5", "sp-2")])],
+                ),
+            ],
+        );
+        assert_eq!(directed(&machine, "sp-1", &Unseen::new()).len(), 2);
+        assert!(directed(&machine, "sp-3", &Unseen::new()).is_empty());
+    }
+
+    #[test]
+    fn only_a_given_name_replaces_the_commanders_own() {
+        assert_eq!(given_title("work", "/code/work"), None);
+        assert_eq!(given_title("shell", ""), None);
+        assert_eq!(given_title("Boss", "/code/work"), Some("Boss"));
     }
 
     #[test]
