@@ -217,6 +217,11 @@ pub struct SpaceData {
     /// gone is simply not found any more (see `Card::remembered`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_pane: Option<String>,
+    /// The person gave the space a commander (the switch of a new space, or "Start the Commander" in the card's menu). It
+    /// stays until they remove it, so a card whose commander was closed can say so and bring it back; its conversation is
+    /// kept by `dgrm`, not here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub commander: bool,
     /// The order of the tab groups and the worktrees inside its card (keys `tab:<id>` and `worktree:<id>`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tab_order: Vec<String>,
@@ -1809,6 +1814,59 @@ impl Store {
         true
     }
 
+    /// Whether the person gave a space a commander (see [`SpaceData::commander`]).
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's key.
+    /// - `space`: the space's id.
+    // TEST:store::tests[the_commander_of_a_space_is_kept_until_it_is_removed]
+    pub fn has_commander(&self, machine: &str, space: &str) -> bool {
+        self.data
+            .machines
+            .get(machine)
+            .and_then(|m| m.spaces.get(space))
+            .is_some_and(|s| s.commander)
+    }
+
+    /// Gives a space a commander, or takes it away.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's key.
+    /// - `space`: the space's id.
+    /// - `on`: whether the space has one from now on.
+    /// - `now`: unix seconds now.
+    ///
+    /// # Returns
+    /// Whether something changed.
+    // TEST:store::tests[the_commander_of_a_space_is_kept_until_it_is_removed]
+    pub fn set_commander(&mut self, machine: &str, space: &str, on: bool, now: u64) -> bool {
+        if self.has_commander(machine, space) == on {
+            return false;
+        }
+        // Taking away is only reached for an entry that is there, so this makes none for nothing.
+        let entry = self.space_mut(machine, space);
+        entry.commander = on;
+        entry.seen = now;
+        self.dirty = true;
+        true
+    }
+
+    /// Moves a tab group to the front of its card; the others keep their order. The commander sits in the first one.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's key.
+    /// - `space`: the space's id.
+    /// - `tab`: the key of the tab group ([`crate::workspaces::tab_key`]); it need not be in the world yet.
+    /// - `now`: unix seconds now.
+    // TEST:store::tests[a_tab_is_put_first_without_losing_the_others]
+    pub fn put_tab_first(&mut self, machine: &str, space: &str, tab: String, now: u64) {
+        let entry = self.space_mut(machine, space);
+        entry.tab_order.retain(|key| *key != tab);
+        entry.tab_order.insert(0, tab);
+        entry.seen = now;
+        self.dirty = true;
+    }
+
     /// The folder the person gave a workspace, if any.
     ///
     /// # Parameters
@@ -2109,6 +2167,37 @@ mod tests {
         assert_eq!(loaded.worktree_memory("", "wt"), Some(&moved));
         assert!(loaded.set_worktree_memory("", "wt", None, 1000));
         assert_eq!(loaded.worktree_memory("", "wt"), None);
+    }
+
+    #[test]
+    fn the_commander_of_a_space_is_kept_until_it_is_removed() {
+        let dir = Scratch::new("commander");
+        let mut store = Store::empty(Some(dir.0.clone()));
+        // Taking away what was never there changes nothing and makes no entry.
+        assert!(!store.set_commander("", "sp1", false, 1000));
+        assert!(!store.is_dirty());
+        assert!(store.set_commander("", "sp1", true, 1000));
+        assert!(!store.set_commander("", "sp1", true, 1000));
+        assert!(!store.has_commander("", "sp2") && !store.has_commander("box", "sp1"));
+        store.flush().unwrap();
+        let mut loaded = Store::load(Some(&dir.0), 1000).store;
+        assert!(loaded.has_commander("", "sp1"));
+        assert!(loaded.set_commander("", "sp1", false, 1000));
+        assert!(!loaded.has_commander("", "sp1"));
+    }
+
+    #[test]
+    fn a_tab_is_put_first_without_losing_the_others() {
+        let mut store = Store::empty(None);
+        let keys = |of: &[&str]| of.iter().map(|k| (*k).to_owned()).collect::<Vec<_>>();
+        store.set_tab_order("", "sp1", keys(&["tab:a", "worktree:w", "tab:b"]), 1000);
+        store.put_tab_first("", "sp1", "tab:new".to_owned(), 1000);
+        store.put_tab_first("", "sp1", "tab:b".to_owned(), 1000);
+        let present = keys(&["tab:a", "tab:b", "tab:new", "worktree:w"]);
+        assert_eq!(
+            store.tab_order("", "sp1", &present),
+            keys(&["tab:b", "tab:new", "tab:a", "worktree:w"])
+        );
     }
 
     #[test]

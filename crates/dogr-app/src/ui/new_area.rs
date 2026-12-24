@@ -20,6 +20,7 @@ use dogr_hc::git::{self, Worktree};
 use dogr_hc::programs::{self, Program};
 use dogr_hc::worktree::{self, AddError, BranchState, Source};
 use gpui_kit::component::Disableable;
+use gpui_kit::component::switch::Switch;
 use std::time::Instant;
 
 /// The page the card menu shows.
@@ -95,6 +96,8 @@ pub(super) struct NewForm {
     path: Option<Entity<InputState>>,
     /// A call is running: the button waits and Enter is ignored.
     busy: bool,
+    /// The switch of the header page: the first terminal of the new space is its commander.
+    commander: bool,
     /// What went wrong the last time, shown above the button.
     problem: Option<Problem>,
     /// The typed parent folder that does not exist on the machine, while the create page asks whether to make it
@@ -147,13 +150,22 @@ impl DogrApp {
             self.close_pop(cx);
             return;
         }
-        self.open_info(InfoPop::NewSpace { machine }, anchor, window, cx);
+        self.open_info(
+            InfoPop::NewSpace {
+                machine: machine.clone(),
+            },
+            anchor,
+            window,
+            cx,
+        );
         let folder = self.make_input(t("manage.folder.placeholder"), window, cx);
         self.focus_input(&folder, window, cx);
         self.new_form = Some(NewForm {
             folder: Some(folder),
             ..NewForm::default()
         });
+        // The page says what a commander would need on this machine.
+        self.ensure_agents(&machine, cx);
     }
 
     /// Opens the menu of a workspace card's plus, and asks the machine which agents it has when that is not known.
@@ -601,6 +613,7 @@ impl DogrApp {
             return;
         }
         let folder = Self::text_of(&form.folder, cx);
+        let commander = form.commander;
         if let Some(form) = &mut self.new_form {
             form.busy = true;
             form.problem = None;
@@ -619,13 +632,27 @@ impl DogrApp {
                 );
                 return;
             };
+            // The id is made here, because a commander is remembered with its space. With one, the space's first terminal
+            // is the commander itself, so it sits in the first tab group.
+            let space = session::fresh_id("sp");
+            let local = can_set_up_on(&app.model.world, &machine);
+            let argv = if commander {
+                commander::start_argv(local)
+            } else {
+                app.shell_for(&machine)
+            };
             let launch = Launch {
-                argv: app.shell_for(&machine),
+                argv,
                 machine: machine.clone(),
                 cwd: (!folder.is_empty()).then_some(folder),
-                labels: session::new_space_labels(),
+                labels: session::labels_in(&space, &session::fresh_id("tb")),
             };
             app.launch_terminal(launch, cx, move |app, result, cx| {
+                if commander && result.is_ok() {
+                    app.store
+                        .set_commander(&machine, &space, true, store::now_secs());
+                    app.flush_store();
+                }
                 let problem = result.err().map(Problem::StartFailed);
                 app.settle(
                     |pop| matches!(pop, InfoPop::NewSpace { machine: m } if *m == machine),
@@ -643,13 +670,16 @@ impl DogrApp {
     /// - `space`: the workspace's id.
     /// - `argv`: the program; empty means the machine's own shell.
     /// - `cx`: the view context.
+    ///
+    /// # Returns
+    /// The id of the new tab group.
     fn start_in_space(
         &mut self,
         machine: &str,
         space: &str,
         argv: Vec<String>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> String {
         let cwd = self
             .model
             .machine(machine)
@@ -658,12 +688,13 @@ impl DogrApp {
             .filter(|f| !f.is_empty());
         // The workspace's folder is only a convenience (see `default_folder`).
         let cwd = self.default_folder(machine, cwd);
+        let tab = session::fresh_id("tb");
         let launch = Launch {
             machine: machine.to_owned(),
             argv,
             cwd,
             // The workspace's own id with a new tab id: the core shows it as one more tab group of that workspace.
-            labels: session::labels_in(space, &session::fresh_id("tb")),
+            labels: session::labels_in(space, &tab),
         };
         self.close_pop(cx);
         self.launch_terminal(launch, cx, |app, result, cx| {
@@ -671,6 +702,191 @@ impl DogrApp {
                 app.set_status(format!("new terminal: {why}"), cx);
             }
         });
+        tab
+    }
+
+    /// Starts the commander of a space in a new first tab group and remembers that the space has one. On this computer
+    /// the setup runs first and installs what is missing after a yes (see [`commander::start_argv`]). A commander that
+    /// was there before goes on with its conversation.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's key.
+    /// - `space`: the space's id.
+    /// - `cx`: the view context.
+    pub(super) fn start_commander(&mut self, machine: &str, space: &str, cx: &mut Context<Self>) {
+        let local = can_set_up_on(&self.model.world, machine);
+        let now = store::now_secs();
+        self.store.set_commander(machine, space, true, now);
+        let tab = self.start_in_space(machine, space, commander::start_argv(local), cx);
+        self.store
+            .put_tab_first(machine, space, workspaces::tab_key(&tab), now);
+        self.flush_store();
+        cx.notify();
+    }
+
+    /// Takes the commander of a space away: its terminal is closed and the card stops asking for it. The agents it
+    /// started stay, and so does its conversation.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's key.
+    /// - `space`: the space's id.
+    /// - `cx`: the view context.
+    fn remove_commander(&mut self, machine: &str, space: &str, cx: &mut Context<Self>) {
+        // The one that runs, else the setup that is still asking or installing.
+        let pane = self.commander_of(machine, space).or_else(|| {
+            self.model
+                .machine(machine)
+                .and_then(|m| commander::on_its_way(m, space))
+        });
+        if self
+            .store
+            .set_commander(machine, space, false, store::now_secs())
+        {
+            self.flush_store();
+        }
+        if let Some(pane) = pane {
+            self.close_pane(pane, cx);
+        }
+        self.close_pop(cx);
+        cx.notify();
+    }
+
+    /// The commander's rows of the card menu: go to it, start it or set it up, and take it away.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's key.
+    /// - `space`: the space's id.
+    /// - `found`: what the check of the machine found; `None` while it is not known.
+    /// - `cx`: the view context.
+    fn commander_rows(
+        &self,
+        machine: &str,
+        space: &str,
+        found: Option<&[&'static agents::Agent]>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        // A setup or a `dgrm` that has not claimed the space yet: a second start would only be refused.
+        let starting = self
+            .model
+            .machine(machine)
+            .is_some_and(|m| commander::on_its_way(m, space).is_some());
+        let local = can_set_up_on(&self.model.world, machine);
+        let pane = self.commander_of(machine, space);
+        let found = found.filter(|_| !starting);
+        let mut rows = Vec::new();
+        let start = |label: SharedString, cx: &mut Context<Self>| {
+            let (machine, space) = (machine.to_owned(), space.to_owned());
+            self.menu_row(
+                "menu-commander",
+                Some(RowIcon::Commander),
+                label,
+                true,
+                move |this, _, cx| this.start_commander(&machine, &space, cx),
+                cx,
+            )
+            .into_any_element()
+        };
+        match commander::offer(pane, found, local, space) {
+            commander::Offer::Open(pane) => rows.push(
+                self.menu_row(
+                    "menu-commander",
+                    Some(RowIcon::Commander),
+                    t("desktop.menu.commander.open"),
+                    true,
+                    move |this, _, cx| {
+                        this.close_pop(cx);
+                        this.model.select_pane(&pane);
+                        this.focus_pending = true;
+                        this.ensure_attached(cx);
+                        cx.notify();
+                    },
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            commander::Offer::Start => rows.push(start(t("desktop.menu.commander.start"), cx)),
+            commander::Offer::Install(lacks) => {
+                rows.push(start(t("desktop.menu.commander.setup"), cx));
+                let text = tf("desktop.menu.commander.missing %@", &[&lacks.join(", ")]);
+                rows.push(self.note(text).px_0p5().into_any_element());
+            }
+            commander::Offer::Unsupported => rows.push(
+                self.note(t("desktop.menu.commander.unsupported"))
+                    .px_0p5()
+                    .into_any_element(),
+            ),
+            commander::Offer::Nothing => {}
+        }
+        if self.store.has_commander(machine, space) {
+            let (machine, space) = (machine.to_owned(), space.to_owned());
+            rows.push(
+                self.menu_row(
+                    "menu-commander-remove",
+                    Some(RowIcon::Plain(IconName::Close)),
+                    t("desktop.menu.commander.remove"),
+                    true,
+                    move |this, _, cx| this.remove_commander(&machine, &space, cx),
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
+        rows
+    }
+
+    /// The switch of the header page that makes the new space's first terminal its commander, with what that needs.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's key.
+    /// - `on`: how the switch stands.
+    /// - `cx`: the view context.
+    ///
+    /// # Returns
+    /// Nothing for a machine on which no program can be run (a Rex server).
+    fn commander_switch(
+        &self,
+        machine: &str,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.exec_handle(&identity::parse_machine_key(machine)?)?;
+        let local = can_set_up_on(&self.model.world, machine);
+        // On this computer the setup installs what is missing, so the switch is never off limits there; another machine
+        // must have both programs already, which is only known after the check.
+        let (allowed, note) = match self.agents.known(machine) {
+            Known::Ready(found) => match commander::offer(None, Some(&found), local, "") {
+                commander::Offer::Start => (true, None),
+                commander::Offer::Install(lacks) => (
+                    true,
+                    Some(tf(
+                        "desktop.menu.commander.missing %@",
+                        &[&lacks.join(", ")],
+                    )),
+                ),
+                _ => (false, Some(t("desktop.menu.commander.unsupported"))),
+            },
+            Known::Loading => (local, Some(t("desktop.menu.loading"))),
+            Known::Failed => (local, Some(t("manage.workspaceMenu.loadFailed"))),
+        };
+        Some(
+            v_flex()
+                .gap_1()
+                .child(
+                    Switch::new("new-space-commander")
+                        .checked(on)
+                        .disabled(!allowed)
+                        .label(t("desktop.commander.switch"))
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            if let Some(form) = &mut this.new_form {
+                                form.commander = *checked;
+                                cx.notify();
+                            }
+                        })),
+                )
+                .child(self.note(t("desktop.commander.switch.hint")))
+                .children(note.map(|text| self.note(text)))
+                .into_any_element(),
+        )
     }
 
     /// Switches the create page to the other way and puts the keyboard in that way's first field.
@@ -1283,6 +1499,7 @@ impl DogrApp {
                     .child(self.section("desktop.menu.recentFolders"))
                     .child(v_flex().children(recent_rows))
             }))
+            .children(self.commander_switch(machine, form.commander, cx))
             .children(self.problem_view(&form.problem))
             .child(
                 h_flex().justify_end().child(
@@ -1374,13 +1591,13 @@ impl DogrApp {
             )
         };
         let mut starts = v_flex().gap_1p5().child(terminal);
-        // A space has at most one commander, so it is no row among the agents (see below).
-        let (has_commander, known) = match self.agents.known(machine) {
+        // A space has at most one commander, so it is no row among the agents (see `commander_rows`).
+        let (found, known) = match self.agents.known(machine) {
             Known::Ready(found) => {
-                let (commander, others) = commander::split_off(&found);
-                (commander, Known::Ready(others))
+                let others = commander::without_commander(&found);
+                (Some(found), Known::Ready(others))
             }
-            other => (false, other),
+            other => (None, other),
         };
         match known {
             Known::Loading => starts = starts.child(self.note(t("desktop.menu.loading")).px_0p5()),
@@ -1414,37 +1631,8 @@ impl DogrApp {
                 }
             }
         }
-        // The commander that is there, else a start of one where the machine has `dgrm`. When two windows start one at the same
-        // moment, `dgrm` refuses the second and says so in its terminal.
-        if let Some(pane) = self.commander_of(machine, space) {
-            starts = starts.child(self.menu_row(
-                "menu-commander",
-                Some(RowIcon::Commander),
-                t("desktop.menu.commander.open"),
-                true,
-                move |this, _, cx| {
-                    this.close_pop(cx);
-                    this.model.select_pane(&pane);
-                    this.focus_pending = true;
-                    this.ensure_attached(cx);
-                    cx.notify();
-                },
-                cx,
-            ));
-        } else if has_commander && !commander::is_worktree_space(space) {
-            let (machine, space) = (machine.to_owned(), space.to_owned());
-            starts = starts.child(self.menu_row(
-                "menu-commander",
-                Some(RowIcon::Commander),
-                t("desktop.menu.commander.start"),
-                true,
-                move |this, _, cx| {
-                    let argv = agents::launch_argv(agents::COMMANDER.run);
-                    this.start_in_space(&machine, &space, argv, cx);
-                },
-                cx,
-            ));
-        }
+        // When two windows start one at the same moment, `dgrm` refuses the second and says so in its terminal.
+        starts = starts.children(self.commander_rows(machine, space, found.as_deref(), cx));
         let ready = matches!(gate, Gate::Ready { .. });
         // The two rows open a page of their own, so each ends with a mark that says so (only while it can be opened).
         let mut trees = v_flex()
@@ -2044,4 +2232,14 @@ impl DogrApp {
             )
             .into_any_element()
     }
+}
+
+/// Whether Dogr can set the commander up on a machine: it is this computer, and not a Windows one, because the setup is a POSIX
+/// script (see [`commander::start_argv`]). Any other machine only runs a `dgrm` it already has.
+///
+/// # Parameters
+/// - `world`: the machines the window knows.
+/// - `machine`: the machine's key.
+fn can_set_up_on(world: &World, machine: &str) -> bool {
+    !cfg!(windows) && launch_is_on_this_computer(world, machine)
 }

@@ -1261,6 +1261,12 @@ impl DogrApp {
             _ => {}
         }
         if open {
+            // The space has a commander that was closed or ended: the card says so where its row would be.
+            if !context.away && !card.missing && self.commander_stopped(&context.machine, &card.id)
+            {
+                let row = self.commander_stopped_row(&context.machine, &card.id, cx);
+                column = column.child(self.trunk_lane(passes((0, 0)), row));
+            }
             let mut after_tab = false;
             // The tab groups and worktrees of this card are one list for dragging.
             let siblings: Rc<Vec<String>> = Rc::new(card.children.iter().map(Child::key).collect());
@@ -1707,6 +1713,61 @@ impl DogrApp {
     // TEST:commander::tests[a_claim_names_the_pane_of_its_space, a_claim_that_was_left_behind_does_not_count]
     pub(super) fn commander_of(&self, machine: &str, space: &str) -> Option<String> {
         self.commanders.pane_of(self.model.machine(machine)?, space)
+    }
+
+    /// Whether a space has a commander that is not running: neither a commander nor the setup of one is in its terminals.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's key.
+    /// - `space`: the space's id.
+    fn commander_stopped(&self, machine: &str, space: &str) -> bool {
+        self.store.has_commander(machine, space)
+            && self.commander_of(machine, space).is_none()
+            && self
+                .model
+                .machine(machine)
+                .is_some_and(|m| commander::on_its_way(m, space).is_none())
+    }
+
+    /// The row of an open card whose commander is not running: a click brings it back with its conversation.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's key.
+    /// - `space`: the space's id.
+    /// - `cx`: the view context.
+    fn commander_stopped_row(
+        &self,
+        machine: &str,
+        space: &str,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = &self.palette;
+        let hover = p.hover;
+        let id = SharedString::from(format!("commander-stopped-{machine}-{space}"));
+        let (machine, space) = (machine.to_owned(), space.to_owned());
+        h_flex()
+            .id(id)
+            .mx_1()
+            .px_1()
+            .py_0p5()
+            .gap_1p5()
+            .rounded_sm()
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .child(self.commander_mark().opacity(0.5))
+            // The sentence is longer than a card is wide in most languages, so it wraps.
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(p.muted)
+                    .child(t("desktop.commander.stopped")),
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.start_commander(&machine, &space, cx);
+            }))
     }
 
     /// The small picture that marks a commander in its pane row and on its folded card.
