@@ -21,7 +21,6 @@ use crate::attached_io::{self, AttachedIo, Opened};
 use crate::backend;
 use crate::choice::ChoiceMemory;
 use crate::commander::{self, Commanders};
-use crate::commander_settings::CommanderPage;
 use crate::dgrn_hosts::{self, FixedCore};
 use crate::dgrs_tool;
 use crate::i18n::{t, tf};
@@ -82,7 +81,6 @@ mod choice_area;
 mod chrome_area;
 mod clipboard_area;
 mod columns_area;
-mod commander_area;
 mod commands_area;
 mod community_area;
 mod conversation_area;
@@ -427,8 +425,6 @@ pub struct DogrApp {
     unseen: Unseen,
     /// Which spaces have a commander, read from the newest documents (see `commander`).
     commanders: Commanders,
-    /// The commander's settings on the settings page (see `ui/commander_area.rs`).
-    commander_page: CommanderPage,
     /// The git facts of the folders on screen, by machine (refreshed by `_git_timer`).
     git: GitBook,
     /// Which worktree folders were found deleted (asked of the machine, see `missing`).
@@ -864,7 +860,6 @@ impl DogrApp {
             anchors: Rc::new(RefCell::new(HashMap::new())),
             unseen: Unseen::new(),
             commanders: Commanders::default(),
-            commander_page: CommanderPage::default(),
             git: GitBook::new(),
             gone: GoneBook::new(),
             agents: AgentBook::new(),
@@ -1041,13 +1036,6 @@ impl DogrApp {
             (gone, self.model.selection.machine.clone(), order)
         });
         self.model.apply(world);
-        // The settings page of the commander follows the chosen machine.
-        if let Some(panel) = self.settings_panel.clone() {
-            let machine = self.commander_machine().map(|m| m.id.clone());
-            panel.update(cx, |panel, cx| {
-                panel.follow_commander_machine(machine.as_ref(), cx);
-            });
-        }
         if let Some((gone, machine, order)) = before
             && self.model.selection.pane.is_none()
             && self.model.selection.machine == machine
@@ -1781,7 +1769,6 @@ impl DogrApp {
                     .map(|machine| backend::kind_of(&machine.id)),
                 &disk,
             ),
-            commander: self.commander_page.clone(),
             app_update: self.app_update.clone(),
             app_install: self.app_install.clone(),
             can_install: self.can_install,
@@ -1890,10 +1877,6 @@ impl DogrApp {
                 // A changed file of the theme in use shows at once.
                 let name = self.settings.theme.clone();
                 self.apply_theme(&name, cx);
-            }
-            SettingsEvent::ReadCommander => self.ask_commander(None, window, cx),
-            SettingsEvent::ChangeCommander(change) => {
-                self.ask_commander(Some(change.clone()), window, cx)
             }
             SettingsEvent::InstallBackend(kind) => self.install_backend(*kind, window, cx),
             SettingsEvent::UpdateBackend(kind) => match kind {
