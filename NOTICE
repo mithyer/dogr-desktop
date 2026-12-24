@@ -74,8 +74,7 @@ Lucide (https://lucide.dev), ISC License, Copyright (c) Lucide Icons and Contrib
   and crates/dogr-app/assets/icons/clipboard.svg, pin.svg, paperclip.svg, file-image.svg and trash.svg  <-  the files of the
   same names in the same crate (unchanged; the clipboard button and the clipboard panel), and
   crates/dogr-app/assets/icons/message-square-text.svg  <-  icons/message-square-text.svg of the same crate (unchanged;
-  the conversation button in the corner of a pane's screen), and crates/dogr-app/assets/icons/network.svg  <-
-  icons/network.svg of the same crate (unchanged; the mark of a space's commander).
+  the conversation button in the corner of a pane's screen).
   The other icons are drawn from the toolkit's own set.
 
 Ghostty (https://github.com/ghostty-org/ghostty), MIT License

@@ -1773,11 +1773,7 @@ impl DogrApp {
 
     /// The small picture that marks a commander in its pane row and on its folded card.
     fn commander_mark(&self) -> Div {
-        div().flex_none().child(
-            commander_icon()
-                .size(self.ui(13.0))
-                .text_color(self.palette.accent),
-        )
+        div().flex_none().child(commander_icon(self.ui(13.0)))
     }
 
     /// Finds a pane by its key, with the machine, space and tab that hold it.

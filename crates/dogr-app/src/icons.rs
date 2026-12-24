@@ -60,12 +60,12 @@ const CLIP_PICTURES: [(&str, &str); 5] = [
     ("icons/trash.svg", include_str!("../assets/icons/trash.svg")),
 ];
 
-/// The asset path of the commander's picture (Lucide's `network`, see `NOTICE`): one box above that leads to two below, the
-/// mark of the agent that directs the others of its space. The toolkit's own icon set does not carry it.
-pub const COMMANDER_PATH: &str = "icons/network.svg";
+/// The asset path of the commander's picture: the dog's head of the app icon without its ground, the mark of the agent that
+/// directs the others of its space. It is our own artwork with its own colours, not a theme colour.
+pub const COMMANDER_PATH: &str = "icons/dog-head.svg";
 
 /// The text of the commander's picture.
-const COMMANDER_FILE: &str = include_str!("../assets/icons/network.svg");
+const COMMANDER_FILE: &str = include_str!("../assets/icons/dog-head.svg");
 
 /// The asset path of the pencil picture (Lucide's `pencil`, see `NOTICE`): the "Rename" buttons of the small windows.
 /// The toolkit's own icon set does not carry it.
@@ -566,13 +566,21 @@ pub fn trash_icon() -> Icon {
     clip_icon(4)
 }
 
-/// The commander's picture (one box that leads to two), a one-colour line drawing that takes the text colour around it.
+/// Draws the commander's picture (the dog's head) in its own colours.
+///
+/// # Parameters
+/// - `side`: the side of the square it is drawn in.
 ///
 /// # Returns
-/// The icon; its size is chosen by whoever draws it.
+/// The element; it does not shrink.
 // TEST:icons[the_commander_picture_is_served]
-pub fn commander_icon() -> Icon {
-    Icon::empty().path(COMMANDER_PATH)
+pub fn commander_icon(side: Pixels) -> AnyElement {
+    // An image and not an `Icon`: an icon is a mask in one colour and would lose the fur.
+    img(COMMANDER_PATH)
+        .size(side)
+        .flex_none()
+        .object_fit(ObjectFit::Contain)
+        .into_any_element()
 }
 
 /// The pencil picture, a one-colour line drawing that takes the text colour of the button it sits in.
@@ -743,7 +751,9 @@ mod tests {
         use gpui_kit::AssetSource;
         let served = super::Assets.load(super::COMMANDER_PATH).unwrap().unwrap();
         let text = String::from_utf8(served.into_owned()).unwrap();
-        assert!(text.contains("<svg") && text.contains("currentColor"));
+        // The head keeps its own colours (no `currentColor`) and comes without the ground of the app icon.
+        assert!(text.contains("<svg") && text.contains("#DA8A4E"));
+        assert!(!text.contains("currentColor") && !text.contains("#97C9B5"));
     }
 
     #[test]

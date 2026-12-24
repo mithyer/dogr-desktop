@@ -50,7 +50,7 @@ pub(super) enum RowIcon {
     Program(&'static Program),
     /// A plain line icon of the toolkit, drawn in the text colour.
     Plain(IconName),
-    /// The commander's picture, drawn in the text colour.
+    /// The commander's picture (the dog's head), in its own colours.
     Commander,
 }
 
@@ -872,16 +872,28 @@ impl DogrApp {
             v_flex()
                 .gap_1()
                 .child(
-                    Switch::new("new-space-commander")
-                        .checked(on)
-                        .disabled(!allowed)
-                        .label(t("desktop.commander.switch"))
-                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                            if let Some(form) = &mut this.new_form {
-                                form.commander = *checked;
-                                cx.notify();
-                            }
-                        })),
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        // The same picture as on the card, pale while the switch is off limits.
+                        .child(
+                            div()
+                                .flex_none()
+                                .opacity(if allowed { 1.0 } else { 0.5 })
+                                .child(commander_icon(self.ui(f32::from(ROW_SIDE)))),
+                        )
+                        .child(
+                            Switch::new("new-space-commander")
+                                .checked(on)
+                                .disabled(!allowed)
+                                .label(t("desktop.commander.switch"))
+                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                    if let Some(form) = &mut this.new_form {
+                                        form.commander = *checked;
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
                 )
                 .child(self.note(t("desktop.commander.switch.hint")))
                 .children(note.map(|text| self.note(text)))
@@ -1346,7 +1358,7 @@ impl DogrApp {
                 program_icon(program, self.ui(f32::from(ROW_SIDE)), p.foreground)
             }
             RowIcon::Plain(name) => Icon::new(name).size_4().into_any_element(),
-            RowIcon::Commander => commander_icon().size_4().into_any_element(),
+            RowIcon::Commander => commander_icon(self.ui(f32::from(ROW_SIDE))),
         });
         let row = h_flex()
             .id(id)
