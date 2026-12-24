@@ -421,7 +421,7 @@ mod tests {
 
     impl Home {
         fn new(programs: &[&str]) -> Self {
-            use std::os::unix::fs::PermissionsExt;
+            use dogr_platform::script::write_script;
             // One folder per call: tests run in parallel inside one process.
             static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             let dir = std::env::temp_dir().join(format!(
@@ -436,12 +436,10 @@ mod tests {
             // that are installed on the computer running the test.
             std::fs::create_dir_all(dir.join("shell")).unwrap();
             let shell = dir.join("shell").join("bash");
-            std::fs::write(&shell, "#!/bin/sh\nshift\nexec /bin/sh -c \"$@\"\n").unwrap();
-            std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+            write_script(&shell, "#!/bin/sh\nshift\nexec /bin/sh -c \"$@\"\n").unwrap();
             for p in programs {
                 let file = dir.join("bin").join(p);
-                std::fs::write(&file, "#!/bin/sh\necho started \"$@\"\n").unwrap();
-                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+                write_script(&file, "#!/bin/sh\necho started \"$@\"\n").unwrap();
             }
             Self(dir)
         }

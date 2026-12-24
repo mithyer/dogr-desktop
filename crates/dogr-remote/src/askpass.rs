@@ -292,10 +292,8 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn write_script(path: &PathBuf, body: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::write(path, body).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fn write_script(path: &std::path::Path, body: &str) {
+        dogr_platform::script::write_script(path, body).unwrap();
     }
 
     #[cfg(unix)]

@@ -627,10 +627,8 @@ mod tests {
 
         /// Puts a shell script into the folder of stand-ins.
         fn program(&self, name: &str, body: &str) {
-            use std::os::unix::fs::PermissionsExt;
             let path = self.0.join("bin").join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            dogr_platform::script::write_script(&path, &format!("#!/bin/sh\n{body}\n")).unwrap();
         }
 
         /// The stand-ins of a computer that has everything; pi can use a model when `login` is there.

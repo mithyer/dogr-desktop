@@ -7,5 +7,7 @@ pub mod path;
 pub mod pointer;
 pub mod process;
 pub mod reveal;
+#[cfg(unix)]
+pub mod script;
 pub mod spawn;
 pub mod ssh;

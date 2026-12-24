@@ -98,8 +98,6 @@ pub fn write_one_shot_askpass(dir: &Path) -> io::Result<PathBuf> {
 
 #[cfg(unix)]
 fn write_one_shot_askpass_platform(dir: &Path) -> io::Result<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-
     let path = dir.join("askpass.sh");
     let body = "\
 #!/bin/sh
@@ -110,8 +108,7 @@ fi
 : > \"$DOGR_ASKPASS_MARKER\"
 printf '%s\\n' \"${DOGR_ASKPASS_VALUE:-}\"
 ";
-    std::fs::write(&path, body)?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
+    crate::script::write_script(&path, body)?;
     Ok(path)
 }
 

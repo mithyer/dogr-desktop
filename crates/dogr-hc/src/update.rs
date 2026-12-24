@@ -294,16 +294,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_stub_hc_answers_the_update_call() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("dogr-update-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let stub = dir.join("hc");
-        std::fs::write(
+        dogr_platform::script::write_script(
             &stub,
             "#!/bin/sh\necho \"$@\" > \"$0.args\"\necho '{\"now\":\"hc 0.1.30\",\"release\":\"0.1.30\",\"updated\":true}'\n",
         )
         .unwrap();
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
         let launch = crate::Launch {
             program: stub.clone(),
             env: Vec::new(),
@@ -370,17 +368,15 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_stub_dgrn_answers_the_update_call() {
-        use std::os::unix::fs::PermissionsExt;
         let dir =
             std::env::temp_dir().join(format!("dogr-update-dgrn-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let stub = dir.join("dgrn");
-        std::fs::write(
+        dogr_platform::script::write_script(
             &stub,
             "#!/bin/sh\necho \"$@\" > \"$0.args\"\necho \"$DGRN_SESSION\" > \"$0.session\"\necho '{\"was\":\"dgrn 0.1.23-d2\",\"now\":\"dgrn 0.1.23-d3\",\"restarted\":true,\"release\":\"0.1.23-d3\"}'\n",
         )
         .unwrap();
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
         let launch = crate::Launch {
             program: stub.clone(),
             env: vec![("DGRN_SESSION".into(), "work".into())],
