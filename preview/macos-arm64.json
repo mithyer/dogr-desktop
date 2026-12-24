@@ -2,19 +2,19 @@
   "schema": 1,
   "target": "macos-arm64",
   "version": "0.4.7",
-  "tag": "v0.4.7-preview.5",
-  "commit": "310e87fe5f12495a0f794ff4e75de8c548c17ecd",
-  "published": "2026-12-24T08:00:47Z",
-  "preview_build": 5,
-  "display_version": "0.4.7-preview.5",
+  "tag": "v0.4.7-preview.6",
+  "commit": "f99a6329a70ee9b91218e930ecf7280a5d198972",
+  "published": "2026-12-24T15:59:43Z",
+  "preview_build": 6,
+  "display_version": "0.4.7-preview.6",
   "zip": {
-    "name": "Dogr-0.4.7-preview.5-310e87fe5f12-macos-arm64.zip",
-    "size": 17509119,
-    "sha256": "3b25d404f91acfa2542e4f659bb055cdb0b8bb9de1270e0d7efd255516d2a789"
+    "name": "Dogr-0.4.7-preview.6-f99a6329a70e-macos-arm64.zip",
+    "size": 17515856,
+    "sha256": "be3609188ae9973b0247b97e66dd7e7050a8890d7c368dfda84b6cd24bf1f633"
   },
   "dmg": {
-    "name": "Dogr-0.4.7-preview.5-310e87fe5f12-macos-arm64.dmg",
-    "size": 20546757,
-    "sha256": "7876831d4d8c551077879a11a839a66d2ac0555d08fcb6e27ca50955a3308b11"
+    "name": "Dogr-0.4.7-preview.6-f99a6329a70e-macos-arm64.dmg",
+    "size": 20540937,
+    "sha256": "e49f3ef5635f0dad0b709bced0299fc2e2408fdd6556c1b7ed7e8672cd65d0a3"
   }
 }
