@@ -12,7 +12,6 @@ use super::*;
 use crate::reorder::Container;
 use crate::status_dot::{DOT_SIDE, DotLook};
 use crate::store::Mode;
-use dogr_hc::facts::SHELL_AGENT;
 use dogr_hc::{git, programs};
 use dogr_shell::{LinkState, Machine, Tab, Workspace};
 use gpui_kit::base::SelectableText;
@@ -2437,23 +2436,31 @@ impl DogrApp {
         let facts = pane.facts();
         let original = row_title_original(pane, tab);
         let title = workspaces::row_title(pane, tab, self.store.pane_alias(pane_key));
+        // The commander is an agent too, but a core may see only a shell in its terminal.
+        let commander = self.commanders.marks(machine, pane_key);
+        let title = match commander::given_title(&title, facts.cwd) {
+            None if commander => t("desktop.commander.switch").to_string(),
+            _ => title,
+        };
         match page {
             Page::Rename => self.name_page(pop, "names.rename.pane.title", original, cx),
             // A pane has no "remove" question any more: the button of its details window closes it at once (below), so
             // that page is never asked for; it falls back to the details if it ever is.
             Page::Details | Page::Remove | Page::Folder | Page::Missing => {
                 let git_facts = askable_facts(self, &key, facts.cwd);
+                let agent = commander::agent_name(facts.agent, commander);
                 let status = match self.unseen.level(pane) {
-                    Some(level) => t(level_text(level)),
-                    None => t("stage.terminal"),
+                    Some(level) => Some(t(level_text(level))),
+                    // An agent whose state the core does not know (the commander): the word for a plain terminal would be wrong.
+                    None if agent.is_some() => None,
+                    None => Some(t("stage.terminal")),
                 };
-                let mut rows = vec![info_text_row(p, t("pane.details.status"), status)];
-                if facts.agent != SHELL_AGENT {
-                    rows.push(info_text_row(
-                        p,
-                        t("pane.details.program"),
-                        facts.agent.to_owned(),
-                    ));
+                let mut rows: Vec<_> = status
+                    .map(|status| info_text_row(p, t("pane.details.status"), status))
+                    .into_iter()
+                    .collect();
+                if let Some(agent) = agent {
+                    rows.push(info_text_row(p, t("pane.details.agent"), agent.to_owned()));
                 }
                 if !facts.cwd.is_empty() {
                     // The whole folder, wrapped: the details window is where the full text is read (and copied).

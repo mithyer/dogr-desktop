@@ -13,6 +13,7 @@ use crate::unseen::Unseen;
 use crate::workspaces::folder_tail;
 use crate::world_view::{MachineView, PaneView};
 use dogr_hc::agents::{self, Agent, COMMANDER};
+use dogr_hc::facts::SHELL_AGENT;
 use dogr_hc::feed::COMMANDER_DOCUMENT;
 use dogr_shell::herdr::DocumentSnapshot;
 use dogr_shell::{Machine, Pane};
@@ -242,6 +243,22 @@ pub fn given_title<'a>(title: &'a str, folder: &str) -> Option<&'a str> {
     (title != "shell" && title != folder_tail(folder)).then_some(title)
 }
 
+/// The agent that runs in a pane, as the details of the pane name it.
+///
+/// # Parameters
+/// - `agent`: the agent's key from the core (`SHELL_AGENT` when it sees none).
+/// - `commander`: whether the pane is the commander of its space. The core sees a shell or a pi there, and it is neither.
+///
+/// # Returns
+/// The key, `dgrm` for a commander, or `None` for a plain terminal.
+// TEST:commander::tests[the_commander_is_an_agent_called_dgrm]
+pub fn agent_name(agent: &str, commander: bool) -> Option<&str> {
+    if commander {
+        return COMMANDER.run.first().copied();
+    }
+    (agent != SHELL_AGENT).then_some(agent)
+}
+
 /// Takes the commander out of the agents a machine can start: a space has at most one, so it has rows of its own.
 ///
 /// # Parameters
@@ -352,6 +369,14 @@ mod tests {
                 t::space("sp-2", "/w", vec![t::tab("b", vec![pane("t3", "pi")])]),
             ],
         )
+    }
+
+    #[test]
+    fn the_commander_is_an_agent_called_dgrm() {
+        assert_eq!(agent_name(SHELL_AGENT, true), Some("dgrm"));
+        assert_eq!(agent_name("pi", true), Some("dgrm"));
+        assert_eq!(agent_name("pi", false), Some("pi"));
+        assert_eq!(agent_name(SHELL_AGENT, false), None);
     }
 
     #[test]
