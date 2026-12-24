@@ -185,6 +185,11 @@ pub struct Settings {
     // TEST:settings::tests[a_conversation_width_is_kept_in_its_range, save_then_load_gives_the_same_settings]
     #[serde(rename = "conversationWidth")]
     pub conversation_width: f32,
+    /// How much of a pane's height the conversation panel takes, as a part of 1, set by dragging its bottom edge: one
+    /// height for every pane. `None` (never dragged) is the whole pane but a few free rows at the bottom.
+    // TEST:settings::tests[a_conversation_height_is_kept_in_its_range, save_then_load_gives_the_same_settings]
+    #[serde(rename = "conversationHeight", skip_serializing_if = "Option::is_none")]
+    pub conversation_height: Option<f32>,
     /// Which side columns the person folded away (the square buttons at the bottom of the dividers), so that the next
     /// start opens them folded again. The key is left out of the file while nothing is folded.
     #[serde(
@@ -242,6 +247,7 @@ impl Default for Settings {
             clipboard_layout: None,
             clipboard_selected: BTreeMap::new(),
             conversation_width: DEFAULT_CONVERSATION_WIDTH,
+            conversation_height: None,
             folded: crate::layout::Folded::None,
             core: None,
             update_check: true,
@@ -276,11 +282,16 @@ pub fn clamp_font_size(size: f32) -> f32 {
     size.round().clamp(MIN_FONT_SIZE, MAX_FONT_SIZE)
 }
 
-/// How much of a pane's width the conversation panel takes until the person drags its edge.
-pub const DEFAULT_CONVERSATION_WIDTH: f32 = 0.45;
+/// How much of a pane's width the conversation panel takes until the person drags its edge: the narrowest it can be (it
+/// is still drawn at least 40 columns wide, see `ui/conversation_area.rs`).
+pub const DEFAULT_CONVERSATION_WIDTH: f32 = MIN_CONVERSATION_WIDTH;
 
 /// The smallest part of a pane's width the conversation panel can be dragged to.
 pub const MIN_CONVERSATION_WIDTH: f32 = 0.2;
+
+/// The smallest part of a pane's height the conversation panel can be dragged to (it is also drawn a few rows tall at
+/// least, see `ui/conversation_area.rs`).
+pub const MIN_CONVERSATION_HEIGHT: f32 = 0.2;
 
 /// Brings the width of the conversation panel into the allowed range.
 ///
@@ -489,6 +500,9 @@ impl Settings {
         self.clipboard_selected =
             clean_clipboard_selected(std::mem::take(&mut self.clipboard_selected));
         self.conversation_width = clamp_conversation_width(self.conversation_width);
+        self.conversation_height = self
+            .conversation_height
+            .map(|part| part.clamp(MIN_CONVERSATION_HEIGHT, 1.0));
         self
     }
 
@@ -518,10 +532,10 @@ impl Settings {
 mod tests {
     use super::{
         DEFAULT_CONVERSATION_WIDTH, DEFAULT_FONT_SIZE, DEFAULT_SESSION, DEFAULT_UI_SCALE, FILE,
-        MAX_FONT_SIZE, MAX_SESSION_NAME, MAX_UI_SCALE, MIN_CONVERSATION_WIDTH, MIN_FONT_SIZE,
-        MIN_UI_SCALE, SYSTEM_LANGUAGE, SessionKind, Settings, WindowSize, clamp_conversation_width,
-        clamp_font_size, clamp_ui_scale, clean_session_name, clean_worktree_parent,
-        window_size_changed,
+        MAX_FONT_SIZE, MAX_SESSION_NAME, MAX_UI_SCALE, MIN_CONVERSATION_HEIGHT,
+        MIN_CONVERSATION_WIDTH, MIN_FONT_SIZE, MIN_UI_SCALE, SYSTEM_LANGUAGE, SessionKind,
+        Settings, WindowSize, clamp_conversation_width, clamp_font_size, clamp_ui_scale,
+        clean_session_name, clean_worktree_parent, window_size_changed,
     };
     use std::collections::BTreeMap;
     use std::path::PathBuf;
@@ -732,6 +746,7 @@ mod tests {
                 ("local-core|box".to_owned(), "deadbeef".to_owned()),
             ]),
             conversation_width: 0.6,
+            conversation_height: Some(0.7),
             folded: crate::layout::Folded::Machines,
             core: Some("/opt/herdr/bin/herdr-core".to_owned()),
             // The opposite of the default, so the round trip proves the key is kept.
@@ -1012,6 +1027,22 @@ mod tests {
         assert_eq!(
             clamp_conversation_width(f32::NAN),
             DEFAULT_CONVERSATION_WIDTH
+        );
+    }
+
+    #[test]
+    fn a_conversation_height_is_kept_in_its_range() {
+        let scratch = Scratch::new("conversation-height");
+        let load = |text: &str| {
+            std::fs::write(scratch.0.join(FILE), text).unwrap();
+            Settings::load(&scratch.0).settings.conversation_height
+        };
+        // A file without the key has no chosen height.
+        assert_eq!(load(r#"{"theme":"dogr"}"#), None);
+        assert_eq!(load(r#"{"conversationHeight":7}"#), Some(1.0));
+        assert_eq!(
+            load(r#"{"conversationHeight":0.01}"#),
+            Some(MIN_CONVERSATION_HEIGHT)
         );
     }
 

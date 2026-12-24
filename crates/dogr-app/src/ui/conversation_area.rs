@@ -60,11 +60,22 @@ pub(super) struct ConversationOpen {
     _jump: Option<Task<()>>,
 }
 
-/// The left edge of a panel while the pointer carries it.
+/// An edge of a panel while the pointer carries it.
 #[derive(Clone)]
 struct EdgeDrag {
     /// The pane whose panel it is.
     address: String,
+    /// Which edge it is.
+    edge: Edge,
+}
+
+/// The edges of a panel that can be dragged.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Edge {
+    /// The left one: it sets the width.
+    Left,
+    /// The bottom one: it sets the height.
+    Bottom,
 }
 
 /// How wide the panel is drawn.
@@ -429,39 +440,50 @@ impl DogrApp {
         let width = panel_width(self.settings.conversation_width, pane_width, font_size);
         let (chosen, dragged) = (address.to_owned(), address.to_owned());
         let left = address.to_owned();
-        let group = SharedString::from(format!("conversation-edge-{address}"));
-        // The strip lies inside the panel's left edge, so it never takes a click meant for the terminal beside it. A line
-        // in the accent colour shows that it can be dragged.
-        let edge = div()
-            .id(group.clone())
-            .group(group.clone())
-            .absolute()
-            .top_0()
-            .left_0()
-            .h_full()
-            .w(px(EDGE_GRAB))
-            .cursor_col_resize()
-            .on_drag(
-                EdgeDrag {
-                    address: address.to_owned(),
-                },
-                |_, _, _, cx| cx.new(|_| NoGhost),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .h_full()
-                    .w(px(DIVIDER))
-                    .group_hover(group, |s| s.bg(p.accent)),
-            );
+        // A strip lies inside the panel's left and bottom edge, so it never takes a click meant for the terminal beside
+        // it. A line in the accent colour shows that it can be dragged.
+        let strip = |edge: Edge| {
+            let group = SharedString::from(match edge {
+                Edge::Left => format!("conversation-edge-{address}"),
+                Edge::Bottom => format!("conversation-bottom-{address}"),
+            });
+            let line = div()
+                .absolute()
+                .left_0()
+                .group_hover(group.clone(), |s| s.bg(p.accent));
+            let line = match edge {
+                Edge::Left => line.top_0().h_full().w(px(DIVIDER)),
+                Edge::Bottom => line.bottom_0().w_full().h(px(DIVIDER)),
+            };
+            let strip = div()
+                .id(group.clone())
+                .group(group)
+                .absolute()
+                .left_0()
+                // The press must not reach the text under the strip, or the drag would select it.
+                .occlude()
+                .on_drag(
+                    EdgeDrag {
+                        address: address.to_owned(),
+                        edge,
+                    },
+                    |_, _, _, cx| cx.new(|_| NoGhost),
+                )
+                .child(line);
+            match edge {
+                Edge::Left => strip.top_0().h_full().w(px(EDGE_GRAB)).cursor_col_resize(),
+                Edge::Bottom => strip
+                    .bottom_0()
+                    .w_full()
+                    .h(px(EDGE_GRAB))
+                    .cursor_row_resize(),
+            }
+        };
         let panel = div()
             .id(SharedString::from(format!("conversation-{address}")))
             .absolute()
             .top_0()
             .right_0()
-            .bottom(px(FREE_ROWS * row))
             .min_h(px(MIN_ROWS * row))
             .occlude()
             .shadow_lg()
@@ -478,7 +500,13 @@ impl DogrApp {
                 }),
             )
             .child(open.panel.clone())
-            .child(edge);
+            .child(strip(Edge::Left))
+            .child(strip(Edge::Bottom));
+        // Until the person drags the bottom edge, the last rows stay free for the agent's input box.
+        let panel = match self.settings.conversation_height {
+            Some(part) => panel.h(relative(part)),
+            None => panel.bottom(px(FREE_ROWS * row)),
+        };
         let panel = match width {
             PanelWidth::Part(part) => panel.w(relative(part)),
             PanelWidth::Least(least) => panel.w(px(least)),
@@ -499,8 +527,10 @@ impl DogrApp {
                 .on_drag_move(
                     cx.listener(move |this, event: &DragMoveEvent<EdgeDrag>, _, cx| {
                         // Every open panel hears every edge drag: only the one the edge belongs to answers.
-                        if event.drag(cx).address == dragged {
-                            this.drag_conversation(event.event.position, event.bounds, cx);
+                        let drag = event.drag(cx);
+                        if drag.address == dragged {
+                            let edge = drag.edge;
+                            this.drag_conversation(edge, event.event.position, event.bounds, cx);
                         }
                     }),
                 )
@@ -509,24 +539,37 @@ impl DogrApp {
         )
     }
 
-    /// Follows the pointer with the panel's left edge. The width is one setting for every panel.
+    /// Follows the pointer with an edge of the panel. Width and height are each one setting for every panel.
     ///
     /// # Parameters
+    /// - `edge`: the edge the pointer carries.
     /// - `at`: where the pointer is, in window coordinates.
     /// - `pane`: the bounds of the pane's screen.
     /// - `cx`: the view context.
     fn drag_conversation(
         &mut self,
+        edge: Edge,
         at: Point<Pixels>,
         pane: Bounds<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        if pane.size.width <= px(0.0) {
+        if pane.size.width <= px(0.0) || pane.size.height <= px(0.0) {
             return;
         }
-        let part = settings::clamp_conversation_width((pane.right() - at.x) / pane.size.width);
-        if (part - self.settings.conversation_width).abs() > f32::EPSILON {
-            self.settings.conversation_width = part;
+        let changed = match edge {
+            Edge::Left => {
+                let part =
+                    settings::clamp_conversation_width((pane.right() - at.x) / pane.size.width);
+                let old = std::mem::replace(&mut self.settings.conversation_width, part);
+                (part - old).abs() > f32::EPSILON
+            }
+            Edge::Bottom => {
+                let part = ((at.y - pane.top()) / pane.size.height)
+                    .clamp(settings::MIN_CONVERSATION_HEIGHT, 1.0);
+                self.settings.conversation_height.replace(part) != Some(part)
+            }
+        };
+        if changed {
             // Written once the drag is over (see `sync_conversations`), not at every step of the pointer.
             self.conversation_dragged = true;
             cx.notify();
