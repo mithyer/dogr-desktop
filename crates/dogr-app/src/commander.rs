@@ -32,7 +32,7 @@ const DIRECTED_LABEL: &str = "dogr.commander";
 const SETUP_NAME: &str = "dogr-commander-setup";
 
 /// The commit of dogr-pi-commander whose `install.sh` installs `dgrm` on a computer that has none.
-const DGRM_COMMIT: &str = "5055be9fd308b551731a7acca112ee3bb0043cb3";
+const DGRM_COMMIT: &str = "e2e8ce3246ef744578dbdd0916ffa93d8d5abd10";
 
 /// Says what a commander needs and this computer lacks, installs it after a yes, and becomes `dgrm`.
 const SETUP: &str = include_str!("../../../resources/commander-setup.sh");
