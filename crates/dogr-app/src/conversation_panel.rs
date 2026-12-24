@@ -24,7 +24,7 @@ use crate::i18n::{t, tf};
 use crate::palette::Palette;
 use crate::session_ask::{Follower, Step, Told};
 use crate::session_files::Files;
-use crate::status_dot::{DotLook, status_dot_fading};
+use crate::status_dot::{DotLook, status_dot};
 use crate::turn_text::{self, Ground};
 use crate::workspaces::age_text;
 use dogr_term::fonts;
@@ -498,8 +498,6 @@ fn row_at(place: f64, total: u64, len: u64) -> usize {
 
 /// The panel (see the module's text).
 pub struct ConversationPanel {
-    /// The pane's address: its status dot fades in step with the pane's other dots.
-    address: String,
     /// Where the agent's sessions are: this computer, or the pane's machine.
     files: Files,
     /// The pane's working folder (on another machine as the core reports it).
@@ -532,7 +530,6 @@ impl ConversationPanel {
     /// Opens the panel of a pane.
     ///
     /// # Parameters
-    /// - `address`: the pane's address.
     /// - `files`: where the pane's session files are.
     /// - `folder`: the pane's working folder (absolute on this computer).
     /// - `start`: where the pane's last panel was scrolled to (see [`Self::place`]); it counts only for the same session.
@@ -542,7 +539,6 @@ impl ConversationPanel {
     /// - `cx`: the panel's context.
     #[allow(clippy::too_many_arguments)] // Every one is a plain fact of the window; a struct would only rename them.
     pub fn new(
-        address: String,
         files: Files,
         folder: PathBuf,
         start: Option<Place>,
@@ -553,7 +549,6 @@ impl ConversationPanel {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut panel = ConversationPanel {
-            address,
             files,
             folder,
             stage: Stage::Looking,
@@ -1357,11 +1352,8 @@ impl Render for ConversationPanel {
                 .border_color(p.border)
                 .text_xs()
                 .text_color(p.muted)
-                .child(status_dot_fading(
-                    &self.address,
-                    p.working,
-                    DotLook::Blinking,
-                ))
+                // Not a fading dot: one under the pane's key would write this line's yellow into the row's memory.
+                .child(status_dot(p.working, DotLook::Blinking))
                 .child(t("common.working"))
         });
         v_flex()

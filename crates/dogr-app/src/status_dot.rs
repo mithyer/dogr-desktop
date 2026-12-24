@@ -355,6 +355,31 @@ fn over(top: Hsla, bottom: Hsla) -> Hsla {
 /// shared access to the app.
 static FADES: LazyLock<Mutex<DotFades>> = LazyLock::new(|| Mutex::new(DotFades::default()));
 
+/// Gives the shared fade memory the state of one dot now (see [`DotFades::shown`]).
+fn remember(key: &str, colour: Hsla, look: DotLook) -> (Hsla, bool) {
+    let at = BLINK_START.get_or_init(Instant::now).elapsed();
+    FADES
+        .lock()
+        // A panic while drawing must not make every later dot panic too.
+        .unwrap_or_else(PoisonError::into_inner)
+        .shown(key, colour, look, Instant::now(), at)
+}
+
+/// Tells the fade memory what a pane's dot stands for now, without drawing it.
+///
+/// Call it at every frame for every agent pane. The dot of a pane whose row is not on the screen (a folded card, the cards
+/// of another machine) must be known too: a fade starts from what the memory holds, and without this a blue dot clicked on a
+/// folded card would open on a row that fades from the yellow it was last drawn with.
+///
+/// # Parameters
+/// - `key`: what the dot stands for, as for [`status_dot_fading`].
+/// - `colour`: the dot's own colour for its status, a theme colour.
+/// - `look`: how the dot is meant to look now.
+// TEST:status_dot[a_dot_noted_while_not_drawn_fades_from_the_noted_colour]
+pub fn note_status_dot(key: &str, colour: Hsla, look: DotLook) {
+    remember(key, colour, look);
+}
+
 /// A status dot of a pane that fades into the idle look instead of jumping to it (see [`DotFades`]).
 ///
 /// # Parameters
@@ -367,12 +392,7 @@ static FADES: LazyLock<Mutex<DotFades>> = LazyLock::new(|| Mutex::new(DotFades::
 /// ([`take_blink_asked`]).
 // TEST:status_dot[a_dot_fades_into_idle_over_three_seconds]
 pub fn status_dot_fading(key: &str, colour: Hsla, look: DotLook) -> Div {
-    let at = BLINK_START.get_or_init(Instant::now).elapsed();
-    let (shown, moving) = FADES
-        .lock()
-        // A panic while drawing must not make every later dot panic too.
-        .unwrap_or_else(PoisonError::into_inner)
-        .shown(key, colour, look, Instant::now(), at);
+    let (shown, moving) = remember(key, colour, look);
     if moving {
         BLINK_ASKED.store(true, Ordering::Relaxed);
     }
@@ -392,8 +412,32 @@ mod tests {
 
     use super::{
         BLINK_DIM, BLINK_HALF, DotFades, DotLook, FORGET_AFTER, IDLE_FADE, IDLE_OPACITY,
-        MAX_REMEMBERED, blink_opacity, idle_on, status_dot, take_blink_asked,
+        MAX_REMEMBERED, blink_opacity, idle_on, note_status_dot, remember, status_dot,
+        take_blink_asked,
     };
+
+    /// The bug of 2026-12-24: the row of a pane on a folded card is not drawn while the card shows the blue dot, so the
+    /// memory must get the blue from `note_status_dot`, or the row opened by a click fades from the old yellow.
+    #[test]
+    fn a_dot_noted_while_not_drawn_fades_from_the_noted_colour() {
+        let (yellow, blue, grey) = (
+            hsla(0.12, 0.7, 0.4, 1.0),
+            hsla(0.57, 0.7, 0.5, 1.0),
+            hsla(0.3, 0.1, 0.6, 1.0),
+        );
+        // A key of its own: the memory is shared by every test of this process.
+        let key = "test:noted-while-not-drawn";
+        // Drawn while working, then only noted as finished (the card is folded), then drawn as seen.
+        remember(key, yellow, DotLook::Blinking);
+        note_status_dot(key, blue, DotLook::Still);
+        let (first, moving) = remember(key, grey, DotLook::Dim);
+        assert!(moving);
+        let apart = |a: Hsla, b: Hsla| {
+            let (a, b) = (Rgba::from(a), Rgba::from(b));
+            (a.r - b.r).abs() + (a.g - b.g).abs() + (a.b - b.b).abs()
+        };
+        assert!(apart(first, blue) < apart(first, yellow));
+    }
     use crate::agent_dots::Level;
 
     /// Opacity of a colour the way the screen gets it.

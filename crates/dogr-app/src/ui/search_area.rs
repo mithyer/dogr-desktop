@@ -793,11 +793,7 @@ impl DogrApp {
         }
         let name = StyledText::new(entry.name.clone()).with_highlights(marked);
         let dot = entry.status.map(|(status, failed)| {
-            let colour = if failed {
-                p.blocked
-            } else {
-                self.status_colour(status)
-            };
+            let (colour, look) = self.pane_dot(status, failed);
             // Keyed by the pane, as the card's own row is, so that both show the same fade.
             let key = entry
                 .place
@@ -806,11 +802,7 @@ impl DogrApp {
                 .unwrap_or_else(|| entry.key.clone());
             div()
                 .flex_none()
-                .child(crate::status_dot::status_dot_fading(
-                    &key,
-                    colour,
-                    crate::status_dot::DotLook::of_status(status, failed),
-                ))
+                .child(crate::status_dot::status_dot_fading(&key, colour, look))
         });
         let reason = hit
             .tag

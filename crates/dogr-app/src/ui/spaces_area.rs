@@ -1449,13 +1449,8 @@ impl DogrApp {
         // The row is the trigger of the pane's details pop-up: its arrow points at the middle of the row.
         let row_key = format!("pane-row:{}", row.key);
         let menu_row_key = row_key.clone();
-        let dot = if row.failed {
-            p.blocked
-        } else {
-            self.status_colour(row.status)
-        };
         // Only an agent that is working blinks and only an idle one is dimmed; a failed one shows its red solid.
-        let look = DotLook::of_status(row.status, row.failed);
+        let (dot, look) = self.pane_dot(row.status, row.failed);
         // The commander of the space is marked, so that it is not taken for one of the agents it directs.
         let commander = self
             .model

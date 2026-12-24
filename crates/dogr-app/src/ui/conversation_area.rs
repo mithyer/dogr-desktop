@@ -239,13 +239,10 @@ impl DogrApp {
         });
         let (palette, theme) = (self.palette.clone(), self.terminal_theme.clone());
         let font_size = self.settings.font_size;
-        let pane = address.to_owned();
         // The events are heard from the first one on: the panel is made before the subscription, but it sends its events
         // only when this turn is over.
         let panel = cx.new(|cx| {
-            ConversationPanel::new(
-                pane, files, folder, start, source, palette, theme, font_size, cx,
-            )
+            ConversationPanel::new(files, folder, start, source, palette, theme, font_size, cx)
         });
         let pane = address.to_owned();
         let events = cx.subscribe(&panel, move |this, _, event: &PanelEvent, cx| match event {

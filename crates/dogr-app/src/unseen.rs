@@ -616,6 +616,26 @@ impl Unseen {
         }
     }
 
+    /// The dot of every agent pane, whether a row of it is on the screen or not (see
+    /// [`crate::status_dot::note_status_dot`]). Panes of a plain shell have no dot and are left out.
+    ///
+    /// # Parameters
+    /// - `machines`: every machine of the world.
+    ///
+    /// # Returns
+    /// For each agent pane its key, the status to draw it with (see [`Self::shown_status`]) and whether it failed.
+    // TEST:unseen[every_agent_pane_has_a_dot_with_the_status_it_is_drawn_with]
+    pub fn agent_dots<'a>(
+        &'a self,
+        machines: &'a [Machine],
+    ) -> impl Iterator<Item = (String, AgentStatus, bool)> + 'a {
+        machines.iter().flat_map(|m| m.panes()).filter_map(|pane| {
+            let facts = pane.facts();
+            (facts.agent != SHELL_AGENT)
+                .then(|| (pane.key(), self.shown_status(pane), facts.failed))
+        })
+    }
+
     /// How urgent an agent is now: it needs the person, it finished unseen, it works, or it rests.
     ///
     /// # Parameters
@@ -651,6 +671,27 @@ mod tests {
     /// The key of a pane of these tests by its address.
     fn k(address: &str) -> String {
         t::pane_key("this", address)
+    }
+
+    #[test]
+    fn every_agent_pane_has_a_dot_with_the_status_it_is_drawn_with() {
+        let mut unseen = Unseen::default();
+        let working = world(&[
+            ("t1", "claude", AgentStatus::Working),
+            ("t2", SHELL_AGENT, AgentStatus::Idle),
+        ]);
+        unseen.update(&working, None);
+        let done = world(&[
+            ("t1", "claude", AgentStatus::Done),
+            ("t2", SHELL_AGENT, AgentStatus::Idle),
+        ]);
+        unseen.update(&done, None);
+        // Finished out of sight: blue (done); the shell has no dot.
+        let dots: Vec<_> = unseen.agent_dots(&done).collect();
+        assert_eq!(dots, vec![(k("t1"), AgentStatus::Done, false)]);
+        unseen.see(&k("t1"));
+        let dots: Vec<_> = unseen.agent_dots(&done).collect();
+        assert_eq!(dots, vec![(k("t1"), AgentStatus::Idle, false)]);
     }
 
     /// One machine with one pane per given (address, agent, status).

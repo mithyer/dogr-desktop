@@ -2536,6 +2536,37 @@ impl DogrApp {
         }
     }
 
+    /// The colour and the look of one pane's dot. The one place for it: the row, the search panel and the memory of the
+    /// fades must say the same, or a dot fades from a colour it never had.
+    ///
+    /// # Parameters
+    /// - `status`: what the pane is drawn with.
+    /// - `failed`: whether its program failed; a failed one is red and solid whatever its status says.
+    ///
+    /// # Returns
+    /// The theme colour and how the dot is drawn.
+    // TEST:status_dot[a_dot_looks_by_its_level_and_status]
+    fn pane_dot(&self, status: AgentStatus, failed: bool) -> (Hsla, crate::status_dot::DotLook) {
+        let colour = if failed {
+            self.palette.blocked
+        } else {
+            self.status_colour(status)
+        };
+        (
+            colour,
+            crate::status_dot::DotLook::of_status(status, failed),
+        )
+    }
+
+    /// Notes the dot of every agent pane for its fade (see [`crate::status_dot::note_status_dot`]).
+    // TEST:unseen[every_agent_pane_has_a_dot_with_the_status_it_is_drawn_with]
+    fn note_pane_dots(&self) {
+        for (key, status, failed) in self.unseen.agent_dots(&self.model.world.machines) {
+            let (colour, look) = self.pane_dot(status, failed);
+            crate::status_dot::note_status_dot(&key, colour, look);
+        }
+    }
+
     /// The machines column.
     ///
     /// # Parameters
@@ -3432,6 +3463,9 @@ impl Render for DogrApp {
                 self.unseen.see(&address);
             }
         }
+        // Every agent's dot is remembered for its fade, drawn or not. After the panes on show were seen and before any row
+        // is drawn: what the frames before this one noted is what a fade starts from.
+        self.note_pane_dots();
         // What this window shows is offered to the other windows (nothing happens unless a record is new).
         self.flush_seen(cx);
         // A divider that was dragged is written once the pointer is let go.
