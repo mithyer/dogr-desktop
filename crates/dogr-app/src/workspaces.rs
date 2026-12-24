@@ -252,6 +252,33 @@ impl Card {
         self.remembered().or_else(|| self.most_urgent())
     }
 
+    /// Where the connector line of the open card ends: the child that holds the chosen pane, or the worktree card that is
+    /// the chosen space. See `ui/tree_area.rs`.
+    ///
+    /// # Parameters
+    /// - `pane`: the key of the chosen pane.
+    /// - `space`: the id of the chosen space, `None` when it belongs to another machine than the card's.
+    ///
+    /// # Returns
+    /// `(child, row)`: the index among the card's children and, for a tab group, the number of the chosen row in it,
+    /// counted **from 1** (1 for a worktree card). Row 0 of a child stands for what is drawn above it (the divider, and
+    /// for the first child the branch line), so that comparing positions as tuples tells which items the line passes:
+    /// those before the returned one. `None` when nothing inside the card is chosen: no line is drawn.
+    // TEST:workspaces[the_line_of_a_card_ends_at_what_is_chosen_in_it]
+    pub fn line_end(&self, pane: Option<&str>, space: Option<&str>) -> Option<(usize, usize)> {
+        self.children
+            .iter()
+            .enumerate()
+            .find_map(|(i, child)| match child {
+                Child::Tab(group) => group
+                    .rows
+                    .iter()
+                    .position(|r| Some(r.key.as_str()) == pane)
+                    .map(|j| (i, j + 1)),
+                Child::Worktree(kid) => (Some(kid.id.as_str()) == space).then_some((i, 1)),
+            })
+    }
+
     /// The most urgent level among the card's agents, or `None` when it has none.
     // TEST:workspaces[a_card_takes_the_worst_level_of_its_panes]
     pub fn level(&self) -> Option<Level> {
@@ -2086,6 +2113,34 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn the_line_of_a_card_ends_at_what_is_chosen_in_it() {
+        let mut c = card(
+            "a",
+            vec![
+                vec![row("t1", None, 0), row("t2", None, 0)],
+                vec![row("t3", None, 0)],
+            ],
+        );
+        let mut kid = card("w", vec![vec![row("t4", None, 0)]]);
+        kid.nested = true;
+        c.children.push(Child::Worktree(Box::new(kid)));
+        assert_eq!(c.line_end(Some("t2"), Some("a")), Some((0, 2)));
+        assert_eq!(c.line_end(Some("t3"), Some("a")), Some((1, 1)));
+        // The line passes what is above the chosen row, the branch line and the divider of its own tab included.
+        let first = c.line_end(Some("t1"), Some("a")).unwrap();
+        assert!((0, 0) < first);
+        assert!((1, 0) < c.line_end(Some("t3"), Some("a")).unwrap());
+        assert!((1, 0) >= first);
+        // A pane inside a worktree: the parent's line runs to the worktree's card (its own line goes on from there).
+        assert_eq!(c.line_end(Some("t4"), Some("w")), Some((2, 1)));
+        // A worktree chosen with no pane of the card.
+        assert_eq!(c.line_end(None, Some("w")), Some((2, 1)));
+        // Nothing of this card is chosen.
+        assert_eq!(c.line_end(Some("t9"), Some("b")), None);
+        assert_eq!(c.line_end(None, None), None);
     }
 
     #[test]

@@ -7,6 +7,7 @@
 //! What a card shows is decided by the pure module [`crate::workspaces`]; this file only draws it and wires clicks.
 //! It is a child module of `ui` so that it can reach the private fields of [`DogrApp`].
 use super::drag_area::Slot;
+use super::tree_area::Trunk;
 use super::*;
 use crate::reorder::Container;
 use crate::status_dot::{DOT_SIDE, DotLook};
@@ -1131,6 +1132,32 @@ impl DogrApp {
         if tag.is_some() {
             column = column.child(div().h(self.ui(TAG_SPACER)));
         }
+        // The chosen thing inside the card is joined to the card's title by a line that replaces an outline around it (see
+        // `tree_area`): it starts under the title's mark and passes the items above the chosen one.
+        let line_end = open
+            .then(|| {
+                card.line_end(
+                    self.model.selection.pane.as_deref(),
+                    context.chosen.as_deref(),
+                )
+            })
+            .flatten();
+        // What an item of the column at `at` does with the line when it is not where the line ends: rows and worktree
+        // cards count from 1, `(i, 0)` is what stands above the child `i` (see `Card::line_end`).
+        let passes = |at: (usize, usize)| {
+            if line_end.is_some_and(|end| at < end) {
+                Trunk::Pass
+            } else {
+                Trunk::Off
+            }
+        };
+        if line_end.is_some() {
+            // Under the mark: the letter's square is 18 wide in a 22 high line, the fork picture of a worktree 16.
+            let mark = if card.nested { 16.0 } else { 18.0 };
+            header = header
+                .relative()
+                .child(self.trunk_start((HEADER_LINE + mark) / 2.0));
+        }
         let mut column = column.child(header);
         // The subtitle of a folded card is the name of the pane that was chosen last in it, in place of the git line (nothing
         // when none was chosen yet or that pane is gone): the click on the card goes back to that pane. Only a folded card
@@ -1178,51 +1205,57 @@ impl DogrApp {
                 };
                 let click_key = branch_key.clone();
                 column = column.child(
-                    h_flex()
-                        .id(SharedString::from(format!("card-branch-{}", card.id)))
-                        .gap_1()
-                        .items_start()
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            let anchor = this.trigger(&click_key, window);
-                            this.open_info(pop.clone(), anchor, window, cx);
-                        }))
-                        .child(self.track(branch_key))
-                        .child(div().mt(px(2.0)).child(branch_icon(self.ui(12.0), p.muted)))
-                        .child(
-                            self.clipped(
-                                cx,
-                                format!("card-branch-text:{}:{}", context.machine, card.id),
-                                branch.clone(),
-                                2,
-                                Some(t("space.details.openHint")),
-                            )
-                            .flex_1()
-                            .text_xs()
-                            .text_color(p.muted)
-                            .link(),
-                        ),
+                    self.trunk_lane(
+                        passes((0, 0)),
+                        h_flex()
+                            .id(SharedString::from(format!("card-branch-{}", card.id)))
+                            .gap_1()
+                            .items_start()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                let anchor = this.trigger(&click_key, window);
+                                this.open_info(pop.clone(), anchor, window, cx);
+                            }))
+                            .child(self.track(branch_key))
+                            .child(div().mt(px(2.0)).child(branch_icon(self.ui(12.0), p.muted)))
+                            .child(
+                                self.clipped(
+                                    cx,
+                                    format!("card-branch-text:{}:{}", context.machine, card.id),
+                                    branch.clone(),
+                                    2,
+                                    Some(t("space.details.openHint")),
+                                )
+                                .flex_1()
+                                .text_xs()
+                                .text_color(p.muted)
+                                .link(),
+                            ),
+                    ),
                 );
             }
             // Another card the pointer is on shows its branch the same way, as plain text: a click on it is a click on the card.
             (Some(branch), false) => {
                 column = column.child(
-                    h_flex()
-                        .gap_1()
-                        .items_start()
-                        .child(div().mt(px(2.0)).child(branch_icon(self.ui(12.0), p.muted)))
-                        .child(
-                            self.clipped(
-                                cx,
-                                format!("card-branch-text:{}:{}", context.machine, card.id),
-                                branch.clone(),
-                                2,
-                                None,
-                            )
-                            .flex_1()
-                            .text_xs()
-                            .text_color(p.muted),
-                        ),
+                    self.trunk_lane(
+                        passes((0, 0)),
+                        h_flex()
+                            .gap_1()
+                            .items_start()
+                            .child(div().mt(px(2.0)).child(branch_icon(self.ui(12.0), p.muted)))
+                            .child(
+                                self.clipped(
+                                    cx,
+                                    format!("card-branch-text:{}:{}", context.machine, card.id),
+                                    branch.clone(),
+                                    2,
+                                    None,
+                                )
+                                .flex_1()
+                                .text_xs()
+                                .text_color(p.muted),
+                            ),
+                    ),
                 );
             }
             _ => {}
@@ -1240,12 +1273,16 @@ impl DogrApp {
                     label,
                 })
             };
-            for child in &card.children {
+            for (i, child) in card.children.iter().enumerate() {
                 match child {
                     Child::Tab(group) => {
                         // A thin line tells one tab's panes from the next tab's.
                         if after_tab {
-                            column = column.child(div().h(px(1.0)).mx_2().bg(p.border));
+                            column =
+                                column.child(self.trunk_lane(
+                                    passes((i, 0)),
+                                    div().h(px(1.0)).mx_2().bg(p.border),
+                                ));
                         }
                         // A tab group has no order inside it (that is the split layout): any of its rows carries the
                         // whole group, named after its first row.
@@ -1258,7 +1295,8 @@ impl DogrApp {
                         let rows: Vec<AnyElement> = group
                             .rows
                             .iter()
-                            .map(|r| {
+                            .enumerate()
+                            .map(|(j, r)| {
                                 let row = self.pane_row(
                                     r,
                                     None,
@@ -1267,11 +1305,12 @@ impl DogrApp {
                                     !context.fold,
                                     cx,
                                 );
-                                match &group_slot {
+                                let row = match &group_slot {
                                     Some(slot) => self.reorder_source(row, slot),
                                     None => row,
-                                }
-                                .into_any_element()
+                                };
+                                // The chosen row draws the corner of the line itself.
+                                self.trunk_lane(passes((i, j + 1)), row).into_any_element()
                             })
                             .collect();
                         let mut block = v_flex()
@@ -1285,17 +1324,28 @@ impl DogrApp {
                     }
                     Child::Worktree(kid) => {
                         let slot = child_slot(child, kid.title.clone());
-                        column = column.child(self.card_view(kid, context, slot.as_ref(), cx));
+                        // The corner turns at the middle of the worktree card's title: its padding and half a title line.
+                        let trunk = if line_end == Some((i, 1)) {
+                            Trunk::Elbow(4.0 + HEADER_LINE / 2.0)
+                        } else {
+                            passes((i, 1))
+                        };
+                        column = column.child(
+                            self.trunk_lane(trunk, self.card_view(kid, context, slot.as_ref(), cx)),
+                        );
                         after_tab = false;
                     }
                 }
             }
             if card.children.is_empty() {
                 column = column.child(
-                    div()
-                        .text_xs()
-                        .text_color(p.muted)
-                        .child(t("workspaces.noPanes")),
+                    self.trunk_lane(
+                        Trunk::Off,
+                        div()
+                            .text_xs()
+                            .text_color(p.muted)
+                            .child(t("workspaces.noPanes")),
+                    ),
                 );
             }
         } else {
@@ -1386,12 +1436,10 @@ impl DogrApp {
         } else {
             outer
         };
-        // A first-level card has a 1 px border (the accent when it is the chosen space). A worktree card has none of its
-        // own: only while it is the chosen space (a pane inside it chosen, or the worktree itself) a thin 1 px outline,
-        // like the first-level card's, is laid over its edge, so the card does not move when it is chosen. The pane rows
-        // inside keep their own 2 px outline.
+        // A first-level card has a 1 px border (the accent when it is the chosen space). A worktree card and the pane rows
+        // have no outline: the chosen one is joined to the title above it by the line of `tree_area`.
         let outer = if card.nested {
-            outer.children((chosen && card.nested).then(|| Self::card_ring(p)))
+            outer
         } else {
             outer
                 .border_1()
@@ -1479,8 +1527,11 @@ impl DogrApp {
         // row's left edge (under the first picture) and the time sits at the right end, under the dot.
         let mut text = v_flex().flex_1().min_w_0().child(
             h_flex()
+                // The corner of the card's line is placed against this line, to turn at its middle.
+                .relative()
                 .gap_2()
                 .items_center()
+                .children((in_card && chosen).then(|| self.row_corner()))
                 .children(space_mark)
                 .child(div().flex_none().child(program_icon(
                     row.program,
@@ -1592,24 +1643,15 @@ impl DogrApp {
         };
         let row_box = if !in_card {
             // The urgency list: each row is a card of its own, drawn as a first-level card of the tree holding a pane row
-            // (owner, 2026-11-30): the card has the `popover` ground and a 1 px border, in the accent when the pane is
-            // chosen; the row inside has the chosen pane's fill and its 2 px outline, with a little room to the card.
+            // (owner, 2026-11-30): the card has a 1 px border. It is the only box: the chosen pane's card has the accent
+            // border and the chosen fill, and nothing is framed inside it (owner, 2026-12-24).
             let inner = h_flex()
-                .relative()
                 .flex_1()
                 .min_w_0()
                 .items_center()
                 .px_2()
                 .py_1()
-                .rounded_sm()
-                .bg(if chosen {
-                    p.selected
-                } else {
-                    transparent_black()
-                })
-                .child(text)
-                // The chosen pane's row is outlined (2 px, over the row's edge, so no row moves when it is chosen).
-                .children(chosen.then(|| Self::selection_ring(p)));
+                .child(text);
             // In a merged list the machine's tag sits in the card's top-left corner, as on a first-level card of the merged
             // tree (owner, 2026-12-19); the row starts the same spacer lower, so the tag covers nothing. The card's 4 px
             // padding plus the row's 4 px make the 8 px of a tree card, so the spacer of the tree fits here too.
@@ -1623,7 +1665,12 @@ impl DogrApp {
                 .rounded_md()
                 .border_1()
                 .border_color(if chosen { p.accent } else { p.border })
-                .bg(p.popover)
+                // `selected` is see-through: laid over the card's own ground it is the colour of a chosen row in the tree.
+                .bg(if chosen {
+                    p.popover.blend(p.selected)
+                } else {
+                    p.popover
+                })
                 .child(column)
                 .children(tag.as_ref().map(|t| self.corner_tag(t.machine, cx)))
         } else {
@@ -1640,7 +1687,6 @@ impl DogrApp {
                     transparent_black()
                 })
                 .child(text)
-                .children(chosen.then(|| Self::selection_ring(p)))
         };
         // A row of a machine that cannot be reached is faded (it can still be chosen).
         row_box.opacity(if tag.as_ref().is_some_and(|t| t.away) {
@@ -1648,44 +1694,6 @@ impl DogrApp {
         } else {
             1.0
         })
-    }
-
-    /// The outline of a chosen pane row: a 2 px accent border without a fill, laid over the whole box it is a child of
-    /// (that box must be `relative`). It takes no click.
-    ///
-    /// The row has `rounded_sm` corners, so the ring has them too.
-    ///
-    /// # Parameters
-    /// - `palette`: the colours (the accent is the line).
-    fn selection_ring(palette: &Palette) -> Div {
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .bottom_0()
-            .rounded_sm()
-            .border_2()
-            .border_color(palette.accent)
-    }
-
-    /// The outline of a chosen worktree card: a thin 1 px accent border without a fill, laid over the whole card (the card
-    /// must be `relative`), the same line the chosen first-level card has as its border. It takes no click and gives the
-    /// card no extra size, so nothing moves when the card is chosen. The pane rows inside keep [`Self::selection_ring`].
-    ///
-    /// # Parameters
-    /// - `palette`: the colours (the accent is the line).
-    // No unit test: it is a picture, checked in a real window (docs/design.md, "A chosen worktree card has a thin outline").
-    fn card_ring(palette: &Palette) -> Div {
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .bottom_0()
-            .rounded_sm()
-            .border_1()
-            .border_color(palette.accent)
     }
 
     /// The commander of a space, if one runs there now.

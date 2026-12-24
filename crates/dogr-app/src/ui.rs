@@ -108,6 +108,7 @@ mod seen_area;
 mod setup_area;
 mod spaces_area;
 mod terminal_area;
+mod tree_area;
 pub use self::chrome_area::window_options;
 use self::float_area::Float;
 use self::hover_area::{AppTip as _, HoverState, Link as _};
