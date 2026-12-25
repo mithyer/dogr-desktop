@@ -116,10 +116,60 @@ pub fn lightness(theme: &Theme) -> f32 {
     })
 }
 
+/// What the list says about a theme.
+///
+/// # Parameters
+/// - `id`: its name.
+/// - `origin`: where it comes from.
+/// - `theme`: its resolved tokens.
+fn entry(id: &str, origin: Origin, theme: &Theme) -> Entry {
+    Entry {
+        id: id.to_owned(),
+        origin,
+        lightness: lightness(theme),
+        light: crate::is_light_theme(theme),
+        preview: preview(theme),
+    }
+}
+
+/// Works out the shipped themes.
+///
+/// # Returns
+/// Their entries by name, and the files that could not be used.
+fn read_shipped() -> (HashMap<String, Entry>, Vec<Problem>) {
+    // The `dogr` theme and the presets are known by name even when no folder is embedded.
+    let entries = crate::PRESETS
+        .iter()
+        .copied()
+        .chain([crate::DEFAULT_NAME])
+        .chain(SHIPPED.iter().map(|(name, _)| *name))
+        .filter_map(|name| {
+            let theme = by_name(name)?;
+            Some((name.to_owned(), entry(name, Origin::Shipped, &theme)))
+        })
+        .collect();
+    // A shipped file that does not parse is a build mistake, not the person's: it is reported like any other.
+    let problems = SHIPPED
+        .iter()
+        .filter_map(|(name, text)| {
+            let reason = from_json(name, text).err()?;
+            Some(Problem {
+                file: format!("{name}.json"),
+                reason,
+            })
+        })
+        .collect();
+    (entries, problems)
+}
+
 /// The themes to choose from.
 pub struct Catalog {
     /// The person's themes folder, if there is one.
     user_dir: Option<PathBuf>,
+    /// The shipped themes by name. They cannot change while the app runs, so they are worked out once.
+    shipped: HashMap<String, Entry>,
+    /// The shipped files that could not be used (a build mistake).
+    shipped_problems: Vec<Problem>,
     /// The list, lightest first.
     entries: Vec<Entry>,
     /// The resolved tokens of the person's themes by name.
@@ -134,53 +184,42 @@ impl Catalog {
     /// # Parameters
     /// - `user_dir`: the folder with the person's theme files (it may not exist), or `None` for no such folder.
     pub fn new(user_dir: Option<&Path>) -> Catalog {
+        let (shipped, shipped_problems) = read_shipped();
         let mut catalog = Catalog {
             user_dir: user_dir.map(Path::to_path_buf),
+            shipped,
+            shipped_problems,
             entries: Vec::new(),
             user: HashMap::new(),
             problems: Vec::new(),
         };
-        catalog.reload();
+        catalog.read_folder();
+        catalog.build_list();
         catalog
     }
 
-    /// Reads everything again, for example after the person added a file to the folder.
-    pub fn reload(&mut self) {
-        self.user.clear();
-        self.problems.clear();
-        let mut entries: HashMap<String, Entry> = HashMap::new();
-        // The `dogr` theme and the presets are known by name even when no folder is embedded.
-        let names = crate::PRESETS
-            .iter()
-            .copied()
-            .chain([crate::DEFAULT_NAME])
-            .chain(SHIPPED.iter().map(|(name, _)| *name));
-        for name in names {
-            let Some(theme) = by_name(name) else {
-                continue;
-            };
-            entries.insert(
-                name.to_owned(),
-                Entry {
-                    id: name.to_owned(),
-                    origin: Origin::Shipped,
-                    lightness: lightness(&theme),
-                    light: crate::is_light_theme(&theme),
-                    preview: preview(&theme),
-                },
-            );
+    /// Reads the person's folder again. The window does this whenever the list of themes comes into view, so it leaves the
+    /// shipped themes alone and is cheap when nothing changed.
+    ///
+    /// # Returns
+    /// Whether a theme or a problem of the folder is another one than before.
+    // TEST:catalog::tests[reading_the_folder_again_tells_whether_it_changed]
+    pub fn refresh(&mut self) -> bool {
+        let user = std::mem::take(&mut self.user);
+        let problems = std::mem::take(&mut self.problems);
+        self.read_folder();
+        let changed = user != self.user || problems != self.problems;
+        if changed {
+            self.build_list();
         }
-        // A shipped file that does not parse is a build mistake, not the person's: it is reported like any other.
-        for (name, text) in SHIPPED {
-            if let Err(reason) = from_json(name, text) {
-                self.problems.push(Problem {
-                    file: format!("{name}.json"),
-                    reason,
-                });
-            }
-        }
-        if let Some(dir) = self.user_dir.clone() {
-            self.read_user_dir(&dir, &mut entries);
+        changed
+    }
+
+    /// Makes the list from the shipped themes and the person's own, which replace a shipped one of the same name.
+    fn build_list(&mut self) {
+        let mut entries = self.shipped.clone();
+        for (name, theme) in &self.user {
+            entries.insert(name.clone(), entry(name, Origin::User, theme));
         }
         let mut list: Vec<Entry> = entries.into_values().collect();
         list.sort_by(|a, b| {
@@ -192,13 +231,11 @@ impl Catalog {
         self.entries = list;
     }
 
-    /// Reads the `.json` files of the person's folder; a theme there replaces a shipped one of the same name.
-    ///
-    /// # Parameters
-    /// - `dir`: the folder (a missing folder is not a problem).
-    /// - `entries`: the list so far, by name.
-    fn read_user_dir(&mut self, dir: &Path, entries: &mut HashMap<String, Entry>) {
-        let Ok(read) = std::fs::read_dir(dir) else {
+    /// Reads the `.json` files of the person's folder into `user` and `problems`. A missing folder is not a problem.
+    fn read_folder(&mut self) {
+        self.user.clear();
+        self.problems.clone_from(&self.shipped_problems);
+        let Some(Ok(read)) = self.user_dir.as_deref().map(std::fs::read_dir) else {
             return;
         };
         let mut files: Vec<PathBuf> = read
@@ -225,16 +262,6 @@ impl Catalog {
             });
             match outcome {
                 Ok(theme) => {
-                    entries.insert(
-                        stem.clone(),
-                        Entry {
-                            id: stem.clone(),
-                            origin: Origin::User,
-                            lightness: lightness(&theme),
-                            light: crate::is_light_theme(&theme),
-                            preview: preview(&theme),
-                        },
-                    );
                     self.user.insert(stem, theme);
                 }
                 Err(reason) => self.problems.push(Problem { file, reason }),
@@ -356,13 +383,43 @@ mod tests {
     }
 
     #[test]
-    fn reload_sees_a_file_added_later() {
-        let scratch = Scratch::new("reload");
+    fn reading_the_folder_again_tells_whether_it_changed() {
+        let scratch = Scratch::new("refresh");
         let mut catalog = Catalog::new(Some(&scratch.0));
-        assert!(!catalog.entries().iter().any(|e| e.id == "later"));
-        std::fs::write(scratch.0.join("later.json"), file("#222222")).unwrap();
-        catalog.reload();
+        let shipped = catalog.entries().len();
+        assert!(!catalog.refresh());
+        // A new file, and one with the name of a shipped theme.
+        let (later, graphite) = (
+            scratch.0.join("later.json"),
+            scratch.0.join("graphite.json"),
+        );
+        std::fs::write(&later, file("#222222")).unwrap();
+        std::fs::write(&graphite, file("#fefefe")).unwrap();
+        assert!(catalog.refresh());
         assert!(catalog.entries().iter().any(|e| e.id == "later"));
+        assert_eq!(catalog.entries().len(), shipped + 1);
+        assert!(!catalog.refresh());
+        // A file that was edited, then one that broke.
+        std::fs::write(&later, file("#333333")).unwrap();
+        assert!(catalog.refresh());
+        let tokens = catalog.theme("later").expect("theme");
+        assert_eq!(rgba(&tokens, "background"), Some([0x33, 0x33, 0x33, 255]));
+        std::fs::write(&later, "{ not json").unwrap();
+        assert!(catalog.refresh());
+        assert_eq!(catalog.problems().len(), 1);
+        assert!(!catalog.refresh());
+        // Without the files the shipped theme of that name is back and nothing is left to report.
+        std::fs::remove_file(&later).unwrap();
+        std::fs::remove_file(&graphite).unwrap();
+        assert!(catalog.refresh());
+        assert!(catalog.problems().is_empty());
+        assert_eq!(catalog.entries().len(), shipped);
+        assert!(
+            catalog
+                .entries()
+                .iter()
+                .all(|e| e.origin == Origin::Shipped)
+        );
     }
 
     #[test]

@@ -1824,6 +1824,7 @@ impl DogrApp {
         self.quick_panel = None;
         self.info_pop = None;
         self.pop_anchor = anchor;
+        self.refresh_themes(cx);
         // The settings page has no input of its own that takes the keyboard, so the pop window does (Esc works then).
         window.focus(&self.pop_focus, cx);
         let (state, palette) = (self.panel_state(), self.palette.clone());
@@ -1888,12 +1889,7 @@ impl DogrApp {
                 self.settings.worktree_parent = settings::clean_worktree_parent(text);
                 self.save_settings();
             }
-            SettingsEvent::ReloadThemes => {
-                self.catalog.reload();
-                // A changed file of the theme in use shows at once.
-                let name = self.settings.theme.clone();
-                self.apply_theme(&name, cx);
-            }
+            SettingsEvent::ThemesOpened => self.refresh_themes(cx),
             SettingsEvent::InstallBackend(kind) => self.install_backend(*kind, window, cx),
             SettingsEvent::UpdateBackend(kind) => match kind {
                 BackendKind::DogrBackend => self.update_dgrn_now(window, cx),
@@ -1931,6 +1927,18 @@ impl DogrApp {
         }
         self.refresh_settings(window, cx);
         cx.notify();
+    }
+
+    /// Reads the person's themes folder again. A changed file of the theme in use shows at once; one that broke leaves the
+    /// window as it is, or brings back the shipped theme it replaced.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    fn refresh_themes(&mut self, cx: &mut Context<Self>) {
+        if self.catalog.refresh() {
+            let name = self.settings.theme.clone();
+            self.apply_theme(&name, cx);
+        }
     }
 
     /// Switches to another theme: the window, the toolkit's controls and every open terminal. Saves the choice.

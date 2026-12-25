@@ -60,8 +60,8 @@ pub enum SettingsEvent {
     /// The person typed the default parent folder of new worktrees (trimmed, and one the machine would take: see
     /// [`crate::settings::clean_worktree_parent`]; empty means the built-in place).
     WorktreeParent(String),
-    /// The person asked to read the themes folder again.
-    ReloadThemes,
+    /// The person opened the list of themes; the window reads their folder again.
+    ThemesOpened,
     /// The person asked to install a backend that is not on this computer (a button of the backends table). The window
     /// downloads and checks it, then looks again ([`crate::backends`]).
     InstallBackend(BackendKind),
@@ -548,8 +548,10 @@ impl SettingsPanel {
             )
         });
         cx.subscribe_in(&themes, window, |_, _, event: &ThemePickerEvent, _, cx| {
-            let ThemePickerEvent::Chosen(name) = event;
-            cx.emit(SettingsEvent::Theme(name.clone()));
+            cx.emit(match event {
+                ThemePickerEvent::Chosen(name) => SettingsEvent::Theme(name.clone()),
+                ThemePickerEvent::Opened => SettingsEvent::ThemesOpened,
+            });
         })
         .detach();
         let language_rows = language_choices();
@@ -1133,21 +1135,9 @@ impl Render for SettingsPanel {
         let appearance = v_flex()
             .gap_2()
             .child(self.heading(t("theme.title")))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    // The drop-down: the theme in use with its colours; the open menu has the Light and Dark boxes
-                    // to the left of the search box.
-                    .child(div().flex_1().child(self.themes.clone()))
-                    .child(
-                        Button::new("themes-reload")
-                            .label(t("theme.reload"))
-                            .on_click(
-                                cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ReloadThemes)),
-                            ),
-                    ),
-            )
+            // The drop-down: the theme in use with its colours; the open menu has the Light and Dark boxes to the left of
+            // the search box.
+            .child(self.themes.clone())
             .children(
                 state
                     .themes_dir

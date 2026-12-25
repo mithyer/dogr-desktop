@@ -233,6 +233,8 @@ impl Swatch {
 pub enum ThemePickerEvent {
     /// The person chose a theme (its name).
     Chosen(String),
+    /// The menu opened: the time to look for new files in the person's own folder.
+    Opened,
 }
 
 /// One listed theme: the words and the picture.
@@ -492,6 +494,7 @@ impl ThemePicker {
             self.search
                 .update(cx, |search, cx| search.set_value("", window, cx));
             self.refilter(window, cx);
+            cx.emit(ThemePickerEvent::Opened);
         }
         cx.notify();
     }
