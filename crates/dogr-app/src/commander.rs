@@ -33,11 +33,11 @@ const SETUP_NAME: &str = "dogr-commander-setup";
 
 /// The commit of dogr-pi-commander whose `install.sh` installs `dgrm` on this computer.
 // TEST:tools/check-dgrm-pin.py (the commit and the version belong together)
-const DGRM_COMMIT: &str = "e44d0b70e549fd49641941d7b9575197fa39a7b9";
+const DGRM_COMMIT: &str = "569b06a1e1acc9c289c47d081eedf0004196b28b";
 
 /// The version of `dgrm` in that commit. An older one on this computer is updated before a commander starts, and the settings
 /// recommend this one.
-pub const DGRM_VERSION: &str = "0.3.3";
+pub const DGRM_VERSION: &str = "0.4.0";
 
 /// Says what a commander needs and this computer lacks, installs it after a yes, and becomes `dgrm`. The same script looks for
 /// `dgrm` and installs it for the settings ([`setup_argv`]).
