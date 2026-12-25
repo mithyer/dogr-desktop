@@ -2,14 +2,14 @@
   "schema": 1,
   "target": "linux-x86_64",
   "version": "0.4.7",
-  "tag": "v0.4.7-preview.6",
-  "commit": "f99a6329a70ee9b91218e930ecf7280a5d198972",
-  "published": "2026-12-24T15:59:49Z",
-  "preview_build": 6,
-  "display_version": "0.4.7-preview.6",
+  "tag": "v0.4.7-preview.7",
+  "commit": "e771b8e92f494a0e8d21bd89e66cf19c179050ef",
+  "published": "2026-12-25T13:27:53Z",
+  "preview_build": 7,
+  "display_version": "0.4.7-preview.7",
   "tar_gz": {
-    "name": "Dogr-0.4.7-preview.6-f99a6329a70e-linux-x86_64.tar.gz",
-    "size": 28067399,
-    "sha256": "be60f918651fcf8ea7fb75304d45197ea57f935f6785fcbf2bcb3c2c7c2d85d3"
+    "name": "Dogr-0.4.7-preview.7-e771b8e92f49-linux-x86_64.tar.gz",
+    "size": 28109959,
+    "sha256": "4c5f237dac1aaffbd6253a9ec3e667301205b0606a5f475fe4a56d5c743b7dbd"
   }
 }
