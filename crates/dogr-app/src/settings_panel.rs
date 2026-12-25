@@ -13,7 +13,8 @@ use crate::access_buttons::access_buttons;
 use crate::access_toast::{self, DiskRow};
 use crate::app_install::{Install, Problem as InstallProblem, Step as InstallStep};
 use crate::app_update::{Problem as AppProblem, Status as AppUpdate};
-use crate::backends::{Current, Row};
+use crate::backends::{Current, Row, Step, Update};
+use crate::dgrm_tool::{self, DgrmRow};
 use crate::dgrs_tool::{self, LinkState};
 use crate::i18n::{LANGUAGES, t, tf};
 use crate::notify::{self, Field, Rules};
@@ -67,6 +68,8 @@ pub enum SettingsEvent {
     /// The person asked to update a backend now (the update button of the backends table or of the reminder: `hc update` for
     /// herdr-core, `dgrn update` for dogr-backend; the window starts again when it worked).
     UpdateBackend(BackendKind),
+    /// The person asked to install or update `dgrm`, the start command of the commander.
+    InstallDgrm(Step),
     /// The person asked to look for a newer Dogr now (works while the automatic look is off).
     CheckUpdate,
     /// The person switched the automatic look for a newer Dogr on or off.
@@ -102,7 +105,9 @@ pub struct PanelState {
     /// The lines of the backends table (recommended version, current version or the install button of each backend).
     pub backends: Vec<Row>,
     /// Why the last install or update from the table did not work, with the backend it was for.
-    pub backends_failure: Option<(BackendKind, crate::backends::Step, Failure)>,
+    pub backends_failure: Option<(BackendKind, Step, Failure)>,
+    /// The line of `dgrm` in the same table.
+    pub dgrm: DgrmRow,
     /// The Rex servers that run an older version than the one the library was tested with (`version_note`); empty when
     /// none is. The page only tells; a Rex server is updated where it runs.
     pub servers: Vec<ServerNote>,
@@ -149,9 +154,10 @@ pub enum SettingsTab {
     Terminal,
     /// What a finished agent says in a system notification.
     Notifications,
-    /// Which herdr-core to use, the table of backends (recommended and current version, install), updates of herdr-core,
-    /// whether macOS gives each backend Full Disk Access (a drop-down picks the backend), and the `dgrs` command.
-    Backends,
+    /// The table of what Dogr works with: the backends, `dgrm` and the built-in dogr-shell (recommended and current version,
+    /// install, update). Then whether macOS gives each backend Full Disk Access (a drop-down picks the backend), and the
+    /// `dgrs` command.
+    Components,
     /// Updates of Dogr itself and where the settings file is.
     About,
 }
@@ -162,7 +168,7 @@ impl SettingsTab {
         SettingsTab::General,
         SettingsTab::Terminal,
         SettingsTab::Notifications,
-        SettingsTab::Backends,
+        SettingsTab::Components,
         SettingsTab::About,
     ];
 
@@ -176,7 +182,7 @@ impl SettingsTab {
             SettingsTab::General => "desktop.settings.tab.general",
             SettingsTab::Terminal => "desktop.settings.tab.terminal",
             SettingsTab::Notifications => "desktop.settings.tab.notifications",
-            SettingsTab::Backends => "desktop.settings.tab.backends",
+            SettingsTab::Components => "desktop.settings.tab.components",
             SettingsTab::About => "desktop.settings.tab.about",
         }
     }
@@ -859,6 +865,109 @@ impl SettingsPanel {
             .child(name)
     }
 
+    /// A line of the components table.
+    ///
+    /// # Parameters
+    /// - `id`: the element id of the line's parts (unique in the table).
+    /// - `name`: the name of the program.
+    /// - `url`: its project page, which the name opens.
+    /// - `recommended`: the middle cell.
+    /// - `current`: the last cell ([`Self::current_cell`]).
+    fn component_row(
+        &self,
+        id: String,
+        name: SharedString,
+        url: &'static str,
+        recommended: SharedString,
+        current: AnyElement,
+    ) -> Div {
+        let link = self.program_link(format!("{id}-link"), name, url);
+        h_flex()
+            .gap_2()
+            .items_center()
+            .text_sm()
+            .child(div().w(px(112.0)).child(h_flex().child(link)))
+            .child(div().flex_1().min_w_0().child(recommended))
+            // A row, so that a button is as wide as its words and not as the cell.
+            .child(h_flex().flex_1().min_w_0().child(current))
+    }
+
+    /// The cell that says what is on this computer: a version, a wait, a button or a link.
+    ///
+    /// # Parameters
+    /// - `id`: the element id of the line.
+    /// - `current`: what it shows.
+    /// - `update`: the button beside an older version (the line decides who may update: a scratch core, and a Rex or `dgrm`
+    ///   that Dogr did not install itself, have none).
+    /// - `press`: the event of the install and of the update button.
+    /// - `cx`: the view context.
+    fn current_cell(
+        &self,
+        id: &str,
+        current: &Current,
+        update: Option<Update>,
+        press: impl Fn(Step) -> SettingsEvent + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = &self.palette;
+        let id = SharedString::from(id.to_owned());
+        match current {
+            Current::Checking => div()
+                .text_color(p.muted)
+                .child(t("desktop.settings.backends.checking"))
+                .into_any_element(),
+            Current::Version { shown, older } => h_flex()
+                .gap_2()
+                .items_center()
+                .flex_wrap()
+                .child(
+                    div()
+                        .text_color(if *older { p.blocked } else { p.foreground })
+                        // A version is data, shown as the program wrote it.
+                        .child(SharedString::from(shown_version(shown))),
+                )
+                .children(update.map(|update| {
+                    Button::new(SharedString::from(format!("{id}-update")))
+                        .primary()
+                        .small()
+                        .disabled(update.busy || update.held)
+                        .label(if update.busy {
+                            t("desktop.settings.backends.updating")
+                        } else {
+                            t("desktop.settings.core.update")
+                        })
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(press(Step::Update))))
+                }))
+                .into_any_element(),
+            Current::Install { busy, held } => Button::new(id)
+                .primary()
+                .small()
+                .disabled(*busy || *held)
+                .label(if *busy {
+                    t("desktop.settings.backends.installing")
+                } else {
+                    t("desktop.settings.backends.install")
+                })
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(press(Step::Install))))
+                .into_any_element(),
+            Current::Get => Button::new(id)
+                .outline()
+                .small()
+                .label(t("desktop.add.rex.probe.install"))
+                .on_click(cx.listener(|_, _, _, _| {
+                    dogr_term::links::open(&dogr_term::links::Target::Url(
+                        crate::rex_probe::INSTALL_URL.to_owned(),
+                    ));
+                }))
+                .into_any_element(),
+            Current::Unavailable => div()
+                .text_xs()
+                .text_color(p.muted)
+                .child(t("desktop.settings.backends.unavailable"))
+                .into_any_element(),
+        }
+    }
+
     /// The way to update a backend by hand: a sentence, the command as it is typed, and a copy button.
     ///
     /// # Parameters
@@ -1279,36 +1388,15 @@ impl Render for SettingsPanel {
                 }))
                 .child(self.hint(t("desktop.notify.system")));
         }
-        // The library that talks to the cores (dogr-shell) has its own small section: its version is what a report names
-        // beside the core's.
-        let shell = v_flex()
-            .gap_1()
-            // The library's name opens its page, like the names in the backends table.
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.foreground)
-                    .child(h_flex().child(self.program_link(
-                        "shell-link".to_owned(),
-                        t("desktop.settings.shell.title"),
-                        version_note::SHELL_URL,
-                    ))),
-            )
-            .child(
-                h_flex()
-                    .justify_between()
-                    .gap_2()
-                    .text_sm()
-                    .child(
-                        div()
-                            .text_color(p.muted)
-                            .child(t("desktop.settings.core.current")),
-                    )
-                    .child(div().child(SharedString::from(shown_version(
-                        &crate::about::current_library_line(),
-                    )))),
-            )
-            .children(self.dgrs_rows(cx));
+        // The command of the built-in library, and its link for other terminals.
+        let dgrs = self.dgrs_rows(cx);
+        let dgrs = (!dgrs.is_empty()).then(|| {
+            v_flex()
+                .gap_1()
+                // A program's name, not translated.
+                .child(self.heading("dgrs".into()))
+                .children(dgrs)
+        });
         // Full Disk Access of the backends: each one is a program of its own for macOS and needs the switch for itself, so
         // a drop-down at the heading picks the backend the text below speaks about (it starts on the backend of the chosen
         // machine). The state is one line, and while a backend is off or cannot be read the steps and the buttons that lead
@@ -1353,9 +1441,11 @@ impl Render for SettingsPanel {
                 }
                 section
             });
-        // The table of the backends: for each program that can run terminals, the version the app recommends, the one that
-        // is on this computer and, when there is none, the button that installs it (docs/design.md, "The backends table").
-        let backends_table = {
+        // The table of the components: for each program that can run terminals and for `dgrm`, the version the app recommends,
+        // the one that is on this computer and, when there is none, the button that installs it (docs/design.md, "The
+        // components table"). The library that talks to the cores comes last: its version is what a report names beside the
+        // core's.
+        let components = {
             let head = h_flex()
                 .gap_2()
                 .text_xs()
@@ -1383,114 +1473,69 @@ impl Render for SettingsPanel {
                 .map(|row| {
                     let kind = row.kind;
                     let id = format!("backend-{}", version_note::program_name(kind));
-                    // The cell that says what is here: a version, a wait, a button or a link.
-                    let current: AnyElement = match &row.current {
-                        Current::Checking => div()
-                            .text_color(p.muted)
-                            .child(t("desktop.settings.backends.checking"))
-                            .into_any_element(),
-                        Current::Version { shown, older } => h_flex()
-                            .gap_2()
-                            .items_center()
-                            .flex_wrap()
-                            .child(
-                                div()
-                                    .text_color(if *older { p.blocked } else { p.foreground })
-                                    // A version is data, shown as the program wrote it.
-                                    .child(SharedString::from(shown_version(shown))),
-                            )
-                            // The button of an older version (the row decides who may update: a scratch core, and a Rex
-                            // that Dogr did not install itself, have none).
-                            .children(row.update.map(|update| {
-                                Button::new(SharedString::from(format!("{id}-update")))
-                                    .primary()
-                                    .small()
-                                    .disabled(update.busy || update.held)
-                                    .label(if update.busy {
-                                        t("desktop.settings.backends.updating")
-                                    } else {
-                                        t("desktop.settings.core.update")
-                                    })
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.emit(SettingsEvent::UpdateBackend(kind))
-                                    }))
-                            }))
-                            .into_any_element(),
-                        Current::Install { busy, held } => Button::new(SharedString::from(id))
-                            .primary()
-                            .small()
-                            .disabled(*busy || *held)
-                            .label(if *busy {
-                                t("desktop.settings.backends.installing")
-                            } else {
-                                t("desktop.settings.backends.install")
-                            })
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(SettingsEvent::InstallBackend(kind))
-                            }))
-                            .into_any_element(),
-                        Current::Get => Button::new(SharedString::from(id))
-                            .outline()
-                            .small()
-                            .label(t("desktop.add.rex.probe.install"))
-                            .on_click(cx.listener(|_, _, _, _| {
-                                dogr_term::links::open(&dogr_term::links::Target::Url(
-                                    crate::rex_probe::INSTALL_URL.to_owned(),
-                                ));
-                            }))
-                            .into_any_element(),
-                        Current::Unavailable => div()
-                            .text_xs()
-                            .text_color(p.muted)
-                            .child(t("desktop.settings.backends.unavailable"))
-                            .into_any_element(),
+                    let press = move |step| match step {
+                        Step::Install => SettingsEvent::InstallBackend(kind),
+                        Step::Update => SettingsEvent::UpdateBackend(kind),
                     };
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .text_sm()
-                        // The name of a program is not translated; it opens the program's page.
-                        .child(div().w(px(112.0)).child(h_flex().child(self.program_link(
-                            format!("backend-{}-link", version_note::program_name(kind)),
-                            SharedString::from(version_note::program_name(kind)),
-                            version_note::program_url(kind),
-                        ))))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(SharedString::from(shown_version(&row.recommended))),
-                        )
-                        .child(div().flex_1().min_w_0().child(current))
+                    let current = self.current_cell(&id, &row.current, row.update, press, cx);
+                    self.component_row(
+                        id,
+                        SharedString::from(version_note::program_name(kind)),
+                        version_note::program_url(kind),
+                        SharedString::from(shown_version(&row.recommended)),
+                        current,
+                    )
                 })
                 .collect();
+            let dgrm = &state.dgrm;
+            let current = self.current_cell(
+                dgrm_tool::NAME,
+                &dgrm.current,
+                dgrm.update,
+                SettingsEvent::InstallDgrm,
+                cx,
+            );
+            let dgrm_row = self.component_row(
+                dgrm_tool::NAME.to_owned(),
+                dgrm_tool::NAME.into(),
+                dgrm_tool::URL,
+                dgrm.recommended.into(),
+                current,
+            );
+            let shell_row = self.component_row(
+                "shell".to_owned(),
+                t("desktop.settings.shell.title"),
+                version_note::SHELL_URL,
+                t("desktop.settings.components.builtIn"),
+                SharedString::from(shown_version(&crate::about::current_library_line()))
+                    .into_any_element(),
+            );
             // The reason the last install or update failed: the sentence, and under it what the computer said.
-            let failed = state
-                .backends_failure
-                .as_ref()
-                .map(|(kind, step, failure)| {
-                    v_flex()
-                        .gap_1()
-                        .text_color(p.blocked)
-                        .child(self.hint(tf(
-                            match step {
-                                crate::backends::Step::Install => {
-                                    "desktop.settings.backends.failed"
-                                }
-                                crate::backends::Step::Update => {
-                                    "desktop.settings.backends.updateFailed"
-                                }
-                            },
-                            &[&version_note::program_name(*kind)],
-                        )))
-                        .child(self.hint(failure.text()))
-                        .children(
-                            failure
-                                .detail
-                                .as_ref()
-                                .map(|detail| self.hint(SharedString::from(detail.clone()))),
-                        )
-                });
+            let failed = |name: &str, step: Step, failure: &Failure| {
+                let key = match step {
+                    Step::Install => "desktop.settings.backends.failed",
+                    Step::Update => "desktop.settings.backends.updateFailed",
+                };
+                v_flex()
+                    .gap_1()
+                    .text_color(p.blocked)
+                    .child(self.hint(tf(key, &[&name])))
+                    .child(self.hint(failure.text()))
+                    .children(
+                        failure
+                            .detail
+                            .as_ref()
+                            .map(|detail| self.hint(SharedString::from(detail.clone()))),
+                    )
+            };
+            let failures = [
+                (state.backends_failure.as_ref())
+                    .map(|(kind, step, why)| failed(version_note::program_name(*kind), *step, why)),
+                (dgrm.failure.as_ref()).map(|(step, why)| failed(dgrm_tool::NAME, *step, why)),
+            ];
+            // What a commander needs besides `dgrm`: the settings do not install it.
+            let needs = (dgrm.needs.as_ref())
+                .map(|needs| self.hint(tf("desktop.settings.dgrm.needs %@", &[needs])));
             // What the updates said, under the table: for each backend, the failure in red, a quiet line while its update
             // runs, and the command for doing it by hand once an automatic try has failed. herdr-core's own start-time
             // update is silent when it works (the version column shows the result) and says so only when it failed.
@@ -1567,10 +1612,13 @@ impl Render for SettingsPanel {
             }));
             v_flex()
                 .gap_2()
-                .child(self.heading(t("desktop.settings.tab.backends")))
+                .child(self.heading(t("desktop.settings.tab.components")))
                 .child(head)
                 .children(rows)
-                .children(failed)
+                .child(dgrm_row)
+                .child(shell_row)
+                .children(needs)
+                .children(failures.into_iter().flatten())
                 .children(update_notes)
         };
         // Updates of Dogr itself: what the look at the small update file found, and what the install does. The buttons: look
@@ -1726,7 +1774,7 @@ impl Render for SettingsPanel {
             .map(IntoElement::into_any_element)
             .collect(),
             SettingsTab::Notifications => vec![notifications.into_any_element()],
-            SettingsTab::Backends => [Some(backends_table), disk, Some(shell)]
+            SettingsTab::Components => [Some(components), disk, dgrs]
                 .into_iter()
                 .flatten()
                 .map(IntoElement::into_any_element)

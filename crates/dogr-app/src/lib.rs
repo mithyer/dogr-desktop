@@ -29,6 +29,7 @@ pub mod community;
 pub mod conversation;
 pub mod conversation_panel;
 pub mod core_toast;
+pub mod dgrm_tool;
 pub mod dgrn_hosts;
 pub mod dgrn_link;
 pub mod dgrn_world;

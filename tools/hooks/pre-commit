@@ -1,4 +1,5 @@
 #!/bin/sh
-# Block a commit that adds CJK text to a comment or a document (AGENTS.md rule 1).
+# Block a commit that adds CJK text to a comment or a document (AGENTS.md rule 1), and one that names another version of dgrm than
+# the one it installs.
 root="$(git rev-parse --show-toplevel)"
-python3 "$root/tools/check-english.py" --staged
+python3 "$root/tools/check-english.py" --staged && python3 "$root/tools/check-dgrm-pin.py" --staged

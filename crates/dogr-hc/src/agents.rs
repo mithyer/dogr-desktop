@@ -218,6 +218,20 @@ pub fn launch_argv(run: &[&str]) -> Vec<String> {
     )
 }
 
+/// The command that runs a program as [`launch_argv`] does, so it finds the same programs, but ends with it: for work
+/// without a terminal, where nobody uses a shell that stays.
+///
+/// # Parameters
+/// - `run`: the program and its arguments.
+///
+/// # Returns
+/// The argument list of the process; its exit status is the program's.
+// TEST:agents::tests[a_run_ends_with_the_status_of_its_program]
+pub fn run_argv(run: &[&str]) -> Vec<String> {
+    let args: Vec<String> = run.iter().map(|s| (*s).to_owned()).collect();
+    in_shell("\"$@\"", "command $argv[2..]", "\"$@\"", &args)
+}
+
 /// Reads the answer of the check.
 ///
 /// # Parameters
@@ -399,7 +413,7 @@ impl AgentBook {
 mod tests {
     use super::{
         AGENTS, AgentBook, Known, LIFE, RETRY, check_argv, installed_agents, launch_argv,
-        parse_installed,
+        parse_installed, run_argv,
     };
     use crate::exec::ExecResult;
     use std::collections::HashSet;
@@ -508,6 +522,15 @@ mod tests {
             text.contains("started --no-daemon"),
             "the program ran: {text}"
         );
+    }
+
+    #[test]
+    fn a_run_ends_with_the_status_of_its_program() {
+        let home = Home::new(&["codex"]);
+        let (_, text) = home.run(&run_argv(&["codex", "--no-daemon"]));
+        assert!(text.contains("started --no-daemon"), "{text}");
+        let (status, _) = home.run(&run_argv(&["sh", "-c", "exit 3"]));
+        assert_eq!(status, Some(3));
     }
 
     #[test]

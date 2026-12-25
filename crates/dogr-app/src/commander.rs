@@ -31,10 +31,16 @@ const DIRECTED_LABEL: &str = "dogr.commander";
 /// script becomes `dgrm`, and the shell around it keeps its command line).
 const SETUP_NAME: &str = "dogr-commander-setup";
 
-/// The commit of dogr-pi-commander whose `install.sh` installs `dgrm` on a computer that has none.
-const DGRM_COMMIT: &str = "e2e8ce3246ef744578dbdd0916ffa93d8d5abd10";
+/// The commit of dogr-pi-commander whose `install.sh` installs `dgrm` on this computer.
+// TEST:tools/check-dgrm-pin.py (the commit and the version belong together)
+const DGRM_COMMIT: &str = "c781ee86389421525f9696f2cc04e7b2ef0832b7";
 
-/// Says what a commander needs and this computer lacks, installs it after a yes, and becomes `dgrm`.
+/// The version of `dgrm` in that commit. An older one on this computer is updated before a commander starts, and the settings
+/// recommend this one.
+pub const DGRM_VERSION: &str = "0.2.0";
+
+/// Says what a commander needs and this computer lacks, installs it after a yes, and becomes `dgrm`. The same script looks for
+/// `dgrm` and installs it for the settings ([`setup_argv`]).
 const SETUP: &str = include_str!("../../../resources/commander-setup.sh");
 
 /// What a space offers for its commander.
@@ -317,14 +323,32 @@ pub fn offer(pane: Option<String>, found: Option<&[&Agent]>, local: bool, space:
 ///
 /// # Parameters
 /// - `local`: the machine is this computer. There the setup runs first: it installs what is missing after a yes (also pi's
-///   login, which the check of the programs cannot see) and becomes `dgrm`. Another machine only runs `dgrm`.
+///   login, which the check of the programs cannot see), updates an older `dgrm` and becomes `dgrm`. Another machine only runs
+///   `dgrm`.
 // TEST:commander::tests[only_this_computer_runs_the_setup]
 pub fn start_argv(local: bool) -> Vec<String> {
     if local {
-        agents::launch_argv(&["sh", "-c", SETUP, SETUP_NAME, DGRM_COMMIT])
+        agents::launch_argv(&["sh", "-c", SETUP, SETUP_NAME, DGRM_COMMIT, DGRM_VERSION])
     } else {
         agents::launch_argv(COMMANDER.run)
     }
+}
+
+/// The command of a job of the setup script that needs no terminal, for the settings.
+///
+/// # Parameters
+/// - `job`: `look` (prints what is on this computer) or `install` (installs or updates `dgrm` and nothing else).
+// TEST:commander::tests[the_look_says_what_is_there, the_install_of_the_settings_asks_nothing]
+pub fn setup_argv(job: &str) -> Vec<String> {
+    agents::run_argv(&[
+        "sh",
+        "-c",
+        SETUP,
+        SETUP_NAME,
+        DGRM_COMMIT,
+        DGRM_VERSION,
+        job,
+    ])
 }
 
 #[cfg(test)]
@@ -580,7 +604,7 @@ mod tests {
     #[test]
     fn only_this_computer_runs_the_setup() {
         assert!(start_argv(true).iter().any(|word| word == SETUP_NAME));
-        assert!(start_argv(true).iter().any(|word| word == DGRM_COMMIT));
+        assert!(start_argv(true).ends_with(&[DGRM_COMMIT.to_owned(), DGRM_VERSION.to_owned()]));
         assert!(!start_argv(false).iter().any(|word| word == SETUP_NAME));
         assert!(start_argv(false).iter().any(|word| word == "dgrm"));
     }
@@ -609,6 +633,15 @@ mod tests {
         assert_eq!(on_its_way(&machine("shell"), "no such space"), None);
     }
 
+    /// The version the setup is told to want.
+    #[cfg(unix)]
+    const WANTED: &str = "0.2.0";
+
+    /// An installer that makes the wanted version the current one.
+    #[cfg(unix)]
+    const UPDATE: &str =
+        "[ \"$1\" = abc123 ] && ln -sfn v0.2.0 \"$HOME/.local/share/dogr-pi-commander/current\"";
+
     /// A scratch computer for the setup script: its own home folder, and in front of the system's programs only the
     /// stand-ins that a test puts there.
     #[cfg(unix)]
@@ -634,6 +667,8 @@ mod tests {
         /// The stand-ins of a computer that has everything; pi can use a model when `login` is there.
         fn complete(&self) {
             self.program("node", "echo v22.19.0");
+            // The setup waits only where something has to be read.
+            self.program("sleep", "echo paused");
             self.program(
                 "pi",
                 r#"case $1 in
@@ -642,7 +677,57 @@ mod tests {
   *) echo pi-opened >>"$HOME/log"; : >"$HOME/login" ;;
 esac"#,
             );
-            self.program("dgrm", "echo dgrm-started");
+            self.program("dgrm", &Self::dgrm(WANTED));
+        }
+
+        /// The text of a `dgrm` of this version; an empty one is 0.1.0, which refuses the question for its version.
+        fn dgrm(version: &str) -> String {
+            let answer = if version.is_empty() {
+                "exit 1".to_owned()
+            } else {
+                format!("echo dgrm {version}")
+            };
+            format!("case ${{1-}} in --version) {answer} ;; *) echo dgrm-started {version} ;; esac")
+        }
+
+        /// Puts a version of `dgrm` where its installer puts it, without making it the current one.
+        fn version_folder(&self, version: &str) {
+            let folder = (self.0.join(".local/share/dogr-pi-commander"))
+                .join(format!("v{version}"))
+                .join("bin");
+            std::fs::create_dir_all(&folder).unwrap();
+            let text = format!("#!/bin/sh\n{}\n", Self::dgrm(version));
+            dogr_platform::script::write_script(&folder.join("dgrm.js"), &text).unwrap();
+            let told = if version.is_empty() { "0.1.0" } else { version };
+            let package = format!("{{\n  \"name\": \"x\",\n  \"version\": \"{told}\"\n}}\n");
+            std::fs::write(folder.join("../package.json"), package).unwrap();
+        }
+
+        /// Installs a version of `dgrm` with the links its installer makes, in place of the stand-in of [`Self::complete`].
+        fn installed(&self, version: &str) {
+            use std::os::unix::fs::symlink;
+            let _ = std::fs::remove_file(self.0.join("bin/dgrm"));
+            self.version_folder(version);
+            let place = self.0.join(".local/share/dogr-pi-commander");
+            symlink(format!("v{version}"), place.join("current")).unwrap();
+            std::fs::create_dir_all(self.0.join(".local/bin")).unwrap();
+            symlink(
+                place.join("current/bin/dgrm.js"),
+                self.0.join(".local/bin/dgrm"),
+            )
+            .unwrap();
+        }
+
+        /// Puts a `curl` there whose installer of `dgrm` is this script. It writes down that it was asked.
+        fn installer(&self, script: &str) {
+            let body = format!("echo curl >>\"$HOME/log\"\ncat <<'END'\n{script}\nEND");
+            self.program("curl", &body);
+        }
+
+        /// Writes the file that pi has after a login.
+        fn logged_in(&self) {
+            std::fs::create_dir_all(self.0.join(".pi/agent")).unwrap();
+            std::fs::write(self.0.join(".pi/agent/auth.json"), "{\"made-up\":1}").unwrap();
         }
 
         /// What the stand-ins wrote down.
@@ -655,10 +740,19 @@ esac"#,
         /// # Returns
         /// Whether it ended well, and what it printed.
         fn set_up(&self, typed: &str) -> (bool, String) {
+            self.run(&[], typed)
+        }
+
+        /// Runs the setup with these words after the version, and with this typed at it.
+        ///
+        /// # Returns
+        /// Whether it ended well, and what it printed.
+        fn run(&self, job: &[&str], typed: &str) -> (bool, String) {
             use std::io::Write;
             use std::process::{Command, Stdio};
             let mut child = Command::new("/bin/sh")
-                .args(["-c", SETUP, SETUP_NAME, "abc123"])
+                .args(["-c", SETUP, SETUP_NAME, "abc123", WANTED])
+                .args(job)
                 .env_clear()
                 .env("HOME", &self.0)
                 .env("SHELL", "/bin/sh")
@@ -692,11 +786,10 @@ esac"#,
     fn the_setup_starts_what_is_there_without_asking() {
         let computer = Computer::new("there");
         computer.complete();
-        std::fs::create_dir_all(computer.0.join(".pi/agent")).unwrap();
-        std::fs::write(computer.0.join(".pi/agent/auth.json"), "{\"made-up\":1}").unwrap();
+        computer.logged_in();
         let (well, printed) = computer.set_up("");
         assert!(well, "{printed}");
-        assert_eq!(printed.trim(), "dgrm-started");
+        assert_eq!(printed.trim(), "dgrm-started 0.2.0");
         // pi was not even asked for its models.
         assert_eq!(computer.log(), "");
     }
@@ -732,8 +825,9 @@ esac"#,
         std::fs::create_dir_all(computer.0.join("bin")).unwrap();
         computer.program(
             "curl",
-            r#"echo "curl $2" >>"$HOME/log"
-case $2 in
+            r#"for url; do :; done
+echo "curl $url" >>"$HOME/log"
+case $url in
   https://pi.dev/install.sh) echo 'mkdir -p "$HOME/.local/bin"; cp "$HOME/kit/pi" "$HOME/kit/node" "$HOME/.local/bin/"' ;;
   */abc123/install.sh) echo '[ "$1" = abc123 ] && cp "$HOME/kit/dgrm" "$HOME/.local/bin/"' ;;
 esac"#,
@@ -755,14 +849,18 @@ esac"#,
     fn the_setup_prefers_the_installers_node_to_an_old_one() {
         let computer = Computer::new("old-node");
         computer.complete();
-        computer.program("dgrm", r#"echo "dgrm-started $(node --version)""#);
+        computer.program(
+            "dgrm",
+            r#"[ "${1-}" = --version ] && echo dgrm 0.2.0 || echo "dgrm-started $(node --version)""#,
+        );
         std::fs::rename(computer.0.join("bin"), computer.0.join("kit")).unwrap();
         std::fs::create_dir_all(computer.0.join("bin")).unwrap();
         // The person's own Node.js is too old, and pi's installer puts a new one into a folder of its own.
         computer.program("node", "echo v18.12.1");
         computer.program(
             "curl",
-            r#"case $2 in
+            r#"for url; do :; done
+case $url in
   https://pi.dev/install.sh) echo 'new="$HOME/.local/share/pi-node/current/bin"; mkdir -p "$new" "$HOME/.local/bin"; cp "$HOME/kit/node" "$new/"; cp "$HOME/kit/pi" "$HOME/.local/bin/"' ;;
   */install.sh) echo 'cp "$HOME/kit/dgrm" "$HOME/.local/bin/"' ;;
 esac"#,
@@ -771,8 +869,7 @@ esac"#,
         assert!(well, "{printed}");
         assert!(printed.contains("dgrm-started v22.19.0"), "{printed}");
         // The next time everything is there, and nothing is asked.
-        std::fs::create_dir_all(computer.0.join(".pi/agent")).unwrap();
-        std::fs::write(computer.0.join(".pi/agent/auth.json"), "{\"made-up\":1}").unwrap();
+        computer.logged_in();
         std::fs::rename(computer.0.join(".local/bin/pi"), computer.0.join("bin/pi")).unwrap();
         std::fs::rename(
             computer.0.join(".local/bin/dgrm"),
@@ -795,5 +892,138 @@ esac"#,
             assert!(printed.contains("nothing was installed"), "{printed}");
         }
         assert_eq!(computer.log(), "");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_setup_updates_an_older_dgrm_before_it_starts() {
+        for old in ["0.1.9", ""] {
+            let computer = Computer::new(&format!("update-{old}"));
+            computer.complete();
+            computer.logged_in();
+            computer.installed(old);
+            computer.version_folder(WANTED);
+            computer.installer(UPDATE);
+            let (well, printed) = computer.set_up("");
+            assert!(well, "{printed}");
+            assert!(printed.contains("Updating dgrm"), "{printed}");
+            assert!(printed.ends_with("dgrm-started 0.2.0\n"), "{printed}");
+            // The next start has nothing to update.
+            let (_, printed) = computer.set_up("");
+            assert_eq!(printed.trim(), "dgrm-started 0.2.0");
+            assert_eq!(computer.log(), "curl\n");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_setup_starts_the_old_dgrm_when_the_update_fails() {
+        // An installer that fails, one that changes nothing, and a Ctrl+C, which reaches the setup, too.
+        for (name, script) in [
+            ("fails", "echo no space left >&2; exit 1"),
+            ("nothing", ":"),
+            ("stopped", "kill -INT $PPID; exit 130"),
+        ] {
+            let computer = Computer::new(name);
+            computer.complete();
+            computer.logged_in();
+            computer.installed("0.1.9");
+            computer.installer(script);
+            let (well, printed) = computer.set_up("");
+            assert!(well, "{name}: {printed}");
+            assert!(printed.contains("was not updated"), "{name}: {printed}");
+            assert!(printed.contains("paused"), "{name}: {printed}");
+            assert!(printed.contains("dgrm-started 0.1.9"), "{name}: {printed}");
+        }
+        // No network.
+        let computer = Computer::new("offline");
+        computer.complete();
+        computer.logged_in();
+        computer.installed("0.1.9");
+        computer.program("curl", "exit 6");
+        let (well, printed) = computer.set_up("");
+        assert!(well, "{printed}");
+        assert!(printed.contains("dgrm-started 0.1.9"), "{printed}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_setup_leaves_a_newer_dgrm_and_one_of_somebody_else() {
+        let newer = Computer::new("newer");
+        newer.complete();
+        newer.logged_in();
+        newer.installed("0.10.0");
+        newer.installer(UPDATE);
+        let (well, printed) = newer.set_up("");
+        assert!(well, "{printed}");
+        assert_eq!(printed.trim(), "dgrm-started 0.10.0");
+        assert_eq!(newer.log(), "");
+
+        let other = Computer::new("somebody");
+        other.complete();
+        other.logged_in();
+        other.program("dgrm", &Computer::dgrm("0.1.9"));
+        other.installer(UPDATE);
+        let (well, printed) = other.set_up("");
+        assert!(well, "{printed}");
+        assert!(printed.contains("Dogr did not install it"), "{printed}");
+        assert!(printed.contains("dgrm-started 0.1.9"), "{printed}");
+        assert_eq!(other.log(), "");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_look_says_what_is_there() {
+        let computer = Computer::new("look");
+        let look = || {
+            let (well, printed) = computer.run(&["look"], "");
+            assert!(well, "{printed}");
+            printed.trim().to_owned()
+        };
+        assert_eq!(look(), "dogr-look[none|no|no|Node.js 22.19, pi 1.11.0]");
+        computer.complete();
+        assert_eq!(look(), "dogr-look[0.2.0|no|yes|]");
+        computer.installed("");
+        assert_eq!(look(), "dogr-look[0.1.0|yes|yes|]");
+        // One of somebody else that does not tell its version.
+        computer.program("dgrm", &Computer::dgrm(""));
+        assert_eq!(look(), "dogr-look[|no|yes|]");
+        // It neither installs anything nor asks pi for its models.
+        assert_eq!(computer.log(), "");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_install_of_the_settings_asks_nothing() {
+        let computer = Computer::new("settings");
+        computer.complete();
+        computer.installed("0.1.9");
+        computer.version_folder(WANTED);
+        computer.installer(UPDATE);
+        for _ in 0..2 {
+            let (well, printed) = computer.run(&["install"], "");
+            assert!(well, "{printed}");
+            // No commander starts, and the second time there is nothing to do.
+            assert!(!printed.contains("dgrm-started"), "{printed}");
+            assert_eq!(computer.log(), "curl\n");
+        }
+        let (_, printed) = computer.run(&["look"], "");
+        assert_eq!(printed.trim(), "dogr-look[0.2.0|yes|yes|]");
+
+        // One that Dogr did not install stays.
+        computer.program("dgrm", &Computer::dgrm("0.1.9"));
+        let (well, printed) = computer.run(&["install"], "");
+        assert!(
+            !well && printed.contains("not installed by Dogr"),
+            "{printed}"
+        );
+
+        // A failure is told, with what the installer said.
+        let computer = Computer::new("settings-fails");
+        computer.complete();
+        std::fs::remove_file(computer.0.join("bin/dgrm")).unwrap();
+        computer.installer("echo no space left >&2; exit 1");
+        let (well, printed) = computer.run(&["install"], "");
+        assert!(!well && printed.contains("no space left"), "{printed}");
     }
 }

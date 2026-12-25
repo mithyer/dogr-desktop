@@ -1,7 +1,7 @@
 //! The row of buttons that leads a person to Full Disk Access for a dogr-backend run from its Mac app.
 //!
 //! Three places draw the same row: the card about a question macOS is asking (`ui/access_area.rs`), the one-time card that
-//! suggests the switch before any question comes, and the settings row of the Backends page (`settings_panel.rs`). The
+//! suggests the switch before any question comes, and the settings row of the Components page (`settings_panel.rs`). The
 //! window only points: it opens System Settings on the page, shows the app in Finder and copies its path. It never turns
 //! the switch on and never asks macOS anything.
 use crate::access_toast::FULL_DISK_ACCESS_URL;

@@ -19,7 +19,7 @@
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// The official installer script of macOS and Linux.
@@ -487,74 +487,88 @@ impl Installer {
                 command
             }
         };
-        command.envs(self.env.iter().map(|(k, v)| (k, v)));
-        let mut child = command
-            .arg(script)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| InstallError::Script(e.to_string()))?;
-        // Both streams are read while the script runs, so a script that prints a lot cannot stop on a full pipe. The
-        // readers are never waited for: a program the script left running (the core it restarts) may keep a pipe open
-        // long after the script is done, and the window must not wait for that. What they have collected when the
-        // script ends is what is shown.
-        let printed = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
-        let streams = [
-            child
-                .stdout
-                .take()
-                .map(|s| Box::new(s) as Box<dyn Read + Send>),
-            child
-                .stderr
-                .take()
-                .map(|s| Box::new(s) as Box<dyn Read + Send>),
-        ];
-        for mut stream in streams.into_iter().flatten() {
-            let sink = printed.clone();
-            std::thread::spawn(move || {
-                let mut chunk = [0u8; 4096];
-                while let Ok(n) = stream.read(&mut chunk) {
-                    if n == 0 {
-                        break;
-                    }
-                    if let Ok(mut all) = sink.lock() {
-                        // A script that prints without end cannot fill the memory: the first megabyte is plenty.
-                        if all.len() < 1_000_000 {
-                            all.extend_from_slice(&chunk[..n]);
-                        }
+        command
+            .envs(self.env.iter().map(|(k, v)| (k, v)))
+            .arg(script);
+        run_within(&mut command, self.run_limit)
+    }
+}
+
+/// Runs an installer without input and ends it when it takes longer than a limit.
+///
+/// # Parameters
+/// - `command`: the program with its arguments; its three streams are set here.
+/// - `limit`: how long it may run.
+///
+/// # Returns
+/// What it printed (both streams), or [`InstallError::Script`] with the last lines of it.
+// TEST:install::tests[a_script_that_fails_says_what_it_printed]
+pub fn run_within(command: &mut Command, limit: Duration) -> Result<String, InstallError> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| InstallError::Script(e.to_string()))?;
+    // Both streams are read while the script runs, so a script that prints a lot cannot stop on a full pipe. The
+    // readers are never waited for: a program the script left running (the core it restarts) may keep a pipe open
+    // long after the script is done, and the window must not wait for that. What they have collected when the
+    // script ends is what is shown.
+    let printed = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let streams = [
+        child
+            .stdout
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+        child
+            .stderr
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+    ];
+    for mut stream in streams.into_iter().flatten() {
+        let sink = printed.clone();
+        std::thread::spawn(move || {
+            let mut chunk = [0u8; 4096];
+            while let Ok(n) = stream.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                if let Ok(mut all) = sink.lock() {
+                    // A script that prints without end cannot fill the memory: the first megabyte is plenty.
+                    if all.len() < 1_000_000 {
+                        all.extend_from_slice(&chunk[..n]);
                     }
                 }
-            });
-        }
-        let started = Instant::now();
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break Some(status),
-                Ok(None) if started.elapsed() > self.run_limit => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break None;
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-                Err(e) => return Err(InstallError::Script(e.to_string())),
             }
-        };
-        // A moment for the readers to take the last bytes the script wrote.
-        std::thread::sleep(Duration::from_millis(150));
-        let printed = printed
-            .lock()
-            .map(|all| String::from_utf8_lossy(&all).into_owned())
-            .unwrap_or_default();
-        match status {
-            Some(status) if status.success() => Ok(printed),
-            Some(_) => Err(InstallError::Script(tail(&printed))),
-            None => Err(InstallError::Script(format!(
-                "took longer than the limit ({} s)\n{}",
-                self.run_limit.as_secs(),
-                tail(&printed)
-            ))),
+        });
+    }
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if started.elapsed() > limit => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => return Err(InstallError::Script(e.to_string())),
         }
+    };
+    // A moment for the readers to take the last bytes the script wrote.
+    std::thread::sleep(Duration::from_millis(150));
+    let printed = printed
+        .lock()
+        .map(|all| String::from_utf8_lossy(&all).into_owned())
+        .unwrap_or_default();
+    match status {
+        Some(status) if status.success() => Ok(printed),
+        Some(_) => Err(InstallError::Script(tail(&printed))),
+        None => Err(InstallError::Script(format!(
+            "took longer than the limit ({} s)\n{}",
+            limit.as_secs(),
+            tail(&printed)
+        ))),
     }
 }
 

@@ -85,6 +85,7 @@ mod commands_area;
 mod community_area;
 mod conversation_area;
 mod core_update_area;
+mod dgrm_area;
 mod dgrn_area;
 mod drag_area;
 mod find_area;
@@ -309,6 +310,9 @@ pub struct DogrApp {
     /// What the backends table of the settings knows: the last look at this computer and the install in progress
     /// (`ui/backends_area.rs`, rules in [`crate::backends`]).
     backends: crate::backends::BackendsState,
+    /// What the same table knows of `dgrm`, the start command of the commander (`ui/dgrm_area.rs`, rules in
+    /// [`crate::dgrm_tool`]).
+    dgrm: crate::dgrm_tool::DgrmState,
     /// What the "Update now" button of herdr-core (the backends table) is doing (`ui/core_update_area.rs`).
     core_update: session::CoreUpdate,
     /// What the update of dogr-backend is doing, from the button of the backends table or of the reminder in the corner
@@ -809,6 +813,7 @@ impl DogrApp {
             scratch,
             fixed: startup.fixed,
             backends: crate::backends::BackendsState::default(),
+            dgrm: crate::dgrm_tool::DgrmState::default(),
             core_update: session::CoreUpdate::default(),
             backend_update: session::CoreUpdate::default(),
             rex: rex_area::RexState::new(),
@@ -1768,6 +1773,7 @@ impl DogrApp {
             backend_update: self.backend_update.clone(),
             backends,
             backends_failure,
+            dgrm: crate::dgrm_tool::row(&self.dgrm),
             // Only the Rex servers: an older dogr-backend core of this computer has its red version and its update button in
             // the backends table, and the reminder in the corner of the window.
             servers: self.older_servers(),
@@ -1831,8 +1837,9 @@ impl DogrApp {
         )
         .detach();
         self.settings_panel = Some(panel);
-        // The backends table shows what is on this computer: look when the panel opens (off the window's thread).
+        // The components table shows what is on this computer: look when the panel opens (off the window's thread).
         self.look_for_backends(window, cx);
+        self.look_for_dgrm(window, cx);
         cx.notify();
     }
 
@@ -1893,6 +1900,7 @@ impl DogrApp {
                 BackendKind::Rex => self.update_rex_program(window, cx),
                 _ => self.update_core_now(window, cx),
             },
+            SettingsEvent::InstallDgrm(step) => self.install_dgrm(*step, window, cx),
             SettingsEvent::CheckUpdate => self.check_for_update(true, cx),
             SettingsEvent::UpdateCheck(on) => {
                 self.settings.update_check = *on;

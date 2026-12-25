@@ -222,7 +222,7 @@ pub struct Settings {
     pub worktree_parent: String,
     /// Whether the person closed the one-time card that suggests Full Disk Access for a dogr-backend run from its Mac app
     /// (`crate::access_toast::advice`). Closing it is final: the settings page keeps a permanent row with the state and the
-    /// buttons (Backends page). A file from before this setting has no key and gets the struct's default (`false`: the
+    /// buttons (Components page). A file from before this setting has no key and gets the struct's default (`false`: the
     /// card may show once).
     // TEST:settings::tests[an_old_file_has_not_closed_the_disk_advice, save_then_load_gives_the_same_settings]
     #[serde(rename = "diskAdviceClosed")]

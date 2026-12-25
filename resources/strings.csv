@@ -868,9 +868,11 @@ Localizable,desktop.settings.core.manual,"To update it yourself, run this in a t
 Localizable,desktop.settings.tab.general,General,Allgemein,General,일반,一般,常规,一般,Общие,Generale,Général,Geral,Genel
 Localizable,desktop.settings.tab.terminal,Terminal,Terminal,Terminal,터미널,ターミナル,终端,終端機,Терминал,Terminale,Terminal,Terminal,Terminal
 Localizable,desktop.settings.tab.notifications,Notifications,Mitteilungen,Notificaciones,알림,通知,通知,通知,Уведомления,Notifiche,Notifications,Notificações,Bildirimler
-Localizable,desktop.settings.tab.backends,Backends,Backends,Backends,백엔드,バックエンド,后端,後端,Бэкенды,Backend,Backends,Backends,Arka uçlar
+Localizable,desktop.settings.tab.components,Components,Komponenten,Componentes,구성 요소,コンポーネント,组件,元件,Компоненты,Componenti,Composants,Componentes,Bileşenler
 Localizable,desktop.settings.tab.about,About,Info,Acerca de,정보,情報,关于,關於,О программе,Info,À propos,Sobre,Hakkında
-Localizable,desktop.settings.backends.name,Backend,Backend,Backend,백엔드,バックエンド,后端,後端,Бэкенд,Backend,Backend,Backend,Arka uç
+Localizable,desktop.settings.components.builtIn,Built into Dogr,In Dogr enthalten,Incluido en Dogr,Dogr에 포함됨,Dogr に内蔵,随 Dogr 内置,內建於 Dogr,Встроен в Dogr,Incluso in Dogr,Inclus dans Dogr,Incluído no Dogr,Dogr ile birlikte gelir
+Localizable,desktop.settings.dgrm.needs %@,dgrm also needs %@. Starting a Commander offers to install it.,dgrm braucht außerdem %@. Beim Start eines Commanders wird die Installation angeboten.,dgrm también necesita %@. Al iniciar un Commander se ofrece instalarlo.,dgrm에는 %@도 필요합니다. Commander를 시작하면 설치할지 묻습니다.,dgrm には %@ も必要です。Commander を起動するとインストールするか確認します。,dgrm 还需要 %@。启动 Commander 时会询问是否安装。,dgrm 還需要 %@。啟動 Commander 時會詢問是否安裝。,Для dgrm также нужно: %@. При запуске Commander будет предложена установка.,dgrm richiede anche %@. All’avvio di un Commander viene proposta l’installazione.,dgrm a aussi besoin de %@. Le démarrage d’un Commander propose de l’installer.,O dgrm também precisa de %@. Ao iniciar um Commander a instalação é oferecida.,dgrm için ayrıca %@ gerekir. Bir Commander başlatıldığında kurulum önerilir.
+Localizable,desktop.settings.backends.name,Name,Name,Nombre,이름,名前,名称,名稱,Название,Nome,Nom,Nome,Ad
 Localizable,desktop.settings.backends.checking,Looking…,Suche …,Buscando…,찾는 중…,確認中…,检查中…,檢查中…,Поиск…,Ricerca…,Recherche…,Procurando…,Aranıyor…
 Localizable,desktop.settings.backends.install,Install,Installieren,Instalar,설치,インストール,安装,安裝,Установить,Installa,Installer,Instalar,Yükle
 Localizable,desktop.settings.backends.installing,Installing…,Installiere …,Instalando…,설치 중…,インストール中…,正在安装…,正在安裝…,Установка…,Installazione…,Installation…,Instalando…,Yükleniyor…
