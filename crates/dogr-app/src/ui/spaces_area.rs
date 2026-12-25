@@ -1147,7 +1147,7 @@ impl DogrApp {
             column = column.child(div().h(self.ui(TAG_SPACER)));
         }
         // The chosen thing inside the card is joined to the card's title by a line that replaces an outline around it (see
-        // `tree_area`): it starts at a dot left of the title and passes the items above the chosen one.
+        // `tree_area`): it comes out of the title's mark and passes the items above the chosen one.
         let line_end = open
             .then(|| {
                 card.line_end(
@@ -1166,11 +1166,11 @@ impl DogrApp {
             }
         };
         if line_end.is_some() {
-            // At a chosen worktree's title the parent's line already ends with a dot.
-            let own_dot = !(card.nested && chosen);
+            // At a chosen worktree's title the parent's line already ends with a dot, and the line goes on from there.
+            let from_mark = !(card.nested && chosen);
             header = header
                 .relative()
-                .child(self.trunk_start(HEADER_LINE / 2.0, own_dot));
+                .child(self.trunk_start(HEADER_LINE / 2.0, from_mark));
         }
         let mut column = column.child(header);
         // The subtitle of a folded card is the name of the pane that was chosen last in it, in place of the git line (nothing
