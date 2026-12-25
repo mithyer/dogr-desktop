@@ -10,13 +10,15 @@ use dogr_shell::{ActivityState, Pane};
 /// The agent name of a pane that runs no agent.
 pub const SHELL_AGENT: &str = "shell";
 
-/// The agent names the apps know (the same list as `MUX_AGENT_NAMES` of Collie, `bridge/mux/agents.ts`).
-const AGENT_NAMES: [&str; 15] = [
+/// The agent names the apps know (the same list as `MUX_AGENT_NAMES` of Collie, `bridge/mux/agents.ts`, and `dgrm`, the
+/// commander of dogr-pi-commander, which Collie does not know).
+const AGENT_NAMES: [&str; 16] = [
     "agy",
     "antigravity",
     "claude",
     "codex",
     "cursor",
+    "dgrm",
     "dsh-tui",
     "grok",
     "hermes",
@@ -331,6 +333,7 @@ mod tests {
         assert_eq!(agent_for_app("Claude-Code"), Some("claude"));
         assert_eq!(agent_for_app("cursor-agent"), Some("cursor"));
         assert_eq!(agent_for_app(" pi "), Some("pi"));
+        assert_eq!(agent_for_app("dgrm"), Some("dgrm"));
         assert_eq!(agent_for_app(""), None);
         assert_eq!(agent_for_app("zsh"), None);
     }

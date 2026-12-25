@@ -222,6 +222,10 @@ pub struct SpaceData {
     /// kept by `dgrm`, not here.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub commander: bool,
+    /// The agents that the commander of the space directs send notifications of their own, too. Off at first: the commander
+    /// speaks for them (see `commander::Commanders::speaks_for`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agents_notify: bool,
     /// The order of the tab groups and the worktrees inside its card (keys `tab:<id>` and `worktree:<id>`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tab_order: Vec<String>,
@@ -1851,6 +1855,43 @@ impl Store {
         true
     }
 
+    /// Whether the agents that the commander of a space directs send notifications of their own (see
+    /// [`SpaceData::agents_notify`]).
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's key.
+    /// - `space`: the id of the commander's space.
+    // TEST:store::tests[the_agents_of_a_commander_are_quiet_until_the_person_wants_them]
+    pub fn agents_notify(&self, machine: &str, space: &str) -> bool {
+        self.data
+            .machines
+            .get(machine)
+            .and_then(|m| m.spaces.get(space))
+            .is_some_and(|s| s.agents_notify)
+    }
+
+    /// Lets the agents that the commander of a space directs send notifications of their own, or not.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's key.
+    /// - `space`: the id of the commander's space.
+    /// - `on`: whether they send them from now on.
+    /// - `now`: unix seconds now.
+    ///
+    /// # Returns
+    /// Whether something changed.
+    // TEST:store::tests[the_agents_of_a_commander_are_quiet_until_the_person_wants_them]
+    pub fn set_agents_notify(&mut self, machine: &str, space: &str, on: bool, now: u64) -> bool {
+        if self.agents_notify(machine, space) == on {
+            return false;
+        }
+        let entry = self.space_mut(machine, space);
+        entry.agents_notify = on;
+        entry.seen = now;
+        self.dirty = true;
+        true
+    }
+
     /// Moves a tab group to the front of its card; the others keep their order. The commander sits in the first one.
     ///
     /// # Parameters
@@ -2184,6 +2225,21 @@ mod tests {
         assert!(loaded.has_commander("", "sp1"));
         assert!(loaded.set_commander("", "sp1", false, 1000));
         assert!(!loaded.has_commander("", "sp1"));
+    }
+
+    #[test]
+    fn the_agents_of_a_commander_are_quiet_until_the_person_wants_them() {
+        let dir = Scratch::new("agents-notify");
+        let mut store = Store::empty(Some(dir.0.clone()));
+        assert!(!store.agents_notify("", "sp1"));
+        assert!(!store.set_agents_notify("", "sp1", false, 1000));
+        assert!(!store.is_dirty());
+        assert!(store.set_agents_notify("", "sp1", true, 1000));
+        store.flush().unwrap();
+        let mut loaded = Store::load(Some(&dir.0), 1000).store;
+        assert!(loaded.agents_notify("", "sp1") && !loaded.agents_notify("box", "sp1"));
+        assert!(loaded.set_agents_notify("", "sp1", false, 1000));
+        assert!(!loaded.agents_notify("", "sp1"));
     }
 
     #[test]

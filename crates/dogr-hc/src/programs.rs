@@ -177,6 +177,13 @@ pub const PROGRAMS: &[Program] = &[
         tint: true,
         aliases: &["oh-my-pi"],
     },
+    // DOGR: the commander of dogr-pi-commander, by the name it reports.
+    Program {
+        key: "dgrm",
+        name: "Commander",
+        tint: true,
+        aliases: &[],
+    },
     Program {
         key: "agent",
         name: "Agent",
@@ -340,6 +347,7 @@ mod tests {
             "claude",
             "codex",
             "cursor",
+            "dgrm",
             "dsh-tui",
             "grok",
             "hermes",

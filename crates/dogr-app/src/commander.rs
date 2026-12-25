@@ -13,7 +13,7 @@ use crate::unseen::Unseen;
 use crate::workspaces::folder_tail;
 use crate::world_view::{MachineView, PaneView};
 use dogr_hc::agents::{self, Agent, COMMANDER};
-use dogr_hc::facts::SHELL_AGENT;
+use dogr_hc::facts::{AgentStatus, SHELL_AGENT};
 use dogr_hc::feed::COMMANDER_DOCUMENT;
 use dogr_shell::herdr::DocumentSnapshot;
 use dogr_shell::{Machine, Pane};
@@ -33,11 +33,11 @@ const SETUP_NAME: &str = "dogr-commander-setup";
 
 /// The commit of dogr-pi-commander whose `install.sh` installs `dgrm` on this computer.
 // TEST:tools/check-dgrm-pin.py (the commit and the version belong together)
-const DGRM_COMMIT: &str = "569b06a1e1acc9c289c47d081eedf0004196b28b";
+const DGRM_COMMIT: &str = "65ee1c0a5fe931ee8bc0219e7c93dae0b4bf2c27";
 
 /// The version of `dgrm` in that commit. An older one on this computer is updated before a commander starts, and the settings
 /// recommend this one.
-pub const DGRM_VERSION: &str = "0.4.0";
+pub const DGRM_VERSION: &str = "0.5.0";
 
 /// Says what a commander needs and this computer lacks, installs it after a yes, and becomes `dgrm`. The same script looks for
 /// `dgrm` and installs it for the settings ([`setup_argv`]).
@@ -119,10 +119,32 @@ impl Commanders {
             .find(|pane| local_address(&pane.id.0.native) == terminal && runs_commander(pane))
             .map(|pane| pane_key(&pane.id))
     }
+
+    /// The space whose commander speaks for a pane: it directs the agent there, runs, and says what it does, so that a
+    /// message about the commander tells of its agents, too. A `dgrm` older than 0.5.0 says nothing, and then nobody would
+    /// speak if its agents were quiet.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine as the world shows it now.
+    /// - `pane`: a pane of that machine.
+    ///
+    /// # Returns
+    /// The id of the commander's space, which is another one than the pane's for an agent in a worktree.
+    // TEST:commander::tests[a_commander_speaks_for_its_agents_while_it_says_what_it_does]
+    pub fn speaks_for<'a>(&self, machine: &Machine, pane: &'a Pane) -> Option<&'a str> {
+        let home = pane.labels.get(DIRECTED_LABEL)?;
+        let commander = self.pane_of(machine, home)?;
+        machine
+            .panes()
+            .find(|pane| pane_key(&pane.id) == commander)
+            .is_some_and(|pane| pane.facts().status != AgentStatus::Unknown)
+            .then_some(home)
+    }
 }
 
 /// Whether a commander can be what runs in a pane. Where the core says which command is in front, it has to be `dgrm` (the
-/// core sees no agent in it, because `dgrm` draws its own window); where it says nothing, the pane has to hold a pi.
+/// core sees no pi in it, because `dgrm` draws its own window); where it says nothing, the pane has to hold a commander that
+/// reports itself, or a pi.
 fn runs_commander(pane: &Pane) -> bool {
     match pane
         .foreground
@@ -130,7 +152,7 @@ fn runs_commander(pane: &Pane) -> bool {
         .filter(|front| !front.argv.is_empty())
     {
         Some(front) => front.argv.iter().any(|word| names_dgrm(word)),
-        None => pane.facts().agent == "pi",
+        None => matches!(pane.facts().agent, "dgrm" | "pi"),
     }
 }
 
@@ -439,6 +461,36 @@ mod tests {
         );
         assert_eq!(directed(&machine, "sp-1", &Unseen::new()).len(), 2);
         assert!(directed(&machine, "sp-3", &Unseen::new()).is_empty());
+    }
+
+    #[test]
+    fn a_commander_speaks_for_its_agents_while_it_says_what_it_does() {
+        let commanders = read(&snapshot(claimed()));
+        // The commander is `t2` in `sp-1`; its agent is in a worktree of that space.
+        let world = |agent: &str, status: AgentStatus| {
+            let mut directed = t::pane("box", "t8", "pi", AgentStatus::Done, "/w1");
+            (directed.labels).insert(DIRECTED_LABEL.to_owned(), "sp-1".to_owned());
+            let own = t::pane("box", "t9", "pi", AgentStatus::Done, "/w1");
+            let commander = t::pane("box", "t2", agent, status, "/w");
+            t::machine(
+                "box",
+                vec![
+                    t::space("sp-1", "/w", vec![t::tab("a", vec![commander])]),
+                    t::space("sp-1.w1", "/w1", vec![t::tab("b", vec![directed, own])]),
+                ],
+            )
+        };
+        let spoken = |machine: &Machine| -> Vec<Option<String>> {
+            let panes = &machine.workspaces[1].tabs[0].panes;
+            let home = |pane| commanders.speaks_for(machine, pane).map(str::to_owned);
+            panes.iter().map(home).collect()
+        };
+        let quiet = [Some("sp-1".to_owned()), None];
+        assert_eq!(spoken(&world("dgrm", AgentStatus::Working)), quiet);
+        assert_eq!(spoken(&world("dgrm", AgentStatus::Idle)), quiet);
+        // One that reports nothing, and a terminal whose commander has ended.
+        assert_eq!(spoken(&world("dgrm", AgentStatus::Unknown)), [None, None]);
+        assert_eq!(spoken(&world("shell", AgentStatus::Unknown)), [None, None]);
     }
 
     #[test]

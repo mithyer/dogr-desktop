@@ -47,20 +47,34 @@ fn title_of(kind: Kind, agent: &str) -> SharedString {
 ///
 /// # Parameters
 /// - `machines`: the machines of the world.
+/// - `quiet`: whether a commander speaks for the agent in a pane.
 ///
 /// # Returns
-/// One `(pane key, status)` pair for every pane that runs an agent (a plain shell is left out).
-// TEST:notify_area[the_tracker_is_given_the_panes_keys]
-fn agent_panes(machines: &[Machine]) -> Vec<(String, AgentStatus)> {
-    machines
-        .iter()
-        .flat_map(|m| m.workspaces.iter())
-        .flat_map(WorkspaceView::panes)
-        .filter_map(|p| {
-            let facts = p.facts();
-            (facts.agent != SHELL_AGENT).then(|| (p.key(), facts.status))
-        })
-        .collect()
+/// One `(pane key, status)` pair for every pane that runs an agent (a plain shell is left out). An agent that a commander
+/// speaks for says nothing (`Unknown`), so its message is taken back and none is made up for later; only a question in its
+/// own terminal still counts, because nobody but the person can answer it there. An error is the commander's business.
+// TEST:notify_area[the_tracker_is_given_the_panes_keys, an_agent_of_a_commander_only_tells_of_its_questions]
+fn agent_panes(
+    machines: &[Machine],
+    quiet: impl Fn(&Machine, &Pane) -> bool,
+) -> Vec<(String, AgentStatus)> {
+    let mut found = Vec::new();
+    for machine in machines {
+        for pane in machine.workspaces.iter().flat_map(WorkspaceView::panes) {
+            let facts = pane.facts();
+            if facts.agent == SHELL_AGENT {
+                continue;
+            }
+            let asks = facts.status == AgentStatus::Blocked && !facts.failed;
+            let status = if !asks && quiet(machine, pane) {
+                AgentStatus::Unknown
+            } else {
+                facts.status
+            };
+            found.push((pane.key(), status));
+        }
+    }
+    found
 }
 
 impl DogrApp {
@@ -133,7 +147,11 @@ impl DogrApp {
             None
         };
         // The keys are built here and lent to the tracker, which keeps them as text (see `agent_panes`).
-        let agents = agent_panes(&self.model.world.machines);
+        let agents = agent_panes(&self.model.world.machines, |machine, pane| {
+            self.commanders
+                .speaks_for(machine, pane)
+                .is_some_and(|home| !self.store.agents_notify(&machine_key(machine), home))
+        });
         let panes: Vec<Seen<'_>> = agents
             .iter()
             .map(|(key, status)| Seen {
@@ -203,6 +221,7 @@ mod tests {
         crate::i18n::set_from_setting("en");
         assert_eq!(title_of(Kind::Blocked, "pi"), "Pi needs you");
         assert_eq!(title_of(Kind::Done, "pi"), "Pi is done");
+        assert_eq!(title_of(Kind::Blocked, "dgrm"), "Commander needs you");
         // An agent that has no entry in the program table is named by its key.
         assert_eq!(title_of(Kind::Done, "nosuch"), "nosuch is done");
     }
@@ -239,7 +258,7 @@ mod tests {
                 )],
             ),
         ];
-        let seen = agent_panes(&machines);
+        let seen = agent_panes(&machines, |_, _| false);
         assert_eq!(
             seen,
             vec![
@@ -259,5 +278,30 @@ mod tests {
         }
         // `MachineView` is used by the builders' machines above.
         assert!(machines[0].is_this_computer());
+    }
+
+    /// An agent a commander speaks for is silent about its work, its end and its errors, but not about a question in its own
+    /// terminal; the other agents tell everything.
+    // TEST:notify_area[an_agent_of_a_commander_only_tells_of_its_questions]
+    #[test]
+    fn an_agent_of_a_commander_only_tells_of_its_questions() {
+        use AgentStatus::{Blocked, Done, Unknown, Working};
+        let mut failed = t::pane("this", "t4", "pi", Blocked, "/w");
+        failed.activity.failed = true;
+        let panes = vec![
+            t::pane("this", "t1", "pi", Working, "/w"),
+            t::pane("this", "t2", "pi", Done, "/w"),
+            t::pane("this", "t3", "pi", Blocked, "/w"),
+            failed,
+            t::pane("this", "t5", "pi", Done, "/w"),
+        ];
+        let machines = vec![t::machine(
+            "this",
+            vec![t::space("sp1", "/w", vec![t::tab("tb1", panes)])],
+        )];
+        let own = t::pane_key("this", "t5");
+        let seen = agent_panes(&machines, |_, pane| pane.key() != own);
+        let told: Vec<AgentStatus> = seen.into_iter().map(|(_, status)| status).collect();
+        assert_eq!(told, [Unknown, Unknown, Blocked, Unknown, Done]);
     }
 }

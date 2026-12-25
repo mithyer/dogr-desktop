@@ -15,6 +15,7 @@ use crate::store::Mode;
 use dogr_hc::{git, programs};
 use dogr_shell::{LinkState, Machine, Tab, Workspace};
 use gpui_kit::base::SelectableText;
+use gpui_kit::component::switch::Switch;
 use std::time::{Duration, Instant};
 
 /// How often the git facts are looked at (a fact is only fetched again when it is older than [`git::LIFE`]).
@@ -70,6 +71,9 @@ const DIRECTED_ICON: f32 = 12.0;
 /// The height of the second line of a commander's box at 100 %: that of a line of its text, so that the box is as high with
 /// dots in it as with words.
 const COMMANDER_LINE: f32 = 19.5;
+
+/// The ring in the ground's colour around the status dot on the commander's badge, which keeps the two apart.
+const COMMANDER_RING: f32 = 2.0;
 
 /// How faded the card of a worktree whose folder was deleted outside Dogr is drawn (grey, but still readable).
 const MISSING_OPACITY: f32 = 0.55;
@@ -1871,8 +1875,9 @@ impl DogrApp {
             ))
     }
 
-    /// What the box of a running commander holds: its badge, its title, and under the title how the pi agents it directs are
-    /// doing, behind pi's picture: it directs nothing else, and not a pi the user started either. The branch is left out: the card's own header has it, and the commander changes no files.
+    /// What the box of a running commander holds: its badge with the dot of its own status, its title, and under the title how
+    /// the pi agents it directs are doing, behind pi's picture: it directs nothing else, and not a pi the user started either.
+    /// The branch is left out: the card's own header has it, and the commander changes no files.
     ///
     /// # Parameters
     /// - `row`: the commander's pane.
@@ -1887,6 +1892,7 @@ impl DogrApp {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = &self.palette;
+        let (dot, look) = self.pane_dot(row.status, row.failed);
         let directs = self
             .find_pane(&row.key)
             .map(|(machine, space, _, _)| {
@@ -1903,6 +1909,22 @@ impl DogrApp {
         } else {
             COMMANDER_TINT
         });
+        // How the commander itself is doing; one that reports nothing has no dot. It sits on the badge's corner: beside the title
+        // it would cut "Commander" at the usual width of the column, and below it it would look like one of the agents.
+        let badge = div()
+            .relative()
+            .flex_none()
+            .child(self.commander_badge())
+            .children(row.level.is_some().then(|| {
+                div()
+                    .absolute()
+                    .top(px(-COMMANDER_RING * 1.5))
+                    .right(px(-COMMANDER_RING * 1.5))
+                    .p(px(COMMANDER_RING))
+                    .rounded_full()
+                    .bg(p.popover.blend(ground))
+                    .child(crate::status_dot::status_dot_fading(&row.key, dot, look))
+            }));
         // One row of dots, then counts: the box keeps its height however many agents there are.
         let agents = self
             .levels_view(&directs, per_row, 1, &[p.chrome, p.popover, ground])
@@ -1920,7 +1942,7 @@ impl DogrApp {
             .gap_2()
             .items_center()
             .children(chosen.then(|| self.row_corner()))
-            .child(self.commander_badge())
+            .child(badge)
             .child(
                 v_flex()
                     .flex_1()
@@ -2414,6 +2436,38 @@ impl DogrApp {
         }
     }
 
+    /// The switch in the details of a commander that keeps the agents it directs quiet, with a note on what it does. It is on
+    /// until the person changes it.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's key.
+    /// - `space`: the id of the commander's space.
+    /// - `cx`: the view context.
+    // TEST:store::tests[the_agents_of_a_commander_are_quiet_until_the_person_wants_them]
+    fn commander_notify(&self, machine: &str, space: &str, cx: &mut Context<Self>) -> Div {
+        let (key, id) = (machine.to_owned(), space.to_owned());
+        v_flex()
+            .gap_1()
+            .child(
+                Switch::new("commander-notify")
+                    .checked(!self.store.agents_notify(machine, space))
+                    .label(t("desktop.commander.notifyOnly"))
+                    .on_click(cx.listener(move |this, only: &bool, _, cx| {
+                        let now = store::now_secs();
+                        if this.store.set_agents_notify(&key, &id, !*only, now) {
+                            this.flush_store();
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(self.palette.muted)
+                    .child(t("desktop.commander.notifyOnly.hint")),
+            )
+    }
+
     /// The pages of a pane's window.
     ///
     /// # Parameters
@@ -2488,6 +2542,7 @@ impl DogrApp {
                     t("pane.details.id"),
                     facts.address.to_owned(),
                 ));
+                let notify = commander.then(|| self.commander_notify(&key, space.space_id(), cx));
                 let rename = pop.with_page(Page::Rename);
                 // The pane to close, kept for the button's handler.
                 let closing = pane_key.to_owned();
@@ -2522,6 +2577,7 @@ impl DogrApp {
                             ),
                     )
                     .children(rows)
+                    .children(notify)
                     .child(
                         // "Close" ends the pane's program at once, with no question, like the pane's own "..." menu.
                         Button::new("pane-close")

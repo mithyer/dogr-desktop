@@ -204,6 +204,8 @@ const FILES: &[(&str, &str)] = &[
     ("gemini", include_str!("../assets/program-icons/gemini.svg")),
     ("ollama", include_str!("../assets/program-icons/ollama.svg")),
     ("omp", include_str!("../assets/program-icons/omp.svg")),
+    // The commander's own picture, the one of `COMMANDER_PATH`.
+    ("dgrm", include_str!("../assets/icons/arcade-stick.svg")),
     ("agent", include_str!("../assets/program-icons/agent.svg")),
     ("shell", include_str!("../assets/program-icons/shell.svg")),
     (
