@@ -4,6 +4,9 @@
 //! The looking and the installing are jobs of the setup script that also starts a commander
 //! ([`crate::commander::setup_argv`]), so the settings speak about the same `dgrm` that a start would run. Only `dgrm` itself is
 //! installed from here: pi and Node.js are named when they are missing, and a start of a commander offers them in its terminal.
+//!
+//! A commander lives in its core and goes on when Dogr is started again, so an update before the next start of one can be a long
+//! way off. The window therefore looks once after its own start, too, and [`toast`] says when the `dgrm` that is there is older.
 // TEST:dgrm_tool::tests (this file); commander::tests (the script)
 use crate::backends::{Current, Step, Update};
 use crate::commander::{DGRM_VERSION, setup_argv};
@@ -20,6 +23,9 @@ pub const URL: &str = "https://github.com/mithyer/dogr-pi-commander";
 
 /// How long a look may take. It starts the person's login shell and asks three programs for their versions.
 const LOOK_LIMIT: Duration = Duration::from_secs(30);
+
+/// How long after its start the window looks by itself: the look starts a login shell, and the start is busy enough.
+pub const FIRST_LOOK_DELAY: Duration = Duration::from_secs(5);
 
 /// What a look at this computer found.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -140,6 +146,48 @@ pub fn row(state: &DgrmState) -> DgrmRow {
     }
 }
 
+/// What the reminder in the bottom right corner of the window shows (`ui/dgrm_area.rs` draws it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Toast {
+    /// The version that is on this computer; a dash when nothing tells it.
+    pub current: String,
+    /// Whether the update is running now (the button waits).
+    pub busy: bool,
+    /// Why the last try did not work.
+    pub failure: Option<Failure>,
+}
+
+/// Decides whether the reminder shows. It follows the table: only a `dgrm` with an update button there has one, so nobody
+/// without `dgrm` is told about it, and nobody whose own copy Dogr would not replace.
+///
+/// # Parameters
+/// - `state`: what the window keeps.
+/// - `dismissed`: whether the person closed the reminder during this run.
+///
+/// # Returns
+/// The reminder when an older `dgrm` can be updated now and the person has not closed it; `None` otherwise.
+// TEST:dgrm_tool::tests[an_older_dgrm_has_a_reminder, no_reminder_where_nothing_can_be_updated]
+pub fn toast(state: &DgrmState, dismissed: bool) -> Option<Toast> {
+    if dismissed {
+        return None;
+    }
+    let row = row(state);
+    // Without Node.js the button could do nothing; the settings say what is missing.
+    let update = row.update.filter(|update| !update.held)?;
+    let Current::Version { shown, .. } = row.current else {
+        return None;
+    };
+    Some(Toast {
+        current: if shown.is_empty() {
+            "—".to_owned()
+        } else {
+            shown
+        },
+        busy: update.busy,
+        failure: row.failure.map(|(_, why)| why),
+    })
+}
+
 /// Runs a job of the setup script without a terminal. It blocks.
 ///
 /// # Parameters
@@ -228,6 +276,38 @@ mod tests {
             let row = row(&found(Some(version), true, true));
             assert_eq!(row.update, None, "{version}");
             assert!(matches!(row.current, Current::Version { older: false, .. }));
+        }
+    }
+
+    #[test]
+    fn an_older_dgrm_has_a_reminder() {
+        let mut state = found(Some("0.1.9"), true, true);
+        let shown = toast(&state, false).unwrap();
+        assert_eq!((shown.current.as_str(), shown.busy), ("0.1.9", false));
+        assert_eq!(shown.failure, None);
+        // Closed is closed, also while the settings update it.
+        assert_eq!(toast(&state, true), None);
+        state.work = Work::Running(Step::Update);
+        assert!(toast(&state, false).unwrap().busy);
+        assert_eq!(toast(&state, true), None);
+        let why = Failure::plain("desktop.setup.error.script", None);
+        state.work = Work::Failed(Step::Update, why.clone());
+        assert_eq!(toast(&state, false).unwrap().failure, Some(why));
+        let untold = toast(&found(Some(""), true, true), false).unwrap();
+        assert_eq!(untold.current, "—");
+    }
+
+    #[test]
+    fn no_reminder_where_nothing_can_be_updated() {
+        for (state, why) in [
+            (DgrmState::default(), "not looked yet"),
+            (found(None, false, true), "no dgrm"),
+            (found(Some(DGRM_VERSION), true, true), "current"),
+            (found(Some("99.0.0"), true, true), "newer"),
+            (found(Some("0.1.9"), false, true), "of somebody else"),
+            (found(Some("0.1.9"), true, false), "no Node.js"),
+        ] {
+            assert_eq!(toast(&state, false), None, "{why}");
         }
     }
 

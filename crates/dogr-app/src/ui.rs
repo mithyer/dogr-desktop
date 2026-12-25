@@ -479,6 +479,9 @@ pub struct DogrApp {
     /// Whether the person closed the reminder about a dogr-backend core that is older than tested. In memory only: it comes
     /// back at the next start while the core is still older (`ui/core_update_area.rs`, `backend_toast`).
     backend_toast_dismissed: bool,
+    /// Whether the person closed the reminder about an older `dgrm`. In memory only: it comes back at the next start while that
+    /// one is still older (`ui/dgrm_area.rs`, `dgrm_tool::toast`).
+    dgrm_toast_dismissed: bool,
     /// The latest report of each open connection that announces the questions macOS asks for its program (a dogr-backend
     /// run from its Mac app; `ui/access_area.rs`). A connection that closes loses its report.
     access_reports: HashMap<ConnectionId, FolderAccess>,
@@ -889,6 +892,7 @@ impl DogrApp {
             update_generation: 0,
             core_toast_dismissed: false,
             backend_toast_dismissed: false,
+            dgrm_toast_dismissed: false,
             access_reports: HashMap::new(),
             access_dismissed: HashSet::new(),
             access_asking: HashSet::new(),

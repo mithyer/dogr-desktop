@@ -15,7 +15,7 @@
 //! The corner of the window where the reminders stand ([`DogrApp::toasts`]) is wired here too: the reminder about the
 //! questions macOS asks for a dogr-backend (`ui/access_area.rs`) on top, then the one about a core that the start could
 //! not update ([`DogrApp::core_toast`], rules in `crate::core_toast`), then the one about an older dogr-backend core, then
-//! the one about a newer Dogr (`ui/app_update_area.rs`).
+//! the one about an older `dgrm` (`ui/dgrm_area.rs`), then the one about a newer Dogr (`ui/app_update_area.rs`).
 use super::*;
 use crate::backend_toast;
 use crate::core_toast;
@@ -125,20 +125,21 @@ impl DogrApp {
 
     /// The bottom right corner of the window: the reminders that are showing, stacked with the most urgent on top (a
     /// question macOS is asking for a terminal's program, which holds that terminal up; then the core that could not be
-    /// updated; then a dogr-backend core that is older than tested; then the one-time suggestion of Full Disk Access;
-    /// then a newer Dogr). The corner takes no clicks itself; each card does.
+    /// updated; then a dogr-backend core that is older than tested; then an older `dgrm`; then the one-time suggestion of
+    /// Full Disk Access; then a newer Dogr). The corner takes no clicks itself; each card does.
     ///
     /// # Parameters
     /// - `cx`: the view context (the click handlers).
     ///
     /// # Returns
     /// The corner; `None` when no reminder shows.
-    // TEST:access_toast::tests (the question card and the suggestion), core_toast::tests, backend_toast::tests, update_toast::tests (what shows); the stacking is checked in a real window
+    // TEST:access_toast::tests (the question card and the suggestion), core_toast::tests, backend_toast::tests, dgrm_tool::tests, update_toast::tests (what shows); the stacking is checked in a real window
     pub(super) fn toasts(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let cards: Vec<AnyElement> = [
             self.access_toast(cx),
             self.core_toast(cx),
             self.backend_toast(cx),
+            self.dgrm_toast(cx),
             self.advice_toast(cx),
             self.update_toast(cx),
         ]

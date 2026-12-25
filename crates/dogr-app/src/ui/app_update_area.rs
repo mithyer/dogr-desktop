@@ -16,6 +16,10 @@ use crate::app_install::{self, Install, Step};
 use crate::app_update::{self, Status};
 use crate::update_toast::{self, Action};
 
+/// The height of a line of a reminder's sentence, in rem: 26 pixels at a scale of 100 %. The dot and the close cross are centred in
+/// boxes of the same height, so the three stay on one line at every scale.
+const TOAST_LINE: f32 = 1.625;
+
 impl DogrApp {
     /// Starts the timer of the automatic look: the first one [`app_update::FIRST_CHECK_DELAY`] after the start (the start
     /// is busy enough), then one every [`app_update::CHECK_EVERY`]. A system with no update file starts nothing.
@@ -289,6 +293,7 @@ impl DogrApp {
     }
 
     /// One card of the bottom right corner: a dot, a sentence, a close cross, an optional small text and a row of buttons.
+    /// The dot and the cross stand in the middle of the sentence's first line, however many lines it has.
     /// The reminders of this window ([`DogrApp::update_toast`], [`DogrApp::core_toast`], [`DogrApp::access_toast`]) share
     /// it so they look alike; the corner itself ([`DogrApp::toasts`]) stacks them.
     ///
@@ -312,9 +317,12 @@ impl DogrApp {
         buttons: impl IntoElement,
     ) -> AnyElement {
         let p = &self.palette;
+        // As high as one line of the sentence.
+        let beside = || div().h(rems(TOAST_LINE)).flex_none().flex().items_center();
         let line = div()
             .flex_1()
             .min_w_0()
+            .line_height(rems(TOAST_LINE))
             .text_color(if failed { p.blocked } else { p.foreground })
             .child(text);
         div()
@@ -336,15 +344,16 @@ impl DogrApp {
                     .gap_2()
                     .items_start()
                     .child(
-                        div()
-                            .mt(self.ui(5.0))
-                            .size(self.ui(7.0))
-                            .flex_none()
-                            .rounded_full()
-                            .bg(if failed { p.blocked } else { p.accent }),
+                        beside().child(
+                            div()
+                                .size(self.ui(7.0))
+                                .flex_none()
+                                .rounded_full()
+                                .bg(if failed { p.blocked } else { p.accent }),
+                        ),
                     )
                     .child(line)
-                    .child(close),
+                    .child(beside().child(close)),
             )
             // Keep the small plain text separate from the status line and the linked full notes.
             .children(summary.map(|summary| {
