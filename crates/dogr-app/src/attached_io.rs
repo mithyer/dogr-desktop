@@ -31,6 +31,7 @@ use dogr_shell::{
 };
 use dogr_term::paste::Upload;
 use dogr_term::view::TerminalIo;
+use dogr_term::vt::Rgb;
 use std::cell::Cell;
 use std::sync::Arc;
 use std::time::Duration;
@@ -52,23 +53,65 @@ pub const VIEWER_CREDIT: usize = 32 << 20;
 /// How the window attaches every terminal.
 ///
 /// Credit goes back to the backend only when the view has fed the bytes to its screen ([`AckMode::Explicit`]), so a slow
-/// screen holds the output back instead of letting a queue grow. The colours are not told (the core keeps what it has,
-/// see `docs/design.md`); the cell size is told later ([`TerminalIo::cell_size`]). The attach is passive: the window attaches
+/// screen holds the output back instead of letting a queue grow. The colours are told at once, because a program may ask for
+/// them as soon as it runs; the cell size is told later ([`TerminalIo::cell_size`]). The attach is passive: the window attaches
 /// terminals by itself (every pane of the tab on show, also one that another window has just made), so the size stays with the
 /// window that has it.
+///
+/// # Parameters
+/// - `display`: the colours of the window's terminals ([`colours`]).
 ///
 /// # Returns
 /// The options for `Live::attach`.
 // TEST:attached_io::tests[the_window_attaches_with_history_extra_credit_and_explicit_acknowledgement]
-pub fn attach_options() -> AttachOptions {
+pub fn attach_options(display: DisplayFacts) -> AttachOptions {
     AttachOptions {
         mode: AttachMode::Control,
         history_lines: HISTORY_LINES,
         extra_credit: VIEWER_CREDIT,
         ack: AckMode::Explicit,
-        display: DisplayFacts::default(),
+        display,
         passive: true,
     }
+}
+
+/// The colours of a terminal as the backend is told them. Without them it answers a program that asks with colours of its
+/// own, which are dark ones, and the program draws for a dark screen on a light one.
+///
+/// # Parameters
+/// - `fg`, `bg`, `cursor`: the colours of plain text, of the page and of the cursor.
+///
+/// # Returns
+/// The facts, without a cell size.
+// TEST:attached_io::tests[news_about_the_screen_comes_with_everything_known]
+pub fn colours(fg: Rgb, bg: Rgb, cursor: Rgb) -> DisplayFacts {
+    let told = |Rgb(r, g, b): Rgb| Some([r, g, b]);
+    DisplayFacts {
+        fg: told(fg),
+        bg: told(bg),
+        cursor: told(cursor),
+        cell_px: None,
+    }
+}
+
+/// Adds news about the screen to what the backend knows already.
+///
+/// # Parameters
+/// - `known`: what it was told so far.
+/// - `news`: the new facts; an empty field says nothing.
+///
+/// # Returns
+/// Everything known now, or `None` when nothing is new. It has to be sent as a whole: Rex takes a missing cell size as "no
+/// cell size any more".
+// TEST:attached_io::tests[news_about_the_screen_comes_with_everything_known]
+fn with_news(known: DisplayFacts, news: DisplayFacts) -> Option<DisplayFacts> {
+    let all = DisplayFacts {
+        fg: news.fg.or(known.fg),
+        bg: news.bg.or(known.bg),
+        cursor: news.cursor.or(known.cursor),
+        cell_px: news.cell_px.or(known.cell_px),
+    };
+    (all != known).then_some(all)
 }
 
 /// What to do when claiming the terminal's size.
@@ -104,6 +147,8 @@ pub struct AttachedIo {
     /// The last grid the view said the program has. After this window takes an explicit size back, the program is told it
     /// again, because the owner's size is the one it last sent and another controller may have changed it since.
     grid: Cell<(u16, u16)>,
+    /// What the backend was told about the screen: its colours and the size of a cell.
+    display: Cell<DisplayFacts>,
     /// Sends a pasted file to the terminal's machine, or `None` for a terminal that needs none (it runs on this computer,
     /// or the backend cannot).
     upload: Option<Upload>,
@@ -116,16 +161,30 @@ impl AttachedIo {
     /// - `handle`: the handle of the attachment.
     /// - `explicit_size`: whether the size has an explicit owner ([`Opened::explicit_size`]).
     /// - `upload`: the sender of pasted files ([`Opened::upload`]), or `None`.
+    /// - `display`: what the attach told about the screen ([`Opened::display`]).
     pub fn new(
         handle: AttachmentHandle,
         explicit_size: bool,
         upload: Option<Upload>,
+        display: DisplayFacts,
     ) -> AttachedIo {
         AttachedIo {
             handle,
             explicit_size,
             grid: Cell::new((0, 0)),
+            display: Cell::new(display),
             upload,
+        }
+    }
+
+    /// Tells the backend what is new about the screen, if anything is.
+    ///
+    /// # Parameters
+    /// - `news`: the new facts; an empty field says nothing.
+    fn tell(&self, news: DisplayFacts) {
+        if let Some(all) = with_news(self.display.get(), news) {
+            self.display.set(all);
+            let _ = self.handle.set_display_facts(&all);
         }
     }
 
@@ -184,14 +243,13 @@ impl TerminalIo for AttachedIo {
         }
     }
     fn cell_size(&self, width: u32, height: u32) {
-        // Only the cell: the fields left empty keep what the backend was given at attach.
-        let Some(cell_px) = cell_px(width, height) else {
-            return;
-        };
-        let _ = self.handle.set_display_facts(&DisplayFacts {
-            cell_px: Some(cell_px),
+        self.tell(DisplayFacts {
+            cell_px: cell_px(width, height),
             ..DisplayFacts::default()
         });
+    }
+    fn colours(&self, fg: Rgb, bg: Rgb, cursor: Rgb) {
+        self.tell(colours(fg, bg, cursor));
     }
     fn uploader(&self) -> Option<Upload> {
         self.upload.clone()
@@ -209,6 +267,8 @@ pub struct Opened {
     pub explicit_size: bool,
     /// The sender of pasted files for this terminal, or `None` (see [`AttachedIo::new`]).
     pub upload: Option<Upload>,
+    /// What the backend was told about the screen.
+    pub display: DisplayFacts,
 }
 
 /// Attaches to a terminal through its connection's handle, as the window always does.
@@ -224,6 +284,7 @@ pub struct Opened {
 /// - `grid`: the grid the attach asks for, as (columns, rows).
 /// - `remote`: whether the terminal runs on another machine than this computer, so that a pasted file must be sent there
 ///   first (it is sent only when the backend can).
+/// - `display`: the colours of the window's terminals ([`colours`]).
 ///
 /// # Returns
 /// What the attach brought, or why not, in words that may be shown.
@@ -233,13 +294,19 @@ pub fn open(
     terminal: Terminal,
     grid: (u16, u16),
     remote: bool,
+    display: DisplayFacts,
 ) -> Result<Opened, String> {
     let size = Size {
         cols: grid.0,
         rows: grid.1,
     };
     let mut attachment = handle
-        .attach(&terminal, size, &attach_options(), CallOptions::default())
+        .attach(
+            &terminal,
+            size,
+            &attach_options(display),
+            CallOptions::default(),
+        )
         .map_err(|e| e.to_string())?;
     // The backend's own answer says whether the size has an owner to claim: `Unsupported` means no, and nothing was sent.
     // `NotOwner` means that it has one and that another client is it now.
@@ -258,6 +325,7 @@ pub fn open(
         restore,
         explicit_size,
         upload,
+        display,
     })
 }
 
@@ -340,14 +408,34 @@ mod tests {
 
     #[test]
     fn the_window_attaches_with_history_extra_credit_and_explicit_acknowledgement() {
-        let options = attach_options();
+        let display = colours(Rgb(1, 2, 3), Rgb(250, 246, 232), Rgb(4, 5, 6));
+        let options = attach_options(display);
         assert_eq!(options.mode, AttachMode::Control);
         assert_eq!(options.history_lines, 2000);
         assert_eq!(options.extra_credit, 32 << 20);
         assert_eq!(options.ack, AckMode::Explicit);
-        assert_eq!(options.display, DisplayFacts::default());
+        assert_eq!(options.display.bg, Some([250, 246, 232]));
         // The size stays with the window that has it.
         assert!(options.passive);
+    }
+
+    #[test]
+    fn news_about_the_screen_comes_with_everything_known() {
+        let light = colours(Rgb(1, 1, 1), Rgb(250, 250, 250), Rgb(2, 2, 2));
+        // The view gets its theme right after the attach that told the same colours.
+        assert_eq!(with_news(light, light), None);
+        let cell = DisplayFacts {
+            cell_px: Some((18, 36)),
+            ..DisplayFacts::default()
+        };
+        let both = with_news(light, cell).unwrap();
+        assert_eq!((both.bg, both.cell_px), (light.bg, cell.cell_px));
+        // Another theme keeps the cell size.
+        let dark = colours(Rgb(250, 250, 250), Rgb(1, 1, 1), Rgb(2, 2, 2));
+        let changed = with_news(both, dark).unwrap();
+        assert_eq!((changed.bg, changed.cell_px), (dark.bg, cell.cell_px));
+        // A cell size that cannot be said is no news.
+        assert_eq!(with_news(both, DisplayFacts::default()), None);
     }
 
     #[test]

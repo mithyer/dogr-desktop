@@ -38,7 +38,7 @@ use crate::pictures::Decoded;
 use crate::read_pictures::{self, PictureSource, ReadPictures};
 use crate::scrollbar;
 use crate::settle::{self, Settle, Step};
-use crate::vt::{Compression, Frame, LinkScan, Select, Spans, Theme, Vt, theme};
+use crate::vt::{Compression, Frame, LinkScan, Rgb, Select, Spans, Theme, Vt, theme};
 use ghostty_sys::*;
 use gpui_kit::*;
 use std::cell::Cell;
@@ -94,6 +94,14 @@ pub trait TerminalIo {
     /// - `width`, `height`: the cell in device pixels (at least 1).
     fn cell_size(&self, width: u32, height: u32) {
         let _ = (width, height);
+    }
+    /// The screen has these colours now, so a program that asks for the terminal's colours (to fit a light or a dark
+    /// screen) gets the ones it is drawn with. The view calls it whenever it gets a theme. The default does nothing.
+    ///
+    /// # Parameters
+    /// - `fg`, `bg`, `cursor`: the colours of plain text, of the page and of the cursor.
+    fn colours(&self, fg: Rgb, bg: Rgb, cursor: Rgb) {
+        let _ = (fg, bg, cursor);
     }
     /// How a file gets to the machine the program runs on, when that is not this computer: a pasted file or
     /// picture is sent there first and its path there is pasted ([`paste`]). The default is `None`: the program
@@ -1505,6 +1513,7 @@ impl TerminalView {
         self.background = hsla_of(theme.bg);
         self.ink = hsla_of(theme.fg);
         self.accent = hsla_of(theme.cursor);
+        self.io.colours(theme.fg, theme.bg, theme.cursor);
         // The parked live screen follows too, so it has the new colours when the reader is left.
         if let Some(live) = &mut self.parked {
             live.set_theme(theme.clone());

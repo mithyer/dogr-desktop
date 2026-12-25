@@ -212,8 +212,14 @@ fn a_rex_server_is_connected_started_attached_typed_into_and_closed() {
         block: pane.0.native.clone(),
     };
     // The window's own attach: a Rex terminal sends its state first and has an explicit owner of its size.
-    let opened = attached_io::open(linked.live.clone(), terminal, (100, 30), false)
-        .expect("the terminal attaches with its state");
+    let opened = attached_io::open(
+        linked.live.clone(),
+        terminal,
+        (100, 30),
+        false,
+        Default::default(),
+    )
+    .expect("the terminal attaches with its state");
     assert!(opened.explicit_size, "a Rex terminal's size has an owner");
     assert!(
         opened.upload.is_none(),

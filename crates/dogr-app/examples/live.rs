@@ -193,7 +193,7 @@ fn start(
         .attach(
             &pane,
             Size { cols: 80, rows: 24 },
-            &attached_io::attach_options(),
+            &attached_io::attach_options(Default::default()),
             CallOptions::default(),
         )
         .map_err(|e| format!("attach: {e}"))?;
@@ -204,7 +204,7 @@ fn start(
     // The Mac default composes characters with Option; a shell user wants Alt (word jumps), so both Option keys send Alt.
     vt.option_as_alt = OptionAsAlt::Both;
     // The scratch core runs on this computer: no explicit owner of the size (herdr-core) and no file to send.
-    let io = Rc::new(AttachedIo::new(handle, false, None));
+    let io = Rc::new(AttachedIo::new(handle, false, None, Default::default()));
     let font = GridFont {
         family: fonts::FAMILY,
         size: FONT_SIZE,

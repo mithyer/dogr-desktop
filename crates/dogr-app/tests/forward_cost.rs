@@ -92,7 +92,12 @@ fn the_forwarder_costs_no_more_cpu_than_reading_directly() {
             panic!("a herdr-core start gives a herdr-core terminal");
         };
         let attachment = connection
-            .attach(&pane, size, &attach_options(), CallOptions::default())
+            .attach(
+                &pane,
+                size,
+                &attach_options(Default::default()),
+                CallOptions::default(),
+            )
             .expect("terminal.attach");
         let handle = attachment.handle().clone();
         let mut vt = Vt::new(120, 40);

@@ -1577,6 +1577,18 @@ Owner's report of 2026-12-22: a running `0.4.7` build (`preview_build: None`, su
 | Not checked | A **successful** install through the buttons (the host has no access to GitHub), so the step after it (the program taken into use, the table looking again, the window restart from the install page) is covered by the unit tests of the installers and the rules only. The table with Windows or Linux programs, and the "older" colouring in a real window. |
 | Rollback | The installers write only to `~/.local/bin` (or the official script's own folder) and are the ones the other pages already use; deleting the program undoes an install. |
 
+### Programs are told the colours of the window's terminals (2026-12-25)
+
+| Item | Decision |
+|---|---|
+| Problem | A program can ask its terminal for the colours of text and background, to draw for a light or a dark screen. herdr-core and dogr-backend answer that themselves, with the colours a viewer told them. Dogr told only the size of a cell, so they answered with their own dark ones. Found with `dgrm` in the light theme `dogr`: its buttons were dark blocks with dark text. |
+| What is sent | Text, background and cursor of the theme, with the attach (`attached_io::attach_options`) and again when the theme changes (`TerminalIo::colours`, called by `TerminalView::set_theme`). |
+| Rex | The library sends Rex only the size of a cell, and takes a missing one as "none any more". So `AttachedIo` keeps what it told and always sends everything it knows. That Rex is not told the colours is as before (`set_theme` of its server, Q13 in the design page of dogr-shell). |
+| Limits | The core uses the facts of the viewer that has the size, so with two windows in different themes the program fits one of them. A program that asked once and never again keeps the old colours after a change of the theme. The sixteen palette colours are not told: the core has no field for them. |
+| Tests | `attached_io::tests[news_about_the_screen_comes_with_everything_known, the_window_attaches_with_history_extra_credit_and_explicit_acknowledgement]` |
+| Verified | On `mb17` with herdr-core 0.1.23: `dgrm` drew light blocks in the theme `dogr`, and dark ones after a change to `atom-one-dark` while it ran. Not looked at with dogr-backend and Rex. |
+| Rollback | Revert the commit; nothing is stored. |
+
 ### A worktree deleted outside Dogr stays a grey card (2026-12-17)
 
 | Item | Decision |

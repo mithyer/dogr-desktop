@@ -1189,11 +1189,15 @@ impl DogrApp {
             // Asked for the size the backend already gives the terminal, so that it is not shrunk to the default and grown
             // again when the view measures its pane (see `session::start_grid`).
             let start = session::start_grid(self.core_grid(&key));
+            let theme = &self.terminal_theme;
+            let display = attached_io::colours(theme.fg, theme.bg, theme.cursor);
             cx.spawn(async move |this, cx| {
                 // The call waits on the backend, so it runs on the background executor.
                 let result = cx
                     .background_executor()
-                    .spawn(async move { attached_io::open(handle, terminal, start, remote) })
+                    .spawn(
+                        async move { attached_io::open(handle, terminal, start, remote, display) },
+                    )
                     .await;
                 let _ = this.update(cx, |app, cx| app.attached(key, result, start, cx));
             })
@@ -1222,6 +1226,7 @@ impl DogrApp {
             restore,
             explicit_size,
             upload,
+            display,
         } = match result {
             Ok(opened) => opened,
             Err(why) => {
@@ -1253,8 +1258,12 @@ impl DogrApp {
             },
         };
         // The way to the program: the same object for every backend; what differs is what the backend said at attach.
-        let io: Rc<dyn TerminalIo> =
-            Rc::new(AttachedIo::new(handle.clone(), explicit_size, upload));
+        let io: Rc<dyn TerminalIo> = Rc::new(AttachedIo::new(
+            handle.clone(),
+            explicit_size,
+            upload,
+            display,
+        ));
         // The Mac default composes characters with Option; a shell user wants Alt (word jumps), so both Option keys send Alt.
         vt.option_as_alt = OptionAsAlt::Both;
         // Big pictures a program draws are kept on disk and libghostty holds a blank stand-in (dogr_term::pictures);
