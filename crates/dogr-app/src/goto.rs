@@ -771,6 +771,8 @@ mod tests {
             age: level.map(|_| "5m".to_owned()),
             since_ms: 0,
             folder: folder.to_owned(),
+            commander: false,
+            directed_by: None,
         }
     }
 
@@ -795,6 +797,7 @@ mod tests {
             is_worktree: false,
             missing: false,
             last_pane: None,
+            lead: Default::default(),
             children: vec![Child::Tab(TabGroup {
                 id: format!("{id}-tab"),
                 label: "build".to_owned(),

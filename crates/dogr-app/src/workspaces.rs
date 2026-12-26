@@ -14,6 +14,8 @@ use dogr_hc::programs::{self, Program};
 use dogr_shell::{Machine, Pane, Tab, Workspace};
 
 use crate::agent_dots::Level;
+use crate::commander::{self, Commanders};
+use crate::groups;
 use crate::model::machine_key;
 use crate::store::{Store, WorktreeMemory};
 use crate::unseen::Unseen;
@@ -64,6 +66,11 @@ pub struct PaneRow {
     pub since_ms: u64,
     /// The folder it is in (as the core says), used for the git facts.
     pub folder: String,
+    /// Whether it is the commander of its space.
+    pub commander: bool,
+    /// The space of the commander that directs it, when a commander started it. That is another space than the pane's own
+    /// for an agent in a worktree.
+    pub directed_by: Option<String>,
 }
 
 /// The panes of one tab, between two tab dividers.
@@ -104,6 +111,37 @@ impl Child {
             Child::Worktree(card) => card.rows(),
         }
     }
+
+    /// Whether the child is the tab group that holds a pane.
+    ///
+    /// # Parameters
+    /// - `pane`: the pane's key.
+    fn has_row(&self, pane: &str) -> bool {
+        matches!(self, Child::Tab(tab) if tab.rows.iter().any(|row| row.key == pane))
+    }
+}
+
+/// Whose lines a card shows. Without a commander its line leads to what is chosen. With one the lines say who directs whom
+/// and stay as they are whatever is chosen; the choice is told by the ground of its row alone (owner, 2026-12-26). See
+/// [`crate::card_lines`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Lead {
+    /// No commander: the line leads to what is chosen.
+    #[default]
+    Nobody,
+    /// The commander of the space, or its program on the way: the first row of the card.
+    Here,
+    /// The space's commander is not running: its empty box stands above the rows.
+    Stopped,
+    /// A worktree's card that the commander of the card around it works in.
+    Around {
+        /// The id of the commander's space.
+        home: String,
+        /// Whether that commander is not running.
+        stopped: bool,
+    },
+    /// A worktree's card inside a card with a commander that has nothing to do with it.
+    Beside,
 }
 
 /// One space as a card.
@@ -138,7 +176,9 @@ pub struct Card {
     /// The key of the pane that was chosen last among this card's panes (a worktree's panes included), as the store
     /// keeps it; it may name a pane that is gone, so read it through [`Card::remembered`].
     pub last_pane: Option<String>,
-    /// The tab groups and worktrees, in the saved order.
+    /// Whose lines the card shows.
+    pub lead: Lead,
+    /// The tab groups and worktrees, in the saved order; the commander's tab group is always the first.
     pub children: Vec<Child>,
 }
 
@@ -351,6 +391,8 @@ pub struct Inputs<'a> {
     pub store: &'a Store,
     /// Which finished turns nobody has seen.
     pub unseen: &'a Unseen,
+    /// Which pane is the commander of which space.
+    pub commanders: &'a Commanders,
     /// What git says about a folder (the answer is cloned; `None` when unknown or not a repository).
     pub git: &'a dyn Fn(&str) -> Option<GitFacts>,
     /// Whether the machine said, for a space id, that the folder of the worktree it was last seen in does not exist (see
@@ -768,6 +810,7 @@ fn make_row(pane: &Pane, tab: &Tab, inputs: &Inputs) -> PaneRow {
         .then(|| (inputs.git)(pane_facts.cwd))
         .flatten();
     let level = inputs.unseen.level(pane);
+    let commander = inputs.commanders.marks(inputs.machine, &key);
     PaneRow {
         agent: pane_facts.agent,
         program: programs::program_of(pane_facts.agent, pane_facts.command),
@@ -782,6 +825,8 @@ fn make_row(pane: &Pane, tab: &Tab, inputs: &Inputs) -> PaneRow {
         age: level.and_then(|_| age_text(inputs.now_ms, pane_facts.since_ms)),
         since_ms: pane_facts.since_ms,
         folder: pane_facts.cwd.to_owned(),
+        commander,
+        directed_by: commander::home_of(pane).map(str::to_owned),
     }
 }
 
@@ -809,7 +854,8 @@ fn tab_groups(space: &Workspace, inputs: &Inputs) -> Vec<TabGroup> {
 }
 
 /// The first pane of a workspace as its card lists it: the first row of the first tab group in the person's order. A
-/// worktree is another workspace, so its panes do not count for the card it hangs in.
+/// worktree is another workspace, so its panes do not count for the card it hangs in. The place of a commander, which a card
+/// lists first whatever the order says, is not looked at here.
 ///
 /// # Parameters
 /// - `space`: the workspace.
@@ -865,6 +911,30 @@ pub fn after_close(
         .or_else(|| space.and_then(|space| first_pane(space, store, key)))
 }
 
+/// The pane whose row stands for the commander of a space: the commander, or its program or setup while it is on its way, so
+/// that the lines of the card do not come and go when it starts.
+///
+/// # Parameters
+/// - `space`: the space's id.
+/// - `inputs`: the machine, the claims and the store.
+///
+/// # Returns
+/// The key of the pane; `None` when no commander runs there.
+// TEST:workspaces[a_commander_on_its_way_has_its_place_already]
+fn commander_pane(space: &str, inputs: &Inputs) -> Option<String> {
+    inputs
+        .commanders
+        .pane_of(inputs.machine, space)
+        .or_else(|| {
+            // `dgrm` in front of a space that was never given a commander may be anything, for example an editor with its file.
+            inputs
+                .store
+                .has_commander(&machine_key(inputs.machine), space)
+                .then(|| commander::on_its_way(inputs.machine, space))
+                .flatten()
+        })
+}
+
 /// One space as a card, without its worktrees.
 fn make_card(
     space: &Workspace,
@@ -876,6 +946,23 @@ fn make_card(
     let key = machine_key(inputs.machine);
     // The person's name, else the name the space was first seen with (it does not follow the first pane).
     let title = inputs.store.space_title(&key, space);
+    let children: Vec<Child> = tab_groups(space, inputs)
+        .into_iter()
+        .map(Child::Tab)
+        .collect();
+    let lead = match commander_pane(space.space_id(), inputs) {
+        // The filter may have left its row out: there is nothing the lines could start at then.
+        Some(pane) if children.iter().any(|child| child.has_row(&pane)) => Lead::Here,
+        Some(_) => Lead::Nobody,
+        // Nothing can be started on a machine that cannot be reached, or in a folder that is gone.
+        None if inputs.store.has_commander(&key, space.space_id())
+            && !missing
+            && !groups::is_away(inputs.machine) =>
+        {
+            Lead::Stopped
+        }
+        None => Lead::Nobody,
+    };
     Card {
         id: space.space_id().to_owned(),
         initial: initial(&title),
@@ -891,21 +978,20 @@ fn make_card(
             .store
             .last_pane(&key, space.space_id())
             .map(str::to_owned),
-        children: tab_groups(space, inputs)
-            .into_iter()
-            .map(Child::Tab)
-            .collect(),
+        lead,
+        children,
     }
 }
 
 /// Puts the tab groups and worktrees of a card in the person's saved order (the ones it has not seen before go last, in
-/// the order they were found).
+/// the order they were found). The commander's tab group goes first whatever that order says, and its row is the first of
+/// the group: the lines of the card run down from it.
 ///
 /// # Parameters
 /// - `card`: the card whose children are sorted.
 /// - `key`: the machine's key in the store.
 /// - `inputs`: the store is read from here.
-// TEST:workspaces[children_follow_the_saved_order, a_worktrees_tabs_follow_the_saved_order]
+// TEST:workspaces[children_follow_the_saved_order, a_worktrees_tabs_follow_the_saved_order, the_commander_is_the_first_of_its_card]
 fn sort_children(card: &mut Card, key: &str, inputs: &Inputs) {
     let present: Vec<String> = card.children.iter().map(Child::key).collect();
     let saved = inputs.store.tab_order(key, &card.id, &present);
@@ -913,6 +999,38 @@ fn sort_children(card: &mut Card, key: &str, inputs: &Inputs) {
         let k = c.key();
         saved.iter().position(|s| *s == k).unwrap_or(usize::MAX)
     });
+    if card.lead == Lead::Here
+        && let Some(pane) = commander_pane(&card.id, inputs)
+    {
+        // Both sorts are stable, so everything else keeps its order.
+        card.children.sort_by_key(|child| !child.has_row(&pane));
+        if let Some(Child::Tab(group)) = card.children.first_mut() {
+            group.rows.sort_by_key(|row| row.key != pane);
+        }
+    }
+}
+
+/// Tells a worktree's card what the commander of the card around it has to do with it.
+///
+/// # Parameters
+/// - `kid`: the worktree's card. One with a commander of its own keeps that one's lines.
+/// - `around`: the card it hangs in.
+// TEST:workspaces[a_worktree_knows_the_commander_around_it]
+fn lead_worktree(kid: &mut Card, around: &Card) {
+    if kid.lead != Lead::Nobody || !matches!(around.lead, Lead::Here | Lead::Stopped) {
+        return;
+    }
+    // The id tells a worktree the commander made, also while none of its agents is there.
+    let joined = commander::worktree_home(&kid.id) == Some(around.id.as_str())
+        || (kid.rows().iter()).any(|row| row.directed_by.as_deref() == Some(around.id.as_str()));
+    kid.lead = if joined {
+        Lead::Around {
+            home: around.id.clone(),
+            stopped: around.lead == Lead::Stopped,
+        }
+    } else {
+        Lead::Beside
+    };
 }
 
 /// The cards of a machine, as the tree mode draws them.
@@ -1033,6 +1151,7 @@ pub fn build(inputs: &Inputs) -> Vec<Card> {
                     inputs,
                 );
                 sort_children(&mut kid, &key, inputs);
+                lead_worktree(&mut kid, &card);
                 if !kid.children.is_empty() || !inputs.only_needs {
                     card.children.push(Child::Worktree(Box::new(kid)));
                 }
@@ -1184,6 +1303,61 @@ pub fn keys(rows: &[UrgentRow]) -> Vec<String> {
     rows.iter().map(|r| r.row.key.clone()).collect()
 }
 
+/// Rows and cards for the tests of this module and of the ones that read cards.
+#[cfg(test)]
+pub mod testing {
+    use super::*;
+
+    /// A row for the tests of ranking.
+    pub fn row(address: &str, level: Option<Level>, since_ms: u64) -> PaneRow {
+        PaneRow {
+            key: address.into(),
+            agent: if level.is_some() { "pi" } else { SHELL_AGENT },
+            program: programs::program_of(if level.is_some() { "pi" } else { SHELL_AGENT }, ""),
+            status: AgentStatus::Idle,
+            level,
+            failed: false,
+            title: address.into(),
+            branch: "~".into(),
+            age: None,
+            since_ms,
+            folder: String::new(),
+            commander: false,
+            directed_by: None,
+        }
+    }
+
+    /// A card whose children are tab groups with these rows.
+    pub fn card(id: &str, tabs: Vec<Vec<PaneRow>>) -> Card {
+        Card {
+            id: id.into(),
+            title: id.into(),
+            initial: initial(id),
+            slot: 0,
+            git_line: None,
+            git_branch: None,
+            folder: String::new(),
+            nested: false,
+            is_worktree: false,
+            missing: false,
+            last_pane: None,
+            lead: Lead::Nobody,
+            children: tabs
+                .into_iter()
+                .enumerate()
+                .map(|(n, rows)| {
+                    Child::Tab(TabGroup {
+                        id: format!("{id}{n}"),
+                        label: n.to_string(),
+                        named: false,
+                        rows,
+                    })
+                })
+                .collect(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -1192,14 +1366,16 @@ mod tests {
     use dogr_hc::git::GitFacts;
     use dogr_shell::{Machine, Pane, Tab, Workspace};
 
+    use super::testing::{card, row};
     use super::{
-        BAR_CARD, BAR_ROW, BAR_WORKTREE, Bar, Card, Child, Inputs, NO_BRANCH, PaneRow, after_close,
+        BAR_CARD, BAR_ROW, BAR_WORKTREE, Bar, Card, Child, Inputs, Lead, NO_BRANCH, after_close,
         age_text, agent_title, branch_line, build, card_hover_key, cards_holding, exact_age_text,
         first_pane, folder_tail, git_branch, git_line, initial, keys, program_name,
         remembered_facts, row_hover_key, row_title, space_count, tab_key, urgent, worktree_key,
         worktree_memory_of,
     };
     use crate::agent_dots::Level;
+    use crate::commander::Commanders;
     use crate::store::Store;
     use crate::testing as t;
     use crate::unseen::Unseen;
@@ -1277,6 +1453,7 @@ mod tests {
             machine: m,
             store: &store,
             unseen: &unseen,
+            commanders: &Commanders::default(),
             git,
             gone: &|_| false,
             now_ms: 100_000,
@@ -1655,6 +1832,7 @@ mod tests {
                 machine: &alone,
                 store: &store,
                 unseen: &unseen,
+                commanders: &Commanders::default(),
                 git: &repo_git,
                 gone: &|_| false,
                 now_ms: 100_000,
@@ -1701,6 +1879,7 @@ mod tests {
                 machine: &m,
                 store,
                 unseen: &unseen,
+                commanders: &Commanders::default(),
                 git: &repo_git,
                 gone: &|_| false,
                 now_ms: 100_000,
@@ -1749,6 +1928,7 @@ mod tests {
             machine: m,
             store,
             unseen: &unseen,
+            commanders: &Commanders::default(),
             git: &only_main,
             gone: &gone,
             now_ms: 100_000,
@@ -1863,6 +2043,7 @@ mod tests {
             machine: &m,
             store: &store,
             unseen: &unseen,
+            commanders: &Commanders::default(),
             git: &repo_git,
             gone: &|_| false,
             now_ms: 0,
@@ -2000,6 +2181,7 @@ mod tests {
                 machine: &m,
                 store,
                 unseen: &unseen,
+                commanders: &Commanders::default(),
                 git: &repo_git,
                 gone: &|_| false,
                 now_ms: 0,
@@ -2033,6 +2215,7 @@ mod tests {
             machine: &two,
             store: &store,
             unseen: &unseen,
+            commanders: &Commanders::default(),
             git: &|_| None,
             gone: &|_| false,
             now_ms: 0,
@@ -2064,55 +2247,6 @@ mod tests {
         assert_eq!(rows, vec![k("t1").as_str()]);
         // Without the filter everything is there.
         assert_eq!(cards_of(&m, &|_| None, false).len(), 2);
-    }
-
-    /// A row for the tests of ranking.
-    fn row(address: &str, level: Option<Level>, since_ms: u64) -> PaneRow {
-        PaneRow {
-            key: address.into(),
-            agent: if level.is_some() { "pi" } else { SHELL_AGENT },
-            program: super::programs::program_of(
-                if level.is_some() { "pi" } else { SHELL_AGENT },
-                "",
-            ),
-            status: AgentStatus::Idle,
-            level,
-            failed: false,
-            title: address.into(),
-            branch: "~".into(),
-            age: None,
-            since_ms,
-            folder: String::new(),
-        }
-    }
-
-    /// A card whose children are tab groups with these rows.
-    fn card(id: &str, tabs: Vec<Vec<PaneRow>>) -> Card {
-        Card {
-            id: id.into(),
-            title: id.into(),
-            initial: initial(id),
-            slot: 0,
-            git_line: None,
-            git_branch: None,
-            folder: String::new(),
-            nested: false,
-            is_worktree: false,
-            missing: false,
-            last_pane: None,
-            children: tabs
-                .into_iter()
-                .enumerate()
-                .map(|(n, rows)| {
-                    Child::Tab(super::TabGroup {
-                        id: format!("{id}{n}"),
-                        label: n.to_string(),
-                        named: false,
-                        rows,
-                    })
-                })
-                .collect(),
-        }
     }
 
     #[test]
@@ -2286,5 +2420,136 @@ mod tests {
         // A pane the held order does not know goes to the end; one that is gone is skipped.
         let held = vec!["gone".to_owned(), "t2".to_owned()];
         assert_eq!(keys(&urgent(&cards, Some(&held))), vec!["t2", "t1", "t3"]);
+    }
+
+    /// The machine of the tests about commanders: the space `sp` in the main checkout with a pane of its own, an agent of the
+    /// commander and the pane `t3`; a worktree the commander made, still empty but for a shell; one of the person's own; and one
+    /// of the person's in which an agent of the commander works.
+    fn led_machine() -> Machine {
+        let directed = |id: &str, cwd: &str| {
+            let mut pane = pane(id, "pi", AgentStatus::Working, cwd);
+            (pane.labels).insert("dogr.commander".to_owned(), "sp".to_owned());
+            pane
+        };
+        let shell = |id: &str, cwd: &str| pane(id, SHELL_AGENT, AgentStatus::Unknown, cwd);
+        let mut home = space("sp", "/w/repo", vec![shell("t1", "/w/repo")]);
+        home.tabs
+            .push(tab("sp-t2", vec![directed("t2", "/w/repo")]));
+        home.tabs.push(tab(
+            "sp-t3",
+            vec![
+                shell("t9", "/w/repo"),
+                pane("t3", "dgrm", AgentStatus::Idle, "/w/repo"),
+            ],
+        ));
+        machine(vec![
+            home,
+            space("sp.w1", "/w/fix", vec![shell("t4", "/w/fix")]),
+            space("own", "/w/own", vec![shell("t5", "/w/own")]),
+            space("lent", "/w/lent", vec![directed("t6", "/w/lent")]),
+        ])
+    }
+
+    /// Git's answers for [`led_machine`].
+    fn led_git(folder: &str) -> Option<GitFacts> {
+        let worktree = folder.strip_prefix("/w/").filter(|name| *name != "repo");
+        Some(facts(folder, "b", worktree))
+    }
+
+    /// The card of `sp` in [`led_machine`].
+    fn led_card(m: &Machine, store: &Store, commanders: &Commanders) -> Card {
+        let cards = build(&Inputs {
+            machine: m,
+            store,
+            unseen: &Unseen::new(),
+            commanders,
+            git: &led_git,
+            gone: &|_| false,
+            now_ms: 100_000,
+            only_needs: false,
+        });
+        assert_eq!(cards.len(), 1);
+        cards.into_iter().next().unwrap()
+    }
+
+    /// What the worktrees of a card have to do with its commander, by their ids.
+    fn kids(card: &Card) -> Vec<(&str, &Lead)> {
+        (card.children.iter())
+            .filter_map(|child| match child {
+                Child::Worktree(kid) => Some((kid.id.as_str(), &kid.lead)),
+                Child::Tab(_) => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_commander_is_the_first_of_its_card() {
+        let m = led_machine();
+        let mut store = Store::empty(None);
+        // Somebody carried a tab group and a worktree above it.
+        let order = ["sp-t2", "sp-t3", "sp-t1"].map(tab_key);
+        let order = [vec![worktree_key("own")], order.to_vec()].concat();
+        store.set_tab_order(&mk(), "sp", order, 1);
+        let rows = |card: &Card| -> Vec<String> {
+            card.rows().iter().take(4).map(|r| r.key.clone()).collect()
+        };
+        let led = led_card(&m, &store, &Commanders::claiming(&m, "sp", "t3"));
+        assert_eq!(led.lead, Lead::Here);
+        // Its tab group goes first with it, and it is the first of that; the rest keeps its order.
+        assert_eq!(rows(&led), ["t3", "t9", "t5", "t2"].map(k));
+        assert!(led.rows()[0].commander && !led.rows()[1].commander);
+        let without = led_card(&m, &store, &Commanders::default());
+        assert_eq!(without.lead, Lead::Nobody);
+        assert_eq!(rows(&without), ["t5", "t2", "t9", "t3"].map(k));
+    }
+
+    #[test]
+    fn a_worktree_knows_the_commander_around_it() {
+        let m = led_machine();
+        let mut store = Store::empty(None);
+        let around = |stopped| Lead::Around {
+            home: "sp".to_owned(),
+            stopped,
+        };
+        let led = led_card(&m, &store, &Commanders::claiming(&m, "sp", "t3"));
+        // The one it made, by its id though no agent is there, and the one it was lent, by its agent.
+        let expected = [
+            ("sp.w1", &around(false)),
+            ("own", &Lead::Beside),
+            ("lent", &around(false)),
+        ];
+        assert_eq!(kids(&led), expected);
+
+        // A commander that is not running, in a space that has one.
+        store.set_commander(&mk(), "sp", true, 1);
+        let stopped = led_card(&m, &store, &Commanders::default());
+        assert_eq!(stopped.lead, Lead::Stopped);
+        assert_eq!(kids(&stopped)[0], ("sp.w1", &around(true)));
+        // Nobody can start it on a machine that is away, so its lines are not drawn.
+        let mut away = led_machine();
+        away.link = dogr_shell::LinkState::Unreachable;
+        let away = led_card(&away, &store, &Commanders::default());
+        assert_eq!(away.lead, Lead::Nobody);
+        assert_eq!(kids(&away)[0], ("sp.w1", &Lead::Nobody));
+    }
+
+    #[test]
+    fn a_commander_on_its_way_has_its_place_already() {
+        let mut m = led_machine();
+        let words = ["node", "/usr/local/bin/dgrm"].map(str::to_owned);
+        m.workspaces[0].tabs[2].panes[1].foreground = Some(dogr_shell::Foreground {
+            name: None,
+            argv: words.to_vec(),
+            cwd: None,
+            pid: None,
+        });
+        let mut store = Store::empty(None);
+        // In a space without a commander it may be any program with such a name.
+        let nobody = led_card(&m, &store, &Commanders::default());
+        assert_eq!(nobody.lead, Lead::Nobody);
+        store.set_commander(&mk(), "sp", true, 1);
+        let starting = led_card(&m, &store, &Commanders::default());
+        assert_eq!(starting.lead, Lead::Here);
+        assert_eq!(starting.rows()[0].key, k("t3"));
     }
 }

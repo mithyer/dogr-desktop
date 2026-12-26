@@ -427,6 +427,8 @@ mod tests {
             age: None,
             since_ms,
             folder: String::new(),
+            commander: false,
+            directed_by: None,
         }
     }
 
@@ -444,6 +446,7 @@ mod tests {
             is_worktree: false,
             missing: false,
             last_pane: None,
+            lead: Default::default(),
             children: vec![Child::Tab(TabGroup {
                 id: format!("{id}-t"),
                 label: "1".into(),

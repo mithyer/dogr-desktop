@@ -7,11 +7,13 @@
 //! What a card shows is decided by the pure module [`crate::workspaces`]; this file only draws it and wires clicks.
 //! It is a child module of `ui` so that it can reach the private fields of [`DogrApp`].
 use super::drag_area::Slot;
-use super::tree_area::Trunk;
+use super::tree_area::{Trunk, row_line_key, stopped_key};
 use super::*;
+use crate::card_lines;
 use crate::reorder::Container;
 use crate::status_dot::{DOT_SIDE, DotLook};
 use crate::store::Mode;
+use crate::workspaces::Lead;
 use dogr_hc::{git, programs};
 use dogr_shell::{LinkState, Machine, Tab, Workspace};
 use gpui_kit::base::SelectableText;
@@ -609,6 +611,7 @@ impl DogrApp {
             machine,
             store: &self.store,
             unseen: &self.unseen,
+            commanders: &self.commanders,
             git: &facts,
             gone: &gone,
             now_ms: now_ms(),
@@ -660,8 +663,15 @@ impl DogrApp {
                     .map(|r| {
                         // The second line is the branch alone, as in a row of a tree card (owner, 2026-12-19): the space
                         // is told by its mark at the start of the first line.
-                        self.pane_row(&r.row, Some((r.slot, r.initial.as_str())), None, true, cx)
-                            .into_any_element()
+                        self.pane_row(
+                            &r.row,
+                            Some((r.slot, r.initial.as_str())),
+                            None,
+                            true,
+                            false,
+                            cx,
+                        )
+                        .into_any_element()
                     })
                     .collect();
                 self.urgency_list(items, cx)
@@ -1151,8 +1161,10 @@ impl DogrApp {
             column = column.child(div().h(self.ui(TAG_SPACER)));
         }
         // The chosen thing inside the card is joined to the card's title by a line that replaces an outline around it (see
-        // `tree_area`): it comes out of the title's mark and passes the items above the chosen one.
-        let line_end = open
+        // `tree_area`): it comes out of the title's mark and passes the items above the chosen one. In a card with a commander
+        // the lines say whom it directs instead, and only the ground of the row tells what is chosen (`card_lines`).
+        let to_choice = card.lead == Lead::Nobody;
+        let line_end = (open && to_choice)
             .then(|| {
                 card.line_end(
                     self.model.selection.pane.as_deref(),
@@ -1280,12 +1292,10 @@ impl DogrApp {
         }
         if open {
             // The space has a commander that was closed or ended: the card says so where its row would be.
-            if !context.away && !card.missing && self.commander_stopped(&context.machine, &card.id)
-            {
+            if card.lead == Lead::Stopped {
                 let row = self.commander_stopped_row(&context.machine, &card.id, cx);
                 column = column.child(self.trunk_lane(passes((0, 0)), row));
             }
-            let mut after_tab = false;
             // The tab groups and worktrees of this card are one list for dragging.
             let siblings: Rc<Vec<String>> = Rc::new(card.children.iter().map(Child::key).collect());
             let child_slot = |child: &Child, label: String| {
@@ -1301,7 +1311,7 @@ impl DogrApp {
                 match child {
                     Child::Tab(group) => {
                         // A thin line tells one tab's panes from the next tab's.
-                        if after_tab {
+                        if card_lines::divided(card, i) {
                             column =
                                 column.child(self.trunk_lane(
                                     passes((i, 0)),
@@ -1316,15 +1326,18 @@ impl DogrApp {
                             [first, rest @ ..] => format!("{} +{}", first.title, rest.len()),
                         };
                         let group_slot = child_slot(child, label);
+                        // The commander stays the first of its card, so it cannot be carried away; others can be dropped at it.
+                        let carried = !(i == 0 && card.lead == Lead::Here);
                         let rows: Vec<AnyElement> = group
                             .rows
                             .iter()
                             .enumerate()
                             .map(|(j, r)| {
-                                let row = self.pane_row(r, None, None, !context.fold, cx);
+                                let row =
+                                    self.pane_row(r, None, None, !context.fold, to_choice, cx);
                                 let row = match &group_slot {
-                                    Some(slot) => self.reorder_source(row, slot),
-                                    None => row,
+                                    Some(slot) if carried => self.reorder_source(row, slot),
+                                    _ => row,
                                 };
                                 // The chosen row draws the corner of the line itself.
                                 self.trunk_lane(passes((i, j + 1)), row).into_any_element()
@@ -1337,7 +1350,6 @@ impl DogrApp {
                             block = self.reorder_target(block, slot, cx);
                         }
                         column = column.child(block);
-                        after_tab = true;
                     }
                     Child::Worktree(kid) => {
                         let slot = child_slot(child, kid.title.clone());
@@ -1350,7 +1362,6 @@ impl DogrApp {
                         column = column.child(
                             self.trunk_lane(trunk, self.card_view(kid, context, slot.as_ref(), cx)),
                         );
-                        after_tab = false;
                     }
                 }
             }
@@ -1401,7 +1412,10 @@ impl DogrApp {
             .rounded_md()
             .bg(if card.nested { p.raised } else { p.popover })
             .child(column)
-            .children(tag.map(|machine| self.corner_tag(machine, cx)));
+            .children(tag.map(|machine| self.corner_tag(machine, cx)))
+            .children(open.then(|| card_lines::of(card)).flatten().map(|lines| {
+                self.commander_lines_layer(&context.machine, &card.id, HEADER_LINE / 2.0, &lines)
+            }));
         // With the fold switch on every card has a hover state, a folded one included (owner, 2026-12-08: the pointer on a
         // folded card shows its branch too); see `hover_state` above.
         let outer = if hover_state {
@@ -1499,6 +1513,7 @@ impl DogrApp {
     /// - `full`: whether a row inside a card shows its second line (the header's fold switch is off: every card is open
     ///   and nothing is hidden); the rows of the urgency list always do. With `false` the line is left out and the
     ///   hovered row offers the bubble instead.
+    /// - `to_choice`: whether the line of its card leads to the chosen row; not in a card with a commander.
     /// - `cx`: the view context (the click handlers).
     pub(super) fn pane_row(
         &self,
@@ -1506,6 +1521,7 @@ impl DogrApp {
         mark: Option<(usize, &str)>,
         tag: Option<RowTag>,
         full: bool,
+        to_choice: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = &self.palette;
@@ -1518,12 +1534,7 @@ impl DogrApp {
         // Only an agent that is working blinks and only an idle one is dimmed; a failed one shows its red solid.
         let (dot, look) = self.pane_dot(row.status, row.failed);
         // The commander of the space is marked, so that it is not taken for one of the agents it directs.
-        let commander = self
-            .model
-            .world
-            .machines
-            .iter()
-            .any(|machine| self.commanders.marks(machine, &row.key));
+        let commander = row.commander;
         // The space's square mark (urgency list only) leads the first line (owner, 2026-12-19; it sat at the left of both
         // lines before, and a merged list stacked the machine's round mark over it: the machine is now the card's corner
         // tag). `None` means a row inside a card.
@@ -1559,7 +1570,8 @@ impl DogrApp {
                     .relative()
                     .gap_2()
                     .items_center()
-                    .children((in_card && chosen).then(|| self.row_corner()))
+                    .children((in_card && chosen && to_choice).then(|| self.row_corner()))
+                    .children(in_card.then(|| self.track(row_line_key(&row.key))))
                     .children(space_mark)
                     // The commander has its own picture: for the core it is only the shell that `dgrm` was started from.
                     .child(if commander {
@@ -1765,20 +1777,6 @@ impl DogrApp {
         self.commanders.pane_of(self.model.machine(machine)?, space)
     }
 
-    /// Whether a space has a commander that is not running: neither a commander nor the setup of one is in its terminals.
-    ///
-    /// # Parameters
-    /// - `machine`: the machine's key.
-    /// - `space`: the space's id.
-    fn commander_stopped(&self, machine: &str, space: &str) -> bool {
-        self.store.has_commander(machine, space)
-            && self.commander_of(machine, space).is_none()
-            && self
-                .model
-                .machine(machine)
-                .is_some_and(|m| commander::on_its_way(m, space).is_none())
-    }
-
     /// The row of an open card whose commander is not running: a click brings it back with its conversation.
     ///
     /// # Parameters
@@ -1794,11 +1792,14 @@ impl DogrApp {
         let p = &self.palette;
         let hover = p.accent.opacity(COMMANDER_HOVER);
         let id = SharedString::from(format!("commander-stopped-{machine}-{space}"));
+        let key = stopped_key(machine, space);
         let (machine, space) = (machine.to_owned(), space.to_owned());
         // The box of the running commander, empty: a dashed outline, no ground and a pale badge.
         self.commander_box(h_flex().id(id))
             .border_dashed()
             .border_color(p.accent.opacity(COMMANDER_EDGE))
+            .relative()
+            .child(self.track(key))
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
             .child(self.commander_badge().opacity(0.45))
@@ -1847,8 +1848,7 @@ impl DogrApp {
     /// # Parameters
     /// - `row`: the element.
     fn commander_box(&self, row: Stateful<Div>) -> Stateful<Div> {
-        // The outline is taken off the padding of a pane row, so that the corner of the card's line, which is placed by that
-        // padding (`row_corner`), still meets the line.
+        // The outline is taken off the padding of a pane row, so that what is in the box stands where a row's content does.
         let edge = px(1.0);
         row.items_center()
             .px(self.ui(8.0) - edge)
@@ -1882,7 +1882,7 @@ impl DogrApp {
     /// # Parameters
     /// - `row`: the commander's pane.
     /// - `title`: its title.
-    /// - `chosen`: whether it is the chosen pane, which the card's line ends at.
+    /// - `chosen`: whether it is the chosen pane.
     /// - `cx`: the view context.
     fn commander_lines(
         &self,
@@ -1941,7 +1941,7 @@ impl DogrApp {
             .min_w_0()
             .gap_2()
             .items_center()
-            .children(chosen.then(|| self.row_corner()))
+            .child(self.track(row_line_key(&row.key)))
             .child(badge)
             .child(
                 v_flex()

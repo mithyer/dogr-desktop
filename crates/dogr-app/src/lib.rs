@@ -13,6 +13,8 @@ pub mod attached_io;
 pub mod backend;
 pub mod backend_toast;
 pub mod backends;
+/// The lines of a card with a commander, as plain data.
+pub mod card_lines;
 pub mod choice;
 /// The floating clipboard panel's geometry rules (position, edge/corner resize limits and internal split width).
 pub mod clip_bounds;

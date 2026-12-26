@@ -81,6 +81,20 @@ pub struct Commanders {
 }
 
 impl Commanders {
+    /// One claim, for the tests of other modules.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine.
+    /// - `space`: the claimed space's id.
+    /// - `terminal`: the commander's terminal, as its machine calls it.
+    #[cfg(test)]
+    pub fn claiming(machine: &Machine, space: &str, terminal: &str) -> Self {
+        let claim = ((machine.key(), space.to_owned()), terminal.to_owned());
+        Self {
+            terminals: HashMap::from([claim]),
+        }
+    }
+
     /// Whether a pane is the commander of the space it is in. A claim of another space does not mark it.
     ///
     /// # Parameters
@@ -130,7 +144,7 @@ impl Commanders {
     /// The id of the commander's space, which is another one than the pane's for an agent in a worktree.
     // TEST:commander::tests[a_commander_speaks_for_its_agents_while_it_says_what_it_does]
     pub fn speaks_for<'a>(&self, machine: &Machine, pane: &'a Pane) -> Option<&'a str> {
-        let home = pane.labels.get(DIRECTED_LABEL)?;
+        let home = home_of(pane)?;
         let commander = self.pane_of(machine, home)?;
         machine
             .panes()
@@ -265,9 +279,36 @@ pub fn read(documents: &DocumentSnapshot) -> Commanders {
 /// - `space`: the space's id; the commander makes it from the id of its own space, `.w` and a number.
 // TEST:commander::tests[a_worktree_space_of_a_commander_is_told_by_its_id]
 pub fn is_worktree_space(space: &str) -> bool {
-    space.rsplit_once(".w").is_some_and(|(home, number)| {
-        !home.is_empty() && !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
-    })
+    worktree_home(space).is_some()
+}
+
+/// The space whose commander made a space for a worktree.
+///
+/// # Parameters
+/// - `space`: the space's id.
+///
+/// # Returns
+/// The id of the commander's space; `None` for a space that no commander made.
+// TEST:commander::tests[a_worktree_space_of_a_commander_is_told_by_its_id]
+pub fn worktree_home(space: &str) -> Option<&str> {
+    space
+        .rsplit_once(".w")
+        .filter(|(home, number)| {
+            !home.is_empty() && !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+        })
+        .map(|(home, _)| home)
+}
+
+/// The space of the commander that started a pane's agent and directs it.
+///
+/// # Parameters
+/// - `pane`: the pane.
+///
+/// # Returns
+/// The id of that space; `None` for a pane no commander started.
+// TEST:commander::tests[a_commander_directs_only_what_has_its_label]
+pub fn home_of(pane: &Pane) -> Option<&str> {
+    pane.labels.get(DIRECTED_LABEL).map(String::as_str)
 }
 
 /// How the agents a commander directs are doing. It directs only the pi agents it started itself, in its space or in a worktree
@@ -284,11 +325,7 @@ pub fn is_worktree_space(space: &str) -> bool {
 pub fn directed(machine: &Machine, space: &str, unseen: &Unseen) -> Vec<Level> {
     machine
         .panes()
-        .filter(|pane| {
-            pane.labels
-                .get(DIRECTED_LABEL)
-                .is_some_and(|home| home == space)
-        })
+        .filter(|pane| home_of(pane) == Some(space))
         .filter_map(|pane| unseen.level(pane))
         .collect()
 }

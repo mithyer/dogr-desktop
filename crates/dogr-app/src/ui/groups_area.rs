@@ -216,6 +216,7 @@ impl DogrApp {
             machine,
             store: &self.store,
             unseen: &self.unseen,
+            commanders: &self.commanders,
             git: &facts,
             gone: &gone,
             now_ms: super::spaces_area::now_ms(),
@@ -1049,6 +1050,7 @@ impl DogrApp {
                                     away: r.away,
                                 }),
                                 true,
+                                false,
                                 cx,
                             )
                             .into_any_element(),
