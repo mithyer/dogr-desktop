@@ -3472,8 +3472,16 @@ impl Render for DogrApp {
         // A pane that is drawn counts as seen only while this window is in front: a background window must not clear a
         // finished turn before the person brings the window back.
         if self.window_active {
-            for address in self.shown_panes() {
-                self.unseen.see(&address);
+            let shown = self.shown_panes();
+            // Where only the commander tells of its agents, their finished turns are seen with it. Every frame, so that an
+            // agent that ends while its commander is on the screen leaves no mark either.
+            let through = self.commanders.seen_through(
+                &self.model.world.machines,
+                &shown,
+                |machine, home| self.commander_tells_alone(machine, home),
+            );
+            for address in shown.iter().chain(&through) {
+                self.unseen.see(address);
             }
         }
         // Every agent's dot is remembered for its fade, drawn or not. After the panes on show were seen and before any row

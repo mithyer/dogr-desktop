@@ -132,6 +132,17 @@ impl DogrApp {
         cx.notify();
     }
 
+    /// Whether only the commander of a space sends messages, not the agents it directs: the switch "Notify only for the
+    /// Commander" in its details. A look at such a commander counts as a look at its finished agents, too.
+    ///
+    /// # Parameters
+    /// - `machine`: the machine of the space.
+    /// - `home`: the id of the commander's space.
+    // TEST:store::tests[the_agents_of_a_commander_are_quiet_until_the_person_wants_them]
+    pub(super) fn commander_tells_alone(&self, machine: &Machine, home: &str) -> bool {
+        !self.store.agents_notify(&machine_key(machine), home)
+    }
+
     /// One look: gathers the agent panes, asks the rules what to send and takes back what is out of date.
     ///
     /// # Parameters
@@ -150,7 +161,7 @@ impl DogrApp {
         let agents = agent_panes(&self.model.world.machines, |machine, pane| {
             self.commanders
                 .speaks_for(machine, pane)
-                .is_some_and(|home| !self.store.agents_notify(&machine_key(machine), home))
+                .is_some_and(|home| self.commander_tells_alone(machine, home))
         });
         let panes: Vec<Seen<'_>> = agents
             .iter()

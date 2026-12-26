@@ -140,6 +140,44 @@ impl Commanders {
             .is_some_and(|pane| pane.facts().status != AgentStatus::Unknown)
             .then_some(home)
     }
+
+    /// The agents whose finished turn the person sees by looking at their commander: where only the commander tells of its
+    /// agents, reading it is reading about them, so their dots need no look of their own.
+    ///
+    /// Only a finished agent is among them. One that works has nothing to look at yet, and a question in an agent's own
+    /// terminal is answered there, not at the commander.
+    ///
+    /// # Parameters
+    /// - `machines`: every machine of the world.
+    /// - `shown`: the keys of the panes on the screen.
+    /// - `tells_alone`: whether only the commander of a space (given by its machine and id) sends messages, not its agents.
+    ///
+    /// # Returns
+    /// The keys of their panes, those in the commander's worktrees too.
+    // TEST:commander::tests[a_look_at_the_commander_is_a_look_at_its_finished_agents]
+    pub fn seen_through(
+        &self,
+        machines: &[Machine],
+        shown: &[String],
+        tells_alone: impl Fn(&Machine, &str) -> bool,
+    ) -> Vec<String> {
+        let mut found = Vec::new();
+        for machine in machines {
+            for pane in machine.panes() {
+                let finished = matches!(pane.facts().status, AgentStatus::Done | AgentStatus::Idle);
+                if finished
+                    && let Some(home) = self.speaks_for(machine, pane)
+                    && tells_alone(machine, home)
+                    && self
+                        .pane_of(machine, home)
+                        .is_some_and(|commander| shown.contains(&commander))
+                {
+                    found.push(pane_key(&pane.id));
+                }
+            }
+        }
+        found
+    }
 }
 
 /// Whether a commander can be what runs in a pane. Where the core says which command is in front, it has to be `dgrm` (the
@@ -491,6 +529,68 @@ mod tests {
         // One that reports nothing, and a terminal whose commander has ended.
         assert_eq!(spoken(&world("dgrm", AgentStatus::Unknown)), [None, None]);
         assert_eq!(spoken(&world("shell", AgentStatus::Unknown)), [None, None]);
+    }
+
+    #[test]
+    fn a_look_at_the_commander_is_a_look_at_its_finished_agents() {
+        let commanders = read(&snapshot(claimed()));
+        // The commander is `t2` in `sp-1`; it directs `t3` there and `t4` to `t6` in a worktree. `t7` is the person's own.
+        let world = |commander: AgentStatus, agents: AgentStatus| {
+            let directed = |id: &str, status: AgentStatus| {
+                let mut pane = t::pane("box", id, "pi", status, "/w");
+                (pane.labels).insert(DIRECTED_LABEL.to_owned(), "sp-1".to_owned());
+                pane
+            };
+            let home = vec![
+                t::pane("box", "t2", "dgrm", commander, "/w"),
+                directed("t3", agents),
+            ];
+            let worktree = vec![
+                directed("t4", agents),
+                directed("t5", AgentStatus::Working),
+                directed("t6", AgentStatus::Blocked),
+                t::pane("box", "t7", "pi", agents, "/w"),
+            ];
+            vec![t::machine(
+                "box",
+                vec![
+                    t::space("sp-1", "/w", vec![t::tab("a", home)]),
+                    t::space("sp-1.w1", "/w", vec![t::tab("b", worktree)]),
+                ],
+            )]
+        };
+        let key = |id: &str| t::pane_key("box", id);
+        let on_show = [key("t2")];
+        let both = vec![key("t3"), key("t4")];
+        let done = world(AgentStatus::Working, AgentStatus::Done);
+        assert_eq!(commanders.seen_through(&done, &on_show, |_, _| true), both);
+        // Some programs end a turn on `idle`.
+        let idle = world(AgentStatus::Idle, AgentStatus::Idle);
+        assert_eq!(commanders.seen_through(&idle, &on_show, |_, _| true), both);
+        // The commander is not on the screen, its agents tell of themselves, or it says nothing about them.
+        let none: Vec<String> = Vec::new();
+        let other = [key("t7")];
+        assert_eq!(commanders.seen_through(&done, &other, |_, _| true), none);
+        assert_eq!(commanders.seen_through(&done, &on_show, |_, _| false), none);
+        let silent = world(AgentStatus::Unknown, AgentStatus::Done);
+        assert_eq!(
+            commanders.seen_through(&silent, &on_show, |_, _| true),
+            none
+        );
+
+        // The dots in the commander's box: both finishes are news until the commander is looked at.
+        let mut unseen = Unseen::new();
+        unseen.update(&world(AgentStatus::Working, AgentStatus::Working), None);
+        unseen.update(&done, None);
+        let ready = |unseen: &Unseen| {
+            let levels = directed(&done[0], "sp-1", unseen);
+            levels.iter().filter(|l| **l == Level::Ready).count()
+        };
+        assert_eq!(ready(&unseen), 2);
+        for pane in commanders.seen_through(&done, &on_show, |_, _| true) {
+            unseen.see(&pane);
+        }
+        assert_eq!(ready(&unseen), 0);
     }
 
     #[test]
