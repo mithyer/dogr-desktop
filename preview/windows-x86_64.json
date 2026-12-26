@@ -2,19 +2,19 @@
   "schema": 1,
   "target": "windows-x86_64",
   "version": "0.4.7",
-  "tag": "v0.4.7-preview.8",
-  "commit": "14406dc4e0118d5a0fd078da9ea93111749f122e",
-  "published": "2026-12-26T05:05:47Z",
-  "preview_build": 8,
-  "display_version": "0.4.7-preview.8",
+  "tag": "v0.4.7-preview.9",
+  "commit": "a783ad0378e0eeac1402ec51fa5f3e3784889d67",
+  "published": "2026-12-26T06:41:38Z",
+  "preview_build": 9,
+  "display_version": "0.4.7-preview.9",
   "installer": {
-    "name": "Dogr-0.4.7-preview.8-14406dc4e011-windows-x86_64-setup.exe",
-    "size": 13426359,
-    "sha256": "0121584fee642a15916295be3cb333d555c106eb34604683132b8a1816380a21"
+    "name": "Dogr-0.4.7-preview.9-a783ad0378e0-windows-x86_64-setup.exe",
+    "size": 13445418,
+    "sha256": "f0cdd0d99c71fd200cb035192343a9e9bc9510acc91290883cb615af262b4bcd"
   },
   "zip": {
-    "name": "Dogr-0.4.7-preview.8-14406dc4e011-windows-x86_64.zip",
-    "size": 17178290,
-    "sha256": "8e3206f750f16fa9adfa6c910b920c4392dca0bedf1bcceacd4801181571a40c"
+    "name": "Dogr-0.4.7-preview.9-a783ad0378e0-windows-x86_64.zip",
+    "size": 17212982,
+    "sha256": "61786b865952022749ae8392cc42e5150ee7e428053849a9231d3706245a42fa"
   }
 }
