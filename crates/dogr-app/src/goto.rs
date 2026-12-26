@@ -171,6 +171,9 @@ pub struct Entry {
     pub level: Option<Level>,
     /// The status and whether the turn failed, for the dot of an agent.
     pub status: Option<(AgentStatus, bool)>,
+    /// Whether it is the commander of its space, whose dot has another shape.
+    // TEST:goto[the_commander_is_told_from_the_agents]
+    pub commander: bool,
     /// The program whose picture the row shows (panes only).
     pub program: Option<&'static Program>,
     /// How long ago an agent last changed, in the short form of the cards.
@@ -238,6 +241,7 @@ pub fn entries(machines: &[Machine]) -> Vec<Entry> {
                 texts: vec![(Field::Name, machine.title.clone())],
                 level: None,
                 status: None,
+                commander: false,
                 program: None,
                 age: None,
                 slot: 0,
@@ -293,6 +297,7 @@ fn add_card(out: &mut Vec<Entry>, machine: &Machine, card: &Card, several: bool)
         texts,
         level: card.level(),
         status: None,
+        commander: false,
         program: None,
         age: None,
         slot: card.slot,
@@ -342,6 +347,7 @@ fn add_tab(
             texts: vec![(Field::Name, tab.label.clone())],
             level: None,
             status: None,
+            commander: false,
             program: None,
             age: None,
             slot: card.slot,
@@ -387,6 +393,7 @@ pub fn quick_entries(commands: &[(usize, &QuickCommand)]) -> Vec<Entry> {
                 texts,
                 level: None,
                 status: None,
+                commander: false,
                 program: programs::program_for(command.program()),
                 age: None,
                 slot: 0,
@@ -443,6 +450,7 @@ fn pane_entry(
         texts,
         level: row.level,
         status: agent.then_some((row.status, row.failed)),
+        commander: row.commander,
         program: Some(row.program),
         age: row.age.clone(),
         slot: card.slot,
@@ -922,6 +930,25 @@ mod tests {
             two.iter()
                 .any(|e| e.kind == Kind::Space && e.context.contains("box"))
         );
+    }
+
+    #[test]
+    fn the_commander_is_told_from_the_agents() {
+        let mut boss = row(
+            "t1",
+            "dgrm",
+            "shop",
+            Some(Level::Working),
+            "main",
+            "/srv/shop",
+        );
+        boss.commander = true;
+        let agent = row("t2", "pi", "fix", Some(Level::Working), "main", "/srv/shop");
+        let shop = card("s1", "shop", "/srv/shop", None, false, vec![boss, agent]);
+        let list = entries(&[machine("local", vec![shop])]);
+        // The space itself, the commander, its agent.
+        let told: Vec<bool> = list.iter().map(|entry| entry.commander).collect();
+        assert_eq!(told, [false, true, false]);
     }
 
     #[test]

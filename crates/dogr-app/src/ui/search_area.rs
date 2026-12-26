@@ -802,7 +802,12 @@ impl DogrApp {
                 .unwrap_or_else(|| entry.key.clone());
             div()
                 .flex_none()
-                .child(crate::status_dot::status_dot_fading(&key, colour, look))
+                .child(crate::status_dot::status_dot_fading(
+                    &key,
+                    colour,
+                    look,
+                    DotShape::of(entry.commander),
+                ))
         });
         let reason = hit
             .tag

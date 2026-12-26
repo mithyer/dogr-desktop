@@ -11,7 +11,7 @@ use super::tree_area::{Trunk, row_line_key, stopped_key};
 use super::*;
 use crate::card_lines;
 use crate::reorder::Container;
-use crate::status_dot::{DOT_SIDE, DotLook};
+use crate::status_dot::{DOT_SIDE, DotLook, DotShape};
 use crate::store::Mode;
 use crate::workspaces::Lead;
 use dogr_hc::{git, programs};
@@ -814,10 +814,10 @@ impl DogrApp {
 
     /// The dots of some agents: one per agent while they fit, else one count per level. The idle dots of a row are
     /// stacked (each covers half of the one before it, drawn as plain light colours so that the overlap shows no dot
-    /// through another); the others stand apart.
+    /// through another); the others stand apart. A commander's dot is a square.
     ///
     /// # Parameters
-    /// - `levels`: the level of each agent.
+    /// - `dots`: the agents.
     /// - `per_row`: dots in a row.
     /// - `max_rows`: rows before the dots turn into counts.
     /// - `surfaces`: the layers the dots lie on, bottom one first (the column, then the card), which the plain idle colour is
@@ -826,18 +826,18 @@ impl DogrApp {
     /// # Returns
     /// The element, or `None` when there is no agent.
     // TEST:agent_dots[a_row_is_filled_before_the_next_one_starts, a_full_plan_turns_into_counts, idle_dots_are_stacked_and_take_less_room]
-    pub(super) fn levels_view(
+    pub(super) fn dots_view(
         &self,
-        levels: &[Level],
+        dots: &[Dot],
         per_row: usize,
         max_rows: usize,
         surfaces: &[Hsla],
     ) -> Option<AnyElement> {
-        if levels.is_empty() {
+        if dots.is_empty() {
             return None;
         }
         let p = &self.palette;
-        Some(match agent_dots::plan(levels, per_row, max_rows) {
+        Some(match agent_dots::plan(dots, per_row, max_rows) {
             // Rows start at the left edge, as the iOS app draws them.
             DotPlan::Dots(rows) => v_flex()
                 .gap_1()
@@ -845,10 +845,7 @@ impl DogrApp {
                 .children(rows.into_iter().map(|row| {
                     // The idle dots are the end of a row (the plan sorts them last): each covers half of the one before
                     // it, as one stack, while every other dot keeps its own place. The plan counted the room this way.
-                    let stack_from = row
-                        .iter()
-                        .position(|l| *l == Level::Recent)
-                        .unwrap_or(row.len());
+                    let stack_from = row.iter().position(|dot| dot.stacks()).unwrap_or(row.len());
                     let (apart, idle) = row.split_at(stack_from);
                     let overlap = px(-(DOT_SIDE * (1.0 - agent_dots::STACK_STEP)));
                     let ring = crate::status_dot::backdrop(surfaces);
@@ -857,18 +854,24 @@ impl DogrApp {
                     h_flex()
                         .gap_1()
                         .flex_wrap()
-                        .children(
-                            apart
-                                .iter()
-                                .map(|l| Self::dot(self.level_colour(*l), DotLook::of_level(*l))),
-                        )
+                        .children(apart.iter().map(|dot| {
+                            Self::dot(
+                                self.level_colour(dot.level),
+                                DotLook::of_level(dot.level),
+                                DotShape::of(dot.commander),
+                            )
+                        }))
                         .children((!idle.is_empty()).then(|| {
-                            h_flex().children(idle.iter().enumerate().map(|(i, l)| {
+                            h_flex().children(idle.iter().enumerate().map(|(i, dot)| {
                                 // A plain light colour, not the transparent idle look: where two dots overlap, a
                                 // transparent one would show the other through it.
                                 let dot = Self::dot(
-                                    crate::status_dot::idle_on(self.level_colour(*l), surfaces),
+                                    crate::status_dot::idle_on(
+                                        self.level_colour(dot.level),
+                                        surfaces,
+                                    ),
                                     DotLook::Still,
+                                    DotShape::Round,
                                 );
                                 // Later dots are drawn over the earlier ones. Every dot of the stack has the thin ring
                                 // in the background's colour around it, the first one too (owner, 2026-12-08), so they
@@ -896,6 +899,7 @@ impl DogrApp {
                         .child(Self::dot(
                             self.level_colour(level),
                             DotLook::of_level(level),
+                            DotShape::Round,
                         ))
                         .child(
                             div()
@@ -1379,8 +1383,8 @@ impl DogrApp {
         } else {
             // The card's room: the column minus its border and the padding of the list and of the card (two of each).
             let per_row = self.dots_in_row(self.column_px.1 - 1.0, 32.0);
-            column = column.children(self.levels_view(
-                &card.fold_levels(),
+            column = column.children(self.dots_view(
+                &card.fold_dots(),
                 per_row,
                 agent_dots::MAX_ROWS,
                 // The column's colour and the card's own background over it (see `outer` below).
@@ -1607,7 +1611,12 @@ impl DogrApp {
                         // jumping to it; every other change is instant (see `status_dot::DotFades`).
                         div()
                             .flex_none()
-                            .child(crate::status_dot::status_dot_fading(&row.key, dot, look))
+                            .child(crate::status_dot::status_dot_fading(
+                                &row.key,
+                                dot,
+                                look,
+                                DotShape::of(commander),
+                            ))
                     })),
             );
             if hot {
@@ -1899,6 +1908,7 @@ impl DogrApp {
                 commander::directed(machine, space.space_id(), &self.unseen)
             })
             .unwrap_or_default();
+        let directs: Vec<Dot> = directs.into_iter().map(Dot::agent).collect();
         // The room of a card less the box around the dots, the badge beside them and pi's picture in front of them.
         let per_row = self.dots_in_row(
             self.column_px.1 - 1.0,
@@ -1921,13 +1931,19 @@ impl DogrApp {
                     .top(px(-COMMANDER_RING * 1.5))
                     .right(px(-COMMANDER_RING * 1.5))
                     .p(px(COMMANDER_RING))
-                    .rounded_full()
+                    // The ring follows the shape of the dot in it.
+                    .rounded(px(DotShape::Square.corner() + COMMANDER_RING))
                     .bg(p.popover.blend(ground))
-                    .child(crate::status_dot::status_dot_fading(&row.key, dot, look))
+                    .child(crate::status_dot::status_dot_fading(
+                        &row.key,
+                        dot,
+                        look,
+                        DotShape::Square,
+                    ))
             }));
         // One row of dots, then counts: the box keeps its height however many agents there are.
         let agents = self
-            .levels_view(&directs, per_row, 1, &[p.chrome, p.popover, ground])
+            .dots_view(&directs, per_row, 1, &[p.chrome, p.popover, ground])
             .unwrap_or_else(|| {
                 div()
                     .text_xs()

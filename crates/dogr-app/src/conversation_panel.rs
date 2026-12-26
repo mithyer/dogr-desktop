@@ -24,7 +24,7 @@ use crate::i18n::{t, tf};
 use crate::palette::Palette;
 use crate::session_ask::{Follower, Step, Told};
 use crate::session_files::Files;
-use crate::status_dot::{DotLook, status_dot};
+use crate::status_dot::{DotLook, DotShape, status_dot};
 use crate::turn_text::{self, Ground};
 use crate::workspaces::age_text;
 use dogr_term::fonts;
@@ -1353,7 +1353,7 @@ impl Render for ConversationPanel {
                 .text_xs()
                 .text_color(p.muted)
                 // Not a fading dot: one under the pane's key would write this line's yellow into the row's memory.
-                .child(status_dot(p.working, DotLook::Blinking))
+                .child(status_dot(p.working, DotLook::Blinking, DotShape::Round))
                 .child(t("common.working"))
         });
         v_flex()

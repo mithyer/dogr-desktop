@@ -16,7 +16,7 @@
 // TEST:model::tests, session::tests, add_panel::tests (the logic here is thin; the behaviour was checked live)
 use crate::access_toast;
 use crate::add_panel::{AddEvent, AddPanel};
-use crate::agent_dots::{self, DotPlan, Level, MAX_ROWS};
+use crate::agent_dots::{self, Dot, DotPlan, Level, MAX_ROWS};
 use crate::attached_io::{self, AttachedIo, Opened};
 use crate::backend;
 use crate::choice::ChoiceMemory;
@@ -40,6 +40,7 @@ use crate::session;
 use crate::settings::{self, Settings};
 use crate::settings_panel::{PanelState, SettingsEvent, SettingsPanel, ThemeRow};
 use crate::size_note::SizeNotes;
+use crate::status_dot::DotShape;
 use crate::store::{self, Store};
 use crate::unseen::Unseen;
 use crate::version_note;
@@ -2505,15 +2506,16 @@ impl DogrApp {
             .child(Icon::new(icon).size_4())
     }
 
-    /// A small coloured status dot: a full circle, which blinks when the agent is working and is dimmed when it is idle
-    /// (see [`crate::status_dot`]).
+    /// A small coloured status dot: a full circle (a square for a commander), which blinks when the agent is working and is
+    /// dimmed when it is idle (see [`crate::status_dot`]).
     ///
     /// # Parameters
     /// - `colour`: the dot's colour, a theme colour.
     /// - `look`: how to draw it (solid, blinking, dimmed).
+    /// - `shape`: round, or square for a commander.
     // TEST:status_dot[a_drawn_working_dot_asks_for_the_next_frame_once, a_dot_looks_by_its_level_and_status]
-    fn dot(colour: Hsla, look: crate::status_dot::DotLook) -> Div {
-        crate::status_dot::status_dot(colour, look)
+    fn dot(colour: Hsla, look: crate::status_dot::DotLook, shape: DotShape) -> Div {
+        crate::status_dot::status_dot(colour, look, shape)
     }
 
     /// How many status dots fit in one row of a card that sits in a column.
@@ -2775,10 +2777,10 @@ impl DogrApp {
     ///
     /// TEST:agent_dots[a_row_is_filled_before_the_next_one_starts, a_full_plan_turns_into_counts]
     fn agent_dots(&self, machine: &Machine, surfaces: &[Hsla]) -> Option<AnyElement> {
-        let levels = agent_dots::levels(machine, &self.unseen);
+        let dots = agent_dots::dots(machine, &self.unseen, &self.commanders);
         // The card's room: the column minus the list's padding and the card's padding and border (two of each side).
         let per_row = self.dots_in_row(self.column_px.0, 34.0);
-        self.levels_view(&levels, per_row, MAX_ROWS, surfaces)
+        self.dots_view(&dots, per_row, MAX_ROWS, surfaces)
     }
 
     /// One machine's card: its name and route, how far it can be reached, and what runs on it.

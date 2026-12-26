@@ -13,7 +13,7 @@ use dogr_hc::git::{GitFacts, askable};
 use dogr_hc::programs::{self, Program};
 use dogr_shell::{Machine, Pane, Tab, Workspace};
 
-use crate::agent_dots::Level;
+use crate::agent_dots::{Dot, Level};
 use crate::commander::{self, Commanders};
 use crate::groups;
 use crate::model::machine_key;
@@ -325,9 +325,17 @@ impl Card {
         self.rows().iter().filter_map(|r| r.level).max()
     }
 
-    /// The levels of the card's agents (worktrees included): the dots of a folded card.
-    pub fn fold_levels(&self) -> Vec<Level> {
-        self.rows().iter().filter_map(|r| r.level).collect()
+    /// The card's agents (worktrees included): the dots of a folded card.
+    // TEST:workspaces[the_commander_is_the_first_of_its_card]
+    pub fn fold_dots(&self) -> Vec<Dot> {
+        (self.rows().iter())
+            .filter_map(|row| {
+                row.level.map(|level| Dot {
+                    level,
+                    commander: row.commander,
+                })
+            })
+            .collect()
     }
 
     /// The pane to choose when the card is chosen: the most urgent child decides, the first of equals wins, and inside the
@@ -1374,7 +1382,7 @@ mod tests {
         remembered_facts, row_hover_key, row_title, space_count, tab_key, urgent, worktree_key,
         worktree_memory_of,
     };
-    use crate::agent_dots::Level;
+    use crate::agent_dots::{Dot, Level};
     use crate::commander::Commanders;
     use crate::store::Store;
     use crate::testing as t;
@@ -2287,7 +2295,10 @@ mod tests {
             ],
         );
         assert_eq!(c.level(), Some(Level::Needs));
-        assert_eq!(c.fold_levels(), vec![Level::Working, Level::Needs]);
+        assert_eq!(
+            c.fold_dots(),
+            [Level::Working, Level::Needs].map(Dot::agent)
+        );
         assert_eq!(card("b", vec![vec![row("t4", None, 0)]]).level(), None);
     }
 
@@ -2498,6 +2509,9 @@ mod tests {
         // Its tab group goes first with it, and it is the first of that; the rest keeps its order.
         assert_eq!(rows(&led), ["t3", "t9", "t5", "t2"].map(k));
         assert!(led.rows()[0].commander && !led.rows()[1].commander);
+        // Folded, it is told among the dots, too (the shells have none).
+        let dots: Vec<bool> = led.fold_dots().iter().map(|dot| dot.commander).collect();
+        assert_eq!(dots, [true, false, false]);
         let without = led_card(&m, &store, &Commanders::default());
         assert_eq!(without.lead, Lead::Nobody);
         assert_eq!(rows(&without), ["t5", "t2", "t9", "t3"].map(k));

@@ -1,6 +1,6 @@
 //! The small round status dot of an agent or a pane, and the slow blink that marks work going on right now.
 //!
-//! Every status is a plain round dot in its colour; an idle agent's dot is a little dimmer ([`IDLE_OPACITY`]) so that it
+//! Every status is a plain round dot in its colour, and a square one for a commander ([`DotShape`]); an idle agent's dot is a little dimmer ([`IDLE_OPACITY`]) so that it
 //! recedes next to the ones that want attention. The dot of an agent that is working is the same solid circle, but it
 //! blinks: its opacity swings between full and a quarter and back, as the dot of a working agent does in the iOS app
 //! (`StatusDot` with `blinks`, `Blinking` in `app-ios/Herdogr/Sources/Theme.swift`: ease in and out over 0.8 s, back and
@@ -51,6 +51,38 @@ const MAX_REMEMBERED: usize = 1024;
 
 /// How long a dot that nobody asks about stays remembered once [`MAX_REMEMBERED`] is passed.
 const FORGET_AFTER: Duration = Duration::from_secs(600);
+
+/// How far the corners of a commander's square dot are rounded, in logical pixels.
+const SQUARE_CORNER: f32 = 2.0;
+
+/// The shape of a status dot: it says whose status it is, and the colour and the look say which.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DotShape {
+    /// A circle: any agent.
+    Round,
+    /// A square with slightly rounded corners: the commander of a space (owner, 2026-12-26).
+    Square,
+}
+
+impl DotShape {
+    /// The shape of a pane's dot.
+    ///
+    /// # Parameters
+    /// - `commander`: whether the pane is the commander of its space.
+    // TEST:status_dot[a_commanders_dot_is_a_square_of_the_same_side]
+    pub fn of(commander: bool) -> Self {
+        if commander { Self::Square } else { Self::Round }
+    }
+
+    /// The radius of the dot's corners in logical pixels.
+    // TEST:status_dot[a_commanders_dot_is_a_square_of_the_same_side]
+    pub fn corner(self) -> f32 {
+        match self {
+            Self::Round => DOT_SIDE / 2.0,
+            Self::Square => SQUARE_CORNER,
+        }
+    }
+}
 
 /// How a status dot is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,12 +181,16 @@ pub fn take_blink_asked() -> bool {
 /// # Parameters
 /// - `colour`: the dot's colour, a theme colour.
 /// - `look`: how to draw it: a working dot blinks (see [`blink_opacity`]), an idle one is dimmed, any other stays solid.
+/// - `shape`: round, or square for a commander.
 ///
 /// # Returns
 /// An element of [`DOT_SIDE`] by [`DOT_SIDE`] that does not shrink.
 // TEST:status_dot[a_drawn_working_dot_asks_for_the_next_frame_once, a_dot_looks_by_its_level_and_status]
-pub fn status_dot(colour: Hsla, look: DotLook) -> Div {
-    let base = div().size(px(DOT_SIDE)).flex_none().rounded_full();
+pub fn status_dot(colour: Hsla, look: DotLook, shape: DotShape) -> Div {
+    let base = div()
+        .size(px(DOT_SIDE))
+        .flex_none()
+        .rounded(px(shape.corner()));
     match look {
         DotLook::Blinking => {
             // Say that a frame later than this one is wanted, then take the brightness from the shared clock.
@@ -386,12 +422,13 @@ pub fn note_status_dot(key: &str, colour: Hsla, look: DotLook) {
 /// - `key`: the pane's address (the same dot, drawn in a card and in the urgency list, fades in step).
 /// - `colour`: the dot's colour for its status, a theme colour.
 /// - `look`: how to draw it: solid, blinking or dim.
+/// - `shape`: round, or square for a commander.
 ///
 /// # Returns
 /// An element of [`DOT_SIDE`] by [`DOT_SIDE`] that does not shrink. While the dot blinks or fades it asks for the next frame
 /// ([`take_blink_asked`]).
 // TEST:status_dot[a_dot_fades_into_idle_over_three_seconds]
-pub fn status_dot_fading(key: &str, colour: Hsla, look: DotLook) -> Div {
+pub fn status_dot_fading(key: &str, colour: Hsla, look: DotLook, shape: DotShape) -> Div {
     let (shown, moving) = remember(key, colour, look);
     if moving {
         BLINK_ASKED.store(true, Ordering::Relaxed);
@@ -399,7 +436,7 @@ pub fn status_dot_fading(key: &str, colour: Hsla, look: DotLook) -> Div {
     div()
         .size(px(DOT_SIDE))
         .flex_none()
-        .rounded_full()
+        .rounded(px(shape.corner()))
         .bg(shown)
 }
 
@@ -411,9 +448,9 @@ mod tests {
     use gpui_kit::{Hsla, Rgba, hsla};
 
     use super::{
-        BLINK_DIM, BLINK_HALF, DotFades, DotLook, FORGET_AFTER, IDLE_FADE, IDLE_OPACITY,
-        MAX_REMEMBERED, blink_opacity, idle_on, note_status_dot, remember, status_dot,
-        take_blink_asked,
+        BLINK_DIM, BLINK_HALF, DOT_SIDE, DotFades, DotLook, DotShape, FORGET_AFTER, IDLE_FADE,
+        IDLE_OPACITY, MAX_REMEMBERED, blink_opacity, idle_on, note_status_dot, remember,
+        status_dot, take_blink_asked,
     };
 
     /// The bug of 2026-12-24: the row of a pane on a folded card is not drawn while the card shows the blue dot, so the
@@ -644,17 +681,27 @@ mod tests {
     }
 
     #[test]
+    fn a_commanders_dot_is_a_square_of_the_same_side() {
+        assert_eq!(DotShape::of(false), DotShape::Round);
+        assert_eq!(DotShape::of(true), DotShape::Square);
+        // Half of the side makes a circle; anything clearly under it keeps the four sides.
+        assert_eq!(DotShape::Round.corner(), DOT_SIDE / 2.0);
+        let square = DotShape::Square.corner();
+        assert!(square > 0.0 && square <= DOT_SIDE / 4.0);
+    }
+
+    #[test]
     fn a_drawn_working_dot_asks_for_the_next_frame_once() {
         use gpui_kit::*;
         // The flag is process-wide and other tests may draw dots too, so start from a known state.
         take_blink_asked();
         let colour = hsla(0.3, 0.8, 0.5, 1.0);
         // A still dot asks for nothing.
-        let _ = status_dot(colour, DotLook::Still);
-        let _ = status_dot(colour, DotLook::Dim);
+        let _ = status_dot(colour, DotLook::Still, DotShape::Round);
+        let _ = status_dot(colour, DotLook::Dim, DotShape::Round);
         assert!(!take_blink_asked());
         // A working one asks, and asking is forgotten once it has been read.
-        let _ = status_dot(colour, DotLook::Blinking);
+        let _ = status_dot(colour, DotLook::Blinking, DotShape::Square);
         assert!(take_blink_asked());
         assert!(!take_blink_asked());
     }
