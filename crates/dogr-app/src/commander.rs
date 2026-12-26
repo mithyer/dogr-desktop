@@ -31,12 +31,11 @@ const DIRECTED_LABEL: &str = "dogr.commander";
 /// script becomes `dgrm`, and the shell around it keeps its command line).
 const SETUP_NAME: &str = "dogr-commander-setup";
 
-/// The oldest `dgrm` this Dogr works with. An older one on this computer is updated before a commander starts; for a newer
-/// one the window looks at the version tags of dogr-pi-commander ([`crate::dgrm_tool`]), so this number is raised only when
-/// Dogr needs something that a later `dgrm` brought, and not with every version. What is needed today came with 0.5.0 (it
-/// tells its state); 0.9.4 is the first version with a tag.
+/// The oldest `dgrm` this Dogr accepts. An older one on this computer is updated before a commander starts; for a newer
+/// one the window looks at the version tags of dogr-pi-commander ([`crate::dgrm_tool`]), so this number does not follow every
+/// version. 0.9.9 is the owner's choice of 2026-12-26. What Dogr cannot do without came with 0.5.0 (it tells its state).
 // TEST:tools/check-dgrm-pin.py (the version has to be published)
-pub const DGRM_OLDEST: &str = "0.9.4";
+pub const DGRM_OLDEST: &str = "0.9.9";
 
 /// Says what a commander needs and this computer lacks, installs it after a yes, and becomes `dgrm`. The same script looks for
 /// `dgrm` and installs it for the settings ([`setup_argv`]).
