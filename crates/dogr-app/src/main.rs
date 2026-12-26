@@ -172,8 +172,8 @@ fn main() {
                     });
                     // The window coming back to the front looks at the connections that were lost meanwhile.
                     app.update(cx, |app, cx| app.watch_foreground(window, cx));
-                    // An older `dgrm` is told in the corner of the window: a commander that is open is not started again with Dogr.
-                    app.update(cx, |app, cx| app.look_for_dgrm_soon(window, cx));
+                    // A newer `dgrm` is told in the corner of the window: a commander that is open is not started again with Dogr.
+                    app.update(cx, |app, cx| app.start_dgrm_timer(window, cx));
                     // The first start has nothing to show: the add panel opens by itself (herdr-core, this computer).
                     app.update(cx, |app, cx| app.open_add_when_empty(window, cx));
                     app

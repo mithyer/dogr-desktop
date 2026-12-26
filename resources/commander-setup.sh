@@ -1,20 +1,21 @@
 #!/bin/sh
 # What Dogr runs in a terminal of this computer to start the commander of a space: it says what is missing, asks, installs it,
 # checks again and becomes `dgrm` in the same terminal. When nothing is missing it only starts `dgrm`, after an update when that is
-# older than the version this Dogr was made for. It changes no shell profile and it never handles a key or a password of a model
-# provider: the person logs in inside pi.
+# older than this Dogr can work with. What it installs is always the newest version tag. It changes no shell profile and it never
+# handles a key or a password of a model provider: the person logs in inside pi.
 #
-#   sh -c "$(cat commander-setup.sh)" dogr-commander-setup <commit of dogr-pi-commander> <its version> [look | install]
+#   sh -c "$(cat commander-setup.sh)" dogr-commander-setup <oldest version of dgrm that will do> [look | newest | install]
 #
 # The settings use the same script without a terminal, so that both find and replace the same `dgrm`: `look` prints what is there in
-# one line, `install` installs or updates `dgrm` and nothing else.
+# one line, `newest` asks GitHub for the newest version tag and prints it, `install` installs or updates `dgrm` and nothing else.
 # The word `dogr-commander-setup` is how the window knows that a commander is on its way in a terminal.
-# TEST:commander::tests[the_setup_starts_what_is_there_without_asking, the_setup_asks_for_a_login_where_pi_has_no_model, the_setup_installs_what_is_missing_after_a_yes, the_setup_prefers_the_installers_node_to_an_old_one, the_setup_installs_nothing_without_a_yes, the_setup_updates_an_older_dgrm_before_it_starts, the_setup_starts_the_old_dgrm_when_the_update_fails, the_setup_leaves_a_newer_dgrm_and_one_of_somebody_else, the_look_says_what_is_there, the_install_of_the_settings_asks_nothing]
+# TEST:commander::tests[the_setup_starts_what_is_there_without_asking, the_setup_asks_for_a_login_where_pi_has_no_model, the_setup_installs_what_is_missing_after_a_yes, the_setup_prefers_the_installers_node_to_an_old_one, the_setup_installs_nothing_without_a_yes, the_setup_updates_an_older_dgrm_before_it_starts, the_setup_starts_the_old_dgrm_when_the_update_fails, the_setup_leaves_a_dgrm_that_will_do_and_one_of_somebody_else, the_look_says_what_is_there, the_newest_version_is_the_highest_plain_tag, the_install_of_the_settings_asks_nothing]
 set -u
 
-ref=${1:?the commit of dogr-pi-commander}
-wanted=${2:?the version of dgrm in that commit}
-job=${3:-start}
+oldest=${1:?the oldest version of dgrm that will do}
+job=${2:-start}
+# The newest version of dgrm, once find_latest has asked for it.
+latest=
 # Where the two installers put their programs. After the person's own folders, so that theirs go first. What the terminal had
 # before is kept: the check at the end must not find them only because of this line.
 before=$PATH
@@ -61,11 +62,22 @@ dgrm_version() {
   fi
   printf '%s\n' "$told"
 }
-# Installs or updates dgrm. The script is fetched as a whole first: a download that fails would give `sh` nothing to do, which is no
-# error to it.
+# Finds the newest version of dgrm and leaves it in `latest`: the highest tag v1.2.3, as `dgrm update` does (`src/update.ts` of
+# dogr-pi-commander). It is the list git itself asks for, which has no hourly limit.
+find_latest() {
+  latest=$(curl -fsSL --connect-timeout 15 --max-time 30 "https://github.com/mithyer/dogr-pi-commander/info/refs?service=git-upload-pack" | tr -d '\000' |
+    sed -n 's|.* refs/tags/v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$|\1|p' | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)
+  if [ -z "$latest" ]; then
+    say "The newest version of dgrm could not be looked up."
+    return 1
+  fi
+}
+# Installs the newest dgrm, with the script of that version. The script is fetched as a whole first: a download that fails would give
+# `sh` nothing to do, which is no error to it.
 install_dgrm() {
-  script=$(curl -fsSL --connect-timeout 15 --max-time 60 "https://raw.githubusercontent.com/mithyer/dogr-pi-commander/$ref/install.sh") || return 1
-  printf '%s\n' "$script" | sh -s -- "$ref" || return 1
+  [ -n "$latest" ] || find_latest || return 1
+  script=$(curl -fsSL --connect-timeout 15 --max-time 60 "https://raw.githubusercontent.com/mithyer/dogr-pi-commander/v$latest/install.sh") || return 1
+  printf '%s\n' "$script" | sh -s -- "v$latest" || return 1
   hash -r
 }
 # pi lists the models it can use under a header; without a login it prints a sentence instead.
@@ -90,16 +102,22 @@ case $job in
     printf '\ndogr-look[%s|%s|%s|%s]\n' "$version" "$ours" "$node" "$needs"
     exit 0
     ;;
+  newest)
+    find_latest || exit 1
+    printf '\ndogr-newest[%s]\n' "$latest"
+    exit 0
+    ;;
   install)
+    find_latest || exit 1
     if dgrm_ok; then
-      if at_least "$(dgrm_version)" "$wanted"; then exit 0; fi
+      if at_least "$(dgrm_version)" "$latest"; then exit 0; fi
       if ! dgrm_ours; then
         say "$(command -v dgrm) was not installed by Dogr."
         exit 1
       fi
     fi
     install_dgrm || exit 1
-    at_least "$(dgrm_version)" "$wanted" || { say "dgrm $wanted is still not found."; exit 1; }
+    at_least "$(dgrm_version)" "$latest" || { say "dgrm $latest is still not found."; exit 1; }
     exit 0
     ;;
 esac
@@ -110,7 +128,7 @@ if [ -n "$list" ]; then
   say "$list"
   say ""
   say "This downloads and runs the install scripts of pi (https://pi.dev/install.sh) and of dgrm"
-  say "(https://github.com/mithyer/dogr-pi-commander, commit $ref)."
+  say "(https://github.com/mithyer/dogr-pi-commander, its newest version)."
   printf 'Install now? [y/N] '
   read -r answer || answer=
   case $answer in
@@ -128,23 +146,24 @@ if [ -n "$list" ]; then
   fi
 fi
 
-# An older dgrm is updated before it starts. Nobody is asked: the person said yes to dgrm before, and a commander that runs keeps its own
-# files. Whatever goes wrong here, the commander starts with the version that is there. A newer one stays, it is never put back.
+# A dgrm that is too old for this Dogr is updated before it starts. Nobody is asked: the person said yes to dgrm before, and a commander
+# that runs keeps its own files. Whatever goes wrong here, the commander starts with the version that is there. One that will do starts
+# at once and without the network, also when a newer one is out: the window tells of that, and the person decides.
 have=$(dgrm_version)
-if ! at_least "$have" "$wanted"; then
+if ! at_least "$have" "$oldest"; then
   if dgrm_ours; then
-    say "Updating dgrm ${have:+$have }to $wanted first. Ctrl+C skips that."
+    say "Updating dgrm ${have:+$have }first, this Dogr needs $oldest or newer. Ctrl+C skips that."
     # Ctrl+C ends the update and not this script.
     trap : INT
     install_dgrm
     trap - INT
-    if ! at_least "$(dgrm_version)" "$wanted"; then
+    if ! at_least "$(dgrm_version)" "$oldest"; then
       say "dgrm was not updated, see above. The version that is there starts now; the settings of Dogr can try it again."
       # Its window covers this, and the terminal goes when it ends, so this is the only time to read it.
       sleep 4
     fi
   else
-    say "$(command -v dgrm) is older than $wanted. Dogr did not install it, so it stays as it is."
+    say "$(command -v dgrm) is older than $oldest. Dogr did not install it, so it stays as it is."
   fi
 fi
 

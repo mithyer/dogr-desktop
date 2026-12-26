@@ -1489,7 +1489,7 @@ impl Render for SettingsPanel {
                 dgrm_tool::NAME.to_owned(),
                 dgrm_tool::NAME.into(),
                 dgrm_tool::URL,
-                dgrm.recommended.into(),
+                dgrm.recommended.clone().into(),
                 current,
             );
             let shell_row = self.component_row(

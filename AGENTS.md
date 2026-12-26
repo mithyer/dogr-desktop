@@ -84,8 +84,8 @@ directly. Keep personal or unreviewed fixtures out of the public repository (see
    **Enforcement:** run `tools/install-hooks.sh` once per clone; the `pre-commit` and `commit-msg` hooks call
    `tools/check-english.py`, which rejects CJK text in added comments, in added document lines and in commit
    messages (`--worktree` checks before committing, `--all` audits every tracked file; tests:
-   `python3 tools/test-check-english.py`). The `pre-commit` hook also runs `tools/check-dgrm-pin.py`, which refuses a version of
-   `dgrm` that is not the one in the pinned commit. Never bypass the hooks with `--no-verify`.
+   `python3 tools/test-check-english.py`). The `pre-commit` hook also runs `tools/check-dgrm-pin.py`, which refuses an
+   oldest version of `dgrm` (`DGRM_OLDEST`) that is not published. Never bypass the hooks with `--no-verify`.
 2. **Commit format:** `<type>(<scope>): <English summary>`, for example `feat(term): draw the cursor`. Types: `feat`,
    `fix`, `refactor`, `test`, `docs`, `chore`, `build`. Scopes: `app`, `term`, `theme`, `hc`, `remote`, `platform`, `kit`,
    `repo`. Commit at sensible points when a unit of work is finished and verified; do not push unless asked.

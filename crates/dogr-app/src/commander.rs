@@ -31,13 +31,12 @@ const DIRECTED_LABEL: &str = "dogr.commander";
 /// script becomes `dgrm`, and the shell around it keeps its command line).
 const SETUP_NAME: &str = "dogr-commander-setup";
 
-/// The commit of dogr-pi-commander whose `install.sh` installs `dgrm` on this computer.
-// TEST:tools/check-dgrm-pin.py (the commit and the version belong together)
-const DGRM_COMMIT: &str = "96ec7d074f7fb37682c16824243296efb7a46ce9";
-
-/// The version of `dgrm` in that commit. An older one on this computer is updated before a commander starts, and the settings
-/// recommend this one.
-pub const DGRM_VERSION: &str = "0.9.2";
+/// The oldest `dgrm` this Dogr works with. An older one on this computer is updated before a commander starts; for a newer
+/// one the window looks at the version tags of dogr-pi-commander ([`crate::dgrm_tool`]), so this number is raised only when
+/// Dogr needs something that a later `dgrm` brought, and not with every version. What is needed today came with 0.5.0 (it
+/// tells its state); 0.9.4 is the first version with a tag.
+// TEST:tools/check-dgrm-pin.py (the version has to be published)
+pub const DGRM_OLDEST: &str = "0.9.4";
 
 /// Says what a commander needs and this computer lacks, installs it after a yes, and becomes `dgrm`. The same script looks for
 /// `dgrm` and installs it for the settings ([`setup_argv`]).
@@ -383,12 +382,12 @@ pub fn offer(pane: Option<String>, found: Option<&[&Agent]>, local: bool, space:
 ///
 /// # Parameters
 /// - `local`: the machine is this computer. There the setup runs first: it installs what is missing after a yes (also pi's
-///   login, which the check of the programs cannot see), updates an older `dgrm` and becomes `dgrm`. Another machine only runs
+///   login, which the check of the programs cannot see), updates a `dgrm` older than [`DGRM_OLDEST`] and becomes `dgrm`. Another machine only runs
 ///   `dgrm`.
 // TEST:commander::tests[only_this_computer_runs_the_setup]
 pub fn start_argv(local: bool) -> Vec<String> {
     if local {
-        agents::launch_argv(&["sh", "-c", SETUP, SETUP_NAME, DGRM_COMMIT, DGRM_VERSION])
+        agents::launch_argv(&["sh", "-c", SETUP, SETUP_NAME, DGRM_OLDEST])
     } else {
         agents::launch_argv(COMMANDER.run)
     }
@@ -397,18 +396,11 @@ pub fn start_argv(local: bool) -> Vec<String> {
 /// The command of a job of the setup script that needs no terminal, for the settings.
 ///
 /// # Parameters
-/// - `job`: `look` (prints what is on this computer) or `install` (installs or updates `dgrm` and nothing else).
-// TEST:commander::tests[the_look_says_what_is_there, the_install_of_the_settings_asks_nothing]
+/// - `job`: `look` (prints what is on this computer), `newest` (prints the newest published version) or `install` (installs
+///   or updates `dgrm` to that one and nothing else).
+// TEST:commander::tests[the_look_says_what_is_there, the_newest_version_is_the_highest_plain_tag, the_install_of_the_settings_asks_nothing]
 pub fn setup_argv(job: &str) -> Vec<String> {
-    agents::run_argv(&[
-        "sh",
-        "-c",
-        SETUP,
-        SETUP_NAME,
-        DGRM_COMMIT,
-        DGRM_VERSION,
-        job,
-    ])
+    agents::run_argv(&["sh", "-c", SETUP, SETUP_NAME, DGRM_OLDEST, job])
 }
 
 #[cfg(test)]
@@ -756,7 +748,7 @@ mod tests {
     #[test]
     fn only_this_computer_runs_the_setup() {
         assert!(start_argv(true).iter().any(|word| word == SETUP_NAME));
-        assert!(start_argv(true).ends_with(&[DGRM_COMMIT.to_owned(), DGRM_VERSION.to_owned()]));
+        assert!(start_argv(true).ends_with(&[SETUP_NAME.to_owned(), DGRM_OLDEST.to_owned()]));
         assert!(!start_argv(false).iter().any(|word| word == SETUP_NAME));
         assert!(start_argv(false).iter().any(|word| word == "dgrm"));
     }
@@ -785,14 +777,32 @@ mod tests {
         assert_eq!(on_its_way(&machine("shell"), "no such space"), None);
     }
 
-    /// The version the setup is told to want.
+    /// The oldest version that will do, as the setup is told.
     #[cfg(unix)]
-    const WANTED: &str = "0.2.0";
+    const OLDEST: &str = "0.2.0";
 
-    /// An installer that makes the wanted version the current one.
+    /// The newest version in [`TAGS`].
+    #[cfg(unix)]
+    const NEWEST: &str = "0.10.0";
+
+    /// The branches and tags of dogr-pi-commander, as git's own list has them: the lengths in front, a tag with a note
+    /// (listed twice), tags that are no plain version, and an order that is not that of the versions.
+    #[cfg(unix)]
+    const TAGS: &str = "001e# service=git-upload-pack
+0000015900aa HEADmulti_ack symref=HEAD:refs/heads/main
+003d00aa refs/heads/v9.9.9
+003e00aa refs/tags/v0.10.0
+004100aa refs/tags/v0.10.0^{}
+003e00aa refs/tags/v0.11.0-beta
+003e00aa refs/tags/v0.2.0
+003e00aa refs/tags/v0.9.4
+003e00aa refs/tags/v1.0
+0000";
+
+    /// An installer that makes the newest version the current one.
     #[cfg(unix)]
     const UPDATE: &str =
-        "[ \"$1\" = abc123 ] && ln -sfn v0.2.0 \"$HOME/.local/share/dogr-pi-commander/current\"";
+        "[ \"$1\" = v0.10.0 ] && ln -sfn v0.10.0 \"$HOME/.local/share/dogr-pi-commander/current\"";
 
     /// A scratch computer for the setup script: its own home folder, and in front of the system's programs only the
     /// stand-ins that a test puts there.
@@ -829,7 +839,7 @@ mod tests {
   *) echo pi-opened >>"$HOME/log"; : >"$HOME/login" ;;
 esac"#,
             );
-            self.program("dgrm", &Self::dgrm(WANTED));
+            self.program("dgrm", &Self::dgrm(OLDEST));
         }
 
         /// The text of a `dgrm` of this version; an empty one is 0.1.0, which refuses the question for its version.
@@ -870,9 +880,14 @@ esac"#,
             .unwrap();
         }
 
-        /// Puts a `curl` there whose installer of `dgrm` is this script. It writes down that it was asked.
+        /// Puts a `curl` there that knows [`TAGS`] and whose installer of `dgrm` is this script. It writes down what it was
+        /// asked for.
         fn installer(&self, script: &str) {
-            let body = format!("echo curl >>\"$HOME/log\"\ncat <<'END'\n{script}\nEND");
+            let body = format!(
+                "case $* in\n*/info/refs*) echo tags >>\"$HOME/log\"; cat <<'END'\n{TAGS}\nEND\n;;\n\
+                 */v{NEWEST}/install.sh) echo installer >>\"$HOME/log\"; cat <<'END'\n{script}\nEND\n;;\n\
+                 *) exit 22 ;;\nesac"
+            );
             self.program("curl", &body);
         }
 
@@ -895,7 +910,7 @@ esac"#,
             self.run(&[], typed)
         }
 
-        /// Runs the setup with these words after the version, and with this typed at it.
+        /// Runs the setup with this job after the version, and with this typed at it.
         ///
         /// # Returns
         /// Whether it ended well, and what it printed.
@@ -903,7 +918,7 @@ esac"#,
             use std::io::Write;
             use std::process::{Command, Stdio};
             let mut child = Command::new("/bin/sh")
-                .args(["-c", SETUP, SETUP_NAME, "abc123", WANTED])
+                .args(["-c", SETUP, SETUP_NAME, OLDEST])
                 .args(job)
                 .env_clear()
                 .env("HOME", &self.0)
@@ -981,7 +996,8 @@ esac"#,
 echo "curl $url" >>"$HOME/log"
 case $url in
   https://pi.dev/install.sh) echo 'mkdir -p "$HOME/.local/bin"; cp "$HOME/kit/pi" "$HOME/kit/node" "$HOME/.local/bin/"' ;;
-  */abc123/install.sh) echo '[ "$1" = abc123 ] && cp "$HOME/kit/dgrm" "$HOME/.local/bin/"' ;;
+  *info/refs*) echo '003e00aa refs/tags/v0.2.0' ;;
+  */v0.2.0/install.sh) echo '[ "$1" = v0.2.0 ] && cp "$HOME/kit/dgrm" "$HOME/.local/bin/"' ;;
 esac"#,
         );
         let (well, printed) = computer.set_up("y\n");
@@ -990,7 +1006,7 @@ esac"#,
             printed.contains("Install now?") && printed.contains("dgrm-started"),
             "{printed}"
         );
-        assert!(computer.log().starts_with("curl https://pi.dev/install.sh\ncurl https://raw.githubusercontent.com/mithyer/dogr-pi-commander/abc123/install.sh\n"), "{}", computer.log());
+        assert!(computer.log().starts_with("curl https://pi.dev/install.sh\ncurl https://github.com/mithyer/dogr-pi-commander/info/refs?service=git-upload-pack\ncurl https://raw.githubusercontent.com/mithyer/dogr-pi-commander/v0.2.0/install.sh\n"), "{}", computer.log());
         // The login shell of this computer does not look where they were put.
         let line = format!("export PATH=\"{}/.local/bin:", computer.0.display());
         assert!(printed.contains(&line), "{printed}");
@@ -1014,6 +1030,7 @@ esac"#,
             r#"for url; do :; done
 case $url in
   https://pi.dev/install.sh) echo 'new="$HOME/.local/share/pi-node/current/bin"; mkdir -p "$new" "$HOME/.local/bin"; cp "$HOME/kit/node" "$new/"; cp "$HOME/kit/pi" "$HOME/.local/bin/"' ;;
+  *info/refs*) echo '003e00aa refs/tags/v0.2.0' ;;
   */install.sh) echo 'cp "$HOME/kit/dgrm" "$HOME/.local/bin/"' ;;
 esac"#,
         );
@@ -1054,16 +1071,17 @@ esac"#,
             computer.complete();
             computer.logged_in();
             computer.installed(old);
-            computer.version_folder(WANTED);
+            computer.version_folder(NEWEST);
             computer.installer(UPDATE);
             let (well, printed) = computer.set_up("");
             assert!(well, "{printed}");
             assert!(printed.contains("Updating dgrm"), "{printed}");
-            assert!(printed.ends_with("dgrm-started 0.2.0\n"), "{printed}");
+            // It gets the newest one and not only the oldest that will do.
+            assert!(printed.ends_with("dgrm-started 0.10.0\n"), "{printed}");
             // The next start has nothing to update.
             let (_, printed) = computer.set_up("");
-            assert_eq!(printed.trim(), "dgrm-started 0.2.0");
-            assert_eq!(computer.log(), "curl\n");
+            assert_eq!(printed.trim(), "dgrm-started 0.10.0");
+            assert_eq!(computer.log(), "tags\ninstaller\n");
         }
     }
 
@@ -1100,16 +1118,19 @@ esac"#,
 
     #[cfg(unix)]
     #[test]
-    fn the_setup_leaves_a_newer_dgrm_and_one_of_somebody_else() {
-        let newer = Computer::new("newer");
-        newer.complete();
-        newer.logged_in();
-        newer.installed("0.10.0");
-        newer.installer(UPDATE);
-        let (well, printed) = newer.set_up("");
-        assert!(well, "{printed}");
-        assert_eq!(printed.trim(), "dgrm-started 0.10.0");
-        assert_eq!(newer.log(), "");
+    fn the_setup_leaves_a_dgrm_that_will_do_and_one_of_somebody_else() {
+        // The oldest that will do starts at once, too: nobody waits for the network, and the window tells of the newer one.
+        for version in [OLDEST, "0.9.4", "99.0.0"] {
+            let enough = Computer::new(&format!("enough-{version}"));
+            enough.complete();
+            enough.logged_in();
+            enough.installed(version);
+            enough.installer(UPDATE);
+            let (well, printed) = enough.set_up("");
+            assert!(well, "{printed}");
+            assert_eq!(printed.trim(), format!("dgrm-started {version}"));
+            assert_eq!(enough.log(), "");
+        }
 
         let other = Computer::new("somebody");
         other.complete();
@@ -1146,21 +1167,38 @@ esac"#,
 
     #[cfg(unix)]
     #[test]
+    fn the_newest_version_is_the_highest_plain_tag() {
+        let computer = Computer::new("newest");
+        computer.installer("");
+        let (well, printed) = computer.run(&["newest"], "");
+        assert!(well, "{printed}");
+        assert_eq!(printed.trim(), "dogr-newest[0.10.0]");
+        // No network, and an answer without a version.
+        for answer in ["exit 6", "echo '<html>'"] {
+            computer.program("curl", answer);
+            let (well, printed) = computer.run(&["newest"], "");
+            assert!(!well && !printed.contains("dogr-newest"), "{printed}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn the_install_of_the_settings_asks_nothing() {
         let computer = Computer::new("settings");
         computer.complete();
-        computer.installed("0.1.9");
-        computer.version_folder(WANTED);
+        // One that would do for a start: the button is there for the newest.
+        computer.installed(OLDEST);
+        computer.version_folder(NEWEST);
         computer.installer(UPDATE);
-        for _ in 0..2 {
+        for log in ["tags\ninstaller\n", "tags\ninstaller\ntags\n"] {
             let (well, printed) = computer.run(&["install"], "");
             assert!(well, "{printed}");
             // No commander starts, and the second time there is nothing to do.
             assert!(!printed.contains("dgrm-started"), "{printed}");
-            assert_eq!(computer.log(), "curl\n");
+            assert_eq!(computer.log(), log);
         }
         let (_, printed) = computer.run(&["look"], "");
-        assert_eq!(printed.trim(), "dogr-look[0.2.0|yes|yes|]");
+        assert_eq!(printed.trim(), "dogr-look[0.10.0|yes|yes|]");
 
         // One that Dogr did not install stays.
         computer.program("dgrm", &Computer::dgrm("0.1.9"));

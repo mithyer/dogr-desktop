@@ -1,36 +1,32 @@
 #!/usr/bin/env python3
-"""Check that the version of dgrm the app names is the version in the commit it installs.
+"""Check that the oldest dgrm the app accepts is a published version.
 
 Usage:
     tools/check-dgrm-pin.py            check the file as it is
     tools/check-dgrm-pin.py --staged   check it as it will be committed, and only when it is part of the commit
 
-`crates/dogr-app/src/commander.rs` holds both: `DGRM_COMMIT`, whose `install.sh` installs dgrm, and `DGRM_VERSION`, which the
-settings recommend and below which dgrm is updated before a commander starts. If the commit holds an older version than the one
-named, every start of a commander would install again and still be too old. The version is read from `package.json` of that commit:
-from the clone of dogr-pi-commander beside this repository, else from GitHub. The commit has to be pushed, because the installer is
-downloaded from there. The exit code is 1 when something is wrong and 0 when it is right or cannot be looked up (a warning says so).
+`DGRM_OLDEST` in `crates/dogr-app/src/commander.rs` is the version below which dgrm is updated before a commander starts. The update
+installs the highest version tag of dogr-pi-commander. If no tag were as high as `DGRM_OLDEST`, every start of a commander would
+install again and still be too old, so its own tag `vX.Y.Z` has to be on GitHub. The exit code is 1 when something is wrong and 0
+when it is right or cannot be looked up (a warning says so).
 """
 
-import json
 import os
 import re
 import subprocess
 import sys
-import urllib.error
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FILE = "crates/dogr-app/src/commander.rs"
-CLONE = os.path.join(os.path.dirname(ROOT), "dogr-pi-commander")
-RAW = "https://raw.githubusercontent.com/mithyer/dogr-pi-commander/{}/package.json"
+# The list that `resources/commander-setup.sh` and `dgrm update` read, too.
+REFS = "https://github.com/mithyer/dogr-pi-commander/info/refs?service=git-upload-pack"
 
-COMMIT_LINE = re.compile(r'^const DGRM_COMMIT: &str = "([0-9a-f]{40})";$', re.MULTILINE)
-VERSION_LINE = re.compile(r'^pub const DGRM_VERSION: &str = "(\d+\.\d+\.\d+)";$', re.MULTILINE)
+OLDEST_LINE = re.compile(r'^pub const DGRM_OLDEST: &str = "(\d+\.\d+\.\d+)";$', re.MULTILINE)
 
 
 class Unknown(Exception):
-    """The commit cannot be looked up now."""
+    """The tags cannot be looked up now."""
 
 
 def git(folder, *args):
@@ -49,53 +45,38 @@ def git(folder, *args):
     return done.stdout if done.returncode == 0 else None
 
 
-def package_of(commit, clone=CLONE):
-    """Read package.json of a commit of dogr-pi-commander.
-
-    Args:
-        commit: the whole hash.
-        clone: a clone to look into first.
+def published_refs():
+    """Read the branches and tags of dogr-pi-commander from GitHub.
 
     Returns:
-        The text, or None when the commit is not on GitHub.
+        The list as git gets it.
 
     Raises:
-        Unknown: there is no clone that knows the commit, and GitHub does not answer.
+        Unknown: GitHub does not answer.
     """
-    if os.path.exists(os.path.join(clone, ".git")):
-        text = git(clone, "show", f"{commit}:package.json")
-        if text is not None:
-            return text if (git(clone, "branch", "-r", "--contains", commit) or "").strip() else None
     try:
-        with urllib.request.urlopen(RAW.format(commit), timeout=15) as answer:
-            return answer.read().decode()
-    except urllib.error.HTTPError as error:
-        if error.code == 404:
-            return None
-        raise Unknown(str(error)) from error
+        with urllib.request.urlopen(REFS, timeout=15) as answer:
+            return answer.read().decode(errors="replace")
     except OSError as error:
         raise Unknown(str(error)) from error
 
 
-def check(text, package=package_of):
-    """Compare the two constants.
+def check(text, refs=published_refs):
+    """Look for the tag of the oldest version.
 
     Args:
         text: the contents of commander.rs.
-        package: gives package.json of a commit, see `package_of`.
+        refs: gives the branches and tags, see `published_refs`.
 
     Returns:
         What is wrong, or None.
     """
-    commit, version = COMMIT_LINE.search(text), VERSION_LINE.search(text)
-    if not commit or not version:
-        return f"{FILE}: DGRM_COMMIT or DGRM_VERSION was not found"
-    found = package(commit.group(1))
-    if found is None:
-        return f"dogr-pi-commander {commit.group(1)[:7]} is not on GitHub, so nobody can install it; push it first"
-    there = json.loads(found).get("version")
-    if there != version.group(1):
-        return f"DGRM_VERSION is {version.group(1)}, but commit {commit.group(1)[:7]} holds dgrm {there}; move them together"
+    oldest = OLDEST_LINE.search(text)
+    if not oldest:
+        return f"{FILE}: DGRM_OLDEST was not found"
+    tag = f"v{oldest.group(1)}"
+    if not re.search(rf" refs/tags/{re.escape(tag)}$", refs(), re.MULTILINE):
+        return f"dogr-pi-commander has no tag {tag} on GitHub, so nobody can install that version; publish it first"
     return None
 
 

@@ -227,6 +227,15 @@ pub struct Settings {
     // TEST:settings::tests[an_old_file_has_not_closed_the_disk_advice, save_then_load_gives_the_same_settings]
     #[serde(rename = "diskAdviceClosed")]
     pub disk_advice_closed: bool,
+    /// The version of `dgrm` whose reminder the person closed last (`crate::dgrm_tool::toast`): it is not told of again, also
+    /// after a restart, and a later version is. The key is left out of the file until one is closed.
+    // TEST:settings::tests[save_then_load_gives_the_same_settings]
+    #[serde(
+        rename = "dgrmReminderClosed",
+        default,
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub dgrm_reminder_closed: String,
 }
 
 impl Default for Settings {
@@ -254,6 +263,7 @@ impl Default for Settings {
             update_preview: false,
             worktree_parent: String::new(),
             disk_advice_closed: false,
+            dgrm_reminder_closed: String::new(),
         }
     }
 }
@@ -755,6 +765,7 @@ mod tests {
             worktree_parent: "../trees".to_owned(),
             // The opposite of the default, so the round trip proves the key is kept.
             disk_advice_closed: true,
+            dgrm_reminder_closed: "0.9.8".to_owned(),
         };
         settings.save(&scratch.0.join("deeper")).expect("save");
         let loaded = Settings::load(&scratch.0.join("deeper"));
