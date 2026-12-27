@@ -1088,7 +1088,10 @@ impl DogrApp {
                     }),
             );
         // An open card shows the commander in its pane row; a folded card has no rows, so its header carries the mark.
-        if !open && self.commander_of(&context.machine, &card.id).is_some() {
+        let led = self.model.machine(&context.machine).is_some_and(|machine| {
+            workspaces::commander_pane(machine, &card.id, &self.commanders, &self.store).is_some()
+        });
+        if !open && led {
             header = header.child(
                 h_flex()
                     .h(self.ui(HEADER_LINE))
@@ -1557,10 +1560,7 @@ impl DogrApp {
         let hot = !hover_state;
         // Inside its card the commander is a box of its own look, not one more row among the agents it directs.
         let console = commander && in_card;
-        let title = match commander::given_title(&row.title, &row.folder) {
-            None if commander => t("desktop.commander.switch"),
-            _ => row.title.clone().into(),
-        };
+        let title = SharedString::from(row.title.clone());
         // Two lines. The first: the space's mark (urgency list only), the program's picture, the title, and the status dot
         // at the right end (only an agent has a status; a plain shell row has no dot). The second: the text starts at the
         // row's left edge (under the first picture) and the time sits at the right end, under the dot.
@@ -2504,14 +2504,14 @@ impl DogrApp {
         };
         let key = machine_key(machine);
         let facts = pane.facts();
-        let original = row_title_original(pane, tab);
-        let title = workspaces::row_title(pane, tab, self.store.pane_alias(pane_key));
         // The commander is an agent too, but a core may see only a shell in its terminal.
-        let commander = self.commanders.marks(machine, pane_key);
-        let title = match commander::given_title(&title, facts.cwd) {
-            None if commander => t("desktop.commander.switch").to_string(),
-            _ => title,
-        };
+        let shown =
+            workspaces::commander_pane(machine, space.space_id(), &self.commanders, &self.store);
+        let commander = shown.as_deref() == Some(pane_key);
+        // What the pane is called without the person's own name: the rename page shows it and brings it back.
+        let original = workspaces::pane_name(pane, tab, None, commander);
+        let alias = self.store.pane_alias(pane_key);
+        let title = workspaces::pane_name(pane, tab, alias, commander);
         match page {
             Page::Rename => self.name_page(pop, "names.rename.pane.title", original, cx),
             // A pane has no "remove" question any more: the button of its details window closes it at once (below), so
@@ -2608,15 +2608,6 @@ impl DogrApp {
             }
         }
     }
-}
-
-/// The title a pane has without the person's own name (what "use the core's name" brings back).
-///
-/// # Parameters
-/// - `pane`: the pane.
-/// - `tab`: the tab that holds it.
-fn row_title_original(pane: &Pane, tab: &Tab) -> String {
-    workspaces::row_title(pane, tab, None)
 }
 
 /// The git facts of a pane's folder, when the folder can be asked about and the answer is there.

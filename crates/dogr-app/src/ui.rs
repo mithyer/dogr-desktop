@@ -936,7 +936,7 @@ impl DogrApp {
         let documents = app.all_documents().into_owned();
         app.store
             .receive_layouts(&with_cores, &documents, store::now_secs());
-        app.commanders = commander::read(&documents);
+        app.commanders.receive(&documents);
         // The folders the person gave to workspaces are laid over the first world, as over every later one.
         let first = app.with_hollow(with_cores);
         let first = app.with_folders(first);
@@ -1013,7 +1013,7 @@ impl DogrApp {
         let documents = self.all_documents().into_owned();
         self.store
             .receive_layouts(&world, &documents, store::now_secs());
-        self.commanders = commander::read(&documents);
+        self.commanders.receive(&documents);
         // A main card that holds only worktrees has no terminal, so the core does not list it: it is put back first,
         // while the old world is still there to say what held worktrees (see `ui/hollow_area.rs`).
         let world = self.with_hollow(world);

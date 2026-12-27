@@ -16,6 +16,7 @@ use dogr_shell::{Machine, Pane, Tab, Workspace};
 use crate::agent_dots::{Dot, Level};
 use crate::commander::{self, Commanders};
 use crate::groups;
+use crate::i18n::t;
 use crate::model::machine_key;
 use crate::store::{Store, WorktreeMemory};
 use crate::unseen::Unseen;
@@ -66,7 +67,7 @@ pub struct PaneRow {
     pub since_ms: u64,
     /// The folder it is in (as the core says), used for the git facts.
     pub folder: String,
-    /// Whether it is the commander of its space.
+    /// Whether it is the commander of its space, also while that is only starting ([`commander_pane`]).
     pub commander: bool,
     /// The space of the commander that directs it, when a commander started it. That is another space than the pane's own
     /// for an agent in a worktree.
@@ -721,6 +722,24 @@ pub fn row_title(pane: &Pane, tab: &Tab, alias: Option<&str>) -> String {
     }
 }
 
+/// The name of a pane as the window shows it: that of [`row_title`], but a commander without a name of its own is called
+/// "Commander" and not after its folder.
+///
+/// # Parameters
+/// - `pane`: the pane.
+/// - `tab`: the tab it is in.
+/// - `alias`: the name the person gave the pane in Dogr, if any. It always wins, also when it is the folder's.
+/// - `commander`: whether the pane is the commander of its space ([`commander_pane`]).
+// TEST:workspaces[a_commander_without_a_name_is_called_commander]
+pub fn pane_name(pane: &Pane, tab: &Tab, alias: Option<&str>, commander: bool) -> String {
+    let title = row_title(pane, tab, alias);
+    let named = alias.is_some_and(|alias| !alias.trim().is_empty());
+    if commander && !named && commander::given_title(&title, pane.facts().cwd).is_none() {
+        return t("desktop.commander.switch").to_string();
+    }
+    title
+}
+
 /// The second line of a pane's row: the branch of its folder.
 ///
 /// # Parameters
@@ -810,22 +829,22 @@ fn needs_you(row: &PaneRow) -> bool {
     matches!(row.level, Some(Level::Needs | Level::Ready))
 }
 
-/// One pane as a row.
-fn make_row(pane: &Pane, tab: &Tab, inputs: &Inputs) -> PaneRow {
+/// One pane as a row. `commander` is the key of the pane that is the commander of the space, if there is one.
+fn make_row(pane: &Pane, tab: &Tab, commander: Option<&str>, inputs: &Inputs) -> PaneRow {
     let pane_facts = pane.facts();
     let key = pane.key();
     let facts = askable(pane_facts.cwd)
         .then(|| (inputs.git)(pane_facts.cwd))
         .flatten();
     let level = inputs.unseen.level(pane);
-    let commander = inputs.commanders.marks(inputs.machine, &key);
+    let commander = commander == Some(key.as_str());
     PaneRow {
         agent: pane_facts.agent,
         program: programs::program_of(pane_facts.agent, pane_facts.command),
         status: inputs.unseen.shown_status(pane),
         level,
         failed: pane_facts.failed,
-        title: row_title(pane, tab, inputs.store.pane_alias(&key)),
+        title: pane_name(pane, tab, inputs.store.pane_alias(&key), commander),
         key,
         branch: branch_line(facts.as_ref()),
         // Only an agent (a row with a status dot) shows a time; a plain shell's right end stays empty, as in herdr-app's
@@ -840,6 +859,7 @@ fn make_row(pane: &Pane, tab: &Tab, inputs: &Inputs) -> PaneRow {
 
 /// The tab groups of one space (those that still hold a row after the filter).
 fn tab_groups(space: &Workspace, inputs: &Inputs) -> Vec<TabGroup> {
+    let commander = commander_of(space.space_id(), inputs);
     space
         .tabs
         .iter()
@@ -847,7 +867,7 @@ fn tab_groups(space: &Workspace, inputs: &Inputs) -> Vec<TabGroup> {
             let rows: Vec<PaneRow> = tab
                 .panes
                 .iter()
-                .map(|p| make_row(p, tab, inputs))
+                .map(|p| make_row(p, tab, commander.as_deref(), inputs))
                 .filter(|r| !inputs.only_needs || needs_you(r))
                 .collect();
             // Under the filter an empty tab is noise; a tab always has a pane otherwise (the world leaves empty ones out).
@@ -919,28 +939,36 @@ pub fn after_close(
         .or_else(|| space.and_then(|space| first_pane(space, store, key)))
 }
 
-/// The pane whose row stands for the commander of a space: the commander, or its program or setup while it is on its way, so
-/// that the lines of the card do not come and go when it starts.
+/// The pane that is shown as the commander of a space: the commander, or its program or setup while it is on its way, so that
+/// its box, its name and the lines of the card do not come and go when it starts.
 ///
 /// # Parameters
+/// - `machine`: the machine as the world shows it now.
 /// - `space`: the space's id.
-/// - `inputs`: the machine, the claims and the store.
+/// - `commanders`: the claims.
+/// - `store`: says whether the person gave the space a commander.
 ///
 /// # Returns
 /// The key of the pane; `None` when no commander runs there.
 // TEST:workspaces[a_commander_on_its_way_has_its_place_already]
-fn commander_pane(space: &str, inputs: &Inputs) -> Option<String> {
-    inputs
-        .commanders
-        .pane_of(inputs.machine, space)
-        .or_else(|| {
-            // `dgrm` in front of a space that was never given a commander may be anything, for example an editor with its file.
-            inputs
-                .store
-                .has_commander(&machine_key(inputs.machine), space)
-                .then(|| commander::on_its_way(inputs.machine, space))
-                .flatten()
-        })
+pub fn commander_pane(
+    machine: &Machine,
+    space: &str,
+    commanders: &Commanders,
+    store: &Store,
+) -> Option<String> {
+    commanders.pane_of(machine, space).or_else(|| {
+        // `dgrm` in front of a space that was never given a commander may be anything, for example an editor with its file.
+        store
+            .has_commander(&machine_key(machine), space)
+            .then(|| commander::on_its_way(machine, space))
+            .flatten()
+    })
+}
+
+/// [`commander_pane`] of a space of the machine whose cards are made.
+fn commander_of(space: &str, inputs: &Inputs) -> Option<String> {
+    commander_pane(inputs.machine, space, inputs.commanders, inputs.store)
 }
 
 /// One space as a card, without its worktrees.
@@ -958,7 +986,7 @@ fn make_card(
         .into_iter()
         .map(Child::Tab)
         .collect();
-    let lead = match commander_pane(space.space_id(), inputs) {
+    let lead = match commander_of(space.space_id(), inputs) {
         // The filter may have left its row out: there is nothing the lines could start at then.
         Some(pane) if children.iter().any(|child| child.has_row(&pane)) => Lead::Here,
         Some(_) => Lead::Nobody,
@@ -1008,7 +1036,7 @@ fn sort_children(card: &mut Card, key: &str, inputs: &Inputs) {
         saved.iter().position(|s| *s == k).unwrap_or(usize::MAX)
     });
     if card.lead == Lead::Here
-        && let Some(pane) = commander_pane(&card.id, inputs)
+        && let Some(pane) = commander_of(&card.id, inputs)
     {
         // Both sorts are stable, so everything else keeps its order.
         card.children.sort_by_key(|child| !child.has_row(&pane));
@@ -1378,7 +1406,7 @@ mod tests {
     use super::{
         BAR_CARD, BAR_ROW, BAR_WORKTREE, Bar, Card, Child, Inputs, Lead, NO_BRANCH, after_close,
         age_text, agent_title, branch_line, build, card_hover_key, cards_holding, exact_age_text,
-        first_pane, folder_tail, git_branch, git_line, initial, keys, program_name,
+        first_pane, folder_tail, git_branch, git_line, initial, keys, pane_name, program_name,
         remembered_facts, row_hover_key, row_title, space_count, tab_key, urgent, worktree_key,
         worktree_memory_of,
     };
@@ -2565,5 +2593,26 @@ mod tests {
         let starting = led_card(&m, &store, &Commanders::default());
         assert_eq!(starting.lead, Lead::Here);
         assert_eq!(starting.rows()[0].key, k("t3"));
+        // It looks like the commander, too, and nothing else of the space does.
+        let shown =
+            |card: &Card| -> Vec<bool> { card.rows().iter().map(|row| row.commander).collect() };
+        assert!(shown(&starting)[0] && shown(&starting)[1..].iter().all(|commander| !commander));
+        assert_eq!(starting.rows()[0].title, "Commander");
+        assert!(!shown(&nobody).contains(&true));
+    }
+
+    #[test]
+    fn a_commander_without_a_name_is_called_commander() {
+        let tab = tab(
+            "a",
+            vec![pane("t1", SHELL_AGENT, AgentStatus::Unknown, "/w/repo")],
+        );
+        let name = |alias, commander| pane_name(&tab.panes[0], &tab, alias, commander);
+        assert_eq!(name(None, false), "repo");
+        assert_eq!(name(None, true), "Commander");
+        assert_eq!(name(Some(" "), true), "Commander");
+        assert_eq!(name(Some("Boss"), true), "Boss");
+        // The person may want the name of the folder.
+        assert_eq!(name(Some("repo"), true), "repo");
     }
 }

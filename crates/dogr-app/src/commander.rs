@@ -95,6 +95,40 @@ impl Commanders {
         }
     }
 
+    /// Takes the claims out of the watch's snapshot.
+    ///
+    /// A document that could not be read this time says nothing about its machine, so the claims it had stay: a slow
+    /// connection misses a reading now and then, and the commander would turn into a plain row for some seconds and its agents
+    /// would send their own messages. An old claim does no harm, because it counts only while `dgrm` runs in its terminal
+    /// ([`Commanders::pane_of`]).
+    ///
+    /// # Parameters
+    /// - `documents`: the documents of the last watch step. A machine whose document has a form this Dogr does not know has
+    ///   no claims: the mark is missing then, and `dgrm` still refuses a second commander by itself.
+    // TEST:commander::tests[a_claim_names_the_pane_of_its_space, a_document_of_another_form_is_not_read, a_claim_stays_while_its_document_cannot_be_read]
+    pub fn receive(&mut self, documents: &DocumentSnapshot) {
+        for entry in &documents.entries {
+            if entry.name != COMMANDER_DOCUMENT {
+                continue;
+            }
+            let Some(document) = &entry.document else {
+                continue;
+            };
+            let machine = machine_key(&entry.machine);
+            self.terminals.retain(|(claimed, _), _| *claimed != machine);
+            let Ok(wire) = serde_json::from_value::<Wire>(document.value.clone()) else {
+                continue;
+            };
+            if wire.schema != SCHEMA {
+                continue;
+            }
+            for (space, claim) in wire.spaces {
+                let terminal = local_address(&claim.terminal).to_owned();
+                self.terminals.insert((machine.clone(), space), terminal);
+            }
+        }
+    }
+
     /// Whether a pane is the commander of the space it is in. A claim of another space does not mark it.
     ///
     /// # Parameters
@@ -238,39 +272,6 @@ pub fn on_its_way(machine: &Machine, space: &str) -> Option<String> {
                 .is_some_and(|front| front.argv.iter().any(|word| names_dgrm(word)))
         })
         .map(|pane| pane_key(&pane.id))
-}
-
-/// Reads every machine's claims out of the watch's snapshot.
-///
-/// # Parameters
-/// - `documents`: the documents of the last watch step.
-///
-/// # Returns
-/// The claims. A machine whose document cannot be read, or has a form this Dogr does not know, has none: the mark is missing
-/// then, and `dgrm` still refuses a second commander by itself.
-// TEST:commander::tests[a_claim_names_the_pane_of_its_space, a_document_of_another_form_is_not_read]
-pub fn read(documents: &DocumentSnapshot) -> Commanders {
-    let mut terminals = HashMap::new();
-    for entry in &documents.entries {
-        if entry.name != COMMANDER_DOCUMENT {
-            continue;
-        }
-        let Some(document) = &entry.document else {
-            continue;
-        };
-        let Ok(wire) = serde_json::from_value::<Wire>(document.value.clone()) else {
-            continue;
-        };
-        if wire.schema != SCHEMA {
-            continue;
-        }
-        let machine = machine_key(&entry.machine);
-        for (space, claim) in wire.spaces {
-            let terminal = local_address(&claim.terminal).to_owned();
-            terminals.insert((machine.clone(), space), terminal);
-        }
-    }
-    Commanders { terminals }
 }
 
 /// Whether a space was made by a commander for a worktree. `dgrm` refuses to start in such a space, so it is not offered there.
@@ -460,6 +461,13 @@ mod tests {
                 document: Some(Document { version: 1, value }),
             }],
         }
+    }
+
+    /// The claims of one snapshot alone.
+    fn read(documents: &DocumentSnapshot) -> Commanders {
+        let mut commanders = Commanders::default();
+        commanders.receive(documents);
+        commanders
     }
 
     /// The value `dgrm` writes (the test "spaces" of its `test/claim.test.ts` pins the same form) for a commander of `sp-1` in `t2`.
@@ -688,6 +696,30 @@ mod tests {
         assert_eq!(read(&other), Commanders::default());
         other.entries[0].document = None;
         assert_eq!(read(&other), Commanders::default());
+    }
+
+    #[test]
+    fn a_claim_stays_while_its_document_cannot_be_read() {
+        let mut commanders = read(&snapshot(claimed()));
+        let known = commanders.clone();
+        // The reading failed, and the machine's connection is gone for a moment.
+        let mut missed = snapshot(claimed());
+        missed.entries[0].document = None;
+        commanders.receive(&missed);
+        assert_eq!(commanders, known);
+        missed.entries.clear();
+        commanders.receive(&missed);
+        assert_eq!(commanders, known);
+        // It still counts only while `dgrm` runs there.
+        assert!(commanders.pane_of(&machine("pi"), "sp-1").is_some());
+        assert_eq!(commanders.pane_of(&machine("shell"), "sp-1"), None);
+        // What was read replaces it, but only for its own machine.
+        let mut other = snapshot(json!({"schema": SCHEMA, "spaces": {}}));
+        other.entries[0].machine = t::machine_id("other");
+        commanders.receive(&other);
+        assert_eq!(commanders, known);
+        commanders.receive(&snapshot(json!({"schema": SCHEMA, "spaces": {}})));
+        assert_eq!(commanders, Commanders::default());
     }
 
     #[test]
