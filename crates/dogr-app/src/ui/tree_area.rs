@@ -54,6 +54,9 @@ const DASH: f32 = 3.0;
 const DASH_START: f32 = 4.5;
 /// How strong the lines of a commander that is not running are.
 const PALE: f32 = 0.45;
+/// The opacity of the line between two status dots ([`DogrApp::dot_line`]), so that the dots stand out from it (owner,
+/// 2026-12-28).
+const DOT_LINE_OPACITY: f32 = 0.5;
 
 /// The name under which the first line of a pane's row is tracked: the lines of a commander end at its middle, however high
 /// the row is.
@@ -255,7 +258,7 @@ impl DogrApp {
             .w(self.ui(GAP))
             .top(px((crate::status_dot::DOT_SIDE - LINE) / 2.0))
             .h(px(LINE))
-            .bg(self.palette.accent)
+            .bg(self.palette.accent.opacity(DOT_LINE_OPACITY))
     }
 
     /// The dot at the end of the line. The caller places it.
