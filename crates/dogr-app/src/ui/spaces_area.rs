@@ -1087,18 +1087,6 @@ impl DogrApp {
                         name.link_if(chosen)
                     }),
             );
-        // An open card shows the commander in its pane row; a folded card has no rows, so its header carries the mark.
-        let led = self.model.machine(&context.machine).is_some_and(|machine| {
-            workspaces::commander_pane(machine, &card.id, &self.commanders, &self.store).is_some()
-        });
-        if !open && led {
-            header = header.child(
-                h_flex()
-                    .h(self.ui(HEADER_LINE))
-                    .flex_none()
-                    .child(self.commander_mark()),
-            );
-        }
         // The plus adds a terminal, an agent or a worktree to that workspace. Every card has it, a worktree card too. It
         // is on screen only on the chosen card, on a card the pointer is on, and on the card whose plus menu is open (so
         // the menu's arrow keeps its button); it keeps its room when hidden, so nothing moves. On a worktree the menu's
@@ -1988,7 +1976,8 @@ impl DogrApp {
             )
     }
 
-    /// The small picture of the commander: in the urgency list, on a folded card and next to the switch of the create page.
+    /// The small picture of the commander: in the urgency list and next to the switch of the create page. A folded card has
+    /// none: the square among its dots says it (owner, 2026-12-28).
     pub(super) fn commander_mark(&self) -> Div {
         div().flex_none().child(commander_icon(
             self.ui(f32::from(ROW_SIDE)),
