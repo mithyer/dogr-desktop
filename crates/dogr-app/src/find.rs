@@ -813,7 +813,8 @@ mod tests {
         assert_eq!(&cut.text[cut.marks[0].clone()], "id=17");
     }
 
-    /// Reconciling the sent mode keeps the panel from getting stuck when a pane enters or leaves the alternate screen.
+    /// Reconciling the sent mode keeps the panel from getting stuck when a pane enters or leaves the alternate screen (of a
+    /// backend that cannot search its history for a pattern: only there does the ability come and go).
     #[test]
     fn mode_sync_reconciles_regex_availability_changes() {
         let plain = Sent {
@@ -831,7 +832,7 @@ mod tests {
             mode_sync(Some(&pattern), "foo.*", true, false),
             ModeSync::Keep
         );
-        // Entering the alternate screen while a pattern is active downgrades the sent mode to plain text.
+        // Leaving the alternate screen while a pattern is active downgrades the sent mode to plain text.
         assert_eq!(
             mode_sync(Some(&pattern), "foo.*", false, false),
             ModeSync::Downgraded { wait: false }
@@ -844,10 +845,10 @@ mod tests {
             mode_sync(Some(&pattern), "bar", false, true),
             ModeSync::Downgraded { wait: false }
         );
-        // Entering the alternate screen while a pattern waited for Enter starts the plain-text wait.
+        // Leaving the alternate screen while a pattern waited for Enter starts the plain-text wait.
         assert_eq!(mode_sync(None, "foo.*", false, false), ModeSync::WaitPlain);
         assert_eq!(mode_sync(None, "foo.*", false, true), ModeSync::Keep);
-        // Leaving the alternate screen with pattern mode remembered clears plain matches and waits for Enter.
+        // Entering the alternate screen with pattern mode remembered clears plain matches and waits for Enter.
         assert_eq!(
             mode_sync(Some(&plain), "foo", true, false),
             ModeSync::ClearForPattern

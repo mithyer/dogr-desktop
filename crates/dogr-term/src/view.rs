@@ -558,7 +558,8 @@ pub struct TerminalView {
     find_dirty: bool,
     /// The text the search looks for (the reader of a window starts its own search with it).
     find_needle: String,
-    /// Whether the text is read as a regular expression. The matches are then found by the backend, and drawn here from
+    /// Whether the text is read as a regular expression. The matches are then found by the backend (on the alternate
+    /// screen by [`TerminalView::find_screen`]), and drawn here from
     /// [`TerminalView::find_pattern`] (libghostty's own search only knows plain text, so it is not started).
     find_regex: bool,
     /// The compiled expression while the search reads one and the text is a valid one.
@@ -568,6 +569,9 @@ pub struct TerminalView {
     /// The search of the whole history, when the terminal's backend can do it (`None`: the live screen's own search is
     /// the only one).
     find_remote: Option<RemoteFind>,
+    /// The matches of an expression on the alternate screen, which no backend stores: the rows on show are all there is
+    /// to search. `None` for every other search.
+    find_screen: Option<pattern::ScreenFound>,
     /// Counts the searches of the whole history that were started, to tell a page of the current one from an old one.
     find_generation: u64,
     /// The live screen state while the history reader is on show (`vt` is then the reader, see [`crate::history`]);
@@ -694,6 +698,7 @@ impl TerminalView {
             find_regex: false,
             find_pattern: None,
             find_problem: None,
+            find_screen: None,
             find_remote: None,
             find_generation: 0,
             parked: None,
@@ -2039,9 +2044,9 @@ impl TerminalView {
     ///
     /// # Parameters
     /// - `needle`: the text to look for (case does not matter).
-    /// - `regex`: read the text as a regular expression. Only a terminal whose backend says it can
-    ///   ([`TerminalView::find_can_regex`]) searches one; the matches then come from the backend's whole history and are
-    ///   drawn on the screen from the compiled expression. A text that is not an expression finds nothing and sets
+    /// - `regex`: read the text as a regular expression, where that is possible ([`TerminalView::find_can_regex`]). The
+    ///   matches then come from the backend's whole history, or from the rows on show while a full-screen program has the
+    ///   alternate screen, and are drawn on the screen from the compiled expression. A text that is not an expression finds nothing and sets
     ///   [`TerminalView::find_problem`].
     /// - `cx`: the view context (starts the task, asks for a redraw).
     // TEST:vt::tests[terminal_search_matches_case_insensitively_and_wraps_navigation, terminal_search_covers_scrollback_and_its_state_is_per_terminal]; pattern::tests; the task and the app's bar are checked in a real window
@@ -2057,6 +2062,7 @@ impl TerminalView {
         self.find_regex = regex;
         self.find_pattern = None;
         self.find_problem = None;
+        self.find_screen = None;
         self.vt.set_search_focus(None);
         if regex {
             // libghostty's search would look for the expression's own characters and draw those: it stays off, and the
@@ -2066,11 +2072,7 @@ impl TerminalView {
                 match pattern::compile(needle) {
                     Ok(compiled) => {
                         self.find_pattern = Some(compiled);
-                        self.start_remote_find(cx);
-                        // No search of the history was possible (the backend cannot read an expression).
-                        if self.find_remote.is_none() {
-                            self.find_problem = Some(FindProblem::Failed);
-                        }
+                        self.start_pattern_find(cx);
                     }
                     Err(why) => {
                         tracing::debug!("the search text is not a regular expression: {why}");
@@ -2097,6 +2099,10 @@ impl TerminalView {
     pub fn find_step(&mut self, previous: bool, cx: &mut Context<Self>) {
         if self.find_remote.is_some() {
             self.find_move(|found| found.navigate(previous), cx);
+            return;
+        }
+        if self.find_screen.is_some() {
+            self.find_screen_move(|found| found.navigate(previous), cx);
             return;
         }
         let progress = self.vt.search_progress();
@@ -2132,6 +2138,7 @@ impl TerminalView {
         self.find_regex = false;
         self.find_pattern = None;
         self.find_problem = None;
+        self.find_screen = None;
         // The screen on show and the live screen parked behind a reader both draw matches until they are told not to.
         self.vt.set_search_focus(None);
         self.vt.clear_search();
@@ -2143,24 +2150,34 @@ impl TerminalView {
     }
 
     /// How far the search is: the matches counted so far, which one is selected, and whether it has finished. A search
-    /// of the whole history, when there is one, counts its own matches; otherwise the live screen's search does.
+    /// of the whole history or of an expression on the alternate screen counts its own matches; otherwise the live
+    /// screen's search does.
     pub fn find_progress(&self) -> crate::vt::SearchProgress {
-        match &self.find_remote {
-            Some(remote) => remote.found.progress(),
-            None => self.vt.search_progress(),
+        match (&self.find_remote, &self.find_screen) {
+            (Some(remote), _) => remote.found.progress(),
+            (None, Some(screen)) => screen.progress(),
+            (None, None) => self.vt.search_progress(),
         }
     }
 
-    /// Whether this terminal's backend can search the whole history for a regular expression, so the find page may
-    /// offer the switch to one. Returns `false` while a full-screen program owns the alternate screen, because nothing
-    /// of the alternate screen is stored by the backend.
+    /// Whether this terminal can be searched for a regular expression, so the find page may offer the switch to one:
+    /// its backend can search the whole history for one, or a full-screen program has the alternate screen. That screen
+    /// is searched by the window itself, whatever the backend can do, because no backend stores it.
+    // TEST: none; checked in a real window (docs/design.md, "Regular expression on the alternate screen")
     pub fn find_can_regex(&self) -> bool {
-        self.history_available()
-            && self
-                .history
-                .source
-                .as_ref()
-                .is_some_and(|source| source.can_search() && source.can_regex_search())
+        self.find_only_screen()
+            || (self.history_available()
+                && self
+                    .history
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source.can_search() && source.can_regex_search()))
+    }
+
+    /// Whether a search sees nothing but the rows on show, because a full-screen program has the alternate screen: what
+    /// such a program scrolled away is in the program alone, so the find page says so.
+    pub fn find_only_screen(&self) -> bool {
+        self.live().alt_screen()
     }
 
     /// What went wrong with the search of a regular expression, if anything (`None` for a search of plain text).
@@ -2202,9 +2219,10 @@ impl TerminalView {
     /// The matches at those places.
     // TEST:vt::tests[search_lines_give_the_text_around_each_match]
     pub fn find_lines(&self, from: usize, count: usize) -> Vec<crate::vt::SearchLine> {
-        match &self.find_remote {
-            Some(remote) => remote.found.lines(from, count),
-            None => self.vt.search_lines(from, count),
+        match (&self.find_remote, &self.find_screen) {
+            (Some(remote), _) => remote.found.lines(from, count),
+            (None, Some(screen)) => screen.lines(from, count),
+            (None, None) => self.vt.search_lines(from, count),
         }
     }
 
@@ -2218,6 +2236,10 @@ impl TerminalView {
     pub fn find_select(&mut self, index: usize, cx: &mut Context<Self>) {
         if self.find_open && self.find_remote.is_some() {
             self.find_move(|found| found.select(index), cx);
+            return;
+        }
+        if self.find_screen.is_some() {
+            self.find_screen_move(|found| found.select(index), cx);
             return;
         }
         if self.find_open && self.vt.search_select(index) {
@@ -2290,13 +2312,18 @@ impl TerminalView {
         if changed && !remote {
             self.bar_touch(cx);
         }
-        if changed || printed {
-            if printed || self.find_progress() != before {
+        // The matches of an expression on the alternate screen are read while the screen is drawn: told here.
+        let screen = self.find_screen.as_mut();
+        let news = screen.is_some_and(|screen| screen.take_news());
+        if changed || printed || news {
+            if printed || news || self.find_progress() != before {
                 cx.emit(FindChanged);
             }
             cx.notify();
         }
-        let busy = !self.vt.search_progress().complete || self.find_queued.is_some();
+        let screen_waits = (self.find_screen.as_ref()).is_some_and(|s| !s.progress().complete);
+        let busy =
+            !self.vt.search_progress().complete || self.find_queued.is_some() || screen_waits;
         Some(if busy { FIND_BUSY } else { FIND_IDLE })
     }
 
@@ -2378,6 +2405,40 @@ impl TerminalView {
         });
     }
 
+    /// Starts the search of the compiled expression where its text is: on the alternate screen while a full-screen program
+    /// has it (the matches come with the next picture that is drawn), in the backend's history otherwise.
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    fn start_pattern_find(&mut self, cx: &mut Context<Self>) {
+        if self.find_only_screen() {
+            self.find_screen = Some(pattern::ScreenFound::default());
+            return;
+        }
+        self.start_remote_find(cx);
+        // No search of the history was possible (the backend cannot read an expression).
+        if self.find_remote.is_none() {
+            self.find_problem = Some(FindProblem::Failed);
+        }
+    }
+
+    /// Changes the selected match of an expression on the alternate screen. Nothing is scrolled: every match is on the
+    /// screen, and only the program could move it from under the find page.
+    ///
+    /// # Parameters
+    /// - `change`: moves the selection in the list; says whether it did.
+    /// - `cx`: the view context.
+    fn find_screen_move(
+        &mut self,
+        change: impl FnOnce(&mut pattern::ScreenFound) -> bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.find_screen.as_mut().is_some_and(change) {
+            cx.emit(FindChanged);
+            cx.notify();
+        }
+    }
+
     /// Ends the search of the whole history: the call on its way is told to stop, the list is dropped, and the
     /// selection highlight is given back to libghostty's own search.
     fn stop_remote_find(&mut self) {
@@ -2388,8 +2449,9 @@ impl TerminalView {
     }
 
     /// Reconciles an open search when the program enters or leaves the alternate screen. Entering stops any backend
-    /// history search (nothing of the alternate screen is stored) and falls back to libghostty's live search; leaving
-    /// resumes backend history search for plain text.
+    /// history search (nothing of the alternate screen is stored): plain text goes on in libghostty's live search and an
+    /// expression in the rows on show. Leaving takes both back to the backend's history; an expression whose backend
+    /// cannot search for one goes on as plain text.
     ///
     /// # Parameters
     /// - `alt_screen`: whether the terminal is now on the alternate screen.
@@ -2397,16 +2459,26 @@ impl TerminalView {
     fn find_screen_changed(&mut self, alt_screen: bool, cx: &mut Context<Self>) {
         if alt_screen {
             self.stop_remote_find();
-            if self.find_regex {
-                // Regular expressions require backend search; fall back to searching the live screen as plain text.
-                self.find_regex = false;
-                self.find_pattern = None;
-                self.find_problem = None;
-                if !self.find_needle.is_empty() {
-                    self.vt.start_search(&self.find_needle);
-                }
+        } else {
+            self.find_screen = None;
+        }
+        if self.find_regex && !self.find_can_regex() {
+            self.find_regex = false;
+            self.find_pattern = None;
+            self.find_problem = None;
+            if !self.find_needle.is_empty() {
+                self.vt.start_search(&self.find_needle);
             }
-        } else if !self.find_regex && !self.find_needle.is_empty() && self.find_remote.is_none() {
+        }
+        if self.find_pattern.is_some() {
+            // A failed read of the history says nothing about the screen, and the other way round.
+            self.find_problem = None;
+            self.start_pattern_find(cx);
+        } else if !alt_screen
+            && !self.find_regex
+            && !self.find_needle.is_empty()
+            && self.find_remote.is_none()
+        {
             self.start_remote_find(cx);
         }
         self.vt.progress_search();
@@ -3335,13 +3407,17 @@ impl TerminalView {
                 let mut frame = self.vt.frame();
                 // The matches of a regular expression are found in the cells that are on show (libghostty's search
                 // does not know expressions); the match of the chosen row is drawn as the selected one.
+                // On the alternate screen these cells are also what the list is made of.
                 if let Some(compiled) = self.find_pattern.as_ref().filter(|_| self.find_open) {
-                    frame.search_spans = pattern::spans(
-                        &frame.rows,
-                        compiled,
-                        self.vt.scrollbar().offset,
-                        self.vt.search_focus(),
-                    );
+                    frame.search_spans = match self.find_screen.as_mut() {
+                        Some(screen) => screen.read(&frame.rows, compiled),
+                        None => pattern::spans(
+                            &frame.rows,
+                            compiled,
+                            self.vt.scrollbar().offset,
+                            self.vt.search_focus(),
+                        ),
+                    };
                 }
                 let live = Painted {
                     frame: Rc::new(frame),

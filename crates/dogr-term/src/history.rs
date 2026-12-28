@@ -735,6 +735,33 @@ pub fn search_step(
     }
 }
 
+/// Where a step in a newest-to-oldest list of matches goes (see [`Found::navigate`] for the rules).
+///
+/// # Parameters
+/// - `total`: how many matches the list has.
+/// - `selected`: the place that is selected now.
+/// - `complete`: whether every match is in the list, so that it wraps round at its oldest end.
+/// - `previous`: the direction (false = the next older match).
+///
+/// # Returns
+/// The new place, or `None` when the selection stays as it is.
+// TEST:history::tests[stepping_goes_round_the_list]
+pub(crate) fn step(
+    total: usize,
+    selected: Option<usize>,
+    complete: bool,
+    previous: bool,
+) -> Option<usize> {
+    match (selected, previous) {
+        _ if total == 0 => None,
+        (None, _) => Some(0),
+        (Some(at), false) if at + 1 < total => Some(at + 1),
+        (Some(_), false) => complete.then_some(0),
+        (Some(at), true) if at > 0 => Some(at - 1),
+        (Some(_), true) => Some(total - 1),
+    }
+}
+
 /// The matches of a search over the whole history, as the list of the find page reads them: newest first, the same
 /// numbering as a search of the live screen (0 is the newest match). Plain data, so it is tested without a window.
 #[derive(Debug, Clone, Default)]
@@ -819,20 +846,9 @@ impl Found {
     /// Whether the selection moved.
     // TEST:history::tests[stepping_goes_round_the_list]
     pub fn navigate(&mut self, previous: bool) -> bool {
-        let total = self.hits.len();
-        if total == 0 {
-            return false;
-        }
-        let next = match (self.selected, previous) {
-            (None, _) => 0,
-            (Some(at), false) if at + 1 < total => at + 1,
-            (Some(_), false) if self.complete => 0,
-            (Some(_), false) => return false,
-            (Some(at), true) if at > 0 => at - 1,
-            (Some(_), true) => total - 1,
-        };
-        self.selected = Some(next);
-        true
+        let next = step(self.hits.len(), self.selected, self.complete, previous);
+        self.selected = next.or(self.selected);
+        next.is_some()
     }
 
     /// Selects the match at a place of the list.

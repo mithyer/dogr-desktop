@@ -13,7 +13,8 @@
 //! Under the field the page lists the matches with the line of the terminal each is on (up to twenty rows, fewer in a
 //! short window), the selected one in the middle (older ones above, as in the terminal); a click on a line goes to that
 //! match. The wheel over the panel scrolls the list (never the terminal under it), and so does a bar at the list's right
-//! edge, which can be dragged or clicked.
+//! edge, which can be dragged or clicked. While a full-screen program has the alternate screen, a line under the field says
+//! that only the screen on show is searched.
 use super::terminal_area::NoGhost;
 use super::*;
 use crate::find::{self, FindLabel, Matcher};
@@ -32,6 +33,9 @@ const LINE_HEIGHT: f32 = 28.0;
 /// The height of what the panel has besides the rows of the list at a UI scale of 100 %: the row of pages, the field,
 /// the list's padding and a margin (a little more than drawn, so the match is never close to the edge).
 const FIND_FRAME: f32 = 96.0;
+
+/// The height of the line that says only the screen on show is searched, at a UI scale of 100 %.
+const NOTE_HEIGHT: f32 = 22.0;
 
 /// The width of the list's scroll bar at a UI scale of 100 %.
 const BAR_WIDTH: f32 = 6.0;
@@ -130,8 +134,8 @@ impl DogrApp {
     }
 
     /// Whether the words of a pane are searched as a regular expression now: the person switched it on for the pane
-    /// and the pane's backend can search for one (a pane of another backend, or one attached anew to an older one,
-    /// searches the words as they are).
+    /// and the pane can be searched for one (a pane of another backend, or one attached anew to an older one, searches the
+    /// words as they are, except on the alternate screen, which the window searches by itself).
     ///
     /// # Parameters
     /// - `pane`: the pane's address.
@@ -158,7 +162,8 @@ impl DogrApp {
     pub(super) fn find_rows(&self) -> usize {
         find::rows_that_fit(
             f32::from(self.viewport.height),
-            f32::from(self.ui(search_area::PANEL_TOP + FIND_FRAME)),
+            // Room for the note as well, whether it shows or not: the list must not change with the program.
+            f32::from(self.ui(search_area::PANEL_TOP + FIND_FRAME + NOTE_HEIGHT)),
             f32::from(self.ui(LINE_HEIGHT)),
         )
     }
@@ -714,14 +719,36 @@ impl DogrApp {
         }
     }
 
-    /// The switch to a regular expression, for the row of the field right after the magnifier: shown only where the
-    /// pane's backend can search for a pattern (the choice is kept per pane).
+    /// The line under the field that says how far the search sees: only the screen on show, while a full-screen program
+    /// has the alternate screen (what it scrolled away is in the program alone).
     ///
     /// # Parameters
     /// - `cx`: the view context.
     ///
     /// # Returns
-    /// The switch with its click action, or `None` when the pane's backend cannot search for a pattern.
+    /// The line, or `None` when the history is searched, too.
+    // TEST: none; checked in a real window (docs/design.md, "Regular expression on the alternate screen")
+    pub(super) fn find_note(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let view = self.find_view(cx)?;
+        view.read(cx).find_only_screen().then(|| {
+            div()
+                .h(self.ui(NOTE_HEIGHT))
+                .px_3()
+                .truncate()
+                .text_xs()
+                .text_color(self.palette.muted)
+                .child(t("desktop.find.onlyScreen"))
+        })
+    }
+
+    /// The switch to a regular expression, for the row of the field right after the magnifier: shown only where the
+    /// pane can be searched for a pattern (the choice is kept per pane).
+    ///
+    /// # Parameters
+    /// - `cx`: the view context.
+    ///
+    /// # Returns
+    /// The switch with its click action, or `None` when the pane cannot be searched for a pattern.
     // TEST: none; checked in a real window (docs/design.md, "Regular expression and a longer list")
     pub(super) fn find_head(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let can_regex = self

@@ -633,7 +633,7 @@ impl DogrApp {
             .py_1p5()
             .child(Icon::new(IconName::Search).size_4().text_color(p.muted))
             // The switch to a regular expression sits right after the magnifier, where it is seen (find page only, and only
-            // where the pane's backend can search for one).
+            // where the pane can be searched for one).
             .children(if finding { self.find_head(cx) } else { None })
             .child(
                 div()
@@ -674,7 +674,8 @@ impl DogrApp {
                 .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                     this.find_wheel(event, cx);
                 }))
-                .child(field);
+                .child(field)
+                .children(self.find_note(cx));
             if !panel.find_lines.is_empty() {
                 card = card.child(self.find_list(cx));
             }
