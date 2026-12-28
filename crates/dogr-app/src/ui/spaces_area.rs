@@ -812,9 +812,8 @@ impl DogrApp {
             .child(initial.to_owned())
     }
 
-    /// The dots of some agents: one per agent while they fit, else one count per level. The idle dots of a row are
-    /// stacked (each covers half of the one before it, drawn as plain light colours so that the overlap shows no dot
-    /// through another); the others stand apart. A commander's dot is a square.
+    /// The dots of some agents: one per agent while they fit, else one count per level. A commander's dot is a square, and a
+    /// line joins it to the dots of its agents. The idle dots that follow one another are stacked; the others stand apart.
     ///
     /// # Parameters
     /// - `dots`: the agents.
@@ -842,52 +841,7 @@ impl DogrApp {
             DotPlan::Dots(rows) => v_flex()
                 .gap_1()
                 .items_start()
-                .children(rows.into_iter().map(|row| {
-                    // The idle dots are the end of a row (the plan sorts them last): each covers half of the one before
-                    // it, as one stack, while every other dot keeps its own place. The plan counted the room this way.
-                    let stack_from = row.iter().position(|dot| dot.stacks()).unwrap_or(row.len());
-                    let (apart, idle) = row.split_at(stack_from);
-                    let overlap = px(-(DOT_SIDE * (1.0 - agent_dots::STACK_STEP)));
-                    let ring = crate::status_dot::backdrop(surfaces);
-                    // `flex_wrap` is a safety net: a row that the estimate of the room let be one dot too long wraps
-                    // instead of running out of the card.
-                    h_flex()
-                        .gap_1()
-                        .flex_wrap()
-                        .children(apart.iter().map(|dot| {
-                            Self::dot(
-                                self.level_colour(dot.level),
-                                DotLook::of_level(dot.level),
-                                DotShape::of(dot.commander),
-                            )
-                        }))
-                        .children((!idle.is_empty()).then(|| {
-                            h_flex().children(idle.iter().enumerate().map(|(i, dot)| {
-                                // A plain light colour, not the transparent idle look: where two dots overlap, a
-                                // transparent one would show the other through it.
-                                let dot = Self::dot(
-                                    crate::status_dot::idle_on(
-                                        self.level_colour(dot.level),
-                                        surfaces,
-                                    ),
-                                    DotLook::Still,
-                                    DotShape::Round,
-                                );
-                                // Later dots are drawn over the earlier ones. Every dot of the stack has the thin ring
-                                // in the background's colour around it, the first one too (owner, 2026-12-08), so they
-                                // look alike and a dot keeps the one it lies over apart (otherwise the strip would be
-                                // one bar); only the later dots are pulled over the one before.
-                                let dot = dot.shadow(vec![BoxShadow {
-                                    color: ring,
-                                    offset: point(px(0.0), px(0.0)),
-                                    blur_radius: px(0.0),
-                                    spread_radius: px(1.0),
-                                    inset: false,
-                                }]);
-                                if i == 0 { dot } else { dot.ml(overlap) }
-                            }))
-                        }))
-                }))
+                .children(rows.iter().map(|row| self.dots_row(row, surfaces)))
                 .into_any_element(),
             DotPlan::Counts(counts) => h_flex()
                 .gap_2()
@@ -910,6 +864,61 @@ impl DogrApp {
                 }))
                 .into_any_element(),
         })
+    }
+
+    /// One row of the dots of [`DogrApp::dots_view`].
+    ///
+    /// # Parameters
+    /// - `row`: the dots at their places.
+    /// - `surfaces`: the layers they lie on, bottom one first.
+    // TEST:agent_dots (the places); the drawing is checked in a real window
+    fn dots_row(&self, row: &[Placed], surfaces: &[Hsla]) -> Div {
+        // A stack is one piece, and every other dot is one of its own. The plan counted the room this way.
+        let pieces = row.chunk_by(|_, next| next.link == Link::Stack);
+        // `flex_wrap` is a safety net: a row that the estimate of the room let be one dot too long wraps instead of running out
+        // of the card.
+        h_flex().gap_1().flex_wrap().children(pieces.map(|piece| {
+            let Placed { dot, link } = piece[0];
+            div()
+                .relative()
+                .flex_none()
+                .child(if dot.stacks() {
+                    self.idle_stack(piece.len(), surfaces)
+                } else {
+                    Self::dot(
+                        self.level_colour(dot.level),
+                        DotLook::of_level(dot.level),
+                        DotShape::of(dot.commander()),
+                    )
+                })
+                .children((link == Link::Line).then(|| self.dot_line()))
+        }))
+    }
+
+    /// Idle dots that lie one over the other, each covering a quarter of the one before it.
+    ///
+    /// # Parameters
+    /// - `count`: how many.
+    /// - `surfaces`: the layers they lie on, bottom one first.
+    fn idle_stack(&self, count: usize, surfaces: &[Hsla]) -> Div {
+        let overlap = px(-(DOT_SIDE * (1.0 - agent_dots::STACK_STEP)));
+        // A plain light colour, not the transparent idle look: where two dots overlap, a transparent one would show the other
+        // through it.
+        let colour = crate::status_dot::idle_on(self.level_colour(Level::Recent), surfaces);
+        let ring = crate::status_dot::backdrop(surfaces);
+        h_flex().children((0..count).map(|i| {
+            // Later dots are drawn over the earlier ones. Every dot of the stack has the thin ring in the background's colour
+            // around it, the first one too (owner, 2026-12-08), so they look alike and a dot keeps the one it lies over apart
+            // (otherwise the strip would be one bar); only the later dots are pulled over the one before.
+            let dot = Self::dot(colour, DotLook::Still, DotShape::Round).shadow(vec![BoxShadow {
+                color: ring,
+                offset: point(px(0.0), px(0.0)),
+                blur_radius: px(0.0),
+                spread_radius: px(1.0),
+                inset: false,
+            }]);
+            if i == 0 { dot } else { dot.ml(overlap) }
+        }))
     }
 
     /// Chooses a workspace card that is not chosen yet: its most urgent pane, or the space itself when it has no pane.

@@ -13,7 +13,7 @@ use dogr_hc::git::{GitFacts, askable};
 use dogr_hc::programs::{self, Program};
 use dogr_shell::{Machine, Pane, Tab, Workspace};
 
-use crate::agent_dots::{Dot, Level};
+use crate::agent_dots::{Dot, Level, Role};
 use crate::commander::{self, Commanders};
 use crate::groups;
 use crate::i18n::t;
@@ -327,16 +327,24 @@ impl Card {
     }
 
     /// The card's agents (worktrees included): the dots of a folded card.
-    // TEST:workspaces[the_commander_is_the_first_of_its_card]
-    pub fn fold_dots(&self) -> Vec<Dot> {
-        (self.rows().iter())
-            .filter_map(|row| {
-                row.level.map(|level| Dot {
-                    level,
-                    commander: row.commander,
-                })
-            })
-            .collect()
+    // TEST:workspaces[the_commander_is_the_first_of_its_card, a_worktree_knows_the_commander_around_it]
+    pub fn fold_dots(&self) -> Vec<Dot<'_>> {
+        let mut dots = Vec::new();
+        for child in &self.children {
+            match child {
+                Child::Tab(group) => dots.extend(group.rows.iter().filter_map(|row| {
+                    let role = if row.commander {
+                        // The commander's row is in the card of its own space.
+                        Role::Leads(&self.id)
+                    } else {
+                        (row.directed_by.as_deref()).map_or(Role::Alone, Role::Directed)
+                    };
+                    row.level.map(|level| Dot { level, role })
+                })),
+                Child::Worktree(kid) => dots.extend(kid.fold_dots()),
+            }
+        }
+        dots
     }
 
     /// The pane to choose when the card is chosen: the most urgent child decides, the first of equals wins, and inside the
@@ -1410,7 +1418,7 @@ mod tests {
         remembered_facts, row_hover_key, row_title, space_count, tab_key, urgent, worktree_key,
         worktree_memory_of,
     };
-    use crate::agent_dots::{Dot, Level};
+    use crate::agent_dots::{Dot, Level, Role};
     use crate::commander::Commanders;
     use crate::store::Store;
     use crate::testing as t;
@@ -2538,7 +2546,7 @@ mod tests {
         assert_eq!(rows(&led), ["t3", "t9", "t5", "t2"].map(k));
         assert!(led.rows()[0].commander && !led.rows()[1].commander);
         // Folded, it is told among the dots, too (the shells have none).
-        let dots: Vec<bool> = led.fold_dots().iter().map(|dot| dot.commander).collect();
+        let dots: Vec<bool> = led.fold_dots().iter().map(|dot| dot.commander()).collect();
         assert_eq!(dots, [true, false, false]);
         let without = led_card(&m, &store, &Commanders::default());
         assert_eq!(without.lead, Lead::Nobody);
@@ -2561,6 +2569,16 @@ mod tests {
             ("lent", &around(false)),
         ];
         assert_eq!(kids(&led), expected);
+        // Folded, the agent in the lent worktree belongs to it like the one in its own space.
+        let roles: Vec<Role> = led.fold_dots().iter().map(|dot| dot.role).collect();
+        assert_eq!(
+            roles,
+            [
+                Role::Leads("sp"),
+                Role::Directed("sp"),
+                Role::Directed("sp")
+            ]
+        );
 
         // A commander that is not running, in a space that has one.
         store.set_commander(&mk(), "sp", true, 1);

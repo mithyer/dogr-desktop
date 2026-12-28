@@ -16,7 +16,7 @@
 // TEST:model::tests, session::tests, add_panel::tests (the logic here is thin; the behaviour was checked live)
 use crate::access_toast;
 use crate::add_panel::{AddEvent, AddPanel};
-use crate::agent_dots::{self, Dot, DotPlan, Level, MAX_ROWS};
+use crate::agent_dots::{self, Dot, DotPlan, Level, Link, MAX_ROWS, Placed};
 use crate::attached_io::{self, AttachedIo, Opened};
 use crate::backend;
 use crate::choice::ChoiceMemory;

@@ -18,6 +18,9 @@
 //! [`crate::card_lines`] says which they are. They are drawn in one piece over the finished card
 //! ([`DogrApp::commander_lines_layer`]), because dashes made of pieces would not meet.
 //!
+//! A folded card and a machine's card say the same with their dots: a short line in the same colour joins the dots of a
+//! commander and its agents ([`DogrApp::dot_line`]; owner, 2026-12-28).
+//!
 //! It is a child module of `ui` so that it can reach the private fields of [`DogrApp`].
 use super::*;
 use crate::card_lines::{End, Head, Lines};
@@ -239,6 +242,20 @@ impl DogrApp {
         )
         .absolute()
         .size_full()
+    }
+
+    /// The line that joins a status dot to the one before it, across the gap between them (the `gap_1` of a row of dots). It
+    /// is solid: the gap is too short for dashes. It belongs into a box around the dot that is `relative`, after the dot, so
+    /// that the ring around a stacked dot does not cover its end.
+    // TEST:agent_dots (which dots are joined); the drawing is checked in a real window
+    pub(super) fn dot_line(&self) -> Div {
+        div()
+            .absolute()
+            .left(self.ui(-GAP))
+            .w(self.ui(GAP))
+            .top(px((crate::status_dot::DOT_SIDE - LINE) / 2.0))
+            .h(px(LINE))
+            .bg(self.palette.accent)
     }
 
     /// The dot at the end of the line. The caller places it.
