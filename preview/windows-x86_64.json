@@ -1,20 +1,20 @@
 {
   "schema": 1,
   "target": "windows-x86_64",
-  "version": "0.4.7",
-  "tag": "v0.4.7-preview.10",
-  "commit": "db668fcc0b409f1093fb4f62a0560c97f472715d",
-  "published": "2026-12-27T03:50:08Z",
-  "preview_build": 10,
-  "display_version": "0.4.7-preview.10",
+  "version": "0.5.0",
+  "tag": "v0.5.0-preview.1",
+  "commit": "4ac16ad41e3ddf43f5e9ffc6fde4b4858d9aadd2",
+  "published": "2026-12-28T02:16:41Z",
+  "preview_build": 1,
+  "display_version": "0.5.0-preview.1",
   "installer": {
-    "name": "Dogr-0.4.7-preview.10-db668fcc0b40-windows-x86_64-setup.exe",
-    "size": 13442477,
-    "sha256": "752ccda7874fd9041387ff924fd4400169f85c056b3bc452d63e6929d4fcf2aa"
+    "name": "Dogr-0.5.0-preview.1-4ac16ad41e3d-windows-x86_64-setup.exe",
+    "size": 13443283,
+    "sha256": "33ce994c02e6aed03f131d3e6b858da11a02a706013954b0b84c67166f5816fe"
   },
   "zip": {
-    "name": "Dogr-0.4.7-preview.10-db668fcc0b40-windows-x86_64.zip",
-    "size": 17207168,
-    "sha256": "b07cd6f078628ef1b37f6755f94a747be557bb642886d6e38453d5862a09fa0b"
+    "name": "Dogr-0.5.0-preview.1-4ac16ad41e3d-windows-x86_64.zip",
+    "size": 17212549,
+    "sha256": "174b12102694db5e5e7f5cfbc0b4576fa9cb0f65e26a115ceacf1b03efc9ba52"
   }
 }
