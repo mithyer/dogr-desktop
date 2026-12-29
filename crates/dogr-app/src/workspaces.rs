@@ -1016,7 +1016,8 @@ fn make_card(
         folder: space_folder(space),
         title,
         nested,
-        is_worktree: facts.is_some_and(GitFacts::is_worktree),
+        is_worktree: facts.is_some_and(GitFacts::is_worktree)
+            || commander::is_worktree_space(space.space_id()),
         missing,
         last_pane: inputs
             .store
@@ -1080,16 +1081,18 @@ fn lead_worktree(kid: &mut Card, around: &Card) {
 /// The cards of a machine, as the tree mode draws them.
 ///
 /// A linked worktree whose main checkout is also a space of the machine hangs inside the card of that checkout; a
-/// worktree whose main checkout is not here stays a card of its own. First-level cards follow the saved order (spaces
-/// that were not seen before go last, in the core's order); inside a card the tab groups and worktrees follow their saved
-/// order the same way. Under the filter, cards and tabs with no row are left out.
+/// worktree space created by a commander (`<home>.w<N>`) hangs inside its commander's home card whenever that space is
+/// open (even when it is a worktree of a submodule whose git repository differs, or while git has not answered yet); a
+/// worktree whose main checkout and commander home are not here stays a card of its own. First-level cards follow the
+/// saved order (spaces that were not seen before go last, in the core's order); inside a card the tab groups and
+/// worktrees follow their saved order the same way. Under the filter, cards and tabs with no row are left out.
 ///
 /// # Parameters
 /// - `inputs`: the machine and everything the rows need.
 ///
 /// # Returns
 /// The first-level cards.
-// TEST:workspaces[a_worktree_hangs_inside_its_main_checkout, a_worktree_without_its_main_checkout_stays_alone, children_follow_the_saved_order, the_filter_keeps_only_what_needs_you]
+// TEST:workspaces[a_worktree_hangs_inside_its_main_checkout, a_worktree_without_its_main_checkout_stays_alone, a_commander_worktree_hangs_inside_its_home_card, children_follow_the_saved_order, the_filter_keeps_only_what_needs_you]
 pub fn build(inputs: &Inputs) -> Vec<Card> {
     let machine = inputs.machine;
     let key = machine_key(machine);
@@ -1118,19 +1121,49 @@ pub fn build(inputs: &Inputs) -> Vec<Card> {
             (s.space_id(), found)
         })
         .collect();
-    // The repositories that have a main checkout among the spaces.
+    // Every space on this machine, so a commander worktree (`<home>.w<N>`) knows whether its home space is open.
+    let by_id: HashMap<&str, &Workspace> = machine
+        .workspaces
+        .iter()
+        .map(|s| (s.space_id(), s))
+        .collect();
+    // Follows `.w<N>` suffixes while the home space exists on this machine, so submodule worktrees (different git
+    // common_dir) and worktrees made by the second card on one folder stay inside their commander's own card.
+    let commander_root = |space: &Workspace| -> Option<&str> {
+        let mut found = None;
+        let mut at = space.space_id();
+        for _ in 0..4 {
+            let Some(home) = commander::worktree_home(at) else {
+                break;
+            };
+            // Take the stored key so the returned `&str` borrows from `machine`, not from the closure parameter.
+            let Some((key_ref, _)) = by_id.get_key_value(home) else {
+                break;
+            };
+            if *key_ref == at {
+                break;
+            }
+            found = Some(*key_ref);
+            at = *key_ref;
+        }
+        found
+    };
+    // The repositories that have a main checkout among the non-commander-worktree spaces.
     let mains: HashSet<&str> = machine
         .workspaces
         .iter()
+        .filter(|s| commander_root(s).is_none())
         .filter_map(|s| facts[s.space_id()].as_ref())
         .filter(|f| !f.is_worktree())
         .map(|f| f.common_dir.as_str())
         .collect();
-    let nested = |space: &Workspace| {
-        facts[space.space_id()]
-            .as_ref()
-            .is_some_and(|f| f.is_worktree() && mains.contains(f.common_dir.as_str()))
+    let git_nested = |space: &Workspace| {
+        commander_root(space).is_none()
+            && facts[space.space_id()]
+                .as_ref()
+                .is_some_and(|f| f.is_worktree() && mains.contains(f.common_dir.as_str()))
     };
+    let nested = |space: &Workspace| commander_root(space).is_some() || git_nested(space);
     let top: Vec<&Workspace> = machine.workspaces.iter().filter(|s| !nested(s)).collect();
     let present: Vec<String> = top.iter().map(|s| s.space_id().to_owned()).collect();
     let order = inputs.store.space_order(&key, &present);
@@ -1148,10 +1181,10 @@ pub fn build(inputs: &Inputs) -> Vec<Card> {
         }
     }
 
-    // The card a worktree hangs in: the card it was made or opened from (Dogr keeps that), when the card is still a main
-    // checkout of the same repository; else the first card of the repository. Two cards may hold one repository (for
-    // example two workspaces in one folder), and a worktree belongs to the one whose menu made it.
-    let owner_of = |worktree: &Workspace, f: &GitFacts| -> Option<&str> {
+    // The card a git-matched worktree hangs in: the card it was made or opened from (Dogr keeps that), when the card is
+    // still a main checkout of the same repository; else the first card of the repository. Two cards may hold one
+    // repository (for example two workspaces in one folder), and a worktree belongs to the one whose menu made it.
+    let git_owner = |worktree: &Workspace, f: &GitFacts| -> Option<&str> {
         let mut at = worktree.space_id();
         // A worktree made from a worktree's menu follows that one's parent: a few steps are enough, and a loop ends.
         for _ in 0..4 {
@@ -1170,6 +1203,24 @@ pub fn build(inputs: &Inputs) -> Vec<Card> {
         owner.get(f.common_dir.as_str()).copied()
     };
 
+    // The card any nested worktree hangs in: a commander worktree hangs in its commander's home card (or that card's
+    // main checkout when the home card is itself a nested worktree); every other worktree follows git.
+    let owner_of = |worktree: &Workspace| -> Option<&str> {
+        if let Some(root) = commander_root(worktree) {
+            if top.iter().any(|s| s.space_id() == root) {
+                return Some(root);
+            }
+            if let Some(host) = by_id.get(root)
+                && let Some(host_facts) = facts[host.space_id()].as_ref()
+                && let Some(parent) = git_owner(host, host_facts)
+            {
+                return Some(parent);
+            }
+        }
+        let f = facts[worktree.space_id()].as_ref()?;
+        git_owner(worktree, f)
+    };
+
     let mut cards = Vec::new();
     for id in order {
         let Some(space) = top.iter().find(|s| s.space_id() == id) else {
@@ -1183,13 +1234,10 @@ pub fn build(inputs: &Inputs) -> Vec<Card> {
             inputs,
         );
         for other in machine.workspaces.iter().filter(|s| nested(s)) {
-            let Some(f) = facts[other.space_id()].as_ref() else {
-                continue;
-            };
-            if owner_of(other, f) == Some(space.space_id()) {
+            if owner_of(other) == Some(space.space_id()) {
                 let mut kid = make_card(
                     other,
-                    Some(f),
+                    facts[other.space_id()].as_ref(),
                     true,
                     missing.contains(other.space_id()),
                     inputs,
@@ -2617,6 +2665,122 @@ mod tests {
         assert!(shown(&starting)[0] && shown(&starting)[1..].iter().all(|commander| !commander));
         assert_eq!(starting.rows()[0].title, "Commander");
         assert!(!shown(&nobody).contains(&true));
+    }
+
+    #[test]
+    fn a_commander_worktree_hangs_inside_its_home_card() {
+        // Two workspaces open the same repository; the second holds the commander and makes:
+        // (1) a submodule worktree whose git common_dir differs from the home repository,
+        // (2) a main-repo worktree, and
+        // (3) a brand-new worktree before git has answered yet.
+        let m = machine(vec![
+            space(
+                "first",
+                "/w/repo",
+                vec![pane("t1", "pi", AgentStatus::Idle, "/w/repo")],
+            ),
+            space(
+                "second",
+                "/w/repo",
+                vec![pane("t2", "dgrm", AgentStatus::Working, "/w/repo")],
+            ),
+            space(
+                "second.w1",
+                "/w/sub-wt",
+                vec![pane("t3", "pi", AgentStatus::Working, "/w/sub-wt")],
+            ),
+            space(
+                "second.w2",
+                "/w/fix",
+                vec![pane("t4", "pi", AgentStatus::Working, "/w/fix")],
+            ),
+            space(
+                "second.w3",
+                "/w/pending",
+                vec![pane("t5", "pi", AgentStatus::Working, "/w/pending")],
+            ),
+        ]);
+        let git = |folder: &str| match folder {
+            "/w/repo" => Some(GitFacts {
+                folder: folder.into(),
+                top: "/w/repo".into(),
+                branch: "main".into(),
+                detached: false,
+                git_dir: "/w/repo/.git".into(),
+                common_dir: "/w/repo/.git".into(),
+            }),
+            "/w/sub-wt" => Some(GitFacts {
+                folder: folder.into(),
+                top: "/w/sub-wt".into(),
+                branch: "sub-branch".into(),
+                detached: false,
+                git_dir: "/w/repo/.git/modules/sub/worktrees/sub-wt".into(),
+                common_dir: "/w/repo/.git/modules/sub".into(),
+            }),
+            "/w/fix" => Some(GitFacts {
+                folder: folder.into(),
+                top: "/w/fix".into(),
+                branch: "fix".into(),
+                detached: false,
+                git_dir: "/w/repo/.git/worktrees/fix".into(),
+                common_dir: "/w/repo/.git".into(),
+            }),
+            _ => None,
+        };
+        let store = Store::empty(None);
+        let unseen = Unseen::new();
+        let commanders = Commanders::claiming(&m, "second", "t2");
+        let cards = build(&Inputs {
+            machine: &m,
+            store: &store,
+            unseen: &unseen,
+            commanders: &commanders,
+            git: &git,
+            gone: &|_| false,
+            now_ms: 100_000,
+            only_needs: false,
+        });
+        assert_eq!(cards.len(), 2, "no commander worktree escapes to top level");
+        assert_eq!(cards[0].id, "first");
+        assert_eq!(cards[0].children.len(), 1, "first card takes none of them");
+        assert_eq!(cards[1].id, "second");
+        let nested_kids: Vec<(&str, bool, &Lead)> = cards[1]
+            .children
+            .iter()
+            .filter_map(|child| match child {
+                Child::Worktree(kid) => Some((kid.id.as_str(), kid.is_worktree, &kid.lead)),
+                Child::Tab(_) => None,
+            })
+            .collect();
+        let around = Lead::Around {
+            home: "second".into(),
+            stopped: false,
+        };
+        assert_eq!(
+            nested_kids,
+            vec![
+                ("second.w1", true, &around),
+                ("second.w2", true, &around),
+                ("second.w3", true, &around),
+            ]
+        );
+
+        // When the commander's home card is closed, a submodule worktree stays a standalone worktree card.
+        let orphan = machine(vec![space(
+            "second.w1",
+            "/w/sub-wt",
+            vec![pane("t3", "pi", AgentStatus::Working, "/w/sub-wt")],
+        )]);
+        let orphan_cards = cards_of(&orphan, &git, false);
+        assert_eq!(orphan_cards.len(), 1);
+        assert_eq!(
+            (
+                orphan_cards[0].id.as_str(),
+                orphan_cards[0].nested,
+                orphan_cards[0].is_worktree
+            ),
+            ("second.w1", false, true)
+        );
     }
 
     #[test]
