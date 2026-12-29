@@ -12,7 +12,7 @@
 // TEST: the plain parts are in clipboard.rs and clip_store.rs; the panel is checked in a real window (docs/design.md, "Clipboard")
 use crate::clip_bounds;
 use crate::clip_store::{Listing, Store, file_meta};
-use crate::clipboard::{self, Age, Draft, Item, MAX_FILES, PathStyle, UNDO_MS};
+use crate::clipboard::{self, Age, Draft, FolderPaste, Item, MAX_FILES, PathStyle, UNDO_MS};
 use crate::i18n::{t, tf};
 use crate::icons;
 use crate::palette::Palette;
@@ -803,25 +803,47 @@ impl ClipPanel {
         }
     }
 
-    /// Adds files of this computer (a drop, a paste, the + button). A folder is refused.
+    /// Adds paths from this computer (a drop, a paste, the + button).
+    ///
+    /// Regular files are attached to the item (copied locally or uploaded to another machine). Folders cannot be
+    /// uploaded: on this computer's clipboard their shell-quoted path is inserted into the text without error
+    /// (matching a local terminal), while on another machine's clipboard they are refused with a notice explaining why.
     ///
     /// # Parameters
-    /// - `paths`: the files.
+    /// - `paths`: the files and folders.
     /// - `window`: the window.
     /// - `cx`: the panel's context.
+    // TEST:clipboard::tests[folder_paste_behaviour_depends_on_local_or_remote_clipboard]
     fn attach_paths(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.draft.is_none() {
-            self.start_new(window, cx);
-        }
+        let (Some(store), Some(style)) = (self.store(), self.listing().map(|l| l.style)) else {
+            return;
+        };
+        let local = store.is_local();
         for path in paths {
+            if path.is_dir() {
+                match clipboard::folder_paste(&path.to_string_lossy(), local, style) {
+                    FolderPaste::Insert(quoted) => {
+                        if self.draft.is_none() {
+                            self.start_new(window, cx);
+                        }
+                        if self.draft.is_some() {
+                            self.insert_path(&quoted, window, cx);
+                        }
+                    }
+                    FolderPaste::Unsafe => {
+                        self.notify_line(t("desktop.paste.unsafe"), None, cx);
+                    }
+                    FolderPaste::RemoteRefused => {
+                        let label = clipboard::folder_label(&path);
+                        self.notify_line(tf("desktop.clipboard.folder %@", &[&label]), None, cx);
+                    }
+                }
+                continue;
+            }
             let original = path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            if path.is_dir() {
-                self.notify_line(tf("desktop.clipboard.folder %@", &[&original]), None, cx);
-                continue;
-            }
             self.attach(original, Source::Path(path), window, cx);
         }
     }

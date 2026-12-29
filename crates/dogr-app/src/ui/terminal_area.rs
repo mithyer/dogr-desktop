@@ -1647,10 +1647,12 @@ impl DogrApp {
                     .left_0()
                     .right_0()
                     .bottom(self.ui(COPIED_GAP))
+                    .px_3()
                     .flex()
                     .justify_center()
                     .child(
                         div()
+                            .max_w_full()
                             .px_3()
                             .py_1()
                             .rounded_md()

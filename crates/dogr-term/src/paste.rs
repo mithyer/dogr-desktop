@@ -37,7 +37,7 @@ const FOLDER: &str = "dogr-paste";
 pub enum Refusal {
     /// A path holds a control character (a newline would press Enter in a paste that is not bracketed), or is empty.
     Unsafe,
-    /// A folder cannot be sent to another machine yet.
+    /// A folder cannot be uploaded, and local paths do not work on another machine.
     Folder,
     /// The file is bigger than [`MAX_UPLOAD`].
     TooBig,

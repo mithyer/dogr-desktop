@@ -9,6 +9,7 @@
 // TEST:clipboard::tests (this file)
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The most items one machine keeps; a save that goes over drops the oldest unpinned ones (pinned items are never
@@ -372,6 +373,94 @@ fn split_extension(name: &str) -> (&str, &str) {
     }
 }
 
+/// What pasting or dropping a local folder into a clipboard item should do.
+// TEST:clipboard::tests[folder_paste_behaviour_depends_on_local_or_remote_clipboard]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FolderPaste {
+    /// Insert this shell-quoted path directly into the editor text (local clipboard).
+    Insert(String),
+    /// Refuse the path because it is empty or holds a control character (such as a newline).
+    Unsafe,
+    /// Refuse the folder because the open clipboard belongs to another machine where folders cannot be uploaded and
+    /// local paths do not work.
+    RemoteRefused,
+}
+
+/// Quotes a path for the shell of `style` when it holds a space or another special character.
+///
+/// # Parameters
+/// - `path`: the path as text.
+/// - `style`: how the machine's shell reads a path.
+///
+/// # Returns
+/// The path as the shell reads it.
+fn quote_for_shell(path: &str, style: PathStyle) -> String {
+    match style {
+        PathStyle::Unix => {
+            let plain = path
+                .chars()
+                .all(|c| c.is_alphanumeric() || "/._-+,:@%=".contains(c));
+            if plain {
+                path.to_owned()
+            } else {
+                format!("'{}'", path.replace('\'', r"'\''"))
+            }
+        }
+        PathStyle::Windows => {
+            let plain = !path
+                .chars()
+                .any(|c| c.is_whitespace() || "&()[]{}^=;!'+,`~%\"".contains(c));
+            if plain {
+                path.to_owned()
+            } else {
+                format!("\"{path}\"")
+            }
+        }
+    }
+}
+
+/// Decides how a local folder pasted or dropped into a clipboard item is handled.
+///
+/// On this computer's clipboard (`local == true`), the folder's path is quoted for the shell of `style` and inserted
+/// into the text without error (matching a local terminal), unless it is empty or holds a control character (refused
+/// as [`FolderPaste::Unsafe`], matching [`dogr_term::paste::quote_paths`]). On another machine's clipboard
+/// (`local == false`), folders cannot be uploaded and local paths do not work there, so it returns
+/// [`FolderPaste::RemoteRefused`].
+///
+/// # Parameters
+/// - `path`: the folder's path as text.
+/// - `local`: whether the open clipboard belongs to this computer.
+/// - `style`: how the clipboard machine's shell reads a path.
+///
+/// # Returns
+/// The [`FolderPaste`] action to take.
+// TEST:clipboard::tests[folder_paste_behaviour_depends_on_local_or_remote_clipboard]
+pub fn folder_paste(path: &str, local: bool, style: PathStyle) -> FolderPaste {
+    if !local {
+        return FolderPaste::RemoteRefused;
+    }
+    if path.is_empty() || path.chars().any(char::is_control) {
+        return FolderPaste::Unsafe;
+    }
+    FolderPaste::Insert(quote_for_shell(path, style))
+}
+
+/// The short name shown for a folder in a notice: its final path component, or the full path when it has none (for
+/// example the filesystem root `/`).
+///
+/// # Parameters
+/// - `path`: the folder's path.
+///
+/// # Returns
+/// The label to display in notices.
+// TEST:clipboard::tests[folder_paste_behaviour_depends_on_local_or_remote_clipboard]
+pub fn folder_label(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| path.to_string_lossy().into_owned())
+}
+
 /// The full path of an attachment as the text names it: `<root>/<id>/files/<name>` with the machine's separator, quoted
 /// the way its shell reads it when the path holds a space or another special character (only the root can: the name
 /// and the id never do).
@@ -386,26 +475,11 @@ fn split_extension(name: &str) -> (&str, &str) {
 /// The text of the path.
 // TEST:clipboard::tests[a_path_is_quoted_only_when_it_must]
 pub fn path_text(root: &str, id: &str, name: &str, style: PathStyle) -> String {
-    match style {
-        PathStyle::Unix => {
-            let path = format!("{}/{id}/files/{name}", root.trim_end_matches('/'));
-            let plain = path
-                .chars()
-                .all(|c| c.is_alphanumeric() || "/._-+,:@%=".contains(c));
-            if plain {
-                path
-            } else {
-                format!("'{}'", path.replace('\'', r"'\''"))
-            }
-        }
-        PathStyle::Windows => {
-            let path = format!("{}\\{id}\\files\\{name}", root.trim_end_matches('\\'));
-            let plain = !path
-                .chars()
-                .any(|c| c.is_whitespace() || "&()[]{}^=;!'+,`~%\"".contains(c));
-            if plain { path } else { format!("\"{path}\"") }
-        }
-    }
+    let path = match style {
+        PathStyle::Unix => format!("{}/{id}/files/{name}", root.trim_end_matches('/')),
+        PathStyle::Windows => format!("{}\\{id}\\files\\{name}", root.trim_end_matches('\\')),
+    };
+    quote_for_shell(&path, style)
 }
 
 /// Where the paths of the attachments stand in a text, each as one token.
@@ -1041,6 +1115,66 @@ mod tests {
         assert!(is_picture("photo.jpeg"));
         assert!(!is_picture("notes.txt"));
         assert!(!is_picture("png"));
+    }
+
+    #[test]
+    fn folder_paste_behaviour_depends_on_local_or_remote_clipboard() {
+        // Local Unix clipboard: plain paths stay bare, spaces/quotes/metacharacters are quoted.
+        assert_eq!(
+            folder_paste("/Users/me/project", true, PathStyle::Unix),
+            FolderPaste::Insert("/Users/me/project".into())
+        );
+        assert_eq!(
+            folder_paste("/Users/me/my project", true, PathStyle::Unix),
+            FolderPaste::Insert("'/Users/me/my project'".into())
+        );
+        assert_eq!(
+            folder_paste("/tmp/it's", true, PathStyle::Unix),
+            FolderPaste::Insert(r"'/tmp/it'\''s'".into())
+        );
+        assert_eq!(
+            folder_paste("/tmp/$HOME;rm", true, PathStyle::Unix),
+            FolderPaste::Insert("'/tmp/$HOME;rm'".into())
+        );
+        assert_eq!(
+            folder_paste("/Users/me/文档", true, PathStyle::Unix),
+            FolderPaste::Insert("/Users/me/文档".into())
+        );
+        assert_eq!(
+            folder_paste("/", true, PathStyle::Unix),
+            FolderPaste::Insert("/".into())
+        );
+        // Local Windows clipboard: double-quoted only when needed.
+        assert_eq!(
+            folder_paste(r"C:\Users\me\project", true, PathStyle::Windows),
+            FolderPaste::Insert(r"C:\Users\me\project".into())
+        );
+        assert_eq!(
+            folder_paste(r"C:\Users\J Doe\project", true, PathStyle::Windows),
+            FolderPaste::Insert(r#""C:\Users\J Doe\project""#.into())
+        );
+        // Empty paths and control characters are refused on a local clipboard (matching terminal paste).
+        assert_eq!(folder_paste("", true, PathStyle::Unix), FolderPaste::Unsafe);
+        assert_eq!(
+            folder_paste("/tmp/a\nb", true, PathStyle::Unix),
+            FolderPaste::Unsafe
+        );
+        assert_eq!(
+            folder_paste("/tmp/a\x1bb", true, PathStyle::Unix),
+            FolderPaste::Unsafe
+        );
+        // Remote clipboard always refuses local folders (they cannot be uploaded and local paths do not work there).
+        assert_eq!(
+            folder_paste("/Users/me/project", false, PathStyle::Unix),
+            FolderPaste::RemoteRefused
+        );
+        assert_eq!(
+            folder_paste("/tmp/a\nb", false, PathStyle::Unix),
+            FolderPaste::RemoteRefused
+        );
+        // Folder labels fall back to the full path when there is no final component.
+        assert_eq!(folder_label(Path::new("/Users/me/project")), "project");
+        assert_eq!(folder_label(Path::new("/")), "/");
     }
 
     #[test]

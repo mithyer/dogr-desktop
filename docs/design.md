@@ -1020,7 +1020,7 @@ The owner asked for three changes in the Machines and Spaces columns, then refin
 | A program on another machine | The paths mean nothing there, so each file is sent first (`terminal.put` through `core_io::put_file`: base64 of the bytes, at most 8 MB, the core keeps the file in a folder of its own beside the terminal and removes it with the terminal; it cleans the name, e.g. spaces and non-ASCII letters become `_`, and keeps the extension) and the path the core answers with is pasted. A terminal is on another machine when its address is `machine/t7` (`core_io::is_remote`). The sending runs on a background thread; a folder, a file over 8 MB or a failure leaves that file out, the others still go. |
 | Ctrl+V | For a program on this computer Ctrl+V still goes to the program as the key (an agent reads the clipboard itself). For a program on another machine it reads that machine's clipboard, so when this clipboard holds a picture, Ctrl+V sends the picture there as a file and pastes its path instead (`TerminalView::paste_remote_picture`); with no picture the key goes through as before. |
 | Dropping | Files or folders dropped onto a terminal from a file manager are pasted exactly like Cmd+V of them. |
-| What the pane says | A note at the bottom of the pane, the same bubble as "Copied": "Sending the file..." when a send takes more than a second (it goes when the send ends), and for a refusal for four seconds: folders cannot be sent to another machine yet, the file is over 8 MB, the path has characters that cannot be pasted safely, the file or picture could not be pasted. Keys `desktop.paste.sending`, `.folder`, `.tooBig`, `.failed`, `.unsafe` (twelve languages). The view tells the app with the `PasteNote` event; the note's holder is `DogrApp::show_note`, the old "Copied" holder renamed. |
+| What the pane says | A note at the bottom of the pane, the same bubble as "Copied": "Sending the file..." when a send takes more than a second (it goes when the send ends), and for a refusal for four seconds: folders cannot be uploaded and local paths do not work on another machine (updated 2026-12-29), the file is over 8 MB, the path has characters that cannot be pasted safely, the file or picture could not be pasted. Keys `desktop.paste.sending`, `.folder`, `.tooBig`, `.failed`, `.unsafe` (twelve languages). The view tells the app with the `PasteNote` event; the note's holder is `DogrApp::show_note`, the old "Copied" holder renamed. |
 | Where the code is | `crates/dogr-term/src/paste.rs` (pure), `TerminalView::paste` and `paste_files` in `crates/dogr-term/src/view.rs`, `TerminalIo::uploader` (default none), `CoreIo` in `crates/dogr-app/src/core_io.rs`, the note in `crates/dogr-app/src/ui/terminal_area.rs`. The design follows herdr-app (see NOTICE). |
 | Tests | `paste::tests` (nine cases: reading order, quoting, control characters, upload refusals, thumbnail, saved picture, picture next to text, old files), `core_io::tests[only_a_machine_slash_address_is_remote]`, `terminal_area::tests[every_refusal_has_its_own_text]`, and the live check `cargo test -p dogr-app --test put_file -- --ignored` (a real `hc` in an isolated session: the file lands with its bytes, a second put never replaces the first, an unknown terminal is an error). |
 | Checked in a real window | In a scratch session, with a program that prints what it receives: one file, a folder, two files (one with a quote in its name), a copied picture (pasted as a path in the temporary folder), and a file with a newline in its name (nothing pasted, the "cannot be pasted safely" note shown). Text still pastes in brackets. |
@@ -2095,7 +2095,7 @@ discard, overwrite or save as a new item.
 
 | File | What it does |
 |---|---|
-| `crates/dogr-app/src/clipboard.rs` | The items as plain data: names, path text (`<root>/<id>/files/<name>`, quoted where needed), the scan for path tokens, order, pruning, the draft and its save plan, the conflict check, ages (16 tests) |
+| `crates/dogr-app/src/clipboard.rs` | The items as plain data: names, path text (`<root>/<id>/files/<name>`, quoted where needed), folder-paste rules (`folder_paste`, `folder_label`), the scan for path tokens, order, pruning, the draft and its save plan, the conflict check, ages (17 tests) |
 | `crates/dogr-app/src/clip_store.rs` | One `Store` for both places: this computer's disk, or `dogr_hc::clipboard` for another machine; folders are made private (`0700`) (2 tests) |
 | `crates/dogr-hc/src/clipboard.rs` | The fixed `sh` scripts run through `machine.exec`: every name and path is an argument (`$1`, `$2`, ...) and checked again by the script, so nothing typed or pasted is taken for a command; file bytes go in on standard input (`exec_with_input` in `exec.rs`) |
 | `crates/dogr-app/src/clip_panel.rs` | The panel (list, editor, tokens, attachments, saving by itself, the conflict and failed-save questions, delete with undo) (1 test) |
@@ -2218,6 +2218,31 @@ Checked in a real window on the check host (release build, scratch session): the
 typed text was in the item's `text.txt` about 0.8 s after the last key; closing the window inside that wait wrote the last
 letter; Paste into pane put the whole text at the prompt and closed the panel. Attachment files and another machine's
 clipboard were not tried in a window (attachments are covered by the offline test).
+
+### Pasting or dropping folders (2026-12-29)
+
+- **Owner's decision:** Match the terminal's local-vs-remote behaviour when pasting or dropping folders into the
+  clipboard panel, and make the remote refusal explain both reasons (folders cannot be uploaded, and local paths do not
+  work on another machine) in both the clipboard panel and remote terminals.
+- **Implementation:** `clipboard::folder_paste` quotes local folder paths for the machine's `PathStyle` (reusing the
+  same shell-quoting helper as `path_text`) and refuses empty paths or control characters with `desktop.paste.unsafe`
+  (matching `dogr_term::paste::quote_paths`). In `ClipPanel::attach_paths`, a folder on this computer's clipboard
+  (`store.is_local()`) inserts its quoted path as plain text via `insert_path` without creating an attachment or
+  showing an error; on another machine's clipboard (`!store.is_local()`), it shows `desktop.clipboard.folder %@`
+  without opening a blank draft when none is open. Updated both `desktop.clipboard.folder %@` and
+  `desktop.paste.folder` across all twelve languages in `resources/strings.csv`, and added padding/max-width wrapping
+  to the terminal pane's note bubble (`ui/terminal_area.rs`) so longer notices wrap inside narrow panes.
+- **Verification:** offline (`cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+  `cargo test --workspace` 1385 passed, 0 failed, 28 ignored, including
+  `clipboard::tests[folder_paste_behaviour_depends_on_local_or_remote_clipboard]`, and `tools/check-english.py --worktree`),
+  and live in a real macOS x86_64 release window on the check host (isolated scratch session + scratch sshd):
+  (1) local clipboard pasted a folder with a space and a plain folder via `Cmd+V` -> inserted
+  `'<scratch>/my folder' <scratch>/plain` with no error notice and `files: []` autosaved;
+  (2) remote clipboard pasted a folder via `Cmd+V` -> editor stayed empty and bottom notice showed
+  `my folder is a folder. Folders cannot be uploaded, and local paths do not work on another machine.`;
+  (3) remote split terminal pasted a folder via `Cmd+V` -> prompt stayed clean and bottom bubble showed
+  `Folders cannot be uploaded, and local paths do not work on another machine.`. Drag-and-drop and Windows
+  (`PathStyle::Windows`) were verified by code review and unit tests only.
 
 ### Rollback
 
