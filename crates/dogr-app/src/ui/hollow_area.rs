@@ -106,6 +106,26 @@ impl DogrApp {
     /// - `space`: the space's id.
     /// - `cx`: the view context.
     pub(super) fn drop_hollow(&mut self, machine: &str, space: &str, cx: &mut Context<Self>) {
+        self.drop_hollow_with(machine, space, true, cx);
+    }
+
+    /// Lets go of a hollow card, optionally recording its folder in the "recently closed" list.
+    ///
+    /// Manual removals pass `record_closed = true`; automatic cleanup of deleted, un-restorable worktrees passes
+    /// `record_closed = false` so nonexistent folders do not pollute "recently closed".
+    ///
+    /// # Parameters
+    /// - `machine`: the machine's key.
+    /// - `space`: the space's id.
+    /// - `record_closed`: whether to note the removed card's folder in the "recently closed" list.
+    /// - `cx`: the view context.
+    pub(super) fn drop_hollow_with(
+        &mut self,
+        machine: &str,
+        space: &str,
+        record_closed: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.store
             .set_hollow(machine, space, None, store::now_secs());
         // The empty space leaves the world at once; the next world does not bring it back because the memory is gone.
@@ -118,8 +138,10 @@ impl DogrApp {
             m.workspaces
                 .retain(|s| !(s.space_id() == space && s.tabs.is_empty()));
         }
-        // The card is closed for good: its folder goes to the "recently closed" list of the new workspace page.
-        self.note_closed(&world);
+        if record_closed {
+            // The card is closed for good: its folder goes to the "recently closed" list of the new workspace page.
+            self.note_closed(&world);
+        }
         self.model.apply(world);
         self.flush_shared_layout(cx);
         cx.notify();

@@ -20,7 +20,8 @@
 //! Closing a space never removes the folder, and nothing here deletes anything.
 // TEST:worktree::tests (this file), live[a_worktree_is_added_on_the_machine_that_owns_the_repository] (crates/dogr-hc/tests/live.rs)
 use crate::exec::{ExecResult, exec};
-use crate::git::{Worktree, list_worktrees};
+use crate::git::{CALL_LIMIT, Worktree, askable, list_worktrees};
+use anyhow::{Result, bail};
 use dogr_shell::ScopedMachineId;
 use dogr_shell::commands::Terminals;
 use std::time::Duration;
@@ -543,6 +544,175 @@ pub fn restore(
     }
 }
 
+/// What a machine reported when probed about a remembered linked worktree whose folder may have been deleted
+/// outside Dogr.
+// TEST:worktree::tests[missing_probe_checks_folder_branch_and_submodule_main, read_missing_probe_handles_errors_and_partial_output]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MissingProbe {
+    /// Whether the remembered worktree folder still exists as a directory.
+    pub folder_exists: bool,
+    /// Whether the remembered `common_dir` still exists and is a valid git directory.
+    ///
+    /// Only when `true` can Dogr trust a missing branch or auto-clean a detached-HEAD empty card (an unplugged disk
+    /// hides both the worktree and `common_dir`, leaving `repo_exists` false).
+    pub repo_exists: bool,
+    /// Whether `refs/heads/<branch>` exists in `common_dir`: `Some(true)` if present, `Some(false)` if confirmed
+    /// absent, or `None` when no branch was checked, `repo_exists` is `false`, or `git show-ref` errored.
+    pub branch_exists: Option<bool>,
+    /// The main checkout working-tree folder resolved from `common_dir` when known (handles both normal `<main>/.git`
+    /// repositories and git submodules whose `common_dir` lives under `.git/modules/...`).
+    pub main_checkout: Option<String>,
+}
+
+/// Checks a remembered worktree folder in one shell call: whether the folder still exists, and when it does not,
+/// whether the repository's `common_dir` is still a valid git directory, whether `refs/heads/<branch>` still exists,
+/// and where the main checkout working tree lives (including for git submodules via `core.worktree`).
+///
+/// Every value arrives as a positional argument (`$1`, `$2`, `$3`), never interpolated into the script text.
+const PROBE_MISSING_SCRIPT: &str = r#"top=$1; common=$2; branch=$3
+if [ -d "$top" ]; then
+  printf 'folder\t1\n'
+  exit 0
+fi
+printf 'folder\t0\n'
+[ -n "$common" ] && [ -d "$common" ] && git --git-dir "$common" rev-parse --git-dir >/dev/null 2>&1 || exit 0
+printf 'repo\t1\n'
+if [ -n "$branch" ]; then
+  git --git-dir "$common" show-ref --verify --quiet "refs/heads/$branch"
+  rc=$?
+  if [ "$rc" -eq 0 ]; then
+    printf 'branch\t1\n'
+  elif [ "$rc" -eq 1 ]; then
+    printf 'branch\t0\n'
+  fi
+fi
+main=''
+case "$common" in
+  */.git)
+    cand=${common%/.git}
+    [ -n "$cand" ] && [ -d "$cand" ] && main=$cand
+    ;;
+esac
+if [ -z "$main" ]; then
+  cand=$(git -C "$common" rev-parse --show-toplevel 2>/dev/null)
+  [ -n "$cand" ] && [ -d "$cand" ] && main=$cand
+fi
+[ -n "$main" ] && printf 'main\t%s\n' "$main"
+exit 0
+"#;
+
+/// The argument list that runs [`PROBE_MISSING_SCRIPT`].
+///
+/// # Parameters
+/// - `folder`: the remembered worktree top folder (must be [`askable`]).
+/// - `common_dir`: the remembered repository common git directory (empty string if not [`askable`]).
+/// - `branch`: the remembered local branch name, or `None` for detached HEAD / invalid ref.
+///
+/// # Returns
+/// The argument list for `machine.exec`.
+// TEST:worktree::tests[missing_probe_checks_folder_branch_and_submodule_main]
+pub fn probe_missing_argv(folder: &str, common_dir: &str, branch: Option<&str>) -> Vec<String> {
+    let common = if askable(common_dir) { common_dir } else { "" };
+    let branch = branch.filter(|b| ref_ok(b)).unwrap_or("");
+    [
+        "sh",
+        "-c",
+        PROBE_MISSING_SCRIPT,
+        "dogr-worktree-probe",
+        folder,
+        common,
+        branch,
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
+/// Parses the output of [`PROBE_MISSING_SCRIPT`].
+///
+/// # Parameters
+/// - `result`: what `machine.exec` returned.
+///
+/// # Returns
+/// The parsed [`MissingProbe`], or an error when the call failed, timed out, or did not emit the `folder` marker.
+// TEST:worktree::tests[read_missing_probe_handles_errors_and_partial_output]
+pub fn read_missing_probe(result: &ExecResult) -> Result<MissingProbe> {
+    if result.timed_out {
+        bail!("worktree probe: timed out");
+    }
+    if !result.success() {
+        bail!("worktree probe: ended with {:?}", result.code);
+    }
+    let mut folder_exists = None;
+    let mut repo_exists = false;
+    let mut branch_exists = None;
+    let mut main_checkout = None;
+    for line in result.stdout.lines() {
+        let Some((key, value)) = line.split_once('\t') else {
+            continue;
+        };
+        match key {
+            "folder" => match value {
+                "1" => folder_exists = Some(true),
+                "0" => folder_exists = Some(false),
+                _ => {}
+            },
+            "repo" if value == "1" => repo_exists = true,
+            "branch" => match value {
+                "1" => branch_exists = Some(true),
+                "0" => branch_exists = Some(false),
+                _ => {}
+            },
+            "main" if askable(value) => main_checkout = Some(value.to_owned()),
+            _ => {}
+        }
+    }
+    let Some(folder_exists) = folder_exists else {
+        bail!("worktree probe: missing folder line");
+    };
+    Ok(MissingProbe {
+        folder_exists,
+        repo_exists: !folder_exists && repo_exists,
+        branch_exists: if !folder_exists && repo_exists {
+            branch_exists
+        } else {
+            None
+        },
+        main_checkout: if !folder_exists && repo_exists {
+            main_checkout
+        } else {
+            None
+        },
+    })
+}
+
+/// Probes a machine for a remembered worktree whose folder git no longer answers for: whether the folder still
+/// exists, and if not, whether its repository's `common_dir` is intact, whether its branch still exists, and where
+/// its main checkout lives (including git submodules).
+///
+/// # Parameters
+/// - `terminals`: the handle of the machine's connection.
+/// - `machine`: the machine that owns the worktree.
+/// - `folder`: the remembered worktree top folder (must be [`askable`]).
+/// - `common_dir`: the remembered repository common git directory.
+/// - `branch`: the remembered local branch name, or `None` when detached.
+///
+/// # Returns
+/// The [`MissingProbe`], or an error when the folder is not askable or the machine did not answer cleanly.
+// TEST:worktree::tests[missing_probe_checks_folder_branch_and_submodule_main]
+pub fn probe_missing(
+    terminals: &dyn Terminals,
+    machine: &ScopedMachineId,
+    folder: &str,
+    common_dir: &str,
+    branch: Option<&str>,
+) -> Result<MissingProbe> {
+    if !askable(folder) {
+        bail!("worktree probe: folder cannot be checked");
+    }
+    let argv = probe_missing_argv(folder, common_dir, branch);
+    read_missing_probe(&exec(terminals, machine, &argv, None, CALL_LIMIT)?)
+}
+
 /// The longest `git worktree remove` may run (a large work tree is deleted file by file).
 const REMOVE_LIMIT: Duration = Duration::from_secs(120);
 
@@ -648,9 +818,10 @@ pub fn remove(
 #[cfg(all(test, unix))]
 mod tests {
     use super::{
-        AddError, BranchState, DEFAULT_PARENTS, RemoveError, SCRIPT, Source, branch_state,
-        default_parent, main_checkout, parent_ok, read_outcome, read_remove, ref_ok, remove_argv,
-        restore_argv, script_argv, slug,
+        AddError, BranchState, DEFAULT_PARENTS, MissingProbe, RemoveError, SCRIPT, Source,
+        branch_state, default_parent, main_checkout, parent_ok, probe_missing_argv,
+        read_missing_probe, read_outcome, read_remove, ref_ok, remove_argv, restore_argv,
+        script_argv, slug,
     };
     use crate::exec::ExecResult;
     use crate::git::Worktree;
@@ -1396,5 +1567,236 @@ mod tests {
         assert_eq!(argv[4], "/r");
         assert_eq!(argv[5], "b'; touch /tmp/dogr-never; '");
         assert!(!argv[2].contains("dogr-never"));
+    }
+
+    /// Runs [`super::PROBE_MISSING_SCRIPT`] locally with a clean environment and parses its output.
+    fn run_probe(
+        area: &Area,
+        folder: &str,
+        common_dir: &str,
+        branch: Option<&str>,
+    ) -> anyhow::Result<MissingProbe> {
+        let argv = probe_missing_argv(folder, common_dir, branch);
+        let out = Command::new(&argv[0])
+            .args(&argv[1..])
+            .env_clear()
+            .env("HOME", area.home())
+            .env("PATH", "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .output()
+            .unwrap();
+        read_missing_probe(&ExecResult {
+            code: out.status.code(),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            timed_out: false,
+            ..ExecResult::default()
+        })
+    }
+
+    #[test]
+    fn missing_probe_checks_folder_branch_and_submodule_main() {
+        let area = Area::new();
+        let wt = area.add("feat/one", "", "").1.expect("added");
+        let common = area.repo().join(".git");
+        let common_str = common.to_str().unwrap();
+        let repo_path = area.repo();
+        let repo_str = repo_path.to_str().unwrap();
+
+        // 1. Folder still exists -> fast path reports folder_exists = true.
+        let alive = run_probe(&area, &wt, common_str, Some("feat/one")).expect("probe alive");
+        assert_eq!(
+            alive,
+            MissingProbe {
+                folder_exists: true,
+                repo_exists: false,
+                branch_exists: None,
+                main_checkout: None,
+            }
+        );
+
+        // 2. Folder removed, branch kept -> folder gone, repo intact, branch exists, main checkout resolved.
+        std::fs::remove_dir_all(&wt).unwrap();
+        let kept = run_probe(&area, &wt, common_str, Some("feat/one")).expect("probe kept");
+        assert_eq!(
+            kept,
+            MissingProbe {
+                folder_exists: false,
+                repo_exists: true,
+                branch_exists: Some(true),
+                main_checkout: Some(repo_str.to_owned()),
+            }
+        );
+
+        // 3. Branch also deleted -> branch_exists = Some(false).
+        area.git(&["worktree", "remove", "--", &wt]);
+        area.git(&["branch", "-D", "feat/one"]);
+        let gone = run_probe(&area, &wt, common_str, Some("feat/one")).expect("probe gone");
+        assert_eq!(
+            gone,
+            MissingProbe {
+                folder_exists: false,
+                repo_exists: true,
+                branch_exists: Some(false),
+                main_checkout: Some(repo_str.to_owned()),
+            }
+        );
+
+        // 4. Detached HEAD (branch = None) -> repo_exists = true, branch_exists = None.
+        let detached = run_probe(&area, &wt, common_str, None).expect("probe detached");
+        assert_eq!(
+            detached,
+            MissingProbe {
+                folder_exists: false,
+                repo_exists: true,
+                branch_exists: None,
+                main_checkout: Some(repo_str.to_owned()),
+            }
+        );
+
+        // 5. Common dir missing too (e.g. unplugged disk) -> repo_exists = false, branch_exists = None.
+        let unplugged =
+            run_probe(&area, &wt, "/nonexistent/repo/.git", Some("feat/one")).expect("unplugged");
+        assert_eq!(
+            unplugged,
+            MissingProbe {
+                folder_exists: false,
+                repo_exists: false,
+                branch_exists: None,
+                main_checkout: None,
+            }
+        );
+
+        // 6. Git submodule whose common_dir lives under `.git/modules/...`: resolves main checkout and restores!
+        let super_repo = area.base.join("super");
+        std::fs::create_dir_all(&super_repo).unwrap();
+        let run_git = |dir: &Path, args: &[&str]| {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(dir)
+                .env("HOME", area.home())
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_SYSTEM", "/dev/null")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        run_git(&super_repo, &["init", "-q", "-b", "main"]);
+        run_git(
+            &super_repo,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "-q",
+                "add",
+                repo_str,
+                "sub",
+            ],
+        );
+        let sub_dir = super_repo.join("sub");
+        let sub_wt = area.base.join("wt-sub");
+        run_git(
+            &sub_dir,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "feat/sub",
+                sub_wt.to_str().unwrap(),
+            ],
+        );
+        let sub_common = run_git(&sub_wt, &["rev-parse", "--git-common-dir"]);
+        assert!(
+            !sub_common.ends_with("/.git"),
+            "submodule common_dir should be under .git/modules: {sub_common}"
+        );
+        run_git(&sub_dir, &["worktree", "remove", sub_wt.to_str().unwrap()]);
+        let sub_probe = run_probe(
+            &area,
+            sub_wt.to_str().unwrap(),
+            &sub_common,
+            Some("feat/sub"),
+        )
+        .expect("probe sub");
+        assert!(!sub_probe.folder_exists);
+        assert!(sub_probe.repo_exists);
+        assert_eq!(sub_probe.branch_exists, Some(true));
+        let resolved_main = sub_probe
+            .main_checkout
+            .as_deref()
+            .expect("submodule main checkout resolved");
+        assert_eq!(Path::new(resolved_main), sub_dir.as_path());
+        // Restoring with the resolved submodule main checkout succeeds.
+        let restore_argv = restore_argv(resolved_main, "feat/sub", sub_wt.to_str().unwrap());
+        let out = Command::new(&restore_argv[0])
+            .args(&restore_argv[1..])
+            .env_clear()
+            .env("HOME", area.home())
+            .env("PATH", "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .output()
+            .unwrap();
+        let restored = read_outcome(&ExecResult {
+            code: out.status.code(),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            timed_out: false,
+            ..ExecResult::default()
+        })
+        .expect("submodule restore");
+        assert_eq!(restored, sub_wt.to_str().unwrap());
+        assert!(sub_wt.is_dir());
+    }
+
+    #[test]
+    fn read_missing_probe_handles_errors_and_partial_output() {
+        assert!(
+            read_missing_probe(&ExecResult {
+                timed_out: true,
+                ..ExecResult::default()
+            })
+            .is_err()
+        );
+        assert!(
+            read_missing_probe(&ExecResult {
+                code: Some(1),
+                stdout: "folder\t0\n".into(),
+                ..ExecResult::default()
+            })
+            .is_err()
+        );
+        assert!(
+            read_missing_probe(&ExecResult {
+                code: Some(0),
+                stdout: "repo\t1\n".into(),
+                ..ExecResult::default()
+            })
+            .is_err()
+        );
+        // Noise lines and unaskable main paths are ignored cleanly.
+        let parsed = read_missing_probe(&ExecResult {
+            code: Some(0),
+            stdout: "banner\nfolder\t0\nrepo\t1\nbranch\t0\nmain\trelative/path\n".into(),
+            ..ExecResult::default()
+        })
+        .expect("parsed");
+        assert_eq!(
+            parsed,
+            MissingProbe {
+                folder_exists: false,
+                repo_exists: true,
+                branch_exists: Some(false),
+                main_checkout: None,
+            }
+        );
     }
 }

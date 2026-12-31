@@ -1077,6 +1077,7 @@ impl DogrApp {
         self.settle_splits();
         self.flush_shared_layout(cx);
         self.refresh_git(cx);
+        self.refresh_gone(cx);
         self.resolve_pending(cx);
         // The floating terminal follows the world (a lifted pane that is gone, a quick terminal that ended).
         self.settle_float(cx);
@@ -2215,7 +2216,12 @@ impl DogrApp {
         self.rename_input = None;
         self.folder_form = None;
         self.removal = remove_area::RemovalForm::default();
-        self.restoring = missing_area::RestoreForm::default();
+        if self.restoring.busy {
+            // Keep `busy` and `target` while git worktree add finishes in the background.
+            self.restoring.problem = None;
+        } else {
+            self.restoring = missing_area::RestoreForm::default();
+        }
         self.new_form = None;
         self.group_form = None;
         self.focus_pending = true;

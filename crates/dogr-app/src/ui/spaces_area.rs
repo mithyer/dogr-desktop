@@ -319,6 +319,7 @@ impl DogrApp {
                     app.git.finish(&key, &asked, found, Instant::now());
                     // A linked worktree seen now is remembered, so that its card survives the folder being deleted.
                     app.remember_worktrees(&key);
+                    app.refresh_gone(cx);
                     cx.notify();
                 });
             })
