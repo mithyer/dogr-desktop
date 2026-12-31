@@ -141,6 +141,49 @@ def short_version(version: str) -> str:
     return version[:-2] if version.endswith(".0") and version.count(".") == 2 else version
 
 
+# TEST:tools/test-release-macos.py[QueueReleaseTests.test_preview_build_is_forwarded_and_verified]
+def parse_preview_build(raw) -> int | None:
+    """Validates an optional positive preview build number (`1`, `2`, ...).
+
+    Args:
+        raw: None, empty string, positive integer, or canonical positive integer string.
+
+    Returns:
+        Positive integer preview build number, or None when unset.
+
+    Raises:
+        Failure: when `raw` is not a positive integer.
+    """
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, bool):
+        raise Failure(f"--preview-build must be a positive integer, got {raw!r}")
+    if isinstance(raw, int):
+        if raw >= 1:
+            return raw
+        raise Failure(f"--preview-build must be a positive integer, got {raw}")
+    text = str(raw).strip()
+    if text and not text.startswith("0") and text.isdigit():
+        return int(text)
+    raise Failure(f"--preview-build must be a positive integer, got {raw!r}")
+
+
+# TEST:tools/test-release-macos.py[QueueReleaseTests.test_preview_build_is_forwarded_and_verified]
+def display_version(version: str, preview_build: int | None = None) -> str:
+    """The human-readable version shown in notifications, logs, and zip names.
+
+    Args:
+        version: the Cargo version (for example `0.5.1`).
+        preview_build: optional preview build number (`1`, `2`, ...).
+
+    Returns:
+        `<version>-preview.<N>` for a preview build, else `short_version(version)`.
+    """
+    if preview_build is not None:
+        return f"{version}-preview.{preview_build}"
+    return short_version(version)
+
+
 def commit_label(head: str, dirty: bool) -> str:
     """The label `crates/dogr-app/build.rs` writes: six characters of the commit, `+` when the tree is not clean.
 
@@ -152,15 +195,16 @@ def commit_label(head: str, dirty: bool) -> str:
     return head + "+" if dirty else head
 
 
-def zip_name(version: str, commit: str, cpu: str) -> str:
+def zip_name(version: str, commit: str, cpu: str, preview_build: int | None = None) -> str:
     """The file name of the zip.
 
     Args:
         version: the Cargo version.
         commit: the commit label (a `+` is kept: it says the build was not clean).
         cpu: the machine name, for example `arm64`.
+        preview_build: optional preview build number (`1`, `2`, ...).
     """
-    return f"Dogr-{short_version(version)}-{commit}-{cpu}.zip"
+    return f"Dogr-{display_version(version, preview_build)}-{commit}-{cpu}.zip"
 
 
 def log_name(now: datetime, commit: str) -> str:
@@ -396,14 +440,15 @@ def release_selection(requested: str, saved_branch: str = "", saved_head: str = 
     return branch, head, commit, label
 
 
-# TEST:tools/test-release-macos.py[QueueReleaseTests.test_queue_receives_exact_commit_and_profile]
-def stage_build(branch: str, commit: str, pin_output: bool) -> Path:
+# TEST:tools/test-release-macos.py[QueueReleaseTests.test_queue_receives_exact_commit_and_profile,QueueReleaseTests.test_preview_build_is_forwarded_and_verified]
+def stage_build(branch: str, commit: str, pin_output: bool, preview_build: int | None = None) -> Path:
     """Stage 2: queue the exact release commit and wait for its completed bundle.
 
     Args:
         branch: Script worktree's branch, used to group the result.
         commit: Full immutable commit captured before starting the detached worker.
         pin_output: Whether the user explicitly requested a commit-specific output path.
+        preview_build: Optional positive preview build number embedded via DOGR_PREVIEW_BUILD.
 
     Returns:
         Stable external path of the successfully built app.
@@ -416,6 +461,8 @@ def stage_build(branch: str, commit: str, pin_output: bool) -> Path:
     command = [builder, "--release", "--json", "--snapshot", commit, branch]
     if pin_output:
         command.append("--pin-output")
+    if preview_build is not None:
+        command.extend(["--preview-build", str(preview_build)])
     # Do not leave an untracked queued release if --stop arrives while its job ID is being recorded.
     mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
     job_id = None
@@ -423,8 +470,9 @@ def stage_build(branch: str, commit: str, pin_output: bool) -> Path:
         submitted = json.loads(capture(command))
         job_id = submitted.get("id")
         if (not isinstance(job_id, str) or submitted.get("commit") != commit
-                or submitted.get("profile") != "release" or not isinstance(submitted.get("log"), str)):
-            raise Failure("external queue returned invalid job details, commit or profile")
+                or submitted.get("profile") != "release" or not isinstance(submitted.get("log"), str)
+                or submitted.get("preview_build") != preview_build):
+            raise Failure("external queue returned invalid job details, commit, preview build or profile")
         state = read_json(STATE)
         state.update({"queue_job_id": job_id, "queue_log": submitted["log"]})
         write_json(STATE, state)
@@ -441,14 +489,14 @@ def stage_build(branch: str, commit: str, pin_output: bool) -> Path:
         raise Failure(f"external build {job_id} failed: {completed.stdout.strip()} {completed.stderr.strip()}")
     result = json.loads(completed.stdout)
     if (result.get("id") != job_id or result.get("commit") != commit or result.get("profile") != "release"
-            or result.get("state") != "succeeded"):
+            or result.get("preview_build") != preview_build or result.get("state") != "succeeded"):
         raise Failure("external queue returned an unexpected completed job")
     return Path(result["app"])
 
 
 # TEST:tools/test-release-macos.py[QueueReleaseTests.test_snapshot_holds_build_lock]
 @contextlib.contextmanager
-def stage_package(bundle: Path, version: str, commit: str, full_commit: str):
+def stage_package(bundle: Path, version: str, commit: str, full_commit: str, preview_build: int | None = None):
     """Stage 3: copy a verified queue bundle under the shared lock for the remaining release steps.
 
     Args:
@@ -456,6 +504,7 @@ def stage_package(bundle: Path, version: str, commit: str, full_commit: str):
         version: Expected app version.
         commit: Expected short commit label.
         full_commit: Complete immutable commit expected in the bundle.
+        preview_build: Expected preview build number, or None for non-preview builds.
 
     Yields:
         An external temporary app path safe from later queue overwrites.
@@ -480,9 +529,9 @@ def stage_package(bundle: Path, version: str, commit: str, full_commit: str):
         if temp_root.parent.is_symlink() or bundle.is_symlink():
             raise Failure("refusing a symlinked release staging or bundle path")
         temp_root.mkdir(parents=True)
-        stage_verify(bundle, version, commit, full_commit)
+        stage_verify(bundle, version, commit, full_commit, preview_build=preview_build)
         run(["ditto", bundle, temp_app])
-        stage_verify(temp_app, version, commit, full_commit)
+        stage_verify(temp_app, version, commit, full_commit, preview_build=preview_build)
     except BaseException:
         if temp_root.exists():
             shutil.rmtree(temp_root)
@@ -497,18 +546,19 @@ def stage_package(bundle: Path, version: str, commit: str, full_commit: str):
         shutil.rmtree(temp_root)
 
 
-def stage_zip(version: str, commit: str, bundle: Path) -> Path:
+def stage_zip(version: str, commit: str, bundle: Path, preview_build: int | None = None) -> Path:
     """Stage 4: the zip next to the log, and the old zips pruned.
 
     Args:
         version: the Cargo version.
         commit: the commit label.
         bundle: the verified, private snapshot of the queued app.
+        preview_build: optional preview build number (`1`, `2`, ...).
 
     Returns:
         The zip's path.
     """
-    target = OUT / zip_name(version, commit, platform.machine())
+    target = OUT / zip_name(version, commit, platform.machine(), preview_build=preview_build)
     target.unlink(missing_ok=True)
     # `ditto` keeps the signature, the links and the extended attributes that a plain zip loses.
     run(["ditto", "-c", "-k", "--keepParent", bundle, target])
@@ -518,7 +568,8 @@ def stage_zip(version: str, commit: str, bundle: Path) -> Path:
 
 
 # TEST:tools/test-release-macos.py[QueueReleaseTests.test_install_restores_previous_app_on_failure]
-def stage_install(bundle: Path, version: str, commit: str, full_commit: str) -> bool:
+def stage_install(bundle: Path, version: str, commit: str, full_commit: str,
+                  preview_build: int | None = None) -> bool:
     """Stage 5: safely replace /Applications/Dogr.app with a verified queued release.
 
     Args:
@@ -526,6 +577,7 @@ def stage_install(bundle: Path, version: str, commit: str, full_commit: str) -> 
         version: Expected app version.
         commit: Expected short commit label.
         full_commit: Complete immutable commit expected in the bundle.
+        preview_build: Expected preview build number, or None for non-preview builds.
 
     Returns:
         Whether a Dogr was running during the replacement.
@@ -545,13 +597,19 @@ def stage_install(bundle: Path, version: str, commit: str, full_commit: str) -> 
         raise Failure("refusing a symlinked app or an existing temporary installation path")
     try:
         run(["ditto", bundle, staged])
-        stage_verify(staged, version, commit, full_commit)
+        if preview_build is None:
+            stage_verify(staged, version, commit, full_commit)
+        else:
+            stage_verify(staged, version, commit, full_commit, preview_build=preview_build)
         had_old = INSTALLED.exists()
         if had_old:
             INSTALLED.rename(backup)
         try:
             staged.rename(INSTALLED)
-            stage_verify(INSTALLED, version, commit, full_commit)
+            if preview_build is None:
+                stage_verify(INSTALLED, version, commit, full_commit)
+            else:
+                stage_verify(INSTALLED, version, commit, full_commit, preview_build=preview_build)
         except BaseException:
             # If replacement or verification fails, put the previous app back before reporting failure.
             if INSTALLED.exists():
@@ -569,7 +627,8 @@ def stage_install(bundle: Path, version: str, commit: str, full_commit: str) -> 
     return running
 
 
-def stage_verify(app: Path, version: str, commit: str, full_commit: str) -> None:
+def stage_verify(app: Path, version: str, commit: str, full_commit: str,
+                 preview_build: int | None = None) -> None:
     """Stage 6: look at the finished bundle instead of trusting the steps.
 
     Args:
@@ -577,6 +636,7 @@ def stage_verify(app: Path, version: str, commit: str, full_commit: str) -> None
         version: the Cargo version the bundle must carry.
         commit: the short commit label the bundle must carry.
         full_commit: the complete immutable commit the bundle must carry.
+        preview_build: expected preview build number, or None when built without one.
 
     Raises:
         Failure: when something differs.
@@ -590,10 +650,13 @@ def stage_verify(app: Path, version: str, commit: str, full_commit: str) -> None
         raise Failure(f"the bundle says full commit {info.get('DogrGitCommitFull')}, expected {full_commit}")
     if info.get("DogrBuildProfile") != "release":
         raise Failure(f"the bundle says profile {info.get('DogrBuildProfile')}, expected release")
+    expected_preview = str(preview_build) if preview_build is not None else None
+    if info.get("DogrPreviewBuild") != expected_preview:
+        raise Failure(f"the bundle says preview build {info.get('DogrPreviewBuild')}, expected {expected_preview}")
     run(["codesign", "--verify", "--deep", "--strict", app])
     if not binary_has_label(app / "Contents" / "MacOS" / "dogr-app", commit):
         raise Failure(f"the program does not hold the label {commit} (stale build?)")
-    log(f"verified {app}: Dogr {short_version(version)} ({commit})")
+    log(f"verified {app}: Dogr {display_version(version, preview_build)} ({commit})")
 
 
 def set_stage(stage: str, log_path: str) -> None:
@@ -639,36 +702,42 @@ def worker(args) -> int:
     try:
         set_stage(stage, log_path)
         stage_checks(args.allow_dirty)
+        preview_build = parse_preview_build(getattr(args, "preview_build", None))
         # Keep the launcher's snapshot even if the source branch advances while the worker starts.
         branch, head, full_commit, commit = release_selection(args.commit, args.expected_branch, args.expected_head)
         version = read_version(capture(["git", "show", f"{full_commit}:crates/dogr-app/Cargo.toml"]))
-        result.update({"version": version, "commit": commit, "full_commit": full_commit, "branch": branch})
-        notify("Dogr release", f"Started: Dogr {short_version(version)} ({commit})")
+        shown = display_version(version, preview_build)
+        result.update({"version": version, "display_version": shown, "commit": commit,
+                       "full_commit": full_commit, "branch": branch})
+        if preview_build is not None:
+            result["preview_build"] = preview_build
+        notify("Dogr release", f"Started: Dogr {shown} ({commit})")
         stage = "build"
         set_stage(stage, log_path)
         # The launcher always passes a snapshot; only an explicit user pin changes the output path.
         pinned = args.pin_output if args.expected_head else bool(args.commit)
-        bundle = stage_build(branch, full_commit, pinned)
+        bundle = stage_build(branch, full_commit, pinned, preview_build=preview_build)
         stage = "package"
         set_stage(stage, log_path)
-        with stage_package(bundle, version, commit, full_commit) as snapshot:
+        with stage_package(bundle, version, commit, full_commit, preview_build=preview_build) as snapshot:
             stage = "zip"
             set_stage(stage, log_path)
-            zipped = stage_zip(version, commit, snapshot)
+            zipped = stage_zip(version, commit, snapshot, preview_build=preview_build)
             result["zip"] = str(zipped)
             running = False
             if not args.no_install:
                 stage = "install"
                 set_stage(stage, log_path)
-                running = stage_install(snapshot, version, commit, full_commit)
+                running = stage_install(snapshot, version, commit, full_commit, preview_build=preview_build)
             stage = "verify"
             set_stage(stage, log_path)
             app = bundle if args.no_install else INSTALLED
-            stage_verify(snapshot if args.no_install else app, version, commit, full_commit)
+            stage_verify(snapshot if args.no_install else app, version, commit, full_commit,
+                         preview_build=preview_build)
         result.update({"ok": True, "app": str(app)})
         where = str(app) if not args.no_install else f"{app} (not installed)"
         extra = " Quit and reopen Dogr to use it." if running else ""
-        notify("Dogr release ready", f"Dogr {short_version(version)} ({commit}) is at {where}.{extra}", "Glass")
+        notify("Dogr release ready", f"Dogr {shown} ({commit}) is at {where}.{extra}", "Glass")
         log(f"done: {where}; zip {zipped}")
         return 0
     except Stopped:
@@ -717,6 +786,7 @@ def launch(args) -> int:
         return 3
     try:
         stage_checks(args.allow_dirty)
+        preview_build = parse_preview_build(args.preview_build)
         branch, head, commit, label = release_selection(args.commit)
     except Failure as failure:
         print(f"release refused: {failure}", file=sys.stderr)
@@ -732,13 +802,15 @@ def launch(args) -> int:
                "--commit", commit, "--expected-head", head, "--expected-branch", branch]
     command += ["--no-install"] if args.no_install else []
     command += ["--pin-output"] if args.commit else []
+    command += ["--preview-build", str(preview_build)] if preview_build is not None else []
     with open(log_path, "ab") as sink:
         # A new session, so closing the terminal does not end the release and --stop can end the whole group.
         subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=sink, stderr=subprocess.STDOUT, start_new_session=True)
     latest = OUT / "latest.log"
     latest.unlink(missing_ok=True)
     latest.symlink_to(log_path.name)
-    print(f"release started (commit {label}); log: {log_path}")
+    suffix = f", preview.{preview_build}" if preview_build is not None else ""
+    print(f"release started (commit {label}{suffix}); log: {log_path}")
     print("macOS notifications say when it fails and when the app is ready; see also --running, --wait, --stop")
     return 0
 
@@ -817,6 +889,8 @@ def parse(argv=None):
     parser.add_argument("--no-install", action="store_true", help="do not replace /Applications/Dogr.app")
     parser.add_argument("--allow-dirty", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--commit", default="", help="commit to release; default: latest commit of this worktree")
+    parser.add_argument("--preview-build", default=None,
+                        help="embed DOGR_PREVIEW_BUILD=<N> (positive integer) so the local app matches a preview build")
     parser.add_argument("--expected-head", default="", help=argparse.SUPPRESS)
     parser.add_argument("--expected-branch", default="", help=argparse.SUPPRESS)
     parser.add_argument("--pin-output", action="store_true", help=argparse.SUPPRESS)

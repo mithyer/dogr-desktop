@@ -365,6 +365,32 @@ def job_profile(job: dict) -> str:
     return profile
 
 
+# TEST:tools/test-build-external-macos.py[BuildQueueTests.test_preview_build_is_forwarded_and_verified]
+def parse_preview_build(raw) -> int | None:
+    """Validate an optional positive preview build number (`1`, `2`, ...).
+
+    Args:
+        raw: None, empty string, positive integer, or canonical positive integer string.
+
+    Returns:
+        Positive integer build number, or None when unset.
+
+    Raises:
+        Failure: The supplied value is not a positive integer.
+    """
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, bool):
+        raise Failure(f"--preview-build must be a positive integer, got {raw!r}.")
+    if isinstance(raw, int):
+        if raw >= 1:
+            return raw
+        raise Failure(f"--preview-build must be a positive integer, got {raw}.")
+    if isinstance(raw, str) and re.fullmatch(r"[1-9][0-9]*", raw.strip()):
+        return int(raw.strip())
+    raise Failure(f"--preview-build must be a positive integer, got {raw!r}.")
+
+
 class BuildQueue:
     """Persist jobs and serialize builds in a single external worktree.
 
@@ -397,8 +423,9 @@ class BuildQueue:
         self.active_job = None
         self.keep_lock = False
 
-    # TEST:tools/test-build-external-macos.py[BuildQueueTests.test_fifo_and_unique_results]
-    def submit(self, ref: str, commit: str, profile: str = "debug", pinned: bool = False) -> Path:
+    # TEST:tools/test-build-external-macos.py[BuildQueueTests.test_fifo_and_unique_results,BuildQueueTests.test_preview_build_is_forwarded_and_verified]
+    def submit(self, ref: str, commit: str, profile: str = "debug", pinned: bool = False,
+               preview_build: int | None = None) -> Path:
         """Register one immutable request in FIFO order.
 
         Args:
@@ -406,14 +433,16 @@ class BuildQueue:
             commit: Full commit identifier already resolved by the caller.
             profile: `debug` by default, or `release` for an optimized build.
             pinned: Put the complete commit in an extra directory when explicitly requested.
+            preview_build: Optional positive preview build number to embed via DOGR_PREVIEW_BUILD.
 
         Returns:
             Path to the new job's `job.json` file.
 
         Raises:
-            Failure: The profile or full commit is invalid, or an identical job is already active.
+            Failure: The profile, preview build, or full commit is invalid, or an identical job is already active.
         """
         job_profile({"profile": profile})
+        preview_build = parse_preview_build(preview_build)
         if not re.fullmatch(r"[0-9a-f]{40,64}", commit):
             raise Failure("A job must have a full commit identifier.")
         with locked(self.queue / "state.lock"):
@@ -422,7 +451,8 @@ class BuildQueue:
             for _, existing in self.jobs():
                 if (existing["state"] in ("queued", "running")
                         and existing["ref"].removeprefix("refs/heads/") == branch_key
-                        and existing["commit"] == commit and job_profile(existing) == profile):
+                        and existing["commit"] == commit and job_profile(existing) == profile
+                        and existing.get("preview_build") == preview_build):
                     raise Failure(f"An identical {profile} build is already {existing['state']}: {existing['id']}")
             counter = self.queue / "sequence"
             sequence = int(counter.read_text(encoding="utf-8")) + 1 if counter.exists() else 1
@@ -439,9 +469,12 @@ class BuildQueue:
                    "pinned": pinned, "app": str(app_directory / "Dogr.app"),
                    "state": "queued", "submitted": now(), "started": None, "finished": None,
                    "error": None}
+            if preview_build is not None:
+                job["preview_build"] = preview_build
             job_path = directory / "job.json"
             self._save(job_path, job)
-            append_log(directory / "build.log", f"Queued #{sequence}: {ref} {profile} at {commit}.")
+            suffix = f" (preview.{preview_build})" if preview_build is not None else ""
+            append_log(directory / "build.log", f"Queued #{sequence}: {ref} {profile}{suffix} at {commit}.")
             return job_path
 
     # TEST:tools/test-build-external-macos.py[BuildQueueTests.test_fifo_and_unique_results]
@@ -625,6 +658,12 @@ class BuildQueue:
         # Both the compiler and packager receive the same immutable commit, even when the branch moves.
         label = capture(["git", "rev-parse", "--short=6", job["commit"]], self.worktree).strip()
         env["DOGR_GIT_COMMIT"] = label
+        preview_build = parse_preview_build(job.get("preview_build"))
+        if preview_build is not None:
+            env["DOGR_PREVIEW_BUILD"] = str(preview_build)
+        else:
+            # Never inherit a caller's stray DOGR_PREVIEW_BUILD into a non-preview build.
+            env.pop("DOGR_PREVIEW_BUILD", None)
         (target / "zig-global-cache").mkdir(parents=True, exist_ok=True)
         messages = path.parent / ".cargo-messages.jsonl"
         cargo = ["cargo", "build", "--locked", "-p", "dogr-app", "--message-format=json-render-diagnostics"]
@@ -638,6 +677,8 @@ class BuildQueue:
         package = ["sh", str(packager), "--no-build", "--commit", job["commit"]]
         if profile == "debug":
             package.append("--debug")
+        if preview_build is not None:
+            package.extend(["--preview-build", str(preview_build)])
         self._run(package, log_path, env)
         check_disk(self.base)
         # Old queued records retain their historical per-job output path.
@@ -656,9 +697,10 @@ class BuildQueue:
         self._run(["codesign", "--verify", "--deep", "--strict", str(temporary)], log_path, env)
         with (temporary / "Contents/Info.plist").open("rb") as info_file:
             info = plistlib.load(info_file)
+        expected_preview = str(preview_build) if preview_build is not None else None
         if (info.get("DogrGitCommit") != label or info.get("DogrGitCommitFull") != job["commit"]
-                or info.get("DogrBuildProfile") != profile):
-            raise Failure("The packaged commit or build profile does not match the requested job.")
+                or info.get("DogrBuildProfile") != profile or info.get("DogrPreviewBuild") != expected_preview):
+            raise Failure("The packaged commit, preview build, or build profile does not match the requested job.")
         if self._cancel_requested():
             raise Cancelled("Cancelled before publishing the bundle.")
         # Publish a verified replacement; restore the old app if the final rename fails.
@@ -940,10 +982,13 @@ def main(argv: list) -> int:
         pins.add_argument("--commit", help="build this commit and put it in a commit-specific output folder")
         pins.add_argument("--snapshot", help=argparse.SUPPRESS)
         parser.add_argument("--pin-output", action="store_true", help=argparse.SUPPRESS)
+        parser.add_argument("--preview-build", default=None,
+                            help="embed DOGR_PREVIEW_BUILD=<N> (positive integer) for a local preview build")
         parser.add_argument("--json", action="store_true", help=argparse.SUPPRESS)
         options = parser.parse_args(argv)
         if options.pin_output and not options.snapshot:
             raise Failure("--pin-output requires an already validated --snapshot.")
+        preview_build = parse_preview_build(options.preview_build)
         ref = options.ref or current_ref(queue.worktree, Path.cwd())
         requested = options.commit or options.snapshot
         if requested and not re.fullmatch(r"[0-9a-fA-F]{6,64}", requested):
@@ -953,7 +998,8 @@ def main(argv: list) -> int:
         commit = (explicit_commit(queue.worktree, ref, options.commit) if options.commit
                   else resolve_commit(queue.worktree, requested or ref))
         profile = "release" if options.release else "debug"
-        job_path = queue.submit(ref, commit, profile=profile, pinned=bool(options.commit or options.pin_output))
+        job_path = queue.submit(ref, commit, profile=profile, pinned=bool(options.commit or options.pin_output),
+                                preview_build=preview_build)
         job = json.loads(job_path.read_text(encoding="utf-8"))
         try:
             start_dispatcher(queue)

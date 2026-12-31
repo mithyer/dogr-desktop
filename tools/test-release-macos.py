@@ -274,7 +274,7 @@ class QueueReleaseTests(unittest.TestCase):
         args = SimpleNamespace(log_path="test.log", allow_dirty=False, commit="", expected_head="",
                                expected_branch="", pin_output=False, no_install=False)
 
-        def interrupted(*_args):
+        def interrupted(*_args, **_kwargs):
             """Record one synthetic queue job, then simulate the worker receiving SIGTERM."""
             state = release.read_json(release.STATE)
             state["queue_job_id"] = "release-job"
@@ -293,6 +293,45 @@ class QueueReleaseTests(unittest.TestCase):
                                        capture_output=True, text=True, check=False)
         install.assert_not_called()
         self.assertEqual(release.read_json(release.LAST)["error"], "stopped")
+
+    # TEST:tools/release-macos.py[parse_preview_build,display_version,stage_build,stage_verify]
+    def test_preview_build_is_forwarded_and_verified(self):
+        """--preview-build formats preview names, passes through the queue, and is verified on Info.plist."""
+        self.assertIsNone(release.parse_preview_build(None))
+        self.assertEqual(release.parse_preview_build("2"), 2)
+        for bad in ("0", "02", "-1", "abc", True):
+            with self.assertRaises(release.Failure):
+                release.parse_preview_build(bad)
+        self.assertEqual(release.display_version("0.5.1", 2), "0.5.1-preview.2")
+        self.assertEqual(release.display_version("0.5.0", None), "0.5")
+        self.assertEqual(release.zip_name("0.5.1", "abc123", "arm64", preview_build=2),
+                         "Dogr-0.5.1-preview.2-abc123-arm64.zip")
+        full = "abc123" + "a" * 34
+        bundle = self.base / "preview.app"
+        (bundle / "Contents/MacOS").mkdir(parents=True)
+        (bundle / "Contents/MacOS/dogr-app").write_text("abc123", encoding="utf-8")
+        (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps({
+            "CFBundleVersion": "0.5.1",
+            "DogrGitCommit": "abc123",
+            "DogrGitCommitFull": full,
+            "DogrBuildProfile": "release",
+            "DogrPreviewBuild": "2",
+        }))
+        with mock.patch.object(release, "run"):
+            release.stage_verify(bundle, "0.5.1", "abc123", full, preview_build=2)
+            with self.assertRaisesRegex(release.Failure, "preview build"):
+                release.stage_verify(bundle, "0.5.1", "abc123", full, preview_build=None)
+            with self.assertRaisesRegex(release.Failure, "preview build"):
+                release.stage_verify(bundle, "0.5.1", "abc123", full, preview_build=3)
+        submitted = {"id": "job-p2", "commit": full, "profile": "release", "preview_build": 2, "log": "b.log"}
+        completed = SimpleNamespace(returncode=0, stdout=json.dumps(dict(submitted, state="succeeded", app=str(bundle))),
+                                    stderr="")
+        with mock.patch.object(release, "capture", return_value=json.dumps(submitted)) as cap, \
+                mock.patch.object(release.subprocess, "run", return_value=completed):
+            built = release.stage_build("main", full, False, preview_build=2)
+        self.assertEqual(built, bundle)
+        cap.assert_called_once_with([self.builder, "--release", "--json", "--snapshot", full, "main",
+                                     "--preview-build", "2"])
 
 
 if __name__ == "__main__":

@@ -184,6 +184,23 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("--commit needs a commit", result.stderr)
 
+    # TEST:tools/package-macos.sh[--preview-build]
+    def test_preview_build_records_plist_and_rejects_bad_values(self):
+        """--preview-build writes DogrPreviewBuild into Info.plist and rejects zero or non-digits."""
+        result = self.package("--no-build", "--commit", self.commit, "--preview-build", "2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        info = plistlib.loads((self.repo / "target/package/Dogr.app/Contents/Info.plist").read_bytes())
+        self.assertEqual(info.get("DogrPreviewBuild"), "2")
+        self.assertIn("-preview.2", result.stdout)
+        # Without --preview-build the key is omitted.
+        plain = self.package("--no-build", "--commit", self.commit)
+        self.assertEqual(plain.returncode, 0, plain.stderr)
+        plain_info = plistlib.loads((self.repo / "target/package/Dogr.app/Contents/Info.plist").read_bytes())
+        self.assertNotIn("DogrPreviewBuild", plain_info)
+        for bad in ("0", "-1", "02", "abc"):
+            failed = self.package("--no-build", "--commit", self.commit, "--preview-build", bad)
+            self.assertEqual(failed.returncode, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

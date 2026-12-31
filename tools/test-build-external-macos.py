@@ -581,6 +581,77 @@ queue.drain()
         with self.assertRaises(BUILD.Failure):
             self.queue.jobs()
 
+    # TEST:tools/build-external-macos.py[parse_preview_build,BuildQueue.submit,BuildQueue._build]
+    def test_preview_build_is_forwarded_and_verified(self):
+        """A preview build passes DOGR_PREVIEW_BUILD to cargo, --preview-build to packager, and verifies Info.plist."""
+        self.assertIsNone(BUILD.parse_preview_build(None))
+        self.assertEqual(BUILD.parse_preview_build("2"), 2)
+        for bad in ("0", "02", "-1", "abc", 0, True):
+            with self.assertRaises(BUILD.Failure):
+                BUILD.parse_preview_build(bad)
+        # Same commit with different preview_build values are distinct jobs, not duplicates.
+        plain_path = self.queue.submit("main", "a" * 40, profile="release")
+        preview_path = self.queue.submit("main", "a" * 40, profile="release", preview_build=2)
+        with self.assertRaises(BUILD.Failure):
+            self.queue.submit("main", "a" * 40, profile="release", preview_build=2)
+        plain_job = json.loads(plain_path.read_text(encoding="utf-8"))
+        preview_job = json.loads(preview_path.read_text(encoding="utf-8"))
+        self.assertNotIn("preview_build", plain_job)
+        self.assertEqual(preview_job["preview_build"], 2)
+
+        zig = self.worktree / "tools/zig/zig"
+        zig.parent.mkdir(parents=True)
+        zig.write_text("#!/bin/sh\n", encoding="utf-8")
+        zig.chmod(0o755)
+        (self.base / "package-macos.sh").touch()
+        for name in ("build-inputs/strings.csv", "build-inputs/themes", "build-inputs/app-icon.svg"):
+            item = self.base / name
+            item.parent.mkdir(parents=True, exist_ok=True)
+            item.mkdir() if name.endswith("/themes") else item.touch()
+        commands = []
+        plist_preview = {"value": "2"}
+
+        def capture(argv, _cwd):
+            """Supply the expected checkout and short commit label."""
+            return str(self.worktree) if "--show-toplevel" in argv else ("aaaaaa" if "--short=6" in argv else "")
+
+        def run(argv, _log, env, stdout_path=None, check=True):
+            """Record commands and produce a synthetic app with the configured DogrPreviewBuild."""
+            commands.append((list(argv), dict(env)))
+            if argv[0] == "cargo":
+                binary = self.worktree / "target/release/dogr-app"
+                binary.parent.mkdir(parents=True, exist_ok=True)
+                binary.touch()
+                artifact = {"reason": "compiler-artifact", "target": {"name": "dogr-app", "kind": ["bin"]},
+                            "executable": str(binary)}
+                stdout_path.write_text(json.dumps(artifact) + "\n", encoding="utf-8")
+            if argv[0] == "ditto":
+                dest = Path(argv[-1])
+                (dest / "Contents").mkdir(parents=True)
+                info = {"DogrGitCommit": "aaaaaa", "DogrGitCommitFull": "a" * 40, "DogrBuildProfile": "release"}
+                if plist_preview["value"] is not None:
+                    info["DogrPreviewBuild"] = plist_preview["value"]
+                (dest / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
+            return 0
+
+        with mock.patch.dict(os.environ, {"DOGR_PREVIEW_BUILD": "99"}), \
+                mock.patch.object(BUILD, "check_disk"), mock.patch.object(BUILD, "capture", side_effect=capture), \
+                mock.patch.object(self.queue, "_run", side_effect=run):
+            self.queue._build(preview_path, preview_job)
+            # Non-preview build must drop any inherited DOGR_PREVIEW_BUILD from the caller's environment.
+            plist_preview["value"] = None
+            self.queue._build(plain_path, plain_job)
+            # Mismatched DogrPreviewBuild in the bundle is refused.
+            with self.assertRaisesRegex(BUILD.Failure, "preview build"):
+                self.queue._build(preview_path, preview_job)
+        cargo = [item for item in commands if item[0][0] == "cargo"]
+        packages = [item for item in commands if item[0][0] == "sh"]
+        self.assertEqual(cargo[0][1].get("DOGR_PREVIEW_BUILD"), "2")
+        self.assertNotIn("DOGR_PREVIEW_BUILD", cargo[1][1])
+        self.assertIn("--preview-build", packages[0][0])
+        self.assertIn("2", packages[0][0])
+        self.assertNotIn("--preview-build", packages[1][0])
+
 
 if __name__ == "__main__":
     unittest.main()

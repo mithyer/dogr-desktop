@@ -8,8 +8,9 @@
 # The app is signed ad hoc (no developer account): it runs on the Mac that built it and on others after
 # "Open anyway"; it is not notarised. The version is the one in crates/dogr-app/Cargo.toml (0.2.0 is shown as 0.2);
 # the settings page also shows the git commit the build was made from (label written by crates/dogr-app/build.rs).
-# Usage: tools/package-macos.sh [--debug] [--no-build] [--commit COMMIT] [--target TRIPLE]
+# Usage: tools/package-macos.sh [--debug] [--no-build] [--commit COMMIT] [--target TRIPLE] [--preview-build N]
 # Without --debug it builds a release; --no-build wraps an existing binary. --commit pins and checks the checkout.
+# --preview-build embeds DOGR_PREVIEW_BUILD=N when building and records DogrPreviewBuild in Info.plist.
 # An explicit macOS target uses a separate target/package/<triple>/Dogr.app to preserve the host bundle.
 # TEST:tools/test-package-macos.py[PackageTests.test_intel_target_has_a_separate_bundle]
 # An installed copy can set DOGR_PACKAGE_WORKTREE to the checkout whose inputs and target it should use.
@@ -24,6 +25,7 @@ build=1
 profile=release
 requested_commit=""
 target_triple=""
+preview_build=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --no-build) build=0 ;;
@@ -42,6 +44,19 @@ while [ "$#" -gt 0 ]; do
                 echo "package-macos: --commit needs a commit" >&2; exit 2
             fi
             requested_commit=$2
+            shift ;;
+        --preview-build)
+            if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+                echo "package-macos: --preview-build needs a positive integer" >&2; exit 2
+            fi
+            case "$2" in
+                [1-9]*)
+                    case "$2" in
+                        *[!0-9]*) echo "package-macos: --preview-build must be a positive integer" >&2; exit 2 ;;
+                    esac ;;
+                *) echo "package-macos: --preview-build must be a positive integer" >&2; exit 2 ;;
+            esac
+            preview_build=$2
             shift ;;
         *) echo "package-macos: unknown option $1" >&2; exit 2 ;;
     esac
@@ -84,6 +99,10 @@ if [ "$build" = 1 ]; then
     # Pin the compiled label as well as the bundle label when the caller supplies a commit.
     if [ -n "$requested_commit" ]; then
         export DOGR_GIT_COMMIT="$commit"
+    fi
+    # Embed the preview build number when requested so Settings and the updater match the preview feed.
+    if [ -n "$preview_build" ]; then
+        export DOGR_PREVIEW_BUILD="$preview_build"
     fi
     # Explicit cross targets keep Cargo's artifacts separate from the host build.
     if [ -n "$target_triple" ]; then
@@ -167,8 +186,17 @@ else
     echo "package-macos: no icon (needs $master, rsvg-convert and iconutil)" >&2
 fi
 
+# Record the preview build number in Info.plist only for preview builds so release verification can check it.
+preview_plist=""
+shown_version="$short"
+if [ -n "$preview_build" ]; then
+    preview_plist="    <key>DogrPreviewBuild</key><string>$preview_build</string>"
+    shown_version="$version-preview.$preview_build"
+fi
+
 # The bundle identifier is also the name of the settings folder (dev.dogr.desktop).
-cat > "$app/Contents/Info.plist" <<PLIST
+{
+    cat <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -184,6 +212,11 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>DogrGitCommit</key><string>$commit</string>
     <key>DogrGitCommitFull</key><string>$full_commit</string>
     <key>DogrBuildProfile</key><string>$profile</string>
+PLIST
+    if [ -n "$preview_plist" ]; then
+        printf '%s\n' "$preview_plist"
+    fi
+    cat <<PLIST
     <key>LSMinimumSystemVersion</key><string>12.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
     <key>NSHighResolutionCapable</key><true/>
@@ -191,9 +224,10 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+} > "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist" >/dev/null
 
 # Ad hoc signature: macOS on Apple Silicon refuses to run an unsigned program.
 codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"
-echo "built $app (Dogr $short, $profile, commit ${commit:-unknown})"
+echo "built $app (Dogr $shown_version, $profile, commit ${commit:-unknown})"
